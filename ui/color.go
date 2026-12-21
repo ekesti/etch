@@ -188,7 +188,7 @@ func Mix(c *Ctx, a, b Color, t Channel, spaceOpt ...MixSpace) Color {
 	}
 	m := mixColorSpace(a.Premul(), b.Premul(), clamp01(t.val), space)
 	outSpace := (uint32(max(a.Space(), b.Space())) << colorSpaceShift) | colorExplicitBit
-	if t.handle == 0 || c == nil {
+	if (t.ch == 0 && t.handle == 0) || c == nil {
 		return Color{r: m[0], g: m[1], b: m[2], a: m[3], meta: outSpace}
 	}
 	expr := colorExpr{kind: colorExprMix, space: space, baseLit: a.Premul(), mixLit: b.Premul(), mixFloat: t}

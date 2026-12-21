@@ -72,11 +72,13 @@ const (
 type floatExpr struct {
 	kind             floatExprKind
 	bounded          bool
+	hasTarget        bool
 	ch               rt.ChannelID
 	scroll           *ScrollState
 	exprOp           rt.ExprOp
 	argA, argB, argT uint32
 	valA, valB, val  float32
+	target           float32
 	lo, hi           float32
 }
 
@@ -183,9 +185,27 @@ func animateMotionFloat(c *Ctx, kind rt.ChannelKind, initial, target float32, in
 	}
 	lo, hi := sl.minBound, sl.maxBound
 	bounded := true
-	if kind == rt.ChanSpring && spec.Spring.Stiffness > 0 && spec.Spring.Damping*spec.Spring.Damping < 4*spec.Spring.Stiffness*max(spec.Spring.Mass, 1) {
-		pad := 0.08 * (hi - lo)
-		lo, hi = lo-pad, hi+pad
+	if kind == rt.ChanSpring {
+		k := spec.Spring.Stiffness
+		d := spec.Spring.Damping
+		m := spec.Spring.Mass
+		if k <= 0 {
+			k = 300
+			if d <= 0 {
+				d = 34
+			}
+		}
+		if m <= 0.001 {
+			m = 1
+		}
+		if d <= 0 || spec.Spring.InitialVelocity != 0 {
+			bounded = false
+		} else if crit := 2 * math.Sqrt(k*m); d < crit {
+			zeta := d / crit
+			overshoot := math.Exp(-math.Pi*zeta/math.Sqrt(1-zeta*zeta)) + 0.01
+			pad := float32(overshoot) * (hi - lo)
+			lo, hi = lo-pad, hi+pad
+		}
 	} else if kind == rt.ChanTransition {
 		if spec.Transition.Curve != nil {
 			bounded = false
@@ -197,7 +217,7 @@ func animateMotionFloat(c *Ctx, kind rt.ChannelKind, initial, target float32, in
 	}
 	return Channel{
 		val:    sl.curVal,
-		handle: c.allocFloatExpr(floatExpr{kind: floatExprChannel, bounded: bounded, ch: sl.ch, val: sl.curVal, lo: lo, hi: hi}),
+		handle: c.allocFloatExpr(floatExpr{kind: floatExprChannel, bounded: bounded, hasTarget: true, ch: sl.ch, val: sl.curVal, target: target, lo: lo, hi: hi}),
 		ch:     sl.ch,
 	}
 }
@@ -246,6 +266,34 @@ func Transition(c *Ctx, target float32, spec TransitionSpec, from ...float32) Ch
 	return animateMotionFloat(c, rt.ChanTransition, initial, target, spec.Instant, rt.AnimSpec{Kind: rt.ChanTransition, Transition: spec})
 }
 
+func tweenSpecSig(from float32, spec motion.TweenSpec, resetKey uint64) uint64 {
+	const offset64 uint64 = 14695981039346656037
+	const prime64 uint64 = 1099511628211
+	h := offset64
+	mix := func(v uint64) {
+		h ^= v
+		h *= prime64
+	}
+	mix(resetKey)
+	mix(uint64(math.Float32bits(from)))
+	mix(uint64(spec.Repeat))
+	var flags uint64
+	if spec.Reverse {
+		flags |= 1
+	}
+	if spec.Instant {
+		flags |= 2
+	}
+	if spec.Curve != nil {
+		flags |= 4
+	}
+	flags |= uint64(spec.Cadence) << 8
+	flags |= uint64(spec.CurveKind) << 16
+	mix(flags)
+	mix(uint64(math.Float32bits(spec.MaxFPS)))
+	return h
+}
+
 func Tween(c *Ctx, active bool, from, to float32, spec motion.TweenSpec, resetKey uint64) Channel {
 	if c == nil || c.v == nil || c.v.surf == nil {
 		return Channel{val: from}
@@ -254,6 +302,7 @@ func Tween(c *Ctx, active bool, from, to float32, spec motion.TweenSpec, resetKe
 	if sl == nil {
 		return Channel{val: from}
 	}
+	sig := tweenSpecSig(from, spec, resetKey)
 	if !active || spec.Instant {
 		rest := from
 		if active && spec.Instant {
@@ -263,39 +312,108 @@ func Tween(c *Ctx, active bool, from, to float32, spec motion.TweenSpec, resetKe
 			c.v.surf.SetChannel(sl.ch, rest)
 			sl.curVal = rest
 		}
-		sl.target, sl.tweenReset, sl.tweenDur, sl.tweenDelay, sl.tweenBezier = rest, resetKey, spec.Duration, spec.Delay, spec.Bezier
-	} else if isNew || sl.tweenReset != resetKey || sl.tweenDur != spec.Duration || sl.tweenDelay != spec.Delay || sl.tweenBezier != spec.Bezier || !almostEqual32(sl.target, to) {
-		sl.target, sl.tweenReset, sl.tweenDur, sl.tweenDelay, sl.tweenBezier, sl.curVal = to, resetKey, spec.Duration, spec.Delay, spec.Bezier, from
+		sl.target, sl.tweenReset, sl.tweenDur, sl.tweenDelay, sl.tweenBezier = rest, sig, spec.Duration, spec.Delay, spec.Bezier
+	} else if isNew || sl.tweenReset != sig || sl.tweenDur != spec.Duration || sl.tweenDelay != spec.Delay || sl.tweenBezier != spec.Bezier || !almostEqual32(sl.target, to) {
+		sl.target, sl.tweenReset, sl.tweenDur, sl.tweenDelay, sl.tweenBezier, sl.curVal = to, sig, spec.Duration, spec.Delay, spec.Bezier, from
 		c.v.surf.SetChannel(sl.ch, from)
 		c.v.surf.AnimateChannel(sl.ch, to, rt.AnimSpec{Kind: rt.ChanTween, Tween: spec})
 	}
+	lo, hi := min(from, to), max(from, to)
+	bounded := true
+	if spec.Curve != nil {
+		bounded = false
+	} else if spec.CurveKind == motion.CurveBezier {
+		if bz := spec.Bezier; bz != ([4]float32{}) && (bz[1] < 0 || bz[1] > 1 || bz[3] < 0 || bz[3] > 1) {
+			minY, maxY := cubicBezierYBounds(bz[1], bz[3])
+			span := hi - lo
+			lo, hi = lo+minY*span, hi+(maxY-1)*span
+		}
+	}
 	return Channel{
 		val:    sl.curVal,
-		handle: c.allocFloatExpr(floatExpr{kind: floatExprChannel, bounded: true, ch: sl.ch, val: sl.curVal, lo: min(from, to), hi: max(from, to)}),
+		handle: c.allocFloatExpr(floatExpr{kind: floatExprChannel, bounded: bounded, hasTarget: true, ch: sl.ch, val: sl.curVal, target: sl.target, lo: lo, hi: hi}),
 		ch:     sl.ch,
 	}
 }
 
 type settleObserver struct {
-	v      *Root
-	ch     rt.ChannelID
-	target float32
-	armed  bool
-	fired  bool
-	fn     func()
+	v         *Root
+	ch        rt.ChannelID
+	scope     scopeID
+	target    float32
+	hasTarget bool
+	armed     bool
+	fired     bool
+	pending   bool
+	disposed  bool
+	fn        func()
 }
 
-func (o *settleObserver) Dispose() {
+func (o *settleObserver) unregister() {
 	if o == nil || o.v == nil || !o.ch.Valid() {
 		return
 	}
-	o.v.clearSettleCallback(o.ch)
-	if o.v.surf != nil {
+	o.v.removeSettleCallback(o.ch, o)
+	o.armed = false
+	if o.v.surf != nil && len(o.v.settleCallbacks[o.ch]) == 0 {
 		if _, hasScope := o.v.settleScopes[o.ch]; !hasScope {
 			o.v.surf.SetChannelNotifySettle(o.ch, false)
 		}
 	}
-	o.ch = 0
+}
+
+func (o *settleObserver) Dispose() {
+	if o == nil || o.v == nil {
+		return
+	}
+	o.disposed = true
+	if o.ch.Valid() {
+		o.unregister()
+		o.ch = 0
+	}
+}
+
+func resolveScrollSettleTarget(fe floatExpr, curVal float32) (target float32, hasTarget, pendingAnim bool) {
+	s := fe.scroll
+	if s == nil {
+		return curVal, false, false
+	}
+	ax := 0
+	isProg := false
+	switch fe.kind {
+	case floatExprScrollX:
+		ax = 0
+	case floatExprScrollY:
+		ax = 1
+	case floatExprScrollProgressX:
+		ax, isProg = 0, true
+	case floatExprScrollProgressY:
+		ax, isProg = 1, true
+	default:
+		return curVal, false, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pendPos {
+		t := s.pendP[ax]
+		if isProg {
+			if s.max[ax] > 0 {
+				t = clamp01(t / s.max[ax])
+			} else {
+				t = 0
+			}
+		}
+		return t, true, s.pendAnim
+	}
+	t := s.offset[ax]
+	if isProg {
+		if s.max[ax] > 0 {
+			t = clamp01(t / s.max[ax])
+		} else {
+			t = 0
+		}
+	}
+	return t, true, false
 }
 
 func OnSettle(c *Ctx, f Channel, fn func()) {
@@ -307,43 +425,124 @@ func OnSettle(c *Ctx, f Channel, fn func()) {
 		return
 	}
 	target := curVal
-	for sc := c.curScope; sc != 0 && int(sc) < len(c.v.scopes); sc = c.v.scopes[sc].parent {
-		if i := slices.IndexFunc(c.v.scopes[sc].motions, func(m motionSlot) bool { return m.ch == ch }); i >= 0 {
-			target = c.v.scopes[sc].motions[i].target
-			break
+	hasTarget := false
+	pendingScrollAnim := false
+	h := f.handle
+	if h == 0 {
+		h = uint32(ch)
+	}
+	if fe, found := c.floatExprAt(h); found {
+		if fe.scroll != nil {
+			target, hasTarget, pendingScrollAnim = resolveScrollSettleTarget(fe, curVal)
+		} else if fe.hasTarget {
+			target, hasTarget = fe.target, true
 		}
 	}
-	obs := Use(c, func(o *settleObserver) { o.v = c.v; o.ch = ch; o.target = target })
+	if !hasTarget {
+		for sc := c.curScope; sc != 0 && int(sc) < len(c.v.scopes); sc = c.v.scopes[sc].parent {
+			if i := slices.IndexFunc(c.v.scopes[sc].motions, func(m motionSlot) bool { return m.ch == ch }); i >= 0 {
+				m := c.v.scopes[sc].motions[i]
+				if m.kind == rt.ChanSpring || m.kind == rt.ChanTransition || m.kind == rt.ChanTween {
+					target, hasTarget = m.target, true
+				}
+				break
+			}
+		}
+	}
+	obs := Use(c, func(o *settleObserver) {
+		o.v = c.v
+		o.ch = ch
+		o.scope = c.curScope
+		o.target = target
+		o.hasTarget = hasTarget
+	})
+	obs.disposed = false
+	obs.scope = c.curScope
+	bank := c.v.surf.ChannelBank()
+	bankActive := bank.IsActive(ch)
+	active := bankActive || pendingScrollAnim
 	if obs.ch != ch {
-		obs.Dispose()
-		obs.v, obs.ch, obs.target, obs.armed, obs.fired = c.v, ch, target, false, false
-	} else if !almostEqual32(obs.target, target) {
-		obs.target = target
+		obs.unregister()
+		obs.v, obs.ch, obs.target, obs.hasTarget = c.v, ch, target, hasTarget
+		obs.armed, obs.fired = false, false
+	} else if (hasTarget && (!obs.hasTarget || !almostEqual32(obs.target, target))) || (active && obs.fired) {
+		obs.unregister()
+		obs.target, obs.hasTarget = target, hasTarget
 		obs.armed, obs.fired = false, false
 	}
 	obs.fn = fn
 	if obs.fired {
 		return
 	}
-	bank := c.v.surf.ChannelBank()
-	if val, valid := bank.Value(ch); valid && !bank.IsActive(ch) && almostEqual32(val, obs.target) {
+	if val, valid := bank.Value(ch); valid && !active && (!hasTarget || almostEqual32(val, obs.target)) {
 		obs.fired = true
-		c.v.clearSettleCallback(ch)
-		fn()
+		if obs.armed {
+			obs.unregister()
+		}
+		c.v.enqueueDeferredSettle(obs)
 		return
 	}
 	if !obs.armed {
 		obs.armed = true
-		c.v.registerSettleCallback(ch, c.curScope, func() {
-			if obs.fired || obs.ch != ch {
-				return
-			}
-			obs.fired = true
-			if obs.fn != nil {
-				obs.fn()
-			}
-		})
-		c.v.surf.SetChannelNotifySettle(ch, true)
+		c.v.registerSettleCallback(ch, obs)
+		if pendingScrollAnim && !bankActive {
+			c.v.pendingSettleArms = append(c.v.pendingSettleArms, ch)
+		} else {
+			c.v.surf.SetChannelNotifySettle(ch, true)
+		}
+	}
+}
+
+func evalExprTarget(c *Ctx, op rt.ExprOp, argA, argB, argT Channel, va, vb float32) (float32, bool) {
+	opTarget := func(f Channel, fb float32) (float32, bool, bool) {
+		if f.ch == 0 && f.handle == 0 {
+			return fb, false, true
+		}
+		h := f.handle
+		if h == 0 {
+			h = uint32(f.ch)
+		}
+		fe, found := c.floatExprAt(h)
+		if !found {
+			return f.val, false, false
+		}
+		if fe.scroll != nil {
+			t, has, _ := resolveScrollSettleTarget(fe, fe.val)
+			return t, true, has
+		}
+		if fe.hasTarget {
+			return fe.target, true, true
+		}
+		return fe.val, true, false
+	}
+	tA, dynA, okA := opTarget(argA, va)
+	tB, dynB, okB := opTarget(argB, vb)
+	tT, dynT, okT := opTarget(argT, 0)
+	if (!dynA && !dynB && !dynT) || !okA || !okB || !okT {
+		return 0, false
+	}
+	switch op {
+	case rt.ExprLerp:
+		return tA + (tB-tA)*tT, true
+	case rt.ExprClamp:
+		return min(max(tT, tA), tB), true
+	case rt.ExprSmoothstep:
+		var u float32
+		if tB != tA {
+			u = clamp01((tT - tA) / (tB - tA))
+		}
+		return u * u * (3 - 2*u), true
+	case rt.ExprAdd:
+		return tA + tB, true
+	case rt.ExprMul:
+		return tA * tB, true
+	case rt.ExprDiv:
+		if tB == 0 {
+			return 0, true
+		}
+		return tA / tB, true
+	default:
+		return 0, false
 	}
 }
 
@@ -371,19 +570,24 @@ func makeExprFloat(c *Ctx, op rt.ExprOp, argA, argB, argT Channel, valA, valB, c
 	}
 	sl.curVal = cur
 	lo, hi, bounded := evalExprBounds(c, op, argA, argB, argT, va, vb)
+	target, hasTarget := evalExprTarget(c, op, argA, argB, argT, va, vb)
 	return Channel{
 		val:    cur,
-		handle: c.allocFloatExpr(floatExpr{kind: floatExprExpr, bounded: bounded, ch: sl.ch, exprOp: op, argA: argA.handle, argB: argB.handle, argT: argT.handle, valA: va, valB: vb, val: cur, lo: lo, hi: hi}),
+		handle: c.allocFloatExpr(floatExpr{kind: floatExprExpr, bounded: bounded, hasTarget: hasTarget, ch: sl.ch, exprOp: op, argA: argA.handle, argB: argB.handle, argT: argT.handle, valA: va, valB: vb, val: cur, target: target, lo: lo, hi: hi}),
 		ch:     sl.ch,
 	}
 }
 
 func evalExprBounds(c *Ctx, op rt.ExprOp, argA, argB, argT Channel, va, vb float32) (lo, hi float32, ok bool) {
 	opBounds := func(f Channel, fb float32) (float32, float32, bool) {
-		if f.handle == 0 {
+		if f.ch == 0 && f.handle == 0 {
 			return fb, fb, true
 		}
-		fe, found := c.floatExprAt(f.handle)
+		h := f.handle
+		if h == 0 {
+			h = uint32(f.ch)
+		}
+		fe, found := c.floatExprAt(h)
 		if !found || !fe.bounded {
 			return 0, 0, false
 		}
@@ -513,7 +717,16 @@ func (v *Root) resolveLiveChannel(f Channel, ctx *Ctx) (rt.ChannelID, float32, b
 }
 
 func (v *Root) resolveFloatChannel(f Channel, ctx *Ctx) (rt.ChannelID, float32, bool) {
-	if f.handle == 0 || ctx == nil || v == nil || v.surf == nil {
+	if v == nil || v.surf == nil {
+		return 0, f.val, false
+	}
+	if f.ch.Valid() {
+		if val, ok := v.surf.ChannelBank().Value(f.ch); ok {
+			return f.ch, val, true
+		}
+		return 0, f.val, false
+	}
+	if f.handle == 0 || ctx == nil {
 		return 0, f.val, false
 	}
 	fe, ok := ctx.floatExprAt(f.handle)
@@ -528,7 +741,13 @@ func (v *Root) resolveFloatChannel(f Channel, ctx *Ctx) (rt.ChannelID, float32, 
 		fe.scroll.ensureChannels(v, true)
 		ch = fe.scroll.progCh[int(fe.kind-floatExprScrollProgressX)/2]
 	}
-	return ch, fe.val, ch.Valid()
+	if !ch.Valid() {
+		return 0, f.val, false
+	}
+	if val, valid := v.surf.ChannelBank().Value(ch); valid {
+		return ch, val, true
+	}
+	return 0, f.val, false
 }
 
 func (v *Root) resolveColorChannel(col Color, ctx *Ctx) (rt.ChannelID, [4]float32, [4]float32, bool) {

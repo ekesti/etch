@@ -265,6 +265,7 @@ func (v *Root) emitSnapshot() {
 	if v == nil || v.surf == nil || v.rootNode == 0 || int(v.rootNode) >= v.nodeLen() {
 		return
 	}
+	v.armPendingSettles()
 	vp := v.surf.DIPViewport()
 	w, h, scale := float32(vp.W), float32(vp.H), v.surf.Scale()
 	if scale <= 0 {

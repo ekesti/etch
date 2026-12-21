@@ -389,53 +389,52 @@ func TestColorWideGamutIsZeroAndScopedScratchSafety(t *testing.T) {
 	colSt := NewState(Transparent())
 	valSt := NewState(float32(0.25))
 	tickA := NewState(0)
-	tickB := NewState(0)
-	var staleCol Color
-	var staleFloat Channel
-	var leakedFromSiblingFloat Channel
-	var siblingLookupOK bool
-	var siblingColOK bool
+	mountA := NewState(true)
+	var savedCol Color
+	var savedFloat Channel
 	var reactiveTransparentIsZero bool
 
 	v := New(func(c *Ctx) {
-		Scope(c, func(c *Ctx) {
-			_ = tickA.Get(c)
-			rf := Spring(c, valSt.Get(c), SpringSpec{Instant: true})
-			rc := Mix(c, colSt.Get(c), Transparent(), rf)
-			reactiveTransparentIsZero = rc.IsZero()
-			if tickA.Peek() == 0 {
-				staleCol = rc
-				staleFloat = rf
-			}
-			leakedFromSiblingFloat = rf
-		})
-		Scope(c, func(c *Ctx) {
-			_ = tickB.Get(c)
-			_, _, siblingLookupOK = c.v.resolveFloatChannel(leakedFromSiblingFloat, c)
-			_, siblingColOK = c.colorExprAt(staleCol.exprHandle())
-		})
+		if mountA.Get(c) {
+			Scope(c, func(c *Ctx) {
+				_ = tickA.Get(c)
+				rf := Spring(c, valSt.Get(c), SpringSpec{Instant: true})
+				rc := Mix(c, colSt.Get(c), Transparent(), rf)
+				reactiveTransparentIsZero = rc.IsZero()
+				if tickA.Peek() == 0 {
+					savedCol = rc
+					savedFloat = rf
+				}
+			})
+		}
 	})
 	defer v.Detach()
 	v.rebuildFrame()
 
 	if reactiveTransparentIsZero {
-		t.Fatal("reactive transparent StateColor must not report IsZero()==true")
-	}
-	if siblingLookupOK || siblingColOK {
-		t.Fatalf("cross-sibling scratch handle must be rejected: floatOK=%v colOK=%v", siblingLookupOK, siblingColOK)
+		t.Fatal("reactive transparent Mix color must not report IsZero()==true")
 	}
 
-	// Rebuild scope A -> stale handles from build 0 must be rejected even when slot 1 exists in build 1!
+	// Rebuilding scope A while its channel stays mounted must preserve live handles (Memo-safe).
 	tickA.Set(1)
 	v.rebuildFrame()
-	if _, ok := v.ctx.colorExprAt(staleCol.exprHandle()); ok {
-		t.Fatal("stale Color handle from previous scope build was accepted")
+	if _, ok := v.ctx.colorExprAt(savedCol.exprHandle()); !ok {
+		t.Fatal("live Mix Color handle was dropped after owning scope rebuilt")
 	}
-	if _, _, ok := v.resolveFloatChannel(staleFloat, &v.ctx); ok {
-		t.Fatal("stale Float handle from previous scope build was accepted")
+	if ch, _, ok := v.resolveFloatChannel(savedFloat, &v.ctx); !ok || !ch.Valid() {
+		t.Fatal("live persistent Channel was dropped after owning scope rebuilt")
 	}
-	// Verify static fallback values remain intact.
-	ch, fb, ok := v.resolveFloatChannel(staleFloat, &v.ctx)
+
+	// Unmounting scope A releases its channel -> stale handles must now be rejected and fall back statically.
+	mountA.Set(false)
+	v.rebuildFrame()
+	if _, ok := v.ctx.colorExprAt(savedCol.exprHandle()); ok {
+		t.Fatal("stale Color handle from unmounted scope was accepted")
+	}
+	if _, _, ok := v.resolveFloatChannel(savedFloat, &v.ctx); ok {
+		t.Fatal("stale Float handle from unmounted scope was accepted")
+	}
+	ch, fb, ok := v.resolveFloatChannel(savedFloat, &v.ctx)
 	if ok || ch != (rt.ChannelID(0)) || fb != 0.25 {
 		t.Fatalf("stale Float fallback = (ch=%v, val=%v, ok=%v), want (0, 0.25, false)", ch, fb, ok)
 	}

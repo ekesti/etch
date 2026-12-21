@@ -137,7 +137,14 @@ type Root struct {
 	activeDrag                                                                                                                     activeDragSession
 	imeClient                                                                                                                      *viewTextInputClient
 	settleScopes                                                                                                                   map[rt.ChannelID]settleScopeEntry
-	settleCallbacks                                                                                                                map[rt.ChannelID]settleCallbackEntry
+	settleCallbacks                                                                                                                map[rt.ChannelID][]*settleObserver
+	pendingSettles, pendingSettlesScratch                                                                                          []*settleObserver
+	pendingSettleArms                                                                                                              []rt.ChannelID
+	floatChanExprs                                                                                                                 []floatExpr
+	colorExprs                                                                                                                     []colorExprSlot
+	colorExprMap                                                                                                                   map[colorExprKey]uint32
+	colorExprFree                                                                                                                  []uint32
+	colorExprNextSweep                                                                                                             int
 	timerHeap                                                                                                                      []*scheduledTimerSlot
 	osTimer                                                                                                                        *time.Timer
 	drivenChans                                                                                                                    []drivenChanEntry
@@ -899,6 +906,15 @@ func (v *Root) Detach() {
 	v.globalFocusReaders = v.globalFocusReaders[:0]
 	clear(v.outsidePress)
 	v.shortcuts = nil
+	clear(v.settleCallbacks)
+	v.pendingSettles = nil
+	v.pendingSettlesScratch = nil
+	v.pendingSettleArms = nil
+	v.floatChanExprs = nil
+	v.colorExprs = nil
+	clear(v.colorExprMap)
+	v.colorExprFree = nil
+	v.colorExprNextSweep = 0
 }
 
 func (v *Root) onHostChanged() {
@@ -935,71 +951,171 @@ func (v *Root) textScale() float32 {
 	return float32(min(max(ts, 0.5), 3.0))
 }
 
-var nextScratchGen atomic.Uint32
+const (
+	colorExprSlotBits = 20
+	colorExprSlotMask = (uint32(1) << colorExprSlotBits) - 1
+	colorExprGenMask  = (uint32(1) << (28 - colorExprSlotBits)) - 1
+)
 
-func (v *Root) isScopeAncestorOrEqual(child, ancestor scopeID) bool {
-	for cur := child; cur != 0 && int(cur) < len(v.scopes); cur = v.scopes[cur].parent {
-		if cur == ancestor {
-			return true
-		}
-	}
-	return false
+type colorExprKey struct {
+	kind            colorExprKind
+	space           MixSpace
+	ch              rt.ChannelID
+	baseLit, mixLit [4]float32
 }
-func allocScopedExpr[T any](c *Ctx, fallback *[]T, slotFn func(*scopeSlot) *[]T, e T, idxBits, scBits, genBits uint) uint32 {
-	idxMax, scMax, genMask := (1<<idxBits)-1, uint32(1)<<scBits, (uint32(1)<<genBits)-1
-	if c.v != nil && c.curScope > 0 && uint32(c.curScope) < scMax && int(c.curScope) < len(c.v.scopes) {
-		ss := &c.v.scopes[c.curScope]
-		if sl := slotFn(ss); len(*sl) < idxMax {
-			*sl = append(*sl, e)
-			return ((ss.scratchGen & genMask) << (idxBits + scBits)) | (uint32(c.curScope) << idxBits) | uint32(len(*sl))
-		}
-	}
-	if len(*fallback) < idxMax {
-		if c.scratchGen == 0 {
-			c.scratchGen = nextScratchGen.Add(1)
-		}
-		*fallback = append(*fallback, e)
-		return ((c.scratchGen & genMask) << (idxBits + scBits)) | uint32(len(*fallback))
-	}
-	return 0
+
+type colorExprSlot struct {
+	key   colorExprKey
+	expr  colorExpr
+	gen   uint8
+	alive bool
 }
-func scopedExprAt[T any](c *Ctx, fallback []T, slotFn func(*scopeSlot) *[]T, h uint32, idxBits, scBits, genBits uint) (T, bool) {
-	var zero T
-	idx := int(h & ((1 << idxBits) - 1))
-	if idx == 0 {
-		return zero, false
+
+func (v *Root) sweepDeadColorExprsLocked() {
+	if v == nil || v.surf == nil || len(v.colorExprs) <= 1 {
+		return
 	}
-	genMask := (uint32(1) << genBits) - 1
-	gen := (h >> (idxBits + scBits)) & genMask
-	if sc := scopeID((h >> idxBits) & ((1 << scBits) - 1)); sc != 0 {
-		if c.v != nil && int(sc) < len(c.v.scopes) {
-			ss := &c.v.scopes[sc]
-			if ss.alive && (ss.scratchGen&genMask) == gen && (c.curScope == 0 || c.v.isScopeAncestorOrEqual(c.curScope, sc)) {
-				if sl := *slotFn(ss); idx <= len(sl) {
-					return sl[idx-1], true
-				}
+	bank := v.surf.ChannelBank()
+	live := 0
+	for slot := 1; slot < len(v.colorExprs); slot++ {
+		ent := &v.colorExprs[slot]
+		if !ent.alive {
+			continue
+		}
+		if bank == nil || !bank.Valid(ent.key.ch) {
+			delete(v.colorExprMap, ent.key)
+			ent.alive = false
+			ent.gen = uint8((uint32(ent.gen) + 1) & colorExprGenMask)
+			v.colorExprFree = append(v.colorExprFree, uint32(slot))
+			continue
+		}
+		live++
+	}
+	v.colorExprNextSweep = max(256, live*2+64)
+}
+
+func (c *Ctx) allocColorExpr(e colorExpr) uint32 {
+	if c == nil || c.v == nil || c.v.surf == nil {
+		return 0
+	}
+	ch := e.mixFloat.ch
+	if !ch.Valid() && e.mixFloat.handle != 0 {
+		ch = rt.ChannelID(e.mixFloat.handle)
+	}
+	if !ch.Valid() || !c.v.surf.ChannelBank().Valid(ch) {
+		return 0
+	}
+	v := c.v
+	key := colorExprKey{
+		kind:    e.kind,
+		space:   e.space,
+		ch:      ch,
+		baseLit: e.baseLit,
+		mixLit:  e.mixLit,
+	}
+	if h, ok := v.colorExprMap[key]; ok {
+		slot := h & colorExprSlotMask
+		gen := uint8((h >> colorExprSlotBits) & colorExprGenMask)
+		if int(slot) < len(v.colorExprs) {
+			ent := &v.colorExprs[slot]
+			if ent.alive && ent.gen == gen {
+				ent.expr = e
+				return h
 			}
 		}
-		return zero, false
+		delete(v.colorExprMap, key)
 	}
-	if (c.scratchGen&genMask) != gen || idx > len(fallback) {
-		return zero, false
+	if len(v.colorExprs) == 0 {
+		v.colorExprs = append(v.colorExprs, colorExprSlot{})
+		v.colorExprNextSweep = 256
 	}
-	return fallback[idx-1], true
+	if v.colorExprMap == nil {
+		v.colorExprMap = make(map[colorExprKey]uint32, 16)
+	}
+	if len(v.colorExprFree) == 0 && len(v.colorExprs) >= v.colorExprNextSweep {
+		v.sweepDeadColorExprsLocked()
+	}
+	var slot uint32
+	if n := len(v.colorExprFree); n > 0 {
+		slot = v.colorExprFree[n-1]
+		v.colorExprFree = v.colorExprFree[:n-1]
+	} else {
+		if uint32(len(v.colorExprs)) > colorExprSlotMask {
+			v.sweepDeadColorExprsLocked()
+			if n := len(v.colorExprFree); n > 0 {
+				slot = v.colorExprFree[n-1]
+				v.colorExprFree = v.colorExprFree[:n-1]
+			} else {
+				return 0
+			}
+		} else {
+			slot = uint32(len(v.colorExprs))
+			v.colorExprs = append(v.colorExprs, colorExprSlot{})
+		}
+	}
+	gen := v.colorExprs[slot].gen
+	h := (uint32(gen) << colorExprSlotBits) | slot
+	v.colorExprs[slot] = colorExprSlot{key: key, expr: e, gen: gen, alive: true}
+	v.colorExprMap[key] = h
+	return h
 }
-func scopeColorBuf(ss *scopeSlot) *[]colorExpr { return &ss.colorScratch }
-func scopeFloatBuf(ss *scopeSlot) *[]floatExpr { return &ss.floatScratch }
-func (c *Ctx) allocColorExpr(e colorExpr) uint32 {
-	return allocScopedExpr(c, &c.colorScratch, scopeColorBuf, e, 9, 12, 7)
-}
+
 func (c *Ctx) colorExprAt(h uint32) (colorExpr, bool) {
-	return scopedExprAt(c, c.colorScratch, scopeColorBuf, h&colorHandleMask, 9, 12, 7)
+	var zero colorExpr
+	h &= colorHandleMask
+	slot := h & colorExprSlotMask
+	if slot == 0 || c == nil || c.v == nil || c.v.surf == nil || int(slot) >= len(c.v.colorExprs) {
+		return zero, false
+	}
+	gen := uint8((h >> colorExprSlotBits) & colorExprGenMask)
+	ent := &c.v.colorExprs[slot]
+	if !ent.alive || ent.gen != gen {
+		return zero, false
+	}
+	if !c.v.surf.ChannelBank().Valid(ent.key.ch) {
+		return zero, false
+	}
+	return ent.expr, true
 }
+
 func (c *Ctx) allocFloatExpr(e floatExpr) uint32 {
-	return allocScopedExpr(c, &c.floatScratch, scopeFloatBuf, e, 10, 13, 9)
+	if c == nil || c.v == nil || !e.ch.Valid() {
+		return 0
+	}
+	slot := int(e.ch.Slot())
+	if slot <= 0 {
+		return 0
+	}
+	if slot >= len(c.v.floatChanExprs) {
+		grow := max(slot+1, len(c.v.floatChanExprs)*2)
+		next := make([]floatExpr, grow)
+		copy(next, c.v.floatChanExprs)
+		c.v.floatChanExprs = next
+	}
+	c.v.floatChanExprs[slot] = e
+	return uint32(e.ch)
 }
+
 func (c *Ctx) floatExprAt(h uint32) (floatExpr, bool) {
-	return scopedExprAt(c, c.floatScratch, scopeFloatBuf, h, 10, 13, 9)
+	var zero floatExpr
+	if h == 0 || c == nil || c.v == nil || c.v.surf == nil {
+		return zero, false
+	}
+	ch := rt.ChannelID(h)
+	if !ch.Valid() {
+		return zero, false
+	}
+	val, valid := c.v.surf.ChannelBank().Value(ch)
+	if !valid {
+		return zero, false
+	}
+	slot := int(ch.Slot())
+	if slot > 0 && slot < len(c.v.floatChanExprs) && c.v.floatChanExprs[slot].ch == ch {
+		fe := c.v.floatChanExprs[slot]
+		fe.val = val
+		return fe, true
+	}
+	return floatExpr{kind: floatExprChannel, ch: ch, val: val}, true
 }
 func (v *Root) setNodeZOrder(id NodeID, z int32) {
 	hdr := v.hdr(id)

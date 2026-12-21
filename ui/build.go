@@ -37,9 +37,6 @@ func (v *Root) buildDirty() {
 	}()
 
 	if !v.builtOnce.Load() || v.rootNode == 0 || int(v.rootNode) >= v.nodeLen() || !v.hdr(v.rootNode).isAlive() {
-		v.ctx.scratchGen = nextScratchGen.Add(1)
-		v.ctx.colorScratch = v.ctx.colorScratch[:0]
-		v.ctx.floatScratch = v.ctx.floatScratch[:0]
 		if v.rootNode == 0 {
 			v.rootNode = v.allocNode(1, derivePathComparableKey(fnvOffset64, "root"), nodeScope)
 		}
@@ -64,6 +61,7 @@ func (v *Root) buildDirty() {
 			v.lastResizeVP = v.surf.DIPViewport()
 			v.lastResizeScale = v.surf.Scale()
 		}
+		v.flushDeferredSettles()
 		return
 	}
 
@@ -108,6 +106,7 @@ func (v *Root) buildDirty() {
 		}
 	}
 	v.syncPortalStack()
+	v.flushDeferredSettles()
 }
 
 func (v *Root) runScopeBuild(c *Ctx, scID scopeID, force bool) {
@@ -126,9 +125,6 @@ func (v *Root) runScopeBuild(c *Ctx, scID scopeID, force bool) {
 	ss.ctxSubtreeReads = ss.ctxSubtreeReads[:0]
 	ss.useCursor = 0
 	ss.motionCursor = 0
-	ss.scratchGen = nextScratchGen.Add(1)
-	ss.colorScratch = ss.colorScratch[:0]
-	ss.floatScratch = ss.floatScratch[:0]
 	ss.hasWakeDelay = false
 	ss.wakeDelay = 0
 

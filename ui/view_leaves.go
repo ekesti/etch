@@ -7,24 +7,54 @@ type pendingDraw struct {
 	gen uint32
 }
 
-type settleCallbackEntry struct {
-	scope scopeID
-	fn    func()
-}
-
-func (v *Root) registerSettleCallback(ch rt.ChannelID, sc scopeID, fn func()) {
-	if v == nil || !ch.Valid() || fn == nil {
+func (v *Root) registerSettleCallback(ch rt.ChannelID, obs *settleObserver) {
+	if v == nil || !ch.Valid() || obs == nil {
 		return
 	}
 	if v.settleCallbacks == nil {
-		v.settleCallbacks = make(map[rt.ChannelID]settleCallbackEntry, 8)
+		v.settleCallbacks = make(map[rt.ChannelID][]*settleObserver, 8)
 	}
-	v.settleCallbacks[ch] = settleCallbackEntry{scope: sc, fn: fn}
+	list := v.settleCallbacks[ch]
+	for _, existing := range list {
+		if existing == obs {
+			return
+		}
+	}
+	v.settleCallbacks[ch] = append(list, obs)
 }
 
 func (v *Root) clearSettleCallback(ch rt.ChannelID) {
-	if v != nil && ch.Valid() && v.settleCallbacks != nil {
+	if v == nil || !ch.Valid() || v.settleCallbacks == nil {
+		return
+	}
+	if list, ok := v.settleCallbacks[ch]; ok {
+		for _, obs := range list {
+			if obs != nil {
+				obs.armed = false
+			}
+		}
 		delete(v.settleCallbacks, ch)
+	}
+}
+
+func (v *Root) removeSettleCallback(ch rt.ChannelID, obs *settleObserver) {
+	if v == nil || !ch.Valid() || obs == nil || v.settleCallbacks == nil {
+		return
+	}
+	list := v.settleCallbacks[ch]
+	for i, existing := range list {
+		if existing == obs {
+			last := len(list) - 1
+			list[i] = list[last]
+			list[last] = nil
+			list = list[:last]
+			if len(list) == 0 {
+				delete(v.settleCallbacks, ch)
+			} else {
+				v.settleCallbacks[ch] = list
+			}
+			return
+		}
 	}
 }
 
@@ -32,14 +62,68 @@ func (v *Root) triggerSettleCallback(ch rt.ChannelID) {
 	if v == nil || !ch.Valid() || len(v.settleCallbacks) == 0 {
 		return
 	}
-	ent, ok := v.settleCallbacks[ch]
+	list, ok := v.settleCallbacks[ch]
 	if !ok {
 		return
 	}
 	delete(v.settleCallbacks, ch)
-	if ent.fn != nil {
-		ent.fn()
+	for _, obs := range list {
+		if obs == nil {
+			continue
+		}
+		obs.armed = false
+		if obs.disposed || obs.fired || obs.ch != ch {
+			continue
+		}
+		obs.fired = true
+		if obs.fn != nil {
+			obs.fn()
+		}
 	}
+}
+
+func (v *Root) enqueueDeferredSettle(obs *settleObserver) {
+	if v == nil || obs == nil || obs.pending {
+		return
+	}
+	obs.pending = true
+	v.pendingSettles = append(v.pendingSettles, obs)
+}
+
+func (v *Root) flushDeferredSettles() {
+	if v == nil || len(v.pendingSettles) == 0 {
+		return
+	}
+	v.pendingSettlesScratch = append(v.pendingSettlesScratch[:0], v.pendingSettles...)
+	clear(v.pendingSettles)
+	v.pendingSettles = v.pendingSettles[:0]
+	for _, obs := range v.pendingSettlesScratch {
+		if obs == nil {
+			continue
+		}
+		obs.pending = false
+		if obs.disposed || obs.fn == nil {
+			continue
+		}
+		obs.fn()
+	}
+	clear(v.pendingSettlesScratch)
+	v.pendingSettlesScratch = v.pendingSettlesScratch[:0]
+}
+
+func (v *Root) armPendingSettles() {
+	if v == nil || v.surf == nil || len(v.pendingSettleArms) == 0 {
+		return
+	}
+	for _, ch := range v.pendingSettleArms {
+		if !ch.Valid() {
+			continue
+		}
+		if len(v.settleCallbacks[ch]) > 0 {
+			v.surf.SetChannelNotifySettle(ch, true)
+		}
+	}
+	v.pendingSettleArms = v.pendingSettleArms[:0]
 }
 
 func (v *Root) releaseScrollNodeChannels(id NodeID) {

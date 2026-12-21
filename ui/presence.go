@@ -292,9 +292,13 @@ func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceSta
 			fn(c, PresenceState{Progress: ConstChannel(1)})
 			return
 		}
+		presTarget := float32(1)
+		if mem.exiting {
+			presTarget = 0
+		}
 		prog := Channel{
 			val:    mem.curVal,
-			handle: c.allocFloatExpr(floatExpr{kind: floatExprChannel, ch: mem.ch, val: mem.curVal}),
+			handle: c.allocFloatExpr(floatExpr{kind: floatExprChannel, ch: mem.ch, val: mem.curVal, hasTarget: true, target: presTarget}),
 			ch:     mem.ch,
 		}
 		entering := visible && !enterInstant && mem.curVal < 1
