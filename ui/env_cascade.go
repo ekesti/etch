@@ -20,6 +20,18 @@ func WithTextStyle(c *Ctx, style TextStyle, body func()) {
 	Provide(c, envTextStyleKey, mergeTextStyleOver(base, style), body)
 }
 
+// WithFg provides a default foreground Color to descendant Text, RichText, and
+// SVG nodes via EnvFg.
+func WithFg(c *Ctx, col Color, body func()) {
+	Provide(c, envFgKey, col, body)
+}
+
+// WithDisabled provides a default disabled state to descendant interactive
+// nodes and kit controls via EnvDisabled.
+func WithDisabled(c *Ctx, disabled bool, body func()) {
+	Provide(c, envDisabledKey, disabled, body)
+}
+
 func mergeTextStyleOver(base, over TextStyle) TextStyle {
 	out := base
 	if over.Family != "" {

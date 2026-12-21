@@ -98,6 +98,13 @@ func (v *Root) isPureRetainedDrawLeaf(id NodeID, st *layoutStyle, vis *visualFac
 	if _, hasCB := v.colorBinds[id]; hasCB {
 		return false
 	}
+	if vis.HasShadow {
+		for _, sh := range v.shadows[id] {
+			if sh.Color.exprHandle() != 0 {
+				return false
+			}
+		}
+	}
 	return v.isPureRetainedLeafBase(id, st, vis, hdr)
 }
 

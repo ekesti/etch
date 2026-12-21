@@ -304,6 +304,18 @@ func (b NodeBindings) BorderOpacity(alpha Channel) NodeBindings {
 	return b
 }
 
+// ShadowOpacity binds an L1 Channel in [0, 1] that scales the opacity of all
+// outer and inset box shadows on this node without triggering L2 rebuilds.
+func (b NodeBindings) ShadowOpacity(alpha Channel) NodeBindings {
+	if b.h.ok() {
+		v := b.h.c.v
+		tr := v.ensureTransform(b.h.id)
+		tr.chShadowOp, tr.hasShadowOp = alpha, true
+		v.markVisualFacetDirty(b.h.id)
+	}
+	return b
+}
+
 func (b NodeBindings) TranslateX(x Channel) NodeBindings {
 	b.h = b.h.setXF(func(t *transformNodeState) { t.tx, t.chX = x.val, x })
 	return b

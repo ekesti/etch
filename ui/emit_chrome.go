@@ -151,17 +151,67 @@ func (v *Root) emitBoxShadows(id NodeID, hdr *nodeHeader, vis *visualFacet, rect
 	if inset {
 		flBase |= scene.FlagInsetShadow
 	}
+	var tr *transformNodeState
+	if hdr.SparseMask&sparseTransform != 0 {
+		tr = v.transforms[id]
+	}
+	hasShadowOp := tr != nil && (tr.hasShadowOp || tr.chShadowOp.ch != 0 || tr.chShadowOp.handle != 0)
+	shadowOp := float32(1)
+	var shOpCh rt.ChannelID
+	hasShOpCh := false
+	if hasShadowOp {
+		shadowOp = clamp01(tr.chShadowOp.val)
+		if ch, liveVal, ok := v.resolveLiveChannel(tr.chShadowOp, &v.ctx); ok {
+			shOpCh, hasShOpCh = ch, true
+			shadowOp = clamp01(liveVal)
+		}
+	}
+	exiting := hdr.Flags&nodeFlagExiting != 0
 	for _, sh := range v.shadows[id] {
 		if !sh.active() || sh.Inset != inset {
 			continue
 		}
+		baseCol := sh.Color.Premul()
+		initCol := baseCol
+		if hasShadowOp {
+			initCol = [4]float32{baseCol[0] * shadowOp, baseCol[1] * shadowOp, baseCol[2] * shadowOp, baseCol[3] * shadowOp}
+		}
 		pad := float32(math.Ceil(float64(max(sh.Spread, 0) + max(sh.Blur, 0)*2.5)))
 		sx, sy := float32(rect.X)+sh.OffsetX, float32(rect.Y)+sh.OffsetY
-		v.enc.EmitItem(scene.KindShadow, 0, 0, scene.PackXFFlags(v.enc.CurrentTransform(), flBase),
+		shItem := v.enc.EmitItem(scene.KindShadow, 0, 0, scene.PackXFFlags(v.enc.CurrentTransform(), flBase),
 			[4]float32{sx, sy, float32(rect.W), float32(rect.H)},
-			sh.Color.Premul(), [4]float32{sh.Blur, sh.Spread, extra0, 0}, extra0,
+			initCol, [4]float32{sh.Blur, sh.Spread, extra0, 0}, extra0,
 			[4]float32{sx - pad, sy - pad, sx + float32(rect.W) + pad, sy + float32(rect.H) + pad},
 			scene.BucketUnified)
+		if exiting || shItem.Gen == 0 {
+			continue
+		}
+		dmg := geom.RectF{X: float64(sx - pad), Y: float64(sy - pad), W: float64(float32(rect.W) + 2*pad), H: float64(float32(rect.H) + 2*pad)}
+		if hasShOpCh {
+			v.enc.BindChannel(rt.ChannelBind{
+				TargetKind: rt.TargetParamColor,
+				Channel:    shOpCh,
+				ItemSlot:   shItem.Slot,
+				NodeID:     uint64(id),
+				NodeGen:    hdr.Gen,
+				ToColor:    baseCol,
+				Bounds:     dmg,
+			})
+		} else if !hasShadowOp && sh.Color.exprHandle() != 0 {
+			if mixCh, fromC, toC, mixOklab, okCh := v.resolveColorChannelSpace(sh.Color, &v.ctx); okCh {
+				v.enc.BindChannel(rt.ChannelBind{
+					TargetKind: rt.TargetParamColor,
+					Channel:    mixCh,
+					ItemSlot:   shItem.Slot,
+					NodeID:     uint64(id),
+					NodeGen:    hdr.Gen,
+					FromColor:  fromC,
+					ToColor:    toC,
+					MixOklab:   mixOklab,
+					Bounds:     dmg,
+				})
+			}
+		}
 	}
 }
 

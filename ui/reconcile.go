@@ -23,7 +23,7 @@ func fnvMixColor(h uint64, c Color) uint64 {
 }
 
 func fnvMixFloat(h uint64, f Channel) uint64 {
-	return fnvMixU32(fnvMixF32(h, f.val), f.handle)
+	return fnvMixU32(fnvMixU32(fnvMixF32(h, f.val), f.handle), uint32(f.ch))
 }
 
 func hashBrush(h uint64, b Brush) uint64 {
@@ -98,13 +98,16 @@ func (v *Root) hashSparseVisuals(id NodeID, mask uint32) uint64 {
 			if tr.hasBorderOp {
 				flags |= 32
 			}
+			if tr.hasShadowOp {
+				flags |= 64
+			}
 			h = fnvMixByte(h, flags)
 			if tr.hasMat4 {
 				for i := range 16 {
 					h = fnvMixF32(h, tr.mat4[i])
 				}
 			}
-			h = fnvMixFloat(fnvMixFloat(fnvMixFloat(fnvMixFloat(fnvMixFloat(fnvMixFloat(fnvMixFloat(fnvMixFloat(fnvMixFloat(fnvMixFloat(fnvMixFloat(h, tr.chX), tr.chY), tr.chSX), tr.chSY), tr.chRot), tr.chW), tr.chH), tr.chOpacity), tr.chRadius), tr.chBorderW), tr.chBorderOp)
+			h = fnvMixFloat(fnvMixFloat(fnvMixFloat(fnvMixFloat(fnvMixFloat(fnvMixFloat(fnvMixFloat(fnvMixFloat(fnvMixFloat(fnvMixFloat(fnvMixFloat(fnvMixFloat(h, tr.chX), tr.chY), tr.chSX), tr.chSY), tr.chRot), tr.chW), tr.chH), tr.chOpacity), tr.chRadius), tr.chBorderW), tr.chBorderOp), tr.chShadowOp)
 		}
 	}
 	if mask&sparseAnim != 0 {

@@ -243,15 +243,15 @@ type textNodeState struct {
 }
 
 type transformNodeState struct {
-	tx, ty, sx, sy, rot, ox, oy     float32
-	hasScale, hasRot                bool
-	hasOrigin, hasMat4              bool
-	hasBorderW, hasBorderOp         bool
-	mat4                            [16]float32
-	chX, chY, chSX, chSY, chRot     Channel
-	chW, chH                        Channel
-	chOpacity                       Channel
-	chRadius, chBorderW, chBorderOp Channel
+	tx, ty, sx, sy, rot, ox, oy                 float32
+	hasScale, hasRot                            bool
+	hasOrigin, hasMat4                          bool
+	hasBorderW, hasBorderOp, hasShadowOp        bool
+	mat4                                        [16]float32
+	chX, chY, chSX, chSY, chRot                 Channel
+	chW, chH                                    Channel
+	chOpacity                                   Channel
+	chRadius, chBorderW, chBorderOp, chShadowOp Channel
 }
 
 type colorBindNode struct {
