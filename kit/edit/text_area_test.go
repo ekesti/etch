@@ -418,3 +418,40 @@ func TestTextAreaOverlayAlignmentClipAndAsymmetricWrap(t *testing.T) {
 		}
 	})
 }
+
+func TestTextAreaOnTextInput(t *testing.T) {
+	t.Parallel()
+	val := ui.NewState("ab")
+	var fieldKey ui.NodeKey
+	var seen []string
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		fieldKey = edit.TextArea(c, val, edit.TextAreaOpts{
+			Style: text.Style{Size: 13},
+			OnTextInput: func(ev *ui.InputEvent) {
+				seen = append(seen, ev.Text)
+				if ev.Text == "X" {
+					ev.StopPropagation()
+				}
+			},
+		}).Size(ui.Px(200), ui.Px(80)).Key()
+	}, uitest.TestRootOpts{Width: 240, Height: 120, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.StepFrame(0)
+	tv.Focus(fieldKey)
+	tv.StepFrame(0)
+
+	tv.SendEvent(uitest.Event{Kind: uitest.TextInput, Text: "X"})
+	tv.SendEvent(uitest.Event{Kind: uitest.TextInput, Text: "c"})
+	tv.StepFrame(16 * time.Millisecond)
+
+	if len(seen) != 2 || seen[0] != "X" || seen[1] != "c" {
+		t.Fatalf("OnTextInput seen = %v, want [X c]", seen)
+	}
+	if val.Peek() != "abc" {
+		t.Fatalf("val = %q, want %q (consumed X should not insert)", val.Peek(), "abc")
+	}
+}

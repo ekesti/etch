@@ -882,3 +882,102 @@ func TestTextInputOverlayAlignmentWithZeroPaddingAsymmetricPaddingAndMarked(t *t
 		})
 	}
 }
+
+func TestTextInputRenderTextHookAndInitialOverflowScroll(t *testing.T) {
+	t.Parallel()
+	t.Run("RenderText custom RichText keeps caret, selection, and OnTextLayout", func(t *testing.T) {
+		val := ui.NewState("tag:hello")
+		caretCol := ui.RGBA(0.9, 0.2, 0.1, 1)
+		selCol := ui.RGBA(0.1, 0.6, 0.9, 0.45)
+		var fieldKey ui.NodeKey
+		var customRuns int
+
+		tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+			ui.Box(c).Size(ui.Fill, ui.Fill).PadXY(12, 12).Body(func() {
+				fieldKey = edit.TextInput(c, val, edit.TextInputOpts{
+					Style:          text.Style{Size: 14},
+					CaretColor:     caretCol,
+					SelectionColor: selCol,
+					RenderText: func(c *ui.Ctx, st edit.TextInputRenderState) ui.Node {
+						customRuns++
+						st.Handle.Access(ui.Access{
+							Role:   input.RoleComboBox,
+							Label:  "Query",
+							Value:  st.Text,
+							States: input.AccessFocusable,
+						})
+						if st.Empty {
+							return ui.Node{}
+						}
+						return ui.RichText(c,
+							ui.TextSpan{Text: "tag:", Color: ui.Hex(0x60A5FA)},
+							ui.TextSpan{Text: st.Text[min(4, len(st.Text)):], Color: ui.Hex(0xF8FAFC)},
+						).TextStyle(ui.TextStyle{Size: 14}).NoWrap()
+					},
+				}).Size(ui.Px(200), ui.Px(36)).PadXY(10, 4).Key()
+			})
+		}, uitest.TestRootOpts{Width: 260, Height: 80, Scale: 1, Backend: "software"})
+		if err != nil {
+			t.Fatalf("NewTestRoot: %v", err)
+		}
+		defer tv.Close()
+		tv.SetAccessibility(true)
+		tv.StepFrame(0)
+		tv.Focus(fieldKey)
+		tv.StepFrame(0)
+
+		if customRuns == 0 {
+			t.Fatal("expected RenderText callback to run")
+		}
+		// Custom Access role must survive OnLayout without being overwritten.
+		tree := tv.AccessTree()
+		foundCombo := false
+		for _, n := range tree.Nodes {
+			if n.Role == input.RoleComboBox && n.Label == "Query" {
+				foundCombo = true
+			}
+		}
+		if !foundCombo {
+			t.Fatalf("expected RoleComboBox Access set in RenderText to persist, got %+v", tree.Nodes)
+		}
+		// Built-in caret still renders.
+		if _, ok := findSceneRectByColor(tv, caretCol); !ok {
+			t.Fatal("expected built-in caret rect with RenderText")
+		}
+		// Built-in selection overlay still renders.
+		tv.SendEvent(uitest.Event{Kind: uitest.KeyPressed, Key: input.KeyA, Mods: primaryMod()})
+		tv.StepFrame(0)
+		if _, ok := findSceneRectByColor(tv, selCol); !ok {
+			t.Fatal("expected built-in selection rect with RenderText")
+		}
+	})
+
+	t.Run("initial overflowing text bumps rev on OnLayout so scrollX renders", func(t *testing.T) {
+		longText := "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		val := ui.NewState(longText)
+		buf := edit.NewTextBuffer(longText)
+		var lastScrollX float32
+
+		tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+			ui.Box(c).Size(ui.Fill, ui.Fill).Body(func() {
+				edit.TextInput(c, val, edit.TextInputOpts{
+					Buffer: buf,
+					Style:  text.Style{Size: 14},
+					RenderText: func(c *ui.Ctx, st edit.TextInputRenderState) ui.Node {
+						lastScrollX = st.ScrollX
+						return ui.Node{}
+					},
+				}).Size(ui.Px(80), ui.Px(28)).PadXY(4, 2)
+			})
+		}, uitest.TestRootOpts{Width: 120, Height: 60, Scale: 1, Backend: "software"})
+		if err != nil {
+			t.Fatalf("NewTestRoot: %v", err)
+		}
+		defer tv.Close()
+		tv.StepFrame(0)
+		tv.StepFrame(0)
+		if lastScrollX <= 0 {
+			t.Fatalf("expected initial overflow scrollX > 0 after layout rev bump without focus/input, got %.2f", lastScrollX)
+		}
+	})
+}

@@ -195,7 +195,8 @@ func Sortable[T any](
 		DescribedBy: o.DescribedBy,
 	})
 
-	ui.Scope(c, func(sc *ui.Ctx) {
+	root.Body(func() {
+		ui.Scope(c, func(sc *ui.Ctx) {
 		ctrl := ui.Use(sc, func(c *sortableController) {
 			c.comparable = isComparable[T]()
 			c.roving = focus.NewRovingController(focus.RovingOpts{Orientation: orient, Loop: o.Loop, RTL: o.RTL})
@@ -318,8 +319,7 @@ func Sortable[T any](
 			return ds
 		}
 
-		root.Body(func() {
-			for idx := 0; idx < count; idx++ {
+		for idx := 0; idx < count; idx++ {
 				item := items[idx]
 				k := keys.mapKey(item)
 				ui.Key(sc, k, func() {

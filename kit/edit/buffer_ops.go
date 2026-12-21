@@ -233,9 +233,93 @@ func (b *TextBuffer) moveCaretTo(target int, extend bool, aff text.Affinity) {
 	}
 }
 
-// MoveLeft moves the caret left by one grapheme (or collapses selection when !extend).
+func (b *TextBuffer) docParaLayout(doc *text.DocLayout, pi int) (*text.Layout, int) {
+	lines := doc.ParagraphLines(pi)
+	if len(lines) == 0 {
+		return nil, 0
+	}
+	rStart, rEnd := doc.Source().ParagraphRuneRange(pi)
+	rEnd = min(rEnd, len(b.runes))
+	rStart = min(rStart, rEnd)
+	p := doc.Params()
+	p.Text = doc.Source().Paragraph(pi)
+	return &text.Layout{
+		Params: p,
+		Runes:  b.runes[rStart:rEnd],
+		Lines:  lines,
+	}, rStart
+}
+
+func (b *TextBuffer) docMoveHorizontal(doc *text.DocLayout, dir int, extend bool) bool {
+	if !extend && b.HasSelection() {
+		a, e := b.selBounds()
+		ra, re := b.UTF16ToRune(a), b.UTF16ToRune(e)
+		xa, ya, _ := doc.CaretAt(text.CaretPosition{Index: ra, Affinity: text.Downstream})
+		xe, ye, _ := doc.CaretAt(text.CaretPosition{Index: re, Affinity: text.Upstream})
+		if dir < 0 {
+			target16, aff := a, text.Downstream
+			if ye < ya-0.5 || (ya-ye <= 0.5 && ye-ya <= 0.5 && xe < xa) {
+				target16, aff = e, text.Upstream
+			}
+			b.moveCaretTo(target16, false, aff)
+		} else {
+			target16, aff := e, text.Upstream
+			if ya > ye+0.5 || (ya-ye <= 0.5 && ye-ya <= 0.5 && xa > xe) {
+				target16, aff = a, text.Downstream
+			}
+			b.moveCaretTo(target16, false, aff)
+		}
+		return true
+	}
+	rCaret := b.UTF16ToRune(b.caret)
+	src := doc.Source()
+	pi := src.ParagraphAtRune(rCaret)
+	shim, rStart := b.docParaLayout(doc, pi)
+	if shim == nil {
+		return false
+	}
+	localPos := text.CaretPosition{Index: rCaret - rStart, Affinity: b.affinity}
+	nxt := shim.MoveCaret(localPos, dir)
+	if nxt != localPos {
+		b.moveCaretTo(b.RuneToUTF16(rStart+nxt.Index), extend, nxt.Affinity)
+		return true
+	}
+	li := shim.CaretLine(localPos)
+	step := dir
+	if li >= 0 && li < len(shim.Lines) && shim.Lines[li].RTL {
+		step = -dir
+	}
+	nextPi := pi + step
+	if nextPi < 0 || nextPi >= doc.ParagraphCount() {
+		return true
+	}
+	nextShim, nextStart := b.docParaLayout(doc, nextPi)
+	if nextShim == nil {
+		return false
+	}
+	targetLine := 0
+	if step < 0 {
+		targetLine = len(nextShim.Lines) - 1
+	}
+	tl := nextShim.Lines[targetLine]
+	var edgeX float32
+	if dir > 0 {
+		edgeX = tl.X - 1e6
+	} else {
+		edgeX = tl.X + tl.Width + 1e6
+	}
+	landed := nextShim.PositionAt(edgeX, tl.Y+tl.Height*0.5)
+	b.moveCaretTo(b.RuneToUTF16(nextStart+landed.Index), extend, landed.Affinity)
+	return true
+}
+
 // MoveLeft moves the caret left visually (or collapses selection when !extend).
 func (b *TextBuffer) MoveLeft(extend bool) {
+	if doc := b.usableDocLayout(); doc != nil && doc.ParagraphCount() > 0 {
+		if b.docMoveHorizontal(doc, -1, extend) {
+			return
+		}
+	}
 	if lay := b.usableLayout(); lay != nil && len(lay.Lines) > 0 {
 		if !extend && b.HasSelection() {
 			a, e := b.selBounds()
@@ -266,6 +350,11 @@ func (b *TextBuffer) MoveLeft(extend bool) {
 
 // MoveRight moves the caret right visually (or collapses selection when !extend).
 func (b *TextBuffer) MoveRight(extend bool) {
+	if doc := b.usableDocLayout(); doc != nil && doc.ParagraphCount() > 0 {
+		if b.docMoveHorizontal(doc, +1, extend) {
+			return
+		}
+	}
 	if lay := b.usableLayout(); lay != nil && len(lay.Lines) > 0 {
 		if !extend && b.HasSelection() {
 			a, e := b.selBounds()
@@ -983,6 +1072,25 @@ func (b *TextBuffer) BoundsForRange(r input.TextRange) (geom.RectF, input.TextRa
 		rect.Y += float64(b.originY)
 		return rect, input.TextRange{Start: a, End: a}, true
 	}
+	if doc := b.usableDocLayout(); doc != nil && doc.ParagraphCount() > 0 {
+		rects := doc.AppendSelection(nil, ra, re, 0, 0)
+		if len(rects) > 0 {
+			u := rects[0]
+			for _, rc := range rects[1:] {
+				x0 := min(u.X, rc.X)
+				y0 := min(u.Y, rc.Y)
+				x1 := max(u.X+u.W, rc.X+rc.W)
+				y1 := max(u.Y+u.H, rc.Y+rc.H)
+				u = text.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
+			}
+			return geom.RectF{
+				X: float64(u.X - b.scrollX + b.originX),
+				Y: float64(u.Y - b.scrollY + b.originY),
+				W: float64(u.W),
+				H: float64(u.H),
+			}, input.TextRange{Start: a, End: e}, true
+		}
+	}
 	if lay := b.usableLayout(); lay != nil && len(lay.Lines) > 0 {
 		rects := lay.SelectionVisual(ra, re, false)
 		if len(rects) > 0 {
@@ -1020,6 +1128,62 @@ func (b *TextBuffer) IndexForPoint(x, y float64) (int, bool) {
 func (b *TextBuffer) LineBoxes(originX, originY float64) []input.AccessLineBox {
 	ox := originX + float64(b.originX) - float64(b.scrollX)
 	oy := originY + float64(b.originY) - float64(b.scrollY)
+	if doc := b.usableDocLayout(); doc != nil && doc.ParagraphCount() > 0 {
+		// Ensure the visible window and the caret's paragraph are shaped before
+		// querying ParagraphY so Fenwick heights are consistent across all lines.
+		doc.EnsureWindow(b.scrollY, b.scrollY+2000)
+		if src := doc.Source(); src != nil {
+			caretPara := src.ParagraphAtRune(b.UTF16ToRune(b.caret))
+			doc.ParagraphLines(caretPara)
+		}
+		n := doc.ParagraphCount()
+		out := make([]input.AccessLineBox, 0, n)
+		fallbackW := float64(doc.Width())
+		for p := 0; p < n; p++ {
+			py := float64(doc.ParagraphY(p))
+			if doc.ParagraphShaped(p) {
+				lines := doc.ParagraphLines(p)
+				if len(lines) > 0 {
+					minX := float64(lines[0].X)
+					minY := py + float64(lines[0].Y)
+					maxX := float64(lines[0].X + lines[0].Width)
+					maxY := py + float64(lines[0].Y + lines[0].Height)
+					for _, ln := range lines[1:] {
+						minX = min(minX, float64(ln.X))
+						minY = min(minY, py+float64(ln.Y))
+						maxX = max(maxX, float64(ln.X+ln.Width))
+						maxY = max(maxY, py+float64(ln.Y+ln.Height))
+					}
+					out = append(out, input.AccessLineBox{
+						Line: p,
+						Bounds: geom.RectF{
+							X: ox + minX,
+							Y: oy + minY,
+							W: max(maxX-minX, 0),
+							H: max(maxY-minY, 0),
+						},
+					})
+					continue
+				}
+			}
+			ph := float64(doc.ParagraphHeight(p))
+			pw := fallbackW
+			if pw <= 0 {
+				rStart, rEnd := doc.Source().ParagraphRuneRange(p)
+				pw = float64(rEnd-rStart) * float64(b.effectiveCharAdvance())
+			}
+			out = append(out, input.AccessLineBox{
+				Line: p,
+				Bounds: geom.RectF{
+					X: ox,
+					Y: oy + py,
+					W: max(pw, 0),
+					H: max(ph, 0),
+				},
+			})
+		}
+		return out
+	}
 	if lay := b.usableLayout(); lay != nil && len(lay.Lines) > 0 {
 		var out []input.AccessLineBox
 		logical := 0

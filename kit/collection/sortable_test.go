@@ -288,3 +288,28 @@ func TestSortableHorizontalExplicitHandle(t *testing.T) {
 	}
 	tv.AssertNoDevWarnings(t)
 }
+
+func TestSortableSingleRootInGrid(t *testing.T) {
+	t.Parallel()
+	items := ui.NewState([]string{"A", "B"})
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Grid(c).GridCols(ui.TrackFixed(120), ui.TrackFixed(120)).Size(ui.Px(240), ui.Px(100)).Body(func() {
+			collection.Sortable(c, items.Get(c), func(c *ui.Ctx, h ui.Node, item string, _ collection.SortableItemState) {
+				h.Size(ui.Px(120), ui.Px(24))
+			}, collection.SortableOpts[string]{TestID: "grid-sortable"}).Size(ui.Px(120), ui.Px(48))
+			ui.Box(c).Size(ui.Px(120), ui.Px(48)).TestID("grid-sibling")
+		})
+	}, uitest.TestRootOpts{Width: 260, Height: 120, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.StepFrame(0)
+
+	sib := tv.MustFindByTestID(t, "grid-sibling")
+	if sib.Bounds.X < 119 || sib.Bounds.Y > 1 {
+		t.Fatalf("expected sibling in column 2 row 1 (no stray sibling nodeScope), got bounds=%+v", sib.Bounds)
+	}
+	tv.AssertNoDevWarnings(t)
+}

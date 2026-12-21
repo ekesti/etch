@@ -3,7 +3,6 @@ package collection
 import (
 	"strings"
 
-	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/gfx/text"
 	"ekesti.dev/etch/kit/edit"
 	"ekesti.dev/etch/kit/focus"
@@ -343,7 +342,7 @@ func Combobox[T any](
 				if o.Invalid {
 					inpErrMsg = o.ErrorMessage
 				}
-				inputH := edit.TextInput(c, qState, edit.TextInputOpts{
+				tiOpts := edit.TextInputOpts{
 					Placeholder:  o.Placeholder,
 					Style:        o.Style,
 					Disabled:     o.Disabled,
@@ -382,61 +381,32 @@ func Combobox[T any](
 							}
 						}
 					},
-					Render: func(c *ui.Ctx, st edit.TextInputRenderState) {
-						openNow := ctrl.open.Get(c)
-						if o.Inline {
-							openNow = true
-						}
-						st.Handle.Access(buildComboAccess(st, openNow))
-						if o.Inline {
-							st.Handle.W(ui.Fill)
-						} else {
-							st.Handle.Fill()
-						}
-						if o.RenderInput != nil {
-							o.RenderInput(c, ComboboxInputParts{TextInputRenderState: st, Open: openNow})
-							return
-						}
-						shown := st.DisplayText
-						if st.Empty {
-							shown = st.Placeholder
-						}
-						if st.Focused && len(st.SelectionRects) > 0 {
-							selCol := ui.RGBA(0.35, 0.58, 0.98, 0.35)
-							ui.Box(c).Absolute().PassThrough().Inset(ui.Edge{}).Draw(func(cv *ui.Canvas, rect geom.RectF) {
-								for _, sr := range st.SelectionRects {
-									cv.FillRect(geom.RectF{X: rect.X + sr.X, Y: rect.Y + sr.Y, W: sr.W, H: sr.H}, selCol)
-								}
-							})
-						}
-						th := ui.Text(c, shown, o.Style).NoWrap().
-							OnLayout(func(bounds, _ geom.RectF) {
-								if st.OnTextLayout != nil {
-									st.OnTextLayout(bounds)
-								}
-							})
-						if st.ScrollX != 0 {
-							th.TranslateX(-st.ScrollX)
-						}
-						if st.HasMarked {
-							caretCol := ui.Hex(0x60A5FA)
-							ui.Box(c).Absolute().PassThrough().Inset(ui.Edge{}).Draw(func(cv *ui.Canvas, rect geom.RectF) {
-								markCol := caretCol.WithAlpha(0.85)
-								for _, mr := range st.MarkedRects {
-									cv.FillRect(geom.RectF{X: rect.X + mr.X, Y: rect.Y + mr.Y + max(mr.H-1.5, 0), W: mr.W, H: 1.5}, markCol)
-								}
-							})
-						}
-						if st.CaretVisible {
-							cr := st.CaretRect
-							ui.Box(c).Absolute().PassThrough().
-								Pos(float32(cr.X), float32(cr.Y)).
-								Size(ui.Px(float32(max(cr.W, 1.5))), ui.Px(float32(max(cr.H, 12)))).
-								Bg(ui.Hex(0x60A5FA)).
-								Bind().Opacity(st.CaretOpacity)
-						}
-					},
-				}).
+				}
+				applyComboHandle := func(c *ui.Ctx, st edit.TextInputRenderState) bool {
+					openNow := ctrl.open.Get(c)
+					if o.Inline {
+						openNow = true
+					}
+					st.Handle.Access(buildComboAccess(st, openNow))
+					if o.Inline {
+						st.Handle.W(ui.Fill)
+					} else {
+						st.Handle.Fill()
+					}
+					return openNow
+				}
+				if o.RenderInput != nil {
+					tiOpts.Render = func(c *ui.Ctx, st edit.TextInputRenderState) {
+						openNow := applyComboHandle(c, st)
+						o.RenderInput(c, ComboboxInputParts{TextInputRenderState: st, Open: openNow})
+					}
+				} else {
+					tiOpts.RenderText = func(c *ui.Ctx, st edit.TextInputRenderState) ui.Node {
+						applyComboHandle(c, st)
+						return ui.Node{}
+					}
+				}
+				inputH := edit.TextInput(c, qState, tiOpts).
 					OnKeyDown(func(ev *ui.InputEvent) {
 						if o.Disabled {
 							return

@@ -295,3 +295,31 @@ func TestTagInputDisabled(t *testing.T) {
 	}
 	tv.AssertNoDevWarnings(t)
 }
+
+func TestTagInputSingleRootInGrid(t *testing.T) {
+	t.Parallel()
+	tags := ui.NewState([]string{"a"})
+	draft := ui.NewState("")
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Grid(c).GridCols(ui.TrackFixed(120), ui.TrackFixed(120)).Size(ui.Px(240), ui.Px(100)).Body(func() {
+			collection.TagInput(c, collection.TagInputOpts{
+				Tags:   tags,
+				Draft:  draft,
+				TestID: "grid-tags",
+			}).Size(ui.Px(120), ui.Px(30))
+			ui.Box(c).Size(ui.Px(120), ui.Px(30)).TestID("grid-sibling")
+		})
+	}, uitest.TestRootOpts{Width: 260, Height: 120, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.StepFrame(0)
+
+	sib := tv.MustFindByTestID(t, "grid-sibling")
+	if sib.Bounds.X < 119 || sib.Bounds.Y > 1 {
+		t.Fatalf("expected sibling in column 2 row 1 (no stray sibling nodeScope), got bounds=%+v", sib.Bounds)
+	}
+	tv.AssertNoDevWarnings(t)
+}

@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strings"
 
-	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/gfx/text"
 	"ekesti.dev/etch/kit/edit"
 	"ekesti.dev/etch/sys/input"
@@ -169,7 +168,8 @@ func TagInput(c *ui.Ctx, opts ...TagInputOpts) ui.Node {
 		DescribedBy: o.DescribedBy,
 	})
 
-	ui.Scope(c, func(sc *ui.Ctx) {
+	root.Body(func() {
+		ui.Scope(c, func(sc *ui.Ctx) {
 		ctrl := ui.Use(sc, func(tc *tagInputController) {
 			tc.open = ui.NewState(false)
 			tc.hilite = ui.NewState(-1)
@@ -321,8 +321,7 @@ func TagInput(c *ui.Ctx, opts ...TagInputOpts) ui.Node {
 			errMsg = o.ErrorMessage
 		}
 
-		root.Body(func() {
-			for i, tag := range tags {
+		for i, tag := range tags {
 				idx := i
 				tagVal := tag
 				ui.Key(sc, idx, func() {
@@ -407,7 +406,36 @@ func TagInput(c *ui.Ctx, opts ...TagInputOpts) ui.Node {
 				inputLabel = "Add tag"
 			}
 
-			inputH := edit.TextInput(sc, draftState, edit.TextInputOpts{
+			applyTagInputAccess := func(rc *ui.Ctx, st edit.TextInputRenderState) {
+				if hasSuggestions {
+					states := input.AccessFocusable
+					if o.Disabled {
+						states = input.AccessDisabled
+					}
+					if o.ReadOnly {
+						states |= input.AccessReadOnly
+					}
+					if o.Invalid {
+						states |= input.AccessInvalid
+					}
+					if ctrl.open.Get(rc) && len(filtered) > 0 {
+						states |= input.AccessExpanded
+					}
+					st.Handle.Access(ui.Access{
+						Role:         input.RoleComboBox,
+						Label:        inputLabel,
+						Description:  o.Description,
+						Value:        st.Text,
+						Placeholder:  o.Placeholder,
+						HasPopup:     input.PopupListBox,
+						AutoComplete: input.AutoCompleteList,
+						States:       states,
+						DescribedBy:  o.DescribedBy,
+						ErrorMessage: errMsg,
+					})
+				}
+			}
+			tiOpts := edit.TextInputOpts{
 				Buffer:         buf,
 				Placeholder:    o.Placeholder,
 				Style:          o.Style,
@@ -532,49 +560,19 @@ func TagInput(c *ui.Ctx, opts ...TagInputOpts) ui.Node {
 						}
 					}
 				},
-				Render: func(rc *ui.Ctx, st edit.TextInputRenderState) {
-					if hasSuggestions {
-						states := input.AccessFocusable
-						if o.Disabled {
-							states = input.AccessDisabled
-						}
-						if o.ReadOnly {
-							states |= input.AccessReadOnly
-						}
-						if o.Invalid {
-							states |= input.AccessInvalid
-						}
-						if ctrl.open.Get(rc) && len(filtered) > 0 {
-							states |= input.AccessExpanded
-						}
-						st.Handle.Access(ui.Access{
-							Role:         input.RoleComboBox,
-							Label:        inputLabel,
-							Description:  o.Description,
-							Value:        st.Text,
-							Placeholder:  o.Placeholder,
-							HasPopup:     input.PopupListBox,
-							AutoComplete: input.AutoCompleteList,
-							States:       states,
-							DescribedBy:  o.DescribedBy,
-							ErrorMessage: errMsg,
-						})
-					}
-					if o.RenderInput != nil {
-						o.RenderInput(rc, st)
-						return
-					}
-					shown := st.DisplayText
-					if st.Empty {
-						shown = st.Placeholder
-					}
-					ui.Text(rc, shown, o.Style).NoWrap().OnLayout(func(bounds, _ geom.RectF) {
-						if st.OnTextLayout != nil {
-							st.OnTextLayout(bounds)
-						}
-					})
-				},
-			}).Ref(inputRef)
+			}
+			if o.RenderInput != nil {
+				tiOpts.Render = func(rc *ui.Ctx, st edit.TextInputRenderState) {
+					applyTagInputAccess(rc, st)
+					o.RenderInput(rc, st)
+				}
+			} else {
+				tiOpts.RenderText = func(rc *ui.Ctx, st edit.TextInputRenderState) ui.Node {
+					applyTagInputAccess(rc, st)
+					return ui.Node{}
+				}
+			}
+			inputH := edit.TextInput(sc, draftState, tiOpts).Ref(inputRef)
 
 			if hasSuggestions && isOpen && len(filtered) > 0 && !o.Disabled && !o.ReadOnly {
 				inputH.AddControls(listRef)

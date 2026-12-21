@@ -397,3 +397,78 @@ func TestTextSourceUIAndTextAreaLargeDoc(t *testing.T) {
 		t.Fatalf("TextArea shrink fallback = %q, want small", buf.Text())
 	}
 }
+
+func TestTextBufferDocLayoutMoveBoundsAndLineBoxes(t *testing.T) {
+	t.Parallel()
+	// Build a >=16KB multiline document so TextBuffer activates DocLayout.
+	// Include a narrow-glyph paragraph ("iiiiii") and wide-glyph paragraph ("WWWWWW")
+	// to verify shaped metrics (not monospace charAdvance fallback).
+	var sb strings.Builder
+	sb.WriteString("iiiiii\n")
+	sb.WriteString("WWWWWW\n")
+	sb.WriteString("abc שלום def\n")
+	for sb.Len() < 18*1024 {
+		sb.WriteString("paragraph line with several words for doc layout\n")
+	}
+	buf := edit.NewTextBuffer(sb.String())
+	buf.Multiline = true
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		edit.TextArea(c, nil, edit.TextAreaOpts{
+			Buffer: buf,
+			Style:  text.Style{Size: 14},
+		}).Size(ui.Px(300), ui.Px(160))
+	}, uitest.TestRootOpts{Width: 340, Height: 200, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.StepFrame(0)
+
+	// BoundsForRange on DocLayout must return real shaped widths (WWWWWW wider than iiiiii).
+	rNarrow, _, ok := buf.BoundsForRange(input.TextRange{Start: 0, End: 6})
+	if !ok {
+		t.Fatal("BoundsForRange(narrow) failed")
+	}
+	rWide, _, ok := buf.BoundsForRange(input.TextRange{Start: 7, End: 13})
+	if !ok {
+		t.Fatal("BoundsForRange(wide) failed")
+	}
+	if rWide.W <= rNarrow.W {
+		t.Fatalf("DocLayout BoundsForRange fell back to monospace: narrow.W=%.2f wide.W=%.2f", rNarrow.W, rWide.W)
+	}
+
+	// LineBoxes on DocLayout must return real shaped per-paragraph boxes (line 1 wider than line 0).
+	boxes := buf.LineBoxes(0, 0)
+	if len(boxes) < 3 {
+		t.Fatalf("expected >= 3 line boxes, got %d", len(boxes))
+	}
+	if boxes[1].Bounds.W <= boxes[0].Bounds.W {
+		t.Fatalf("DocLayout LineBoxes fell back to monospace: line0.W=%.2f line1.W=%.2f", boxes[0].Bounds.W, boxes[1].Bounds.W)
+	}
+	if boxes[1].Bounds.Y <= boxes[0].Bounds.Y {
+		t.Fatalf("expected monotonic Y in DocLayout LineBoxes: line0.Y=%.2f line1.Y=%.2f", boxes[0].Bounds.Y, boxes[1].Bounds.Y)
+	}
+
+	// MoveRight / MoveLeft across paragraph boundaries and selection collapse on DocLayout.
+	buf.SetSelection(6, 6) // end of "iiiiii"
+	buf.MoveRight(false)
+	if buf.Selection().Range.End != 7 {
+		t.Fatalf("MoveRight across newline = %d, want 7", buf.Selection().Range.End)
+	}
+	buf.MoveLeft(false)
+	if buf.Selection().Range.End != 6 {
+		t.Fatalf("MoveLeft across newline = %d, want 6", buf.Selection().Range.End)
+	}
+	// Selection collapse via MoveRight / MoveLeft.
+	buf.SetSelection(7, 13)
+	buf.MoveLeft(false)
+	if buf.HasSelection() || buf.Selection().Range.End != 7 {
+		t.Fatalf("MoveLeft collapse = %+v, want caret at 7", buf.Selection().Range)
+	}
+	buf.SetSelection(7, 13)
+	buf.MoveRight(false)
+	if buf.HasSelection() || buf.Selection().Range.End != 13 {
+		t.Fatalf("MoveRight collapse = %+v, want caret at 13", buf.Selection().Range)
+	}
+}

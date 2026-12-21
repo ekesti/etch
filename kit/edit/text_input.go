@@ -75,6 +75,13 @@ type TextInputOpts struct {
 	ReadClipboard    func() string
 	WriteClipboard   func(string)
 	Render           func(c *ui.Ctx, st TextInputRenderState)
+	// RenderText customizes only the text node (for example, ui.RichText query
+	// highlighting or overriding st.Handle.Access for RoleComboBox) while
+	// keeping built-in selection rectangles, IME marked underlines,
+	// TranslateX(-ScrollX), caret opacity binding, and OnTextLayout.
+	// Return a non-zero ui.Node to replace the default ui.Text node, or return
+	// a zero ui.Node{} to keep the default ui.Text node. Ignored when Render is set.
+	RenderText func(c *ui.Ctx, st TextInputRenderState) ui.Node
 	// RenderContextMenu replaces the built-in edit context menu (including the
 	// native popup menu on macOS). It runs on every build of the menu scope,
 	// open or closed; see TextContextMenuParts.MenuOpts.
@@ -298,6 +305,7 @@ type textFieldOptsKey struct {
 	maxLength        int
 	maskChar         rune
 	hasRender        bool
+	hasRenderText    bool
 	textScale        float32
 	accessOn         bool
 	forceEpoch       uint64
@@ -1105,8 +1113,12 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 			ctrl.rootBounds = bounds
 			ctrl.hasRootBounds = true
 			ctrl.updateOrigin()
+			prevScrollX := buf.scrollX
 			ctrl.ensureSingleLineCaretVisible()
-			if o.Render == nil && ctrl.accessOn && (!prevHad || prevBounds != bounds) {
+			if buf.scrollX != prevScrollX {
+				ctrl.rev.Set(ctrl.rev.Peek() + 1)
+			}
+			if o.Render == nil && o.RenderText == nil && ctrl.accessOn && (!prevHad || prevBounds != bounds) {
 				cfg := accessCfg
 				cfg.accessEnabled = ctrl.accessOn
 				cfg.lineBoxes = buf.LineBoxes(bounds.X, bounds.Y)
@@ -1224,7 +1236,7 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 		Access(buildTextAccess(accessCfg)).
 		Body(func() {
 			extDirty := value != nil && value.Peek() != buf.lastSynced
-			if o.Render != nil || extDirty {
+			if o.Render != nil || o.RenderText != nil || extDirty {
 				ctrl.forceEpoch++
 			}
 			optsKey := textFieldOptsKey{
@@ -1242,6 +1254,7 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 				maxLength:        o.MaxLength,
 				maskChar:         maskChar,
 				hasRender:        o.Render != nil,
+				hasRenderText:    o.RenderText != nil,
 				textScale:        textScale,
 				accessOn:         ctrl.accessOn,
 				forceEpoch:       ctrl.forceEpoch,
@@ -1266,9 +1279,9 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 				focused := fieldRef.IsFocused(c)
 				caretVisible, caretOpacity := ctrl.caretBlinkChannel(c, focused, o.Disabled)
 
-				if o.Render != nil {
-					marked, hasMarked := buf.MarkedRange()
-					o.Render(c, TextInputRenderState{
+				marked, hasMarked := buf.MarkedRange()
+				buildRenderState := func() TextInputRenderState {
+					return TextInputRenderState{
 						Handle:         h,
 						Text:           buf.Text(),
 						DisplayText:    disp,
@@ -1294,11 +1307,13 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 							ctrl.hasTextBounds = true
 							ctrl.updateOrigin()
 						},
-					})
+					}
+				}
+				if o.Render != nil {
+					o.Render(c, buildRenderState())
 					return
 				}
 
-				_, hasMarked := buf.MarkedRange()
 				selCol := o.SelectionColor
 				if selCol.IsZero() {
 					selCol = ui.RGBA(0.35, 0.58, 0.98, 0.35)
@@ -1326,20 +1341,25 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 				}
 
 				ui.Scope(c, func(c *ui.Ctx) {
-					th := ui.Text(c, buf.displayState.Get(c), o.Style).
-						NoWrap().
-						OnLayout(func(bounds, _ geom.RectF) {
-							ctrl.textBounds = bounds
-							ctrl.hasTextBounds = true
-							ctrl.updateOrigin()
-						})
+					var th ui.Node
+					if o.RenderText != nil {
+						th = o.RenderText(c, buildRenderState())
+					}
+					if !th.Valid() {
+						th = ui.Text(c, buf.displayState.Get(c), o.Style).NoWrap()
+						if empty && !o.PlaceholderColor.IsZero() {
+							th = th.Fg(o.PlaceholderColor)
+						} else if !o.TextColor.IsZero() {
+							th = th.Fg(o.TextColor)
+						}
+					}
+					th = th.OnLayout(func(bounds, _ geom.RectF) {
+						ctrl.textBounds = bounds
+						ctrl.hasTextBounds = true
+						ctrl.updateOrigin()
+					})
 					if buf.scrollX != 0 {
 						th = th.TranslateX(-buf.scrollX)
-					}
-					if empty && !o.PlaceholderColor.IsZero() {
-						th = th.Fg(o.PlaceholderColor)
-					} else if !o.TextColor.IsZero() {
-						th = th.Fg(o.TextColor)
 					}
 				})
 				if hasMarked {

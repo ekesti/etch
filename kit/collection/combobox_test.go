@@ -171,3 +171,42 @@ func TestComboboxPreservesCallerRootPropsAcrossInternalRebuild(t *testing.T) {
 		t.Fatalf("after internal rebuild rootBounds = %+v, want 210x34", rootBounds)
 	}
 }
+
+func TestComboboxDefaultRenderUsesRenderTextAndKeepsComboAccess(t *testing.T) {
+	t.Parallel()
+	val := ui.NewState("")
+	query := ui.NewState("Alp")
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Box(c).Size(ui.Fill, ui.Fill).Body(func() {
+			collection.Combobox(c, val, query, []string{"Alpha", "Beta"},
+				func(c *ui.Ctx, h ui.Node, item string, _ collection.ComboboxItemState) {
+					h.Size(ui.Px(160), ui.Px(24)).Body(func() { ui.Text(c, item, text.Style{Size: 13}) })
+				},
+				collection.ComboboxOpts[string]{
+					Label:       "Picker",
+					Placeholder: "Pick...",
+					Style:       text.Style{Size: 13},
+				},
+			).Size(ui.Px(200), ui.Px(34)).PadXY(10, 4)
+		})
+	}, uitest.TestRootOpts{Width: 260, Height: 120, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.SetAccessibility(true)
+	tv.StepFrame(0)
+
+	tree := tv.AccessTree()
+	found := false
+	for _, n := range tree.Nodes {
+		if n.Role == input.RoleComboBox && n.Label == "Picker" && n.Value == "Alp" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected default Combobox RoleComboBox access with Value=Alp, got %+v", tree.Nodes)
+	}
+	tv.AssertNoDevWarnings(t)
+}
