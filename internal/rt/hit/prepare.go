@@ -18,16 +18,36 @@ type preparedXFPoint struct {
 
 func (x *Index) prepareRegions() {
 	x.prepared = x.prepared[:0]
+	x.activeXFs = x.activeXFs[:0]
+	x.gridsBuilt = false
 	for i := range x.regions {
 		r := &x.regions[i]
 		if r.NodeID != 0 {
 			x.nodeToIdx[r.NodeID] = i
 		}
 		x.maxXFIdx = max(x.maxXFIdx, r.XFIdx)
-		inert := r.Flags&^FlagExplicitZ == 0 && !r.HasHandler && r.Cursor == 0 && r.ScrollChX == 0 && r.ScrollChY == 0 && r.CustomHitID == 0
+		inert := r.Flags&^(FlagExplicitZ|FlagModalExempt) == 0 && !r.HasHandler && r.Cursor == 0 && r.ScrollChX == 0 && r.ScrollChY == 0 && r.CustomHitID == 0
 		lx0, ly0, lx1, ly1 := float32(r.Bounds.X)-r.HitSlop[3], float32(r.Bounds.Y)-r.HitSlop[0], float32(r.Bounds.X+r.Bounds.W)+r.HitSlop[1], float32(r.Bounds.Y+r.Bounds.H)+r.HitSlop[2]
 		w, h := float64(lx1-lx0), float64(ly1-ly0)
-		x.prepared = append(x.prepared, preparedRegion{lx0, ly0, lx1, ly1, r.XFIdx, r.Flags&FlagPassThrough != 0 || inert || !(w > 0 && h > 0) || math.IsInf(w+h, 0)})
+		culled := r.Flags&FlagPassThrough != 0 || inert || !(w > 0 && h > 0) || math.IsInf(w+h, 0)
+		x.prepared = append(x.prepared, preparedRegion{lx0, ly0, lx1, ly1, r.XFIdx, culled})
+	}
+	nXF := int(x.maxXFIdx) + 1
+	if cap(x.xfActive) < nXF {
+		x.xfActive = make([]bool, nXF)
+	} else {
+		x.xfActive = x.xfActive[:nXF]
+		clear(x.xfActive)
+	}
+	for i := range x.prepared {
+		p := &x.prepared[i]
+		if p.culled {
+			continue
+		}
+		if xi := int(p.xfIdx); !x.xfActive[xi] {
+			x.xfActive[xi] = true
+			x.activeXFs = append(x.activeXFs, p.xfIdx)
+		}
 	}
 }
 func unprojectXF(xforms []scene.TransformGPU, xfIdx int, wx, wy float32) (float32, float32, bool) {
@@ -40,11 +60,16 @@ func unprojectXF(xforms []scene.TransformGPU, xfIdx int, wx, wy float32) (float3
 	return scene.UnprojectPoint(xforms[xfIdx], wx, wy)
 }
 func (x *Index) prepareXFPoints(xforms []scene.TransformGPU, px, py float32) {
-	n := max(min(int(x.maxXFIdx)+1, len(xforms)), 1)
-	x.xfPts = x.xfPts[:0]
-	for xi := range n {
+	n := int(x.maxXFIdx) + 1
+	if cap(x.xfPts) < n {
+		x.xfPts = make([]preparedXFPoint, n)
+	} else {
+		x.xfPts = x.xfPts[:n]
+	}
+	for _, xf := range x.activeXFs {
+		xi := int(xf)
 		lx, ly, ok := unprojectXF(xforms, xi, px, py)
-		x.xfPts = append(x.xfPts, preparedXFPoint{lx, ly, ok && lx == lx && ly == ly})
+		x.xfPts[xi] = preparedXFPoint{lx, ly, ok && lx == lx && ly == ly}
 	}
 }
 func pointInClipChain(px, py float32, clipIdx int32, clips []scene.ClipNode, xforms []scene.TransformGPU) bool {

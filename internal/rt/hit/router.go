@@ -50,6 +50,7 @@ type Router struct {
 	cursor                                       input.Cursor
 	policy                                       RouterPolicy
 	scrollCanConsume                             func(ch uint32, delta float32) bool
+	modalExempt                                  func(nodeID uint64) bool
 	hitsBuf                                      []Region
 }
 
@@ -57,6 +58,15 @@ func NewRouter() *Router { return &Router{} }
 func (r *Router) SetScrollCanConsume(fn func(ch uint32, delta float32) bool) {
 	if r != nil {
 		r.scrollCanConsume = fn
+	}
+}
+
+// SetModalExempt registers an optional predicate reporting whether nodeID
+// belongs to a ModalExempt overlay that should remain interactive (and never
+// trigger outside-modal dismissal) while a modal scope is active.
+func (r *Router) SetModalExempt(fn func(nodeID uint64) bool) {
+	if r != nil {
+		r.modalExempt = fn
 	}
 }
 func (r *Router) SetPolicy(p RouterPolicy)       { r.policy = p }
@@ -131,9 +141,9 @@ func (r *Router) QueryHits(idx *Index, xforms []scene.TransformGPU, clips []scen
 	}
 	hits := idx.hitTest(x, y, xforms, clips, viewport, dst[:0], stopOpaque, false)
 	if r.modalLen > 0 {
-		minZ, n := r.modals[r.modalLen-1].MinZOrder, 0
+		n := 0
 		for _, h := range hits {
-			if h.ZOrder >= minZ {
+			if r.allowedByModal(h) {
 				hits[n], n = h, n+1
 			}
 		}

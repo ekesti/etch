@@ -24,6 +24,7 @@ const (
 	FlagDropTarget
 	FlagScrollHandler
 	FlagDragWindow
+	FlagModalExempt
 )
 
 type Region struct {
@@ -57,7 +58,10 @@ type Index struct {
 	customHits   []func(localX, localY float32) bool
 	prepared     []preparedRegion
 	xfPts        []preparedXFPoint
+	xfActive     []bool
+	activeXFs    []uint16
 	xfGrids      []hitXFGrid
+	gridsBuilt   bool
 	mergeStreams []hitIndexStream
 	nodeToIdx    map[uint64]int
 	maxXFIdx     uint16
@@ -79,7 +83,7 @@ func (x *Index) Reset() {
 		clear(x.customHits)
 		clear(x.nodeToIdx)
 		x.topBuf[0] = Region{}
-		x.regions, x.customHits, x.prepared, x.xfGrids, x.maxXFIdx = x.regions[:0], x.customHits[:0], x.prepared[:0], x.xfGrids[:0], 0
+		x.regions, x.customHits, x.prepared, x.activeXFs, x.maxXFIdx, x.gridsBuilt = x.regions[:0], x.customHits[:0], x.prepared[:0], x.activeXFs[:0], 0, false
 	}
 }
 func (x *Index) Regions() []Region {
@@ -110,12 +114,22 @@ func (x *Index) Load(regions []Region) {
 		x.regions = append(x.regions, hitRegionCore{r.NodeID, r.Gen, r.Order, cid, r.ScrollChX, r.ScrollChY, r.ClipIdx, r.ZOrder, r.XFIdx, r.Flags, r.Bounds, r.HitSlop, r.Radii, r.Cursor, r.HasHandler})
 	}
 	slices.SortStableFunc(x.regions, func(a, b hitRegionCore) int {
-		return cmp.Or(cmp.Compare(a.Flags&FlagExplicitZ, b.Flags&FlagExplicitZ), cmp.Compare(a.ZOrder, b.ZOrder), cmp.Compare(a.Order, b.Order))
+		return cmp.Or(cmp.Compare(regionZTier(a), regionZTier(b)), cmp.Compare(a.ZOrder, b.ZOrder), cmp.Compare(a.Order, b.Order))
 	})
 	if x.nodeToIdx == nil {
 		x.nodeToIdx = make(map[uint64]int, max(len(regions), 64))
 	}
 	x.prepareRegions()
+}
+
+func regionZTier(r hitRegionCore) int {
+	if r.ZOrder < 0 {
+		return -1
+	}
+	if r.Flags&FlagExplicitZ != 0 && r.ZOrder > 0 {
+		return 1
+	}
+	return 0
 }
 func (x *Index) Lookup(nodeID uint64, gen uint32) (Region, bool) {
 	if x != nil && nodeID != 0 {

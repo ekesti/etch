@@ -42,7 +42,7 @@ func TestIndexOrderingLookupWorldToLocalAndCustomHit(t *testing.T) {
 			NodeID: 4, Gen: 2, ClipIdx: -1, Bounds: geom.RectF{X: 10, Y: 10, W: 40, H: 40},
 			HitSlop: [4]float32{5, 5, 5, 5}, Radii: [4]float32{8, 8, 8, 8},
 			Flags: FlagHoverable | FlagOpaque, ZOrder: 2, Order: 4,
-			CustomHit: func(lx, ly float32) bool { return lx >= 15 && ly >= 15 },
+			CustomHit: func(lx, ly float32) bool { return lx >= 5 && ly >= 5 },
 		},
 	})
 	if idx.Len() != 4 || len(idx.Regions()) != 4 {
@@ -54,12 +54,12 @@ func TestIndexOrderingLookupWorldToLocalAndCustomHit(t *testing.T) {
 	if r, ok := idx.Lookup(4, 2); !ok || r.CustomHit == nil {
 		t.Fatal("expected custom hit func on Lookup")
 	}
-	// World (40, 30) unprojects to local (20, 20) for XFIdx 0 translate(20,10).
+	// World (40, 30) unprojects to transform-space (20, 20) -> node-local (10, 10) for Bounds (10,10).
 	lx, ly, ok := idx.WorldToLocal(4, 40, 30, xforms)
 	if !ok || math.Abs(lx-10) > 1e-3 || math.Abs(ly-10) > 1e-3 {
 		t.Fatalf("WorldToLocal got (%v, %v, %v)", lx, ly, ok)
 	}
-	// CustomHit rejects (12, 12) in XF local space even though inside HitSlop bounds; falls through to Node 2 (ExplicitZ) then Node 1.
+	// CustomHit rejects node-local (2, 2) (world 32,22 -> xf 12,12 -> local 2,2) even though inside HitSlop bounds; falls through to Node 2 (ExplicitZ) then Node 1.
 	hits := idx.HitTest(32, 22, xforms, nil, vp, nil)
 	if len(hits) != 2 || hits[0].NodeID != 2 || hits[1].NodeID != 1 {
 		t.Fatalf("expected [2, 1] skipping passThrough(3) and rejected customHit(4), got %+v", hits)
@@ -191,8 +191,8 @@ func TestSpatialGridParityAndZeroRebuildOnPan(t *testing.T) {
 	if len(hits) == 0 || hits[0].NodeID != 9999 {
 		t.Fatalf("expected unbounded Node 9999 first, got %+v", hits)
 	}
-	if len(idx.xfGrids) != 2 || !idx.xfGrids[0].built || !idx.xfGrids[1].built {
-		t.Fatalf("expected both grids built lazily, got %+v", idx.xfGrids)
+	if !idx.gridsBuilt || len(idx.xfGrids) != 2 || idx.xfGrids[0].count == 0 || idx.xfGrids[1].count == 0 {
+		t.Fatalf("expected both grids built lazily, got gridsBuilt=%v grids=%+v", idx.gridsBuilt, idx.xfGrids)
 	}
 	nodes0Ptr := &idx.xfGrids[0].nodes[0]
 
@@ -352,5 +352,154 @@ func TestInertExplicitZOnlyRegionCulled(t *testing.T) {
 	hits := idx.HitTest(50, 50, nil, nil, vp, nil)
 	if len(hits) != 1 || hits[0].NodeID != 1 {
 		t.Fatalf("expected inert FlagExplicitZ-only region to be culled, got %+v", hits)
+	}
+}
+
+func TestNegativeZOrderSortsBehindZero(t *testing.T) {
+	idx := NewIndex()
+	vp := geom.RectF{X: 0, Y: 0, W: 200, H: 200}
+	r := geom.RectF{X: 0, Y: 0, W: 100, H: 100}
+	idx.Load([]Region{
+		{NodeID: 1, Gen: 1, ClipIdx: -1, Bounds: r, Flags: FlagHoverable | FlagExplicitZ, ZOrder: -1, Order: 10},
+		{NodeID: 2, Gen: 1, ClipIdx: -1, Bounds: r, Flags: FlagHoverable | FlagExplicitZ, ZOrder: -5, Order: 20},
+		{NodeID: 3, Gen: 1, ClipIdx: -1, Bounds: r, Flags: FlagHoverable, ZOrder: 0, Order: 1},
+		{NodeID: 4, Gen: 1, ClipIdx: -1, Bounds: r, Flags: FlagHoverable | FlagExplicitZ, ZOrder: 0, Order: 2},
+		{NodeID: 5, Gen: 1, ClipIdx: -1, Bounds: r, Flags: FlagHoverable | FlagExplicitZ, ZOrder: 1, Order: 0},
+	})
+	hits := idx.HitTest(50, 50, nil, nil, vp, nil)
+	if len(hits) != 5 {
+		t.Fatalf("got %d hits, want 5", len(hits))
+	}
+	want := []uint64{5, 4, 3, 1, 2}
+	for i, w := range want {
+		if hits[i].NodeID != w {
+			t.Fatalf("hit[%d].NodeID = %d, want %d (full order: %+v)", i, hits[i].NodeID, w, hits)
+		}
+	}
+}
+
+func TestCustomHitReceivesNodeLocalCoords(t *testing.T) {
+	idx := NewIndex()
+	vp := geom.RectF{X: 0, Y: 0, W: 400, H: 400}
+	// Scale 2x + translate (50, 40): world (150, 140) -> xf (50, 50) -> node-local (50-30, 50-20) = (20, 30).
+	xforms := []scene.TransformGPU{
+		scene.TransformGPUFrom2D(scene.Transform2D{2, 0, 0, 2, 50, 40}, 1, false),
+	}
+	var gotX, gotY float32
+	called := false
+	idx.Load([]Region{
+		{
+			NodeID: 10, Gen: 1, XFIdx: 0, ClipIdx: -1,
+			Bounds: geom.RectF{X: 30, Y: 20, W: 40, H: 50},
+			Flags:  FlagHoverable,
+			CustomHit: func(lx, ly float32) bool {
+				gotX, gotY, called = lx, ly, true
+				return lx >= 0 && lx <= 40 && ly >= 0 && ly <= 50
+			},
+		},
+	})
+	top, ok := idx.TopHit(150, 140, xforms, nil, vp)
+	if !ok || !called || top.NodeID != 10 {
+		t.Fatalf("expected hit on node 10, ok=%v called=%v top=%+v", ok, called, top)
+	}
+	wlx, wly, _ := idx.WorldToLocal(10, 150, 140, xforms)
+	if math.Abs(float64(gotX)-wlx) > 1e-3 || math.Abs(float64(gotY)-wly) > 1e-3 || math.Abs(float64(gotX-20)) > 1e-3 || math.Abs(float64(gotY-30)) > 1e-3 {
+		t.Fatalf("CustomHit received (%v, %v), want node-local (20, 30) matching WorldToLocal (%v, %v)", gotX, gotY, wlx, wly)
+	}
+}
+
+func TestRouterModalExempt(t *testing.T) {
+	vp := geom.RectF{X: 0, Y: 0, W: 400, H: 300}
+	idx := NewIndex()
+	router := NewRouter()
+
+	idx.Load([]Region{
+		{NodeID: 1, Gen: 1, ClipIdx: -1, Bounds: geom.RectF{X: 0, Y: 0, W: 100, H: 100}, Flags: FlagHoverable | FlagPressable, ZOrder: 0, HasHandler: true},
+		{NodeID: 2, Gen: 1, ClipIdx: -1, Bounds: geom.RectF{X: 120, Y: 0, W: 100, H: 100}, Flags: FlagHoverable | FlagPressable | FlagModalExempt, ZOrder: 1001, HasHandler: true},
+		{NodeID: 3, Gen: 1, ClipIdx: -1, Bounds: geom.RectF{X: 240, Y: 0, W: 100, H: 100}, Flags: FlagHoverable | FlagPressable, ZOrder: 1001, HasHandler: true},
+		{NodeID: 4, Gen: 1, ClipIdx: -1, Bounds: geom.RectF{X: 0, Y: 150, W: 100, H: 100}, Flags: FlagHoverable | FlagPressable, ZOrder: 1005, HasHandler: true},
+	})
+	router.SetModalExempt(func(nodeID uint64) bool { return nodeID == 3 })
+	router.PushModal(ModalScope{ID: 4, MinZOrder: 1005, DismissOnOut: true})
+
+	// Non-exempt lower-z node 1 is blocked and dismisses modal.
+	res := router.Handle(input.SurfaceEvent{Kind: input.PointerDown, X: 50, Y: 50}, idx, nil, nil, vp)
+	if res.HasHit || res.DismissedModal != 4 {
+		t.Fatalf("non-exempt node 1: got %+v, want blocked + DismissedModal=4", res)
+	}
+
+	// FlagModalExempt node 2 (ZOrder 1001 < 1005) stays clickable and does NOT dismiss modal.
+	res = router.Handle(input.SurfaceEvent{Kind: input.PointerDown, X: 150, Y: 50}, idx, nil, nil, vp)
+	if !res.HasHit || res.Hit.NodeID != 2 || res.DismissedModal != 0 {
+		t.Fatalf("FlagModalExempt node 2: got %+v, want hit=2 DismissedModal=0", res)
+	}
+	res = router.Handle(input.SurfaceEvent{Kind: input.PointerUp, X: 150, Y: 50}, idx, nil, nil, vp)
+	if res.ClickedNode != 2 {
+		t.Fatalf("FlagModalExempt node 2 click = %d, want 2", res.ClickedNode)
+	}
+
+	// SetModalExempt predicate node 3 (ZOrder 1001 < 1005) stays clickable and does NOT dismiss modal.
+	res = router.Handle(input.SurfaceEvent{Kind: input.PointerDown, X: 260, Y: 50}, idx, nil, nil, vp)
+	if !res.HasHit || res.Hit.NodeID != 3 || res.DismissedModal != 0 {
+		t.Fatalf("SetModalExempt node 3: got %+v, want hit=3 DismissedModal=0", res)
+	}
+	res = router.Handle(input.SurfaceEvent{Kind: input.PointerUp, X: 260, Y: 50}, idx, nil, nil, vp)
+	if res.ClickedNode != 3 {
+		t.Fatalf("SetModalExempt node 3 click = %d, want 3", res.ClickedNode)
+	}
+	if q := router.QueryHits(idx, nil, nil, vp, 260, 50, true, nil); len(q) != 1 || q[0].NodeID != 3 {
+		t.Fatalf("QueryHits on ModalExempt node 3 = %+v, want [3]", q)
+	}
+}
+
+func TestSpatialGridMultiXFBuildAndActiveXFUnproject(t *testing.T) {
+	idx := NewIndex()
+	vp := geom.RectF{X: 0, Y: 0, W: 1000, H: 1000}
+
+	// Build 128 transforms, only 0, 40, 127 have non-culled hit regions (total >= hitGridMinRegions).
+	xforms := make([]scene.TransformGPU, 128)
+	for i := range xforms {
+		xforms[i] = scene.TransformGPUFrom2D(scene.IdentityTransform(), 1, false)
+	}
+	xforms[40] = scene.TransformGPUFrom2D(scene.Transform2D{1, 0, 0, 1, 100, 0}, 1, false)
+	xforms[127] = scene.TransformGPUFrom2D(scene.Transform2D{1, 0, 0, 1, 200, 0}, 1, false)
+
+	regions := make([]Region, 0, 160)
+	for i := range 150 {
+		regions = append(regions, Region{
+			NodeID: uint64(i + 1), Gen: 1, XFIdx: 0, ClipIdx: -1,
+			Bounds: geom.RectF{X: float64((i % 10) * 20), Y: float64((i / 10) * 20), W: 18, H: 18},
+			Flags:  FlagHoverable,
+		})
+	}
+	// Culled region on xf 80 must NOT activate xf 80.
+	regions = append(regions, Region{
+		NodeID: 500, Gen: 1, XFIdx: 80, ClipIdx: -1,
+		Bounds: geom.RectF{X: 0, Y: 0, W: 50, H: 50},
+		Flags:  FlagPassThrough,
+	})
+	regions = append(regions, Region{
+		NodeID: 600, Gen: 1, XFIdx: 40, ClipIdx: -1,
+		Bounds: geom.RectF{X: 10, Y: 10, W: 40, H: 40},
+		Flags:  FlagHoverable,
+	})
+	regions = append(regions, Region{
+		NodeID: 700, Gen: 1, XFIdx: 127, ClipIdx: -1,
+		Bounds: geom.RectF{X: 10, Y: 10, W: 40, H: 40},
+		Flags:  FlagHoverable,
+	})
+	idx.Load(regions)
+	if len(idx.activeXFs) != 3 {
+		t.Fatalf("activeXFs len = %d (%v), want 3 (only 0, 40, 127)", len(idx.activeXFs), idx.activeXFs)
+	}
+	// Querying (120, 20) hits node 600 on xf 40 (translate +100,0 -> local 20,20).
+	top, ok := idx.TopHit(120, 20, xforms, nil, vp)
+	if !ok || top.NodeID != 600 {
+		t.Fatalf("TopHit(120, 20) = (%+v, %v), want node 600", top, ok)
+	}
+	// Querying (220, 20) hits node 700 on xf 127 (translate +200,0 -> local 20,20).
+	top, ok = idx.TopHit(220, 20, xforms, nil, vp)
+	if !ok || top.NodeID != 700 {
+		t.Fatalf("TopHit(220, 20) = (%+v, %v), want node 700", top, ok)
 	}
 }

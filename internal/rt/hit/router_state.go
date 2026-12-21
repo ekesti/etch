@@ -29,16 +29,22 @@ func (r *Router) clearLive(res *RouterResult, clearFocus bool) {
 		r.focused, res.FocusChanged = nodeGen{}, true
 	}
 }
+func (r *Router) allowedByModal(reg Region) bool {
+	if r.modalLen == 0 || reg.ZOrder >= r.modals[r.modalLen-1].MinZOrder || reg.Flags&FlagModalExempt != 0 {
+		return true
+	}
+	return r.modalExempt != nil && r.modalExempt(reg.NodeID)
+}
 func (r *Router) lookupAllowed(idx *Index, ng nodeGen) (Region, bool) {
 	reg, ok := idx.Lookup(ng.node, ng.gen)
-	return reg, ok && (r.modalLen == 0 || reg.ZOrder >= r.modals[r.modalLen-1].MinZOrder)
+	return reg, ok && r.allowedByModal(reg)
 }
 func (r *Router) queryHits(idx *Index, xforms []scene.TransformGPU, clips []scene.ClipNode, viewport geom.RectF, x, y float64, stopOpaque bool) []Region {
 	hits := idx.hitTest(x, y, xforms, clips, viewport, r.hitsBuf[:0], stopOpaque, false)
 	if r.modalLen > 0 {
-		minZ, n := r.modals[r.modalLen-1].MinZOrder, 0
+		n := 0
 		for _, h := range hits {
-			if h.ZOrder >= minZ {
+			if r.allowedByModal(h) {
 				hits[n], n = h, n+1
 			}
 		}

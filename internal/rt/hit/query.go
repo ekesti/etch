@@ -16,11 +16,12 @@ func (x *Index) WorldToLocal(nodeID uint64, wx, wy float64, xforms []scene.Trans
 	return 0, 0, false
 }
 func (x *Index) emitHit(i, xi int, wx, wy float32, xforms []scene.TransformGPU, clips []scene.ClipNode, out *[]Region, stopOpaque, limitOne bool) bool {
-	if xi >= len(x.xfPts) || !x.xfPts[xi].ok {
+	p := &x.prepared[i]
+	if p.culled || xi >= len(x.xfPts) || !x.xfPts[xi].ok {
 		return false
 	}
-	p, lx, ly := &x.prepared[i], x.xfPts[xi].lx, x.xfPts[xi].ly
-	if p.culled || !(lx >= p.minX && lx < p.maxX && ly >= p.minY && ly < p.maxY) {
+	lx, ly := x.xfPts[xi].lx, x.xfPts[xi].ly
+	if !(lx >= p.minX && lx < p.maxX && ly >= p.minY && ly < p.maxY) {
 		return false
 	}
 	c := &x.regions[i]
@@ -44,7 +45,7 @@ func (x *Index) emitHit(i, xi int, wx, wy float32, xforms []scene.TransformGPU, 
 			return false
 		}
 	}
-	if (c.CustomHitID != 0 && !x.customHits[c.CustomHitID-1](lx, ly)) ||
+	if (c.CustomHitID != 0 && !x.customHits[c.CustomHitID-1](lx-float32(c.Bounds.X), ly-float32(c.Bounds.Y))) ||
 		(c.ClipIdx >= 0 && len(clips) > 0 && !pointInClipChain(wx, wy, c.ClipIdx, clips, xforms)) {
 		return false
 	}
