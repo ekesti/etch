@@ -15,16 +15,58 @@ type taskSlot[K comparable] struct {
 }
 
 func (t *taskSlot[K]) Dispose() {
+	reason := "unmount"
+	if t.v != nil && t.v.detached.Load() {
+		reason = "detach"
+	}
+	t.cancelActive(reason)
+}
+
+func (t *taskSlot[K]) cancelActive(reason string) {
 	if t.cancel != nil {
-		reason := "unmount"
-		if t.v != nil && t.v.detached.Load() {
-			reason = "detach"
-		}
 		t.v.cancelTaskWithReason(t.taskID, t.cancel, reason)
 		t.cancel = nil
 	}
 	t.taskID = 0
 	t.started = false
+}
+
+func (t *taskSlot[K]) sync(c *Ctx, key K, fn func(context.Context)) bool {
+	if t.started && t.key == key {
+		return false
+	}
+	if t.started {
+		t.restarts++
+	}
+	if t.cancel != nil {
+		t.v.cancelTaskWithReason(t.taskID, t.cancel, "key_changed")
+		t.cancel = nil
+		t.taskID = 0
+	}
+	var meta taskLaunchMeta
+	if c.v.dev != nil {
+		var nodeID NodeID
+		var slotKey uint64
+		if int(c.curScope) < len(c.v.scopes) {
+			nodeID = c.v.scopes[c.curScope].node
+			slotKey = uint64(c.v.scopes[c.curScope].key)
+		}
+		meta = taskLaunchMeta{
+			scopeID:  c.curScope,
+			nodeID:   nodeID,
+			slotKey:  slotKey,
+			key:      fmt.Sprint(key),
+			keyType:  fmt.Sprintf("%T", key),
+			restarts: t.restarts,
+			callsite: captureCallerLoc(2),
+			tracked:  true,
+		}
+	}
+	t.v = c.v
+	t.key = key
+	t.started = true
+	t.cancel, t.taskID = c.v.launchTaskMeta(fn, meta)
+	return t.cancel != nil
 }
 
 // Task runs fn in a scope-bound goroutine tied to the active UI scope and key.
@@ -42,38 +84,7 @@ func Task[K comparable](c *Ctx, key K, fn func(ctx context.Context)) {
 		return
 	}
 	slot := Use[taskSlot[K]](c)
-	if slot.started && slot.key == key {
-		return
-	}
-	if slot.started {
-		slot.restarts++
-	}
-	if slot.cancel != nil {
-		slot.v.cancelTaskWithReason(slot.taskID, slot.cancel, "key_changed")
-	}
-	var meta taskLaunchMeta
-	if c.v.dev != nil {
-		var nodeID NodeID
-		var slotKey uint64
-		if int(c.curScope) < len(c.v.scopes) {
-			nodeID = c.v.scopes[c.curScope].node
-			slotKey = uint64(c.v.scopes[c.curScope].key)
-		}
-		meta = taskLaunchMeta{
-			scopeID:  c.curScope,
-			nodeID:   nodeID,
-			slotKey:  slotKey,
-			key:      fmt.Sprint(key),
-			keyType:  fmt.Sprintf("%T", key),
-			restarts: slot.restarts,
-			callsite: captureCallerLoc(2),
-			tracked:  true,
-		}
-	}
-	slot.v = c.v
-	slot.key = key
-	slot.started = true
-	slot.cancel, slot.taskID = c.v.launchTaskMeta(fn, meta)
+	slot.sync(c, key, fn)
 }
 
 // ActiveTasks returns the number of currently running ui.Task goroutines.
