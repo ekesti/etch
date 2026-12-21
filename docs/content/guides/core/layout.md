@@ -107,8 +107,8 @@ dim rowbox.w .. rowbox.e "Justify · main axis (W includes border + pad)" offset
 | :--- | :--- | :--- |
 | `.Gap(dp)` / `.RowColGap(row, col)` | Between visible flow children | Collapsed and absolutely positioned children never consume gap space. |
 | `.Align(main, cross)` | Both | Sets main-axis distribution and cross-axis alignment simultaneously. |
-| `.Justify(main)` | Main axis | `AlignStart`, `AlignCenter`, `AlignEnd`, `AlignSpaceBetween`, `AlignSpaceAround`, `AlignSpaceEvenly`. |
-| `.Cross(cross)` | Cross axis | `AlignStart`, `AlignCenter`, `AlignEnd`, `AlignStretch`, `AlignBaseline`. |
+| `.Justify(main)` | Main axis | `AlignAuto` (defaults to `AlignStart` in flex, `AlignStretch` in `Grid`), `AlignStart`, `AlignCenter`, `AlignEnd`, `AlignSpaceBetween`, `AlignSpaceAround`, `AlignSpaceEvenly`. |
+| `.Cross(cross)` | Cross axis | `AlignAuto` (defaults to `AlignStart` in flex, `AlignStretch` in `Grid`), `AlignStart`, `AlignCenter`, `AlignEnd`, `AlignStretch`, `AlignBaseline`. |
 | `.Center()` | Both | Shorthand for `.Align(ui.AlignCenter, ui.AlignCenter)`. |
 | `.AlignSelf(a)` | Child cross axis | Overrides parent's `Cross` alignment for a single child. |
 
@@ -170,6 +170,7 @@ ui.Wrap(c).W(ui.Fill).RowColGap(8, 6).Cross(ui.AlignCenter).Body(func() {
 
 ### Grid Container and Child Modifiers
 
+- **Container alignment:** `ui.Grid` treats `AlignAuto` (zero value) as `AlignStretch` on both axes; pass `.Justify(ui.AlignStart)` or `.Cross(ui.AlignStart)` explicitly to align items to the track start.
 - **Container tracks:** `.GridCols(tracks...)`, `.GridRows(tracks...)`, `.GridAutoCols(t)`, `.GridAutoRows(t)`, `.Gap(dp)` / `.RowColGap(row, col)`.
 - **Auto-placement flow (`.GridAutoFlow`):**
   - `ui.GridFlowRow` (default) — fills row by row.

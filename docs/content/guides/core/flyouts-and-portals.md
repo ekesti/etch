@@ -78,10 +78,13 @@ Owner window. Stays above `Parent`, follows move/resize, and closes with it.
 Anchors to a system tray icon (`shell.Tray.Anchor()`).
 ::
 ::param-field{name="Anchor" type="etch.Rectangle"}
-Target box in **content-area DIPs** relative to `Parent` (or zero-size rect for a cursor point).
+Target box in **content-area DIPs** relative to `Parent` (such as `Ref.Bounds()`, which returns scrolled, transformed surface coordinates, or a zero-size rect for a cursor point).
 ::
-::param-field{name="Placement" type="etch.Placement" default="PlacementBottomStart"}
-One of 12 constants: `Placement{Bottom,Top,Left,Right}{Start,"",End}`.
+::param-field{name="Side" type="etch.AnchorSide" default="AnchorBottom"}
+Preferred side of `Anchor` (`AnchorBottom`, `AnchorTop`, `AnchorLeft`, `AnchorRight`).
+::
+::param-field{name="Align" type="etch.AnchorAlign" default="AnchorStart"}
+Cross-axis alignment along `Side` (`AnchorStart`, `AnchorCenter`, `AnchorEnd`).
 ::
 ::param-field{name="Gap" type="int" default="0"}
 Distance in DIPs between `Anchor` and the flyout.
@@ -119,12 +122,18 @@ Fades material, shadow, and content in on macOS (instant when Reduce Motion is o
 ::param-field{name="Content" type="etch.Content"}
 Retained UI attachment from `root.Content()`.
 ::
+::param-field{name="OnBeforeClose" type="func() bool"}
+Runs before the flyout closes; returning `false` cancels the close (except on Wayland where the compositor dismisses popups directly).
+::
+::param-field{name="OnClosed" type="func()"}
+Runs once after the flyout has closed.
+::
 
 ### Placement, Flipping, and Repositioning
 
 When placing a flyout against `Anchor`, the platform driver applies a four-step fallback chain within the display's `WorkArea`:
 
-1. Try the requested `Placement` (`Side` + `Align`) offset by `Gap`.
+1. Try the requested `Side` + `Align` offset by `Gap`.
 2. If it overflows the work area, **flip** to the opposite side (or opposite alignment end) if that side has room.
 3. **Slide** back inside the work area along the overflow axis.
 4. **Shrink** to fit the work area if the flyout is larger than the screen.
@@ -144,7 +153,7 @@ When `FitContent: true` is enabled on a flyout hosting native `ui.Root` content:
 - **`Focusable: true`** (menus, select lists, interactive popovers):
   - Takes keyboard focus when shown (`Show()`).
   - Automatically requests close when the user clicks outside the flyout, another window takes focus, or the app deactivates.
-  - Fires `OnClose` (cancelable via `e.PreventDefault()`, except on Wayland where the compositor dismisses popups directly).
+  - Fires `OnBeforeClose` (return `false` to keep open, except on Wayland where the compositor dismisses popups directly) and then `OnClosed` after teardown.
   - **Click-outside passthrough:** On Linux and Windows, the outside click only dismisses the flyout (matching native menus). On macOS, the outside click passes through to what is underneath—**except** clicks on `Anchor` itself, which are consumed so clicking the toggle button closes the flyout instead of immediately reopening it.
   - **Parent active appearance:** While a focusable child flyout holds keyboard focus, its parent window continues reporting `c.Env().Active == true` so it does not visually dim.
   - **Child modal windows:** Opening a `WindowOptions{Parent: flyout, Modal: true}` confirmation dialog keeps the parent flyout open until the modal closes.
@@ -170,7 +179,7 @@ Wayland compositors do not clip flyouts to `CornerRadius` or draw system menu bo
 
 ### Opening Flyouts from `ui.Ctx` (`c.OpenFlyout`)
 
-Inside any `ui.Root`, prefer `c.OpenFlyout` over calling `etch.NewFlyout` directly. It reuses the parent's GPU/text caches, wires `FitContent: true` automatically, and returns a `*ui.Flyout`{.ts-type} handle (`Show(focus bool)`, `Focus()`, `SetAnchor(geom.RectF)`, `Invalidate()`, `Close()`, `OnClose(func()) (off func())`):
+Inside any `ui.Root`, prefer `c.OpenFlyout` over calling `etch.NewFlyout` directly. It reuses the parent's GPU/text caches, wires `FitContent: true` automatically, uses the same unified `Side`/`Align`/`Focusable`/`Shadow`/`OnBeforeClose`/`OnClosed` conventions as `etch.FlyoutOptions`, and returns a `*ui.Flyout`{.ts-type} handle (`Show(focus bool)`, `Focus()`, `SetAnchor(geom.RectF)`, `Invalidate()`, `Close()`, `OnBeforeClose(func() bool) (off func())`, `OnClosed(func()) (off func())`):
 
 ```go [menu_button.go]
 type menuButtonState struct {
@@ -200,13 +209,17 @@ func MenuButton(c *ui.Ctx) {
 			}
 			f := c.OpenFlyout(ui.FlyoutSpec{
 				Anchor:    bounds,
-				Placement: ui.PlacementBottomStart,
+				Side:      ui.AnchorBottom,
+				Align:     ui.AnchorStart,
 				Gap:       6,
+				Focusable: true,
+				Shadow:    true,
 				Material:  true,
 				Radius:    8,
 				FadeIn:    true,
 				MinWidth:  180,
 				MaxHeight: 320,
+				OnClosed:  func() { s.Flyout.Set(nil) },
 			}, func(fc *ui.Ctx) {
 				bg := ui.Hex(0x1E293B)
 				if fc.Env().ShowsMaterial {
@@ -220,7 +233,6 @@ func MenuButton(c *ui.Ctx) {
 			if f == nil {
 				return // Headless or unsupported host
 			}
-			f.OnClose(func() { s.Flyout.Set(nil) })
 			s.Flyout.Set(f)
 			f.Show(true)
 		}).
@@ -407,5 +419,5 @@ ui.Box(c).OnLayout(func(bounds, _ geom.RectF) {
 
 1. **Drawing an opaque background inside a vibrant/popover flyout:** Always check `c.Env().ShowsMaterial` inside a flyout built with `Popover: true` or `Vibrancy != ""` and paint `ui.Transparent()` when `true`, falling back to an opaque surface color only when `false` (e.g., Linux or reduced transparency).
 2. **Leaking an open `*ui.Flyout` on unmount:** A flyout opened with `c.OpenFlyout` owns a child `ui.Root` and OS window. Close it via a `ui.Use` `Dispose()` / `Close()` method when the triggering scope unmounts.
-3. **Forgetting `c.OpenFlyout` can return `nil`:** In headless mode (or tests without `uitest.MockFlyoutHost`), `OpenFlyout` returns `nil`. Guard the returned handle before calling `Show`/`OnClose`.
+3. **Forgetting `c.OpenFlyout` can return `nil`:** In headless mode (or tests without `uitest.MockFlyoutHost`), `OpenFlyout` returns `nil`. Guard the returned handle before calling `Show`/`OnClosed`.
 4. **Modal backdrop click bubbling into dialog content:** When placing a modal card inside a full-viewport `Node.Portal` with `DismissOnOutside: true`, the click-outside check tests whether the clicked node is a descendant of the portal root. If your backdrop *is* the portal root, clicking the backdrop is *inside* the portal—either handle backdrop clicks explicitly on the backdrop (with `e.StopPropagation()` on the card) or put the backdrop in a sibling node below the portal card.

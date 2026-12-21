@@ -16,7 +16,7 @@ Build **Folio**, a pure-Go multi-pane Notes app :badge[CGO_ENABLED=0]{variant="a
 | **Step 2** | [Reactive State Model](#step-2-reactive-state-model-notesmodelgo) | `notes/model.go` | `ui.NewState`, zero-value `ui.ScrollState`, `ShowToast` revision counter |
 | **Step 3** | [Multi-Pane UI, Editors, Motion and FLIP](#step-3-multi-pane-ui-lists-editors-motion-presence-and-flip-notesviewgo) | `notes/view.go` | `ui.Provide`, `ui.Scope`, `ui.For`, `pane.SplitPane`, `pane.ScrollArea`, `edit.TextInput`, `edit.TextArea`, `ui.Grid`, `ui.Presence`, `c.WakeAfter`, `h.Animate` |
 | **Step 4** | [Native Menus, Dialogs and Entry Point](#step-4-native-menus-dialogs-and-entry-point-maingo) | `main.go` | `etch.App`, `etch.NewWindow`, `sys/menu`, `sys/dialog` |
-| **Step 5** | [Headless Deterministic Tests (`ui/uitest`)](#step-5-headless-deterministic-tests-with-uiuitest) | `notes/view_test.go` | `uitest.NewTestRoot`, `ClickTestID`, `TypeInto`, `Settle`, `AssertNoDevWarnings`, `AssertAuditParity` |
+| **Step 5** | [Headless Deterministic Tests (`ui/uitest`)](#step-5-headless-deterministic-tests-with-uiuitest) | `notes/view_test.go` | `uitest.NewTestRoot`, `ClickTestID`, `TypeInto`, `Settle`, `AssertNoDevWarnings`, `AssertAuditRebuildParity` |
 | **Step 6** | [Bundle and Package for Release](#step-6-bundle-and-package-for-release) | `dist/` | `go tool etch build --bundle`, `go tool etch package` |
 | **Step 7** :badge[Optional]{variant="info"} | [Compiled `i18n` Localization Catalogs](#step-7-optional-compiled-i18n-localization-catalogs) | `locales/*.json` | `go tool etch i18n gen`, `go tool etch i18n check --strict`, `sys/locale` |
 | **Step 8** :badge[Optional]{variant="info"} | [Custom `.etch.wgsl` AOT Shader](#step-8-optional-custom-etchwgsl-aot-shader-with-typed-params) | `shaders/paper_glow.etch.wgsl`, `shaders/doc.go` | `go tool etch shaders`, `ui.Shader`, `UniformChannels`, typed `Params` |
@@ -222,7 +222,7 @@ Now assemble the UI in `notes/view.go`. Notice how each feature fits naturally:
 - **`ui.Provide` + `themeCtx`**: Pushes the Light/Dark theme palette down from the root scope so every descendant `ui.Scope` and `ui.For` row invalidates cleanly when OS dark mode changes.
 - **`pane.SplitPane`**: Resizable two-pane layout with mouse drag, keyboard arrows / :kbd[Home] / :kbd[End] / :kbd[Enter] sash control, `MinFirst`/`MinSecond` constraints, and full ARIA `RoleSplitter` semantics.
 - **`pane.ScrollArea`**: GPU-accelerated scrollable sidebar with auto-hiding overlay scrollbars.
-- **`ui.For` + `h.Animate`**: Keyed list items (`func(n *Note) int { return n.ID }`) automatically reuse retained subtrees across reorders. Calling `.Animate(ui.Anim{Layout: true, Spring: ui.SpringSnappy()})` FLIP-animates rows smoothly into their new positions when you pin/unpin or add/delete notes—without rebuilding Go UI during the spring motion.
+- **`ui.For` + `h.Animate`**: Keyed list items (`func(n *Note) int { return n.ID }`) automatically reuse retained subtrees across reorders. Calling `.Animate(ui.Anim{Props: ui.AnimVisual | ui.AnimPos, Spring: ui.SpringSnappy()})` FLIP-animates rows smoothly into their new positions when you pin/unpin or add/delete notes—without rebuilding Go UI during the spring motion.
 - **`edit.TextInput` and `edit.TextArea`**: Headless single-line and multiline editors with full IME, selection, undo/redo, clipboard, and accessibility support. Both isolate text revisions inside internal scopes so typing never rebuilds parent layouts.
 - **`ui.Grid`**: A 3-column metrics strip (`Words`, `Characters`, `Lines`) using `ui.TrackFr(1)`.
 - **`ui.Presence` + `c.WakeAfter`**: Keeps the floating toast banner mounted during its declarative `From` spring exit animation, unmounts cleanly on settle, and re-arms its 2.4 s auto-dismiss deadline via `c.WakeAfter(...)` whenever `store.ToastRev` increments. *(For multi-toast queues with actions and swipe-to-dismiss, see [`kit/overlay.Toaster`](../kit/overlays-and-focus.md).)*
@@ -340,7 +340,7 @@ func Root(c *ui.Ctx, store *Store, act Actions) {
 				ui.Presence(c, visible, ui.PresenceSpec{
 					Enter: ui.SpringSnappy(),
 					Exit:  ui.SpringGentle(),
-					From:  ui.Visual{}.Opacity(0).TranslateY(16),
+					From:  ui.PresenceVisual{}.Opacity(0).TranslateY(16),
 				}, func(c *ui.Ctx, _ ui.PresenceState) {
 					ui.Box(c).
 						Absolute().
@@ -444,7 +444,7 @@ func renderNoteRow(c *ui.Ctx, store *Store, n *Note) {
 		rowBg = th.accentSoft
 	}
 
-	// Animate(ui.Anim{Layout: true}) FLIP-animates rows smoothly when pinning/reordering notes.
+	// Animate(ui.Anim{Props: ui.AnimVisual | ui.AnimPos}) FLIP-animates rows smoothly when pinning/reordering notes.
 	ui.Col(c).
 		W(ui.Fill).
 		PadXY(10, 8).
@@ -453,7 +453,7 @@ func renderNoteRow(c *ui.Ctx, store *Store, n *Note) {
 		Radius(8).
 		CornerStyle(ui.CornerContinuous).
 		Animate(ui.Anim{
-			Layout: true,
+			Props:  ui.AnimVisual | ui.AnimPos,
 			Spring: ui.SpringSnappy(),
 		}).
 		Interactive(ui.Interactive{
@@ -818,7 +818,7 @@ func TestFolioCreateEditPinAndFilter(t *testing.T) {
 	tv.AssertNoDevWarnings(t)
 	tv.ClickTestID(t, "note-count")
 	tv.Settle()
-	tv.AssertAuditParity(t)
+	tv.AssertAuditRebuildParity(t)
 }
 ```
 

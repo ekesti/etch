@@ -230,11 +230,13 @@ type Window interface { // concrete *Window
 
 ```go [etch_flyout_screen.go]
 type TrayAnchor struct { /* unexported */ } // returned by shell.Tray.Anchor
-type Placement string // Placement{Bottom,Top,Right,Left}{Start,"",End}
+type AnchorSide uint8  // AnchorBottom, AnchorTop, AnchorLeft, AnchorRight
+type AnchorAlign uint8 // AnchorStart, AnchorCenter, AnchorEnd
 type FlyoutOptions struct {
-	Parent *Window; Tray *TrayAnchor; Anchor Rectangle; Placement Placement
+	Parent *Window; Tray *TrayAnchor; Anchor Rectangle; Side AnchorSide; Align AnchorAlign
 	Gap, Width, Height int; FitContent bool; MinWidth, MinHeight, MaxWidth, MaxHeight int
 	Focusable, Hidden, Shadow, Popover bool; Vibrancy Vibrancy; CornerRadius int; FadeIn bool; Content Content
+	OnBeforeClose func() bool; OnClosed func()
 }
 
 type Point struct{ X, Y int }
@@ -263,8 +265,9 @@ title = "Critical UI invariants"
 - **`ui.Pct(frac)` takes a `[0, 1]` fraction** (`ui.Pct(0.5)` = 50%, **not** `50`).
 - **`Node.Shrink(weight)` defaults to `0`**, unlike CSS flexbox (`1`).
 - `Node.GridPlacement(colStart, rowStart, colSpan, rowSpan)` uses **1-based** track indices (`0` = auto).
-- **`ui.Visual` is an immutable value type** (unlike `ui.Node`) — always assign `s = s.Bg(...)`.
-- One call-signature rule: methods taking `c *ui.Ctx` (`State.Get(c)`, `Ref.IsFocused(c)`/`IsFocusVisible(c)`/`FocusWithin(c)`, `EnvKey.Get(c)`, `ScrollState.OffsetY(c)`) run in the synchronous build pass; non-`Ctx` commands (`State.Peek`/`Set`/`Touch`, `Ref.Focus`/`Blur`/`ScrollIntoView`/`RequestDraw`, `ScrollState.ScrollTo`/`AnimateTo`) are goroutine-safe.
+- **`ui.Visual` and `ui.PresenceVisual` are immutable value types** (unlike `ui.Node`) — always assign `s = s.Bg(...)`.
+- **`ui.AlignAuto` is the zero value** — defaults to `AlignStart` in flex containers and `AlignStretch` in `Grid`; pass `ui.AlignStart` explicitly for start alignment in `Grid`.
+- One call-signature rule: methods taking `c *ui.Ctx` (`State.Get(c)`, `Ref.IsFocused(c)`/`IsFocusVisible(c)`/`FocusWithin(c)`, `EnvKey.Get(c)`, `ScrollState.OffsetY(c)`) run in the synchronous build pass; non-`Ctx` commands (`State.Peek`/`Set`/`Touch`, `Ref.Focus`/`Blur`/`ScrollIntoView`/`RequestDraw`, `ScrollState.ScrollTo`/`AnimateTo`) are goroutine-safe (except `Ref.Bounds()`/`ContentBounds()`/`Key()`, which read live arena state on the UI thread).
 ::
 
 ### Symbol Index
@@ -391,9 +394,9 @@ Pointer pan gesture with drag threshold `Slop`, velocity (`PanEvent.VelX`/`VelY`
 ::param-field
 +++
 name = "FlyoutSpec"
-type = "Parent, Anchor, Placement, Gap, Material, FadeIn, Radius, NoFocus, Popover, NoShadow, Min*/Max*"
+type = "Parent, Anchor, Side, Align, Gap, Material, FadeIn, Radius, Focusable, Popover, Shadow, Min*/Max*, OnBeforeClose, OnClosed"
 +++
-Declarative OS-backed flyout spec for `Root.OpenFlyout` / `Ctx.OpenFlyout`.
+Declarative OS-backed flyout spec for `Root.OpenFlyout` / `Ctx.OpenFlyout` (matching `etch.FlyoutOptions` conventions).
 ::
 
 ### Full API Surface
@@ -405,6 +408,7 @@ type NodeID uint32
 type NodeKey uint64
 type RootOpts struct {
 	ReducedMotion, RespectTextScale *bool
+	CornerStyle                     CornerStyle // default for CornerAuto (defaults to CornerContinuous)
 	Context                         context.Context
 	DisableTasks, DisableDevControl bool
 }
@@ -481,7 +485,7 @@ type Ref struct { /* unexported */ }
 // Goroutine-safe commands: Focus(opts ...FocusOpts); Blur(); ScrollIntoView(opts ...ScrollIntoOpts); RequestDraw()
 // Targeted O(1) focus queries (pass c during build to subscribe, or nil in handlers):
 //   IsFocused(c *Ctx) bool; IsFocusVisible(c *Ctx) bool; FocusWithin(c *Ctx) bool
-// UI-thread geometry/identity: Bounds() (geom.RectF, bool); Key() NodeKey
+// UI-thread geometry/identity (scrolled + transformed surface DIPs): Bounds() (geom.RectF, bool); ContentBounds() (geom.RectF, bool); Key() NodeKey
 ```
 
 #### Reactive State and Environment Cascade
@@ -539,7 +543,7 @@ func (s Size) Kind() SizeKind; func (s Size) Value() float32
 
 type Edge struct{ Top, Right, Bottom, Left float32 }
 func EdgeAll(dp float32) Edge; func EdgeXY(x, y float32) Edge; func EdgeTRBL(t, r, b, l float32) Edge
-type Align uint8 // AlignStart, AlignCenter, AlignEnd, AlignStretch, AlignBaseline, AlignSpaceBetween, AlignSpaceAround, AlignSpaceEvenly
+type Align uint8 // AlignAuto (0: flex Start / grid Stretch), AlignStart, AlignCenter, AlignEnd, AlignStretch, AlignBaseline, AlignSpaceBetween, AlignSpaceAround, AlignSpaceEvenly
 type Dir uint8   // DirAuto, DirLTR, DirRTL
 
 type TrackKind uint8 // TrackKindAuto, TrackKindFixed, TrackKindFr, TrackKindMinContent, TrackKindMaxContent, TrackKindFitContent, TrackKindMinMax
@@ -633,10 +637,15 @@ func FilterContrast(factor float32) Filter; func FilterGrayscale(amount float32)
 
 type MaterialKind uint8 // MaterialKindNone, MaterialKindNativeGlass, MaterialKindFrosted, MaterialKindShader
 type GlassClarity uint8 // GlassClarityRegular, GlassClarityClear
-type Material struct { Kind MaterialKind; Tint Color; BlurRadius, Saturation float32; Shader gpu.MaterialHandle; Uniforms [3][4]float32 }
+type Material struct {
+	Kind MaterialKind; Tint Color; BlurRadius, Saturation, BackdropBlur float32
+	Shader gpu.MaterialHandle; Tex [4]gpu.TextureHandle; Uniforms [3][4]float32; UniformChannels [3][4]Channel
+}
 func MaterialNativeGlass(tint ...Color) Material; func MaterialFrosted(blur float32, tint Color) Material
-func MaterialShader(shader gpu.ShaderSource, uniforms ...[3][4]float32) Material
-// Material methods: Clarity() GlassClarity; WithClarity(GlassClarity) Material; Interactive() bool; WithInteractive(bool) Material; WithTint(Color) Material
+func MaterialShader(shader gpu.ShaderSource, opts ...ShaderOpts) Material
+// Material methods: Clarity() GlassClarity; WithClarity(GlassClarity) Material; Interactive() bool; WithInteractive(bool) Material;
+//   WithTint(Color) Material; WithBackdropBlur(float32) Material; FilterNearest() bool; WithFilterNearest(bool) Material;
+//   WithTextures(t0, t1, t2, t3 gpu.TextureHandle) Material; WithUniforms([3][4]float32) Material; WithUniformChannels([3][4]Channel) Material
 
 type Visual struct { /* unexported; immutable value type — always assign return value */ }
 // Visual methods: Bg(Color), Fg(Color), Border(Border), Opacity(float32), Scale(float32), ScaleXY(sx, sy float32),
@@ -795,9 +804,7 @@ type Anim struct {
 	Spring     SpringSpec
 	Transition *TransitionSpec
 	Key        uint64   // optional explicit identity; defaults to node's NodeKey
-	Props      AnimProp // selective property mask; zero defaults to AnimVisual
-	Layout     bool     // animate position (FLIP; ORs AnimPos)
-	Size       bool     // animate size (FLIP; ORs AnimSize)
+	Props      AnimProp // selective property mask; zero defaults to AnimVisual (include AnimPos/AnimSize for FLIP)
 }
 
 type Channel struct { /* unexported; 12-byte pointer-free comparable value */ }
@@ -811,10 +818,11 @@ func OnSettle(c *Ctx, f Channel, fn func())
 // Channel methods: Add(c, d), Mul(c, k), Div(c, d), Clamp(c, lo, hi), Remap(c, inMin, inMax, outMin, outMax),
 //   Smoothstep(c, e0, e1), Active(c) bool, Value() float32, Observe(c *Ctx) float32
 
+type PresenceVisual struct { /* unexported; immutable value type — Opacity, Scale, ScaleX, ScaleY, Translate, TranslateX, TranslateY, Rotate */ }
 type PresenceSpec struct {
 	Enter, Exit                     SpringSpec
 	EnterTransition, ExitTransition *TransitionSpec
-	From Visual // declarative enter-from / exit-to (Opacity, Scale, Translate)
+	From                            PresenceVisual // declarative enter-from / exit-to (Opacity, Scale, Translate, Rotate)
 	KeepMounted, SkipInitialEnter   bool
 }
 func PresenceTransition(spec TransitionSpec) PresenceSpec
@@ -839,21 +847,22 @@ type PanEvent struct {
 }
 type PanOpts struct { Button int; Slop float32; Disabled bool; Cursor, DragCursor input.Cursor; OnPan func(*PanEvent); OnClick func(*InputEvent); OnHover func(bool) }
 
-type Placement = etch.Placement
+type AnchorSide = etch.AnchorSide
+type AnchorAlign = etch.AnchorAlign
 type FlyoutSpec struct {
-	Parent *Flyout; Anchor geom.RectF; Placement etch.Placement; Gap int; Material, FadeIn bool
-	Radius float32; NoFocus, Popover, NoShadow bool; MinWidth, MinHeight, MaxWidth, MaxHeight int
+	Parent *Flyout; Anchor geom.RectF; Side AnchorSide; Align AnchorAlign; Gap int; Material, FadeIn bool
+	Radius float32; Focusable, Popover, Shadow bool; MinWidth, MinHeight, MaxWidth, MaxHeight int
+	OnBeforeClose func() bool; OnClosed func()
 }
-type Flyout struct { /* unexported */ } // Show(focus bool); Focus(); Close(); Invalidate(); SetAnchor(geom.RectF); OnClose(func()) func()
+type Flyout struct { /* unexported */ } // Show(focus bool); Focus(); Close(); Invalidate(); SetAnchor(geom.RectF); OnBeforeClose(func() bool) func(); OnClosed(func()) func()
 
 type NodeBindings struct { /* unexported; zero-alloc value wrapper returned by Node.Bind() */ }
 // NodeBindings methods: Opacity(Channel), Radius(Channel), BorderWidth(Channel), BorderOpacity(Channel),
 //   TranslateX(Channel), TranslateY(Channel), Scale(Channel), ScaleX(Channel), ScaleY(Channel), Rotate(Channel),
-//   Width(Channel), Height(Channel)
+//   Width(Channel), Height(Channel), Node() Node
 
 // Node Motion, Scroll & Pan methods:
-// Animate(Anim), Interactive(Interactive), Bind() NodeBindings, HoverChannel(...SpringSpec) Channel,
-// Scroll(...ScrollOpts), OnPan(PanOpts)
+// Animate(Anim), Interactive(Interactive), Bind() NodeBindings, Scroll(...ScrollOpts), OnPan(PanOpts)
 ```
 
 ### Dev and Diagnostics (`DevRoot`)

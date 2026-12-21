@@ -111,10 +111,12 @@ nav.Segmented(c, rangeMode, ranges, func(c *ui.Ctx, p nav.SegmentedParts[string]
 ```go [breadcrumb_toolbar_sigs.go]
 func Breadcrumb[T any](c *ui.Ctx, items []T, render func(*ui.Ctx, ui.Node, T, BreadcrumbItemState), opts ...BreadcrumbOpts[T]) ui.Node
 func Toolbar(c *ui.Ctx, body func(tb *ToolbarScope), opts ...ToolbarOpts) ui.Node
+func CurrentToolbar(c *ui.Ctx) *ToolbarScope
+func RegisterToolbarItem(c *ui.Ctx, h ui.Node, disabled ...bool) ui.Node
 ```
 
 - **`Breadcrumb`**: `RoleNavigation` row of `RoleLink` entries; final entry gets `Current: input.CurrentPage`. Earlier entries invoke `OnNavigate(item, idx)`. Use `RenderSeparator` for slashes/chevrons.
-- **`Toolbar`**: `RoleToolbar` roving across mixed controls via `tb.Item(h, disabled...)` and perpendicular `tb.Separator(c)`.
+- **`Toolbar`**: `RoleToolbar` roving across mixed controls via `tb.Item(h, disabled...)` (preserving existing `Disabled(true)` on controls when `disabled` is omitted, and isolating roving `TabIndex` inside an inner `ui.Scope`) and perpendicular `tb.Separator(c)`. `Toolbar` also provides its `*ToolbarScope` via `ui.Provide`, so reusable button widgets can call `nav.RegisterToolbarItem(c, btn)` (or inspect `nav.CurrentToolbar(c)`) to auto-register without threading `tb` down every call. `TabsOpts`, `SegmentedOpts`, and `ToolbarOpts` all accept `Dir ui.Dir` (`DirAuto` inherits `c.Env().RightToLeft`).
 
 ```go [formatting_toolbar.go]
 func FormattingToolbar(c *ui.Ctx, onBold, onItalic, onLink func()) {

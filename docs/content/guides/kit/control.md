@@ -73,11 +73,11 @@ func RadioGroup[T any](
 
 ::param-field
 +++
-name = "Orientation / NoLoop / RTL"
-type = 'focus.Orientation / bool'
-default = "Horizontal"
+name = "Orientation / NoLoop / Dir"
+type = 'focus.Orientation / bool / ui.Dir'
+default = "Horizontal / false / DirAuto"
 +++
-Axis (`Row` vs `Col`), wrap disable, and RTL reversal.
+Axis (`Row` vs `Col`), wrap disable, and direction override (`DirAuto` inherits `c.Env().RightToLeft`).
 ::
 
 ::param-field
@@ -200,7 +200,7 @@ Parts: `SliderParts{Root, Track(), Thumb(), Value, Fraction, Dragging, Disabled}
 
 ## `FormField`
 
-Coordinates `Label()`, `Description()`, `Error()` (`RoleAlert`, auto `c.Alert` unless `NoLiveError`), and `BindControl(h)` (attaches `ControlRef`, `DescribedBy`, `SetInvalid`, `ErrorMessage`). Clicking `Label()` focuses the bound control.
+Coordinates `Label()`, `Description()`, `Error()` (`RoleAlert`, auto `c.Alert` unless `NoLiveError`), `LabelText` / `DescriptionText` / `ErrorText` (raw strings mirrored from `FormFieldOpts` so callers never duplicate strings), and `BindControl(h)` (attaches `ControlRef`, `DescribedBy`, `SetInvalid`, `ErrorMessage`). Clicking `Label()` focuses the bound control.
 
 ::callout
 +++

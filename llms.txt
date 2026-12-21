@@ -6,99 +6,99 @@
 
 Load these two files first (~7.1k tokens total) before reading any task-specific guide or API reference:
 
-- [AI Agent Guide](docs/content/en/agent-guide.md): (230 lines, ~3.8k tok) Read first on every task — canonical import map, anti-hallucination lookup table, consolidated hard invariants & silent-bug traps, thread-safety quick check, and autonomous build/`ui/uitest`/`go tool etch ctl` verification playbook.
-- [Package Map & Import Rules](docs/content/en/reference/packages.md): (145 lines, ~3.3k tok) Read when choosing packages or checking `TestSemanticTierImportDAG` import boundaries (`internal/*` is forbidden).
+- [AI Agent Guide](docs/content/agent-guide.md): (230 lines, ~3.8k tok) Read first on every task — canonical import map, anti-hallucination lookup table, consolidated hard invariants & silent-bug traps, thread-safety quick check, and autonomous build/`ui/uitest`/`go tool etch ctl` verification playbook.
+- [Package Map & Import Rules](docs/content/reference/packages.md): (145 lines, ~3.3k tok) Read when choosing packages or checking `TestSemanticTierImportDAG` import boundaries (`internal/*` is forbidden).
 
 ## Task → Exact File(s) Router
 
 | Task | Load These File(s) Only |
 | :--- | :--- |
-| New app, counter, or project layout | `docs/content/en/guides/getting-started/quickstart.md`, `docs/content/en/guides/getting-started/installation.md` |
-| Fix scroll, 0px box, stale UI, or `DevWarning` | `docs/content/en/guides/tooling-and-testing/troubleshooting.md` |
-| Reactive state, scopes, `ui.Task`, timers, `ui.Ref` | `docs/content/en/guides/core/roots-scopes-and-state.md`, `docs/content/en/guides/core/app-and-windows.md` |
-| Flex/Grid layout, `ui.For`, `ui.ForN`, sticky | `docs/content/en/guides/core/layout.md`, `docs/content/en/guides/motion/scroll-and-pan.md` |
-| Light/Dark theme switching, tokens, glass, chrome | `docs/content/en/guides/core/styling-and-chrome.md` |
-| Forms, buttons, sliders, text/number inputs | `docs/content/en/guides/kit/control.md`, `docs/content/en/guides/kit/edit.md`, `docs/content/en/reference/kit-api.md` |
-| Lists, tables, trees, tabs, multi-view routing | `docs/content/en/guides/kit/collection.md`, `docs/content/en/guides/kit/nav.md`, `docs/content/en/reference/kit-api.md` |
-| Dialogs, popovers, tooltips, menus, flyouts, toasts | `docs/content/en/guides/kit/overlays-and-focus.md`, `docs/content/en/guides/core/flyouts-and-portals.md` |
-| Scroll areas and split panes | `docs/content/en/guides/kit/pane.md`, `docs/content/en/guides/motion/scroll-and-pan.md` |
-| Springs, tweens, hover leases, enter/exit, FLIP | `docs/content/en/guides/motion/motion.md`, `docs/content/en/guides/motion/presence-and-flip.md` |
-| `//go:embed` images, SVG, 2D Canvas, or custom WGSL shader | `docs/content/en/guides/graphics-and-shaders/canvas-images-and-svg.md`, `docs/content/en/guides/graphics-and-shaders/shaders-wgsl-aot.md` |
-| Native menus, file dialogs, clipboard, tray, i18n, OS escape hatches | `docs/content/en/guides/platform-and-system/index.md` + specific `docs/content/en/guides/platform-and-system/*.md` |
-| Headless `ui/uitest`, live `go tool etch ctl` probing, or CI/CD packaging | `docs/content/en/guides/tooling-and-testing/testing-with-uitest.md`, `docs/content/en/guides/tooling-and-testing/ctl-automation-and-probing.md`, `docs/content/en/reference/cli.md` |
-| Exact exported Go signatures | `docs/content/en/reference/etch-and-ui-api.md`, `docs/content/en/reference/motion-and-testing-api.md`, `docs/content/en/reference/kit-api.md`, `docs/content/en/reference/gfx-api.md`, `docs/content/en/reference/sys-api.md`, `docs/content/en/reference/native-api.md` |
+| New app, counter, or project layout | `docs/content/guides/getting-started/quickstart.md`, `docs/content/guides/getting-started/installation.md` |
+| Fix scroll, 0px box, stale UI, or `DevWarning` | `docs/content/guides/tooling-and-testing/troubleshooting.md` |
+| Reactive state, scopes, `ui.Task`, timers, `ui.Ref` | `docs/content/guides/core/roots-scopes-and-state.md`, `docs/content/guides/core/app-and-windows.md` |
+| Flex/Grid layout, `ui.For`, `ui.ForN`, sticky | `docs/content/guides/core/layout.md`, `docs/content/guides/motion/scroll-and-pan.md` |
+| Light/Dark theme switching, tokens, glass, chrome | `docs/content/guides/core/styling-and-chrome.md` |
+| Forms, buttons, sliders, text/number inputs | `docs/content/guides/kit/control.md`, `docs/content/guides/kit/edit.md`, `docs/content/reference/kit-api.md` |
+| Lists, tables, trees, tabs, multi-view routing | `docs/content/guides/kit/collection.md`, `docs/content/guides/kit/nav.md`, `docs/content/reference/kit-api.md` |
+| Dialogs, popovers, tooltips, menus, flyouts, toasts | `docs/content/guides/kit/overlays-and-focus.md`, `docs/content/guides/core/flyouts-and-portals.md` |
+| Scroll areas and split panes | `docs/content/guides/kit/pane.md`, `docs/content/guides/motion/scroll-and-pan.md` |
+| Springs, tweens, hover leases, enter/exit, FLIP | `docs/content/guides/motion/motion.md`, `docs/content/guides/motion/presence-and-flip.md` |
+| `//go:embed` images, SVG, 2D Canvas, or custom WGSL shader | `docs/content/guides/graphics-and-shaders/canvas-images-and-svg.md`, `docs/content/guides/graphics-and-shaders/shaders-wgsl-aot.md` |
+| Native menus, file dialogs, clipboard, tray, i18n, OS escape hatches | `docs/content/guides/platform-and-system/index.md` + specific `docs/content/guides/platform-and-system/*.md` |
+| Headless `ui/uitest`, live `go tool etch ctl` probing, or CI/CD packaging | `docs/content/guides/tooling-and-testing/testing-with-uitest.md`, `docs/content/guides/tooling-and-testing/ctl-automation-and-probing.md`, `docs/content/reference/cli.md` |
+| Exact exported Go signatures | `docs/content/reference/etch-and-ui-api.md`, `docs/content/reference/motion-and-testing-api.md`, `docs/content/reference/kit-api.md`, `docs/content/reference/gfx-api.md`, `docs/content/reference/sys-api.md`, `docs/content/reference/native-api.md` |
 
 ## Documentation Hub
 
-- [Documentation Overview](docs/content/en/01-overview.md): Read when you need the human-facing reading paths or the full feature-to-docs quick finder.
+- [Documentation Overview](docs/content/01-overview.md): Read when you need the human-facing reading paths or the full feature-to-docs quick finder.
 
 ## Getting Started
 
-- [Getting Started Hub](docs/content/en/guides/getting-started/index.md): Read when orienting a newcomer to the Getting Started track.
-- [Installation and Environment Setup](docs/content/en/guides/getting-started/installation.md): Read when configuring Go 1.27.3+, `CGO_ENABLED=0`, Linux Wayland requirements, project-scoped `go tool etch` CLI setup (`go get -tool`), or cross-compilation.
-- [Quickstart](docs/content/en/guides/getting-started/quickstart.md): Read when scaffolding a minimal 25-line Etch app or upgrading it with dark mode, `control.Button`, `sys/menu`, and `go tool etch dev`.
-- [Tutorial: Multi-Pane Notes App](docs/content/en/guides/getting-started/tutorial-notes-app.md): Read a targeted slice via its top Step-to-Topic index when you want an end-to-end worked example (model, multi-pane UI, menus, `uitest`, bundling, optional `i18n`/WGSL).
+- [Getting Started Hub](docs/content/guides/getting-started/index.md): Read when orienting a newcomer to the Getting Started track.
+- [Installation and Environment Setup](docs/content/guides/getting-started/installation.md): Read when configuring Go 1.27.3+, `CGO_ENABLED=0`, Linux Wayland requirements, project-scoped `go tool etch` CLI setup (`go get -tool`), or cross-compilation.
+- [Quickstart](docs/content/guides/getting-started/quickstart.md): Read when scaffolding a minimal 25-line Etch app or upgrading it with dark mode, `control.Button`, `sys/menu`, and `go tool etch dev`.
+- [Tutorial: Multi-Pane Notes App](docs/content/guides/getting-started/tutorial-notes-app.md): Read a targeted slice via its top Step-to-Topic index when you want an end-to-end worked example (model, multi-pane UI, menus, `uitest`, bundling, optional `i18n`/WGSL).
 
 ## Core App & UI
 
-- [Core App & UI Hub](docs/content/en/guides/core/index.md): (56 lines, ~1.5k tok) Read when choosing between `etch` and `ui` core guides.
-- [Application Lifecycle and Windows](docs/content/en/guides/core/app-and-windows.md): (443 lines, ~8.3k tok) Read when configuring `etch.App`, `etch.WindowOptions`, `WindowState`, screens, main-thread dispatch (`root.Post` vs `win.Update`), teardown, or panic boundaries.
-- [Flyouts and Portals](docs/content/en/guides/core/flyouts-and-portals.md): (354 lines, ~5.9k tok) Read when building OS-backed flyout windows (`etch.NewFlyout`/`c.OpenFlyout`), in-window `Node.Portal` layers, anchoring (`PortalOpts.AnchorRef`), or modal focus traps.
-- [Roots, Scopes, and State](docs/content/en/guides/core/roots-scopes-and-state.md): (390 lines, ~6.4k tok) Read when designing `ui.Scope`/`ui.Memo[P]` isolation, zero-value embeddable `State[T]`/`Ref`/`ScrollState`, `ui.Use[T]`, `ui.For`/`ui.ForN`, `ui.Provide`/`EnvKey.Get`, targeted focus, `ui.Task`, `c.WakeAfter`, or checking the thread-safety matrix.
-- [Layout](docs/content/en/guides/core/layout.md): (375 lines, ~5.8k tok) Read when using `Auto`/`Hug`/`Fill`/`Flex`/`Pct`, `Row`/`Col`/`Wrap`/`Grid`/`ZStack`, `ui.Custom`, `c.Viewport`/`Node.OnLayout` breakpoints, or choosing `ui.ForN` vs `ui.For`.
-- [Styling and Chrome](docs/content/en/guides/core/styling-and-chrome.md): (406 lines, ~5.8k tok) Read when styling colors (sRGB/P3/Oklch), gradients, squircles, borders, shadows, blur/materials, or implementing Light/Dark theme switching with custom design tokens.
-- [Input, Focus, IME, DnD & Accessibility](docs/content/en/guides/core/input-focus-and-dnd.md): (369 lines, ~5.5k tok) Read when handling pointer/keyboard input, shortcuts, focus scopes, IME `TextInputClient` UTF-16 rules, drag-and-drop, or `ui.Access`.
-- [Text and Rich Text](docs/content/en/guides/core/text-and-rich-text.md): (255 lines, ~3.9k tok) Read when rendering `ui.Text`, `ui.TextSource`, `ui.RichText`, selectable text (`Node.Selectable`), or custom `gfx/text` shaping.
+- [Core App & UI Hub](docs/content/guides/core/index.md): (56 lines, ~1.5k tok) Read when choosing between `etch` and `ui` core guides.
+- [Application Lifecycle and Windows](docs/content/guides/core/app-and-windows.md): (443 lines, ~8.3k tok) Read when configuring `etch.App`, `etch.WindowOptions`, `WindowState`, screens, main-thread dispatch (`root.Post` vs `win.Update`), teardown, or panic boundaries.
+- [Flyouts and Portals](docs/content/guides/core/flyouts-and-portals.md): (354 lines, ~5.9k tok) Read when building OS-backed flyout windows (`etch.NewFlyout`/`c.OpenFlyout`), in-window `Node.Portal` layers, anchoring (`PortalOpts.AnchorRef`), or modal focus traps.
+- [Roots, Scopes, and State](docs/content/guides/core/roots-scopes-and-state.md): (390 lines, ~6.4k tok) Read when designing `ui.Scope`/`ui.Memo[P]` isolation, zero-value embeddable `State[T]`/`Ref`/`ScrollState`, `ui.Use[T]`, `ui.For`/`ui.ForN`, `ui.Provide`/`EnvKey.Get`, targeted focus, `ui.Task`, `c.WakeAfter`, or checking the thread-safety matrix.
+- [Layout](docs/content/guides/core/layout.md): (375 lines, ~5.8k tok) Read when using `Auto`/`Hug`/`Fill`/`Flex`/`Pct`, `Row`/`Col`/`Wrap`/`Grid`/`ZStack`, `ui.Custom`, `c.Viewport`/`Node.OnLayout` breakpoints, or choosing `ui.ForN` vs `ui.For`.
+- [Styling and Chrome](docs/content/guides/core/styling-and-chrome.md): (406 lines, ~5.8k tok) Read when styling colors (sRGB/P3/Oklch), gradients, squircles, borders, shadows, blur/materials, or implementing Light/Dark theme switching with custom design tokens.
+- [Input, Focus, IME, DnD & Accessibility](docs/content/guides/core/input-focus-and-dnd.md): (369 lines, ~5.5k tok) Read when handling pointer/keyboard input, shortcuts, focus scopes, IME `TextInputClient` UTF-16 rules, drag-and-drop, or `ui.Access`.
+- [Text and Rich Text](docs/content/guides/core/text-and-rich-text.md): (255 lines, ~3.9k tok) Read when rendering `ui.Text`, `ui.TextSource`, `ui.RichText`, selectable text (`Node.Selectable`), or custom `gfx/text` shaping.
 
 ## Motion and Scrolling
 
-- [Motion and Scrolling Hub](docs/content/en/guides/motion/index.md): Read when picking the right L1 animation or scrolling primitive.
-- [Motion and L1 ChannelBank](docs/content/en/guides/motion/motion.md): Read when driving implicit `Node.Animate`, unified `Node.Interactive` (Hover/Press/Focus + Scale/Translate), `Node.Bind()`, springs/tweens, `ui.Channel` expressions, `ReduceMotion`, or debugging motion limits.
-- [Presence and Layout Transitions (FLIP)](docs/content/en/guides/motion/presence-and-flip.md): Read when animating mount/unmount with `ui.Presence` (`PresenceSpec.From`) or layout/size reorders with `Node.Animate(ui.Anim{Layout: true, Size: true})`.
-- [Scroll, Sticky, and Pan](docs/content/en/guides/motion/scroll-and-pan.md): Read when building `.Scroll()` containers, `Node.Sticky` headers, or `Node.OnPan` drag gestures.
+- [Motion and Scrolling Hub](docs/content/guides/motion/index.md): Read when picking the right L1 animation or scrolling primitive.
+- [Motion and L1 ChannelBank](docs/content/guides/motion/motion.md): Read when driving implicit `Node.Animate`, unified `Node.Interactive` (Hover/Press/Focus + Scale/Translate), `Node.Bind()`, springs/tweens, `ui.Channel` expressions, `ReduceMotion`, or debugging motion limits.
+- [Presence and Layout Transitions (FLIP)](docs/content/guides/motion/presence-and-flip.md): Read when animating mount/unmount with `ui.Presence` (`PresenceSpec.From` with `ui.PresenceVisual`) or layout/size reorders with `Node.Animate(ui.Anim{Props: ui.AnimPos | ui.AnimSize})`.
+- [Scroll, Sticky, and Pan](docs/content/guides/motion/scroll-and-pan.md): Read when building `.Scroll()` containers, `Node.Sticky` headers, or `Node.OnPan` drag gestures.
 
 ## Headless Kit (`kit/*`)
 
-- [Headless Kit Overview](docs/content/en/guides/kit/index.md): Read when adopting `kit/*` headless conventions (`*Parts` builders, `ItemKey`, `ui.Scope`, WAI-ARIA).
-- [Controls (`kit/control`)](docs/content/en/guides/kit/control.md): Read when building buttons, toggles, radio groups, sliders, accordions, form fields, or color pickers.
-- [Text Editing (`kit/edit`)](docs/content/en/guides/kit/edit.md): Read when building `TextBuffer`, `TextInput`, `TextArea`, `NumberInput`, or validated forms.
-- [Collections (`kit/collection`)](docs/content/en/guides/kit/collection.md): Read when building virtualized `Listbox`, `Select`, `Combobox`, `Table`, or `TreeView`.
-- [Navigation (`kit/nav`)](docs/content/en/guides/kit/nav.md): Read when building `Tabs`, `Segmented`, `Breadcrumb`, `Toolbar`, or multi-view sidebar routing.
-- [Overlays and Focus (`kit/overlay`, `kit/focus`)](docs/content/en/guides/kit/overlays-and-focus.md): Read when building `Dialog`, `AlertDialog`, `Sheet`, `Popover`, `Tooltip`, `Menu`/`ContextMenu`/`MenuBar`, `Toaster`, or roving focus/selection models.
-- [Panes (`kit/pane`)](docs/content/en/guides/kit/pane.md): Read when building `pane.ScrollArea` or `pane.SplitPane`.
+- [Headless Kit Overview](docs/content/guides/kit/index.md): Read when adopting `kit/*` headless conventions (`*Parts` builders, `ItemKey`, `ui.Scope`, WAI-ARIA).
+- [Controls (`kit/control`)](docs/content/guides/kit/control.md): Read when building buttons, toggles, radio groups, sliders, accordions, form fields, or color pickers.
+- [Text Editing (`kit/edit`)](docs/content/guides/kit/edit.md): Read when building `TextBuffer`, `TextInput`, `TextArea`, `NumberInput`, or validated forms.
+- [Collections (`kit/collection`)](docs/content/guides/kit/collection.md): Read when building virtualized `Listbox`, `Select`, `Combobox`, `CommandPalette`, `Table`, `TreeView`, `TagInput`, or `Sortable`.
+- [Navigation (`kit/nav`)](docs/content/guides/kit/nav.md): Read when building `Tabs`, `Segmented`, `Breadcrumb`, `Toolbar`, or multi-view sidebar routing.
+- [Overlays and Focus (`kit/overlay`, `kit/focus`)](docs/content/guides/kit/overlays-and-focus.md): Read when building `Dialog`, `AlertDialog`, `Sheet`, `Popover`, `Tooltip`, `Menu`/`ContextMenu`/`MenuBar`, `Toaster`, or roving focus/selection models.
+- [Panes (`kit/pane`)](docs/content/guides/kit/pane.md): Read when building `pane.ScrollArea` or `pane.SplitPane`.
 
 ## Graphics, Shaders & GPU IO
 
-- [Graphics, Shaders & GPU IO Hub](docs/content/en/guides/graphics-and-shaders/index.md): (76 lines, ~1.6k tok) Read when choosing between `ui.Canvas`, images, SVG, WGSL shaders, and external textures.
-- [Canvas, Images & SVG](docs/content/en/guides/graphics-and-shaders/canvas-images-and-svg.md): (478 lines, ~6.3k tok) Read when drawing on retained `ui.Canvas`, loading `//go:embed` PNG/JPEG assets (`ui.Task` + `UploadImage` / `ui.Image`), or rendering `gfx/svg`.
-- [Custom Shaders & AOT WGSL](docs/content/en/guides/graphics-and-shaders/shaders-wgsl-aot.md): (534 lines, ~7.0k tok) Read when authoring `*.etch.wgsl` fragment shaders, typed `Params`, `gpu.ShaderAsset`, `WithSoftware`, or debugging silent GPU pipeline failures.
-- [External Textures & GPU IO](docs/content/en/guides/graphics-and-shaders/external-textures-gpu-io.md): (273 lines, ~4.0k tok) Read when compositing zero-copy external textures (`RegisterTexture`/`UpdateTexture`), NV12/I420 video frames, or native GPU handles/fences.
-- [GPU Backends & Performance](docs/content/en/guides/graphics-and-shaders/backends-and-performance.md): (311 lines, ~7.4k tok) Read when profiling 60/120/240 Hz frame budgets, tuning TBDR/IMR passes, handling `ErrDeviceLost` fallback, or checking atlas/memory residency limits.
+- [Graphics, Shaders & GPU IO Hub](docs/content/guides/graphics-and-shaders/index.md): (76 lines, ~1.6k tok) Read when choosing between `ui.Canvas`, images, SVG, WGSL shaders, and external textures.
+- [Canvas, Images & SVG](docs/content/guides/graphics-and-shaders/canvas-images-and-svg.md): (478 lines, ~6.3k tok) Read when drawing on retained `ui.Canvas`, loading `//go:embed` PNG/JPEG assets (`ui.Task` + `UploadImage` / `ui.Image`), or rendering `gfx/svg`.
+- [Custom Shaders & AOT WGSL](docs/content/guides/graphics-and-shaders/shaders-wgsl-aot.md): (534 lines, ~7.0k tok) Read when authoring `*.etch.wgsl` fragment shaders, typed `Params`, `gpu.ShaderAsset`, `WithSoftware`, or debugging silent GPU pipeline failures.
+- [External Textures & GPU IO](docs/content/guides/graphics-and-shaders/external-textures-gpu-io.md): (273 lines, ~4.0k tok) Read when compositing zero-copy external textures (`RegisterTexture`/`UpdateTexture`), NV12/I420 video frames, or native GPU handles/fences.
+- [GPU Backends & Performance](docs/content/guides/graphics-and-shaders/backends-and-performance.md): (311 lines, ~7.4k tok) Read when profiling 60/120/240 Hz frame budgets, tuning TBDR/IMR passes, handling `ErrDeviceLost` fallback, or checking atlas/memory residency limits.
 
 ## Platform, System Services & Localization
 
-- [Platform, System & Localization Hub](docs/content/en/guides/platform-and-system/index.md): (50 lines, ~2.1k tok) Read when checking the consolidated macOS/Windows/Linux Wayland/Software OS parity matrix or pre-`App.Run` safe calls.
-- [Menus, Dialogs & Clipboard](docs/content/en/guides/platform-and-system/menus-dialogs-and-clipboard.md): (530 lines, ~7.1k tok) Read when implementing native `sys/menu` vs `kit/overlay` menus, `sys/dialog` pickers/alerts, `sys/clipboard`, or `sys/transfer` DnD data.
-- [Shell & Desktop Integration](docs/content/en/guides/platform-and-system/shell-and-desktop.md): (462 lines, ~5.4k tok) Read when adding system tray, notifications, deep links, single-instance lock, keychain, global hotkeys, `sys/paths`, `sys/theme`, or `sys/spelling`.
-- [Internationalization & Localization](docs/content/en/guides/platform-and-system/i18n-and-localization.md): (330 lines, ~4.7k tok) Read when compiling `locales/*.json` with `go tool etch i18n`, formatting plurals/dates/numbers, or testing pseudo-l10n and live RTL.
-- [Native Platform Escape Hatches](docs/content/en/guides/platform-and-system/native-platform.md): (316 lines, ~4.7k tok) Read when calling `native/macos` (Liquid Glass/Vibrancy/Dock/Metal), `native/windows` (Mica/Acrylic/JumpList), or `native/linux` (Vulkan/DMA-BUF).
+- [Platform, System & Localization Hub](docs/content/guides/platform-and-system/index.md): (50 lines, ~2.1k tok) Read when checking the consolidated macOS/Windows/Linux Wayland/Software OS parity matrix or pre-`App.Run` safe calls.
+- [Menus, Dialogs & Clipboard](docs/content/guides/platform-and-system/menus-dialogs-and-clipboard.md): (530 lines, ~7.1k tok) Read when implementing native `sys/menu` vs `kit/overlay` menus, `sys/dialog` pickers/alerts, `sys/clipboard`, or `sys/transfer` DnD data.
+- [Shell & Desktop Integration](docs/content/guides/platform-and-system/shell-and-desktop.md): (462 lines, ~5.4k tok) Read when adding system tray, notifications, deep links, single-instance lock, keychain, global hotkeys, `sys/paths`, `sys/theme`, or `sys/spelling`.
+- [Internationalization & Localization](docs/content/guides/platform-and-system/i18n-and-localization.md): (330 lines, ~4.7k tok) Read when compiling `locales/*.json` with `go tool etch i18n`, formatting plurals/dates/numbers, or testing pseudo-l10n and live RTL.
+- [Native Platform Escape Hatches](docs/content/guides/platform-and-system/native-platform.md): (316 lines, ~4.7k tok) Read when calling `native/macos` (Liquid Glass/Vibrancy/Dock/Metal), `native/windows` (Mica/Acrylic/JumpList), or `native/linux` (Vulkan/DMA-BUF).
 
 ## Tooling, DevTools, and Testing
 
-- [Tooling, DevTools, and Testing Hub](docs/content/en/guides/tooling-and-testing/index.md): Read when selecting dev/probe/test/packaging workflows or the Agent/CI quick recipe.
-- [Live Mode and DevTools Workbench](docs/content/en/guides/tooling-and-testing/live-mode-and-devtools.md): Read when choosing `go tool etch dev` vs `go tool etch dev --live`, using `StateVault`, DevTools Workbench (`F12`), or checking `DevWarning` codes.
-- [Automation and Probing (`go tool etch ctl`)](docs/content/en/guides/tooling-and-testing/ctl-automation-and-probing.md): Read when scripting live inspection (`tree`, `pixel`, `audit layout`/`idle`, `warnings`, `screenshot`, `chain`) or enabling `ETCH_PROBE_ADDR`.
-- [Testing with `ui/uitest`](docs/content/en/guides/tooling-and-testing/testing-with-uitest.md): Read when writing headless `go test` suites with `TestRoot`, virtual clocks, accessibility queries, `MockFlyoutHost`, parity audits, and golden images.
-- [Troubleshooting and FAQ](docs/content/en/guides/tooling-and-testing/troubleshooting.md): Read when diagnosing non-scrolling containers, 0px/overflowing boxes, stale scopes, state resets, blank windows, or any of the 6 runtime `DevWarning` codes.
+- [Tooling, DevTools, and Testing Hub](docs/content/guides/tooling-and-testing/index.md): Read when selecting dev/probe/test/packaging workflows or the Agent/CI quick recipe.
+- [Live Mode and DevTools Workbench](docs/content/guides/tooling-and-testing/live-mode-and-devtools.md): Read when choosing `go tool etch dev` vs `go tool etch dev --live`, using `StateVault`, DevTools Workbench (`F12`), or checking `DevWarning` codes.
+- [Automation and Probing (`go tool etch ctl`)](docs/content/guides/tooling-and-testing/ctl-automation-and-probing.md): Read when scripting live inspection (`tree`, `pixel`, `audit layout`/`idle`, `warnings`, `screenshot`, `chain`) or enabling `ETCH_PROBE_ADDR`.
+- [Testing with `ui/uitest`](docs/content/guides/tooling-and-testing/testing-with-uitest.md): Read when writing headless `go test` suites with `TestRoot`, virtual clocks, accessibility queries, `MockFlyoutHost`, parity audits, and golden images.
+- [Troubleshooting and FAQ](docs/content/guides/tooling-and-testing/troubleshooting.md): Read when diagnosing non-scrolling containers, 0px/overflowing boxes, stale scopes, state resets, blank windows, or any of the 6 runtime `DevWarning` codes.
 
 ## Reference (Architecture, CLI, and Exact Go Signatures)
 
-- [API Reference Hub and Conventions](docs/content/en/reference/index.md): Read when verifying ownership/lifetimes, threading contracts, panic/teardown guarantees, zero-value defaults, and 1.0 API stability.
-- [Architecture Overview](docs/content/en/02-architecture.md): Read when you need the L3→L2→L1→L0→OS frame pipeline, arena layout, `ChannelBank`, RDG compiler, or zero-CGO `c0` bindings.
-- [CLI Reference (`etch`)](docs/content/en/reference/cli.md): Read when looking up any of the `etch` commands, `etch.json`, `ETCH_*` env vars, the shipping checklist, or the CI/CD runner matrix.
-- [Core and UI API Reference (`etch`, `ui`)](docs/content/en/reference/etch-and-ui-api.md): Read when looking up exact Go signatures for `etch` and `ui`.
-- [Motion and UITest API Reference (`motion`, `ui/uitest`)](docs/content/en/reference/motion-and-testing-api.md): Read when looking up exact Go signatures for `motion` specs/steppers and `uitest` `TestRoot`/`Node`/`AccessNode`/`Event`/`Harness`.
-- [L3 Kit API Reference (`kit/*`)](docs/content/en/reference/kit-api.md): Read when looking up exact Go signatures across all 7 `kit/*` packages.
-- [Graphics API Reference (`gfx/*`)](docs/content/en/reference/gfx-api.md): Read when looking up exact Go signatures for `gfx/geom`, `gfx/gpu`, `gfx/svg`, and `gfx/text`.
-- [System Services and i18n API Reference (`sys/*`, `i18n`)](docs/content/en/reference/sys-api.md): Read when looking up exact Go signatures for all 11 `sys/*` packages and `i18n`.
-- [Native Platform API Reference (`native/*`)](docs/content/en/reference/native-api.md): Read when looking up exact Go signatures for `native/macos`, `native/windows`, and `native/linux`.
+- [API Reference Hub and Conventions](docs/content/reference/index.md): Read when verifying ownership/lifetimes, threading contracts, panic/teardown guarantees, zero-value defaults, and 1.0 API stability.
+- [Architecture Overview](docs/content/02-architecture.md): Read when you need the L3→L2→L1→L0→OS frame pipeline, arena layout, `ChannelBank`, RDG compiler, or zero-CGO `c0` bindings.
+- [CLI Reference (`etch`)](docs/content/reference/cli.md): Read when looking up any of the `etch` commands, `etch.json`, `ETCH_*` env vars, the shipping checklist, or the CI/CD runner matrix.
+- [Core and UI API Reference (`etch`, `ui`)](docs/content/reference/etch-and-ui-api.md): Read when looking up exact Go signatures for `etch` and `ui`.
+- [Motion and UITest API Reference (`motion`, `ui/uitest`)](docs/content/reference/motion-and-testing-api.md): Read when looking up exact Go signatures for `motion` specs/steppers and `uitest` `TestRoot`/`Node`/`AccessNode`/`Event`/`Harness`.
+- [L3 Kit API Reference (`kit/*`)](docs/content/reference/kit-api.md): Read when looking up exact Go signatures across all 7 `kit/*` packages.
+- [Graphics API Reference (`gfx/*`)](docs/content/reference/gfx-api.md): Read when looking up exact Go signatures for `gfx/geom`, `gfx/gpu`, `gfx/svg`, and `gfx/text`.
+- [System Services and i18n API Reference (`sys/*`, `i18n`)](docs/content/reference/sys-api.md): Read when looking up exact Go signatures for all 11 `sys/*` packages and `i18n`.
+- [Native Platform API Reference (`native/*`)](docs/content/reference/native-api.md): Read when looking up exact Go signatures for `native/macos`, `native/windows`, and `native/linux`.

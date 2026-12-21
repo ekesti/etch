@@ -348,7 +348,7 @@ Explicit FPS cap; overrides `Cadence` when `> 0`. Read via `spec.EffectiveFPS()`
 
 ### Implicit L1 Animation (`Node.Animate`)
 
-For everyday visual and layout transitions, attach `Node.Animate(ui.Anim{...})` to a keyed node instead of manually creating channels. On commit, L1 diffs the previous vs. current committed properties selected by `Anim.Props` (defaulting to `ui.AnimVisual`: `Bg`, `Fg`, `Border`, `Opacity`, `Radius`, `Translate`, `Scale`, `Rotate`, plus optional FLIP `Layout` / `Size`) and leases zero-pointer GPU springs or transitions only while values are in flight (zero idle channels). Pass an explicit `ui.AnimProp` mask such as `Props: ui.AnimBg | ui.AnimBorder` (or `ui.AnimColors`) when you want implicit color/border transitions without hijacking scroll-linked transforms like `TranslateY`. See [Presence and Layout Transitions (FLIP)](./presence-and-flip.md) for full `ui.Anim` and FLIP details.
+For everyday visual and layout transitions, attach `Node.Animate(ui.Anim{...})` to a keyed node instead of manually creating channels. On commit, L1 diffs the previous vs. current committed properties selected by `Anim.Props` (defaulting to `ui.AnimVisual`: `Bg`, `Fg`, `Border`, `Opacity`, `Radius`, `Translate`, `Scale`, `Rotate`; include `ui.AnimPos` / `ui.AnimSize` for 2D FLIP) and leases zero-pointer GPU springs or transitions only while values are in flight (interpolating colors in Oklab and composing transforms with `.Bind()`, with zero idle channels). Pass an explicit `ui.AnimProp` mask such as `Props: ui.AnimBg | ui.AnimBorder` (or `ui.AnimColors`) when you want implicit color/border transitions without hijacking scroll-linked transforms like `TranslateY`. See [Presence and Layout Transitions (FLIP)](./presence-and-flip.md) for full `ui.Anim` and FLIP details.
 
 ```go [implicit_animate.go]
 bg := ui.Hex(0x1E293B)
@@ -364,7 +364,7 @@ ui.Key(c, item.ID, func() {
 		Bg(bg).
 		TransformOrigin(0.5, 0.5).
 		Scale(scale).
-		Animate(ui.Anim{Spring: ui.SpringSnappy(), Layout: true}).
+		Animate(ui.Anim{Spring: ui.SpringSnappy(), Props: ui.AnimVisual | ui.AnimPos}).
 		Body(func() {
 			ui.Text(c, item.Label, ui.TextStyle{Size: 13})
 		})
@@ -388,7 +388,7 @@ When you need synchronized multi-node curves, scroll-linked expressions, shader 
 type = "warning"
 title = "Default to L1 bindings; confine Channel.Observe(c) to tiny leaf scopes"
 +++
-Every `ui.Channel` (`ui.Spring`, `ui.Transition`, `ui.Tween`, `ui.Lerp`, `ScrollState.OffsetY`, `PresenceState.Progress`, `Node.HoverChannel`) evaluates inside L1 `ChannelBank` with **zero L2 rebuilds, zero Flexbox relayouts, and zero allocations** at 120–144 Hz. Always bind visuals directly in L1 via:
+Every `ui.Channel` (`ui.Spring`, `ui.Transition`, `ui.Tween`, `ui.Lerp`, `ScrollState.OffsetY`, `PresenceState.Progress`) evaluates inside L1 `ChannelBank` with **zero L2 rebuilds, zero Flexbox relayouts, and zero allocations** at 120–144 Hz. Always bind visuals directly in L1 via:
 
 - **`Node.Bind()`** (`Opacity`, `Radius`, `BorderWidth`, `BorderOpacity`, `TranslateX/Y`, `Scale/ScaleX/ScaleY`, `Rotate`, `Width`, `Height`)
 - **`ui.Mix`** on `.Bg(...)`, `.Fg(...)`, and `.Border(ui.Border{Color: ui.Mix(...)})` / `ui.Stroke(w, ui.Mix(...))`
@@ -428,7 +428,8 @@ All operations compile into L1 `ChanExpr` nodes evaluated topologically inside `
 | `h.Bind().TranslateX` / `.TranslateY` | `func(x Channel)` / `func(y Channel)` | Single-axis translation in DIPs |
 | `h.Bind().Scale` / `.ScaleX` / `.ScaleY` | `func(s Channel)` / `func(sx Channel)` / `func(sy Channel)` | Uniform or independent axis scale around `TransformOrigin` |
 | `h.Bind().Rotate` | `func(rad Channel) NodeBindings` | 2D rotation in radians around `TransformOrigin` |
-| `h.Bind().Width` / `.Height` | `func(w Channel)` / `func(hF Channel)` | GPU box/clip width or height without L2 layout |
+| `h.Bind().Width` / `.Height` | `func(w Channel)` / `func(hF Channel)` | Visual-only GPU box/border/clip/layer width or height without L2 layout |
+| `h.Bind().Node()` | `func() Node` | Returns the bound `ui.Node` to resume fluent chaining |
 
 ```go [animated_badge.go]
 func AnimatedBadge(c *ui.Ctx, active *ui.State[bool]) ui.Node {
@@ -470,7 +471,7 @@ ui.OnSettle(c, progress, func() {
 })
 ```
 
-Arms L1's settle notification only while active and cleans up automatically on scope unmount.
+Arms L1's settle notification only while active, supports multiple independent listeners per channel, defers callbacks until after build, and cleans up automatically on scope unmount.
 
 ## Interactive Hover, Press and Focus States
 
@@ -491,8 +492,8 @@ At rest, `Node.Interactive(ui.Interactive{...})` allocates **zero `ChannelBank` 
 | `Visual{}.Opacity` | `func(a float32) Visual` | Target layer opacity in `[0..1]` |
 | `Visual{}.Scale` / `.ScaleXY` | `func(v float32)` / `func(sx, sy float32)` | Target uniform or per-axis scale around `TransformOrigin` |
 | `Visual{}.Translate` / `X` / `Y` | `func(dx, dy float32)` / `func(d float32)` | Target 2D or single-axis translation in DIPs |
-| `Visual{}.HoverOut` | `func(sp SpringSpec) Visual` | Asymmetric return spring on pointer exit |
-| `Visual{}.SuppressHover` | `func(on bool) Visual` | Suppresses hover while keeping the lease alive |
+| `Visual{}.HoverOut` | `func(sp SpringSpec) Visual` | Asymmetric return spring on pointer exit (applies to colors, opacity, scale, and translation) |
+| `Visual{}.SuppressHover` | `func(on bool) Visual` | Suppresses hover while keeping the lease alive (applies to colors, opacity, scale, and translation) |
 | `Style.Merge` | `func(over Style) Visual` | Overlays fields set in `over` onto receiver |
 
 ```go [interactive_button.go]
@@ -516,20 +517,27 @@ btn := ui.Row(c).
 	})
 ```
 
-### Hover-Driven Custom Expressions (`Node.HoverChannel`)
+### Hover-Driven Custom Expressions Across Descendants
 
-When a hover on one container needs to drive arbitrary derived expressions on descendants, attach `h.HoverChannel(spec ...SpringSpec) Channel` to the container and pass that `ui.Channel` to child `Bind()` calls:
+When a hover on one container needs to drive derived expressions on descendants, isolate a boolean `ui.State[bool]` in `OnHover` and drive an L1 `ui.Spring` (or pass `Interactive.Source` for parent-driven hover styling with zero L2 rebuilds):
 
 ```go [hover_float.go]
-row := ui.Row(c).Gap(8).PadAll(10)
-hover := row.HoverChannel(ui.SpringSnappy())
-row.Body(func() {
-	ui.Text(c, "Open Settings", ui.TextStyle{Size: 14})
-	arrow := ui.Text(c, "→", ui.TextStyle{Size: 14})
-	arrow.Bind().
-		Opacity(ui.Lerp(c, 0.4, 1.0, hover)).
-		TranslateX(ui.Lerp(c, 0, 4, hover))
-})
+hovered := ui.UseState(c, false)
+ui.Row(c).Gap(8).PadAll(10).
+	OnHover(func(on bool) { hovered.Set(on) }).
+	Body(func() {
+		ui.Text(c, "Open Settings", ui.TextStyle{Size: 14})
+		ui.Scope(c, func(c *ui.Ctx) {
+			target := float32(0)
+			if hovered.Get(c) {
+				target = 1
+			}
+			hover := ui.Spring(c, target, ui.SpringSnappy())
+			ui.Text(c, "→", ui.TextStyle{Size: 14}).Bind().
+				Opacity(ui.Lerp(c, 0.4, 1.0, hover)).
+				TranslateX(ui.Lerp(c, 0, 4, hover))
+		})
+	})
 ```
 
 ## Respecting `ReduceMotion`

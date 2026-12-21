@@ -264,7 +264,7 @@ Deterministic headless UI testing harness with a virtual clock starting at `0`, 
 | `TestRoot.WaitFor` / `WaitTasks` / `WaitTasksCtx` | async sync | Wait for goroutine `ui.Task` completion or arbitrary predicate. |
 | `TestRoot.FindByTestID` / `FindByRole` / `FindByText` | node queries | With `FindAll*`, `MustFind*`, `FocusedNode`, `AccessTree`, `Announcements`, `Alerts`. |
 | `TestRoot.Click` / `Drag` / `Scroll` / `PressKey` / `TypeInto` | input synthesis | Pointer, wheel, keyboard, tab traversal, IME, and `DispatchAccessAction`. |
-| `TestRoot.AssertGolden` / `AssertAuditParity` / `AssertNoDevWarnings` | assertions | Pixel diffing, render/a11y parity audits, and dev warning checks. |
+| `TestRoot.AssertGolden` / `AssertAuditRebuildParity` / `AssertNoDevWarnings` | assertions | Pixel diffing, incremental-vs-fresh rebuild parity audits, and dev warning checks. |
 | `TestRoot.EnableFlyouts` | `func() *MockFlyoutHost` | In-memory flyout host capturing `*MockFlyout` instances. |
 | `TestRoot.Harness` | `func() *Harness` | Low-level driver without `testing.TB` assertions. |
 | `CompareGolden` | `func(got, want *image.NRGBA, opts GoldenOptions) (int, uint8, int, int)` | Returns `(diffCount, maxDelta, firstX, firstY)`. |
@@ -345,6 +345,7 @@ type TestRootOpts struct {
 	Backend            Backend
 	ReducedMotion      *bool
 	RespectTextScale   *bool
+	CornerStyle        ui.CornerStyle
 	Context            context.Context
 	DisableTasks       bool
 	DisableDiagnostics bool
@@ -448,8 +449,8 @@ func (tv *TestRoot) Readback() (w, h int, rgba []byte)
 func (tv *TestRoot) Screenshot() *image.NRGBA
 func (tv *TestRoot) AssertGolden(t testing.TB, path string, maxDiff ...float64)
 func (tv *TestRoot) AssertGoldenWithOpts(t testing.TB, path string, opts GoldenOptions)
-func (tv *TestRoot) AuditParity(maxDelta float64) error
-func (tv *TestRoot) AssertAuditParity(t testing.TB, maxDelta ...float64)
+func (tv *TestRoot) AuditRebuildParity(maxDelta float64) error
+func (tv *TestRoot) AssertAuditRebuildParity(t testing.TB, maxDelta ...float64)
 func (tv *TestRoot) DevWarnings() []ui.DevWarning
 func (tv *TestRoot) AssertNoDevWarnings(t testing.TB)
 ```
@@ -460,18 +461,19 @@ type MockFlyoutHost struct {
 }
 
 type MockFlyout struct {
-	Spec          ui.FlyoutSpec
-	Parent        *MockFlyout
-	Width, Height float64
-	Shown, Closed bool
+	Spec                   ui.FlyoutSpec
+	Parent                 *MockFlyout
+	Width, Height          float64
+	Shown, Focused, Closed bool
 }
 func (f *MockFlyout) Show(focus bool)
 func (f *MockFlyout) Focus()
 func (f *MockFlyout) SetAnchor(a geom.RectF)
 func (f *MockFlyout) Invalidate()
 func (f *MockFlyout) Close()
-func (f *MockFlyout) OnClose(fn func()) (off func())
-func (f *MockFlyout) StepFrame()
+func (f *MockFlyout) OnBeforeClose(fn func() bool) (off func())
+func (f *MockFlyout) OnClosed(fn func()) (off func())
+func (f *MockFlyout) StepFrame(dt ...time.Duration)
 func (f *MockFlyout) DispatchEvent(ev Event)
 func (f *MockFlyout) AccessTree() *AccessTree
 

@@ -205,7 +205,7 @@ func Popover(c *ui.Ctx, open *ui.State[bool], renderTrigger func(*ui.Ctx, ui.Nod
 func AttachPopover(c *ui.Ctx, el ui.Node, open *ui.State[bool], renderContent func(*ui.Ctx, PopoverContent), opts ...PopoverOpts) ui.Node
 ```
 
-Anchored (`AnchorBottom`, `AnchorStart`, `Offset: 4`, `Margin: 8`) with trigger click suppression (clicking trigger while open closes cleanly) and focus return on :kbd[Esc]. `PopoverContent{Handle, State, TriggerKey, Close}`.
+Anchored (`AnchorBottom`, `AnchorStart`, `Offset: 4`, `Margin: 8`) with trigger click suppression (clicking trigger while open closes cleanly) and focus return on :kbd[Esc]. `AttachPopover` preserves and merges existing `Access` fields (e.g. from `control.Button`) instead of clobbering them. `PopoverContent{Node, State, TriggerKey, Close}`.
 
 ::param-field
 +++
@@ -235,10 +235,10 @@ Selects content ARIA role automatically (`RoleMenu`, `RoleList`, `RoleTree`, `Ro
 
 ::param-field
 +++
-name = "Transition / OnBeforeDismiss / OnDismiss"
+name = "Transition / OnOpenChange / OnBeforeDismiss / OnDismiss"
 type = 'ui.TransitionSpec / funcs'
 +++
-Enter/exit choreography and dismiss hooks.
+Enter/exit choreography, synchronous open-state callback (`OnOpenChange func(bool)`), veto hook, and post-close dismiss callback.
 ::
 
 ::code-group
@@ -339,12 +339,13 @@ Shared engine supporting 7 `MenuItemKind` entries (`MenuAction`, `MenuCheckbox`,
 
 | Symbol | Signature | Behavior |
 | --- | --- | --- |
-| `overlay.Menu` | `Menu(c, open, items, renderTrigger, renderItem, opts...) ui.Node` | Trigger-anchored dropdown menu |
-| `overlay.ContextMenu` | `ContextMenu(c, items, renderTarget, renderItem, opts...) ui.Node` | Right-click / :kbd[Ctrl]+Click (macOS) / :kbd[⇧] :kbd[F10]; optional `OnNativeOpen` |
+| `overlay.Menu` | `Menu(c, open, items, renderTrigger, renderItem, opts...) ui.Node` | Trigger-anchored dropdown menu (supports lazy `ItemsFunc` and `OnNativeOpen`) |
+| `overlay.AttachMenu` | `AttachMenu(c, el, open, items, renderItem, opts...) ui.Node` | Attaches menu trigger behavior onto an existing `ui.Node` while preserving existing `Access` fields |
+| `overlay.ContextMenu` | `ContextMenu(c, items, renderTarget, renderItem, opts...) ui.Node` | Right-click / :kbd[Ctrl]+Click (macOS) / :kbd[⇧] :kbd[F10]; optional `OnNativeOpen` and `ItemsFunc` |
 | `overlay.AttachContextMenu` | `AttachContextMenu(c, el, items, renderItem, opts...) ui.Node` | Attaches trigger without altering `el`'s ARIA role |
 | `overlay.PopupContextMenu` | `PopupContextMenu(c, PopupContextMenuOpts)` | Controlled menu at window DIP `(X, Y)` |
 | `overlay.MenuBar` | `MenuBar(c, sections, renderTrigger, renderItem, opts...) ui.Node` | Horizontal `RoleMenuBar` with hover-switch while open |
-| `overlay.EditMenuItems` | `EditMenuItems(enabled, run) []MenuItem` | Standard Cut / Copy / Paste / Select All with platform shortcuts |
+| `overlay.EditMenuItems` | `EditMenuItems(enabled, run) []MenuItem` | Standard Cut / Copy / Paste / Select All with display `Shortcut` plus structured `ShortcutKey`/`ShortcutMods`/`Accelerator` (`NativeAccelerator()`) |
 
 Setting `Flyout: true` upgrades root and nested submenus into OS-backed `ui.Flyout` windows via `c.OpenFlyout` (auto-falls back to `Node.Portal` in headless `uitest` or when unsupported).
 

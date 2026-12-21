@@ -143,7 +143,7 @@ func SplitPane(
 ) ui.Node
 ```
 
-Two-pane resizable container with a focusable `RoleSplitter` sash (`SashState{Ratio, Dragging, Hovered, Focused, Collapsed, Index}`).
+Two-pane resizable container with a focusable `RoleSplitter` sash (`SashState{Ratio, Dragging, Hovered, Focused, Collapsed, Index}`). Pane bodies are isolated via `ui.Memo` + `ui.Flex` ratios so dragging the sash does not rebuild either pane subtree or bounce on mount.
 
 ::param-field
 +++

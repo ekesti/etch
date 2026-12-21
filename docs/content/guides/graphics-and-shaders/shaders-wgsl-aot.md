@@ -281,7 +281,7 @@ Inline 48-byte uniform bank (`params.Uniforms()`).
 ::
 
 ::param-field{name="UniformChannels" type="[3][4]ui.Channel" default="zero"}
-Optional L1 [`ui.Channel`](../motion/motion.md) overrides mirroring `Uniforms` (`row*4 + col`, slots `0..11`). Zero `ui.Channel{}` entries keep the static `Uniforms[row][col]` value; active channels patch the GPU uniform slot directly in L1 `ChannelBank` at display refresh rate with **zero L2 rebuilds and zero allocations** (supported by both `ui.Shader` and `Canvas.DrawShader`).
+Optional L1 [`ui.Channel`](../motion/motion.md) overrides mirroring `Uniforms` (`row*4 + col`, slots `0..11`). Zero `ui.Channel{}` entries keep the static `Uniforms[row][col]` value; active channels patch the GPU uniform slot directly in L1 `ChannelBank` at display refresh rate with **zero L2 rebuilds and zero allocations** (supported across `ui.MaterialShader`, `ui.Shader`, and `Canvas.DrawShader`).
 ::
 
 ::param-field{name="Tex0..Tex3" type="gpu.TextureHandle" default="invalid"}
@@ -304,6 +304,8 @@ Accessibility label (`RoleImage`).
 
 :::tabs{group="shader-usage" label="Ways to render a ShaderAsset"}
 ::tab{label="ui.Shader" value="widget" badge="Standalone"}
+Zero-allocation sugar over `ui.Box(c).Material(ui.MaterialShader(...))` — chaining `.Radius(...)`, `.Corners(...)`, or `.CornerStyle(...)` works identically:
+
 ```go [shader_widget.go]
 ui.Shader(c, fx.BrandGlow, ui.ShaderOpts{
 	Width:    240,
@@ -317,14 +319,16 @@ ui.Shader(c, fx.BrandGlow, ui.ShaderOpts{
 ```
 ::
 ::tab{label="ui.MaterialShader" value="material" badge="Surface"}
-Supports child layout, borders, shadows, and `CornerStyle` (`CornerContinuous` / `CornerBevel`):
+Single zero-alloc L1 shader engine supporting child layout, borders, shadows, `UniformChannels`, `Tex0..Tex3`, `BackdropBlur`, `FilterNearest`, and `CornerStyle` (`CornerContinuous` / `CornerBevel`):
 
 ```go [material_shader.go]
 ui.Box(c).
 	Size(ui.Px(280), ui.Px(140)).
 	Radius(20).
 	CornerStyle(ui.CornerContinuous).
-	Material(ui.MaterialShader(fx.BrandGlow, params.Uniforms())).
+	Material(ui.MaterialShader(fx.BrandGlow, ui.ShaderOpts{
+		Uniforms: params.Uniforms(),
+	})).
 	Body(func() {
 		ui.Text(c, "Rendered cleanly over the custom shader")
 	})
@@ -351,7 +355,7 @@ matHandle := c.Resources().UseShader(fx.BrandGlow)
 
 ### Backdrop-Reading Shaders
 
-Set `backdrop=true` in the directive, sample `etch_sample(0, frag.uv)`, and pass a positive `BackdropBlur` (or `Material.BlurRadius > 0`):
+Set `backdrop=true` in the directive, sample `etch_sample(0, frag.uv)`, and pass a positive `BackdropBlur` (or `Material.WithBackdropBlur(...)`):
 
 ::code-group
 ```wgsl [fx/tinted_glass.etch.wgsl]

@@ -16,7 +16,7 @@ collapsed = true
 ::
 ::card{title="Text Editing (kit/edit)" href="/guides/kit/edit" badge="edit" description="UTF-16 IME TextBuffer, TextInput, TextArea, NumberInput, and validated form composition."}
 ::
-::card{title="Collections (kit/collection)" href="/guides/kit/collection" badge="collection" description="Virtualized Listbox, Select, Combobox, Table with GridMode, and TreeView."}
+::card{title="Collections (kit/collection)" href="/guides/kit/collection" badge="collection" description="Virtualized Listbox, Select, Combobox, CommandPalette, Table with GridMode, TreeView, TagInput, and Sortable."}
 ::
 ::card{title="Navigation (kit/nav)" href="/guides/kit/nav" badge="nav" description="Tabs, spring-animated Segmented, Breadcrumb, Toolbar, and multi-view shell recipe."}
 ::
@@ -66,9 +66,9 @@ l3.direct -> pub.sys
 | `kit/focus` | `RovingController`, `Typeahead`, `SelectionModel[T]`, `DismissReason`, `HoverDelayGroup` | [Overlays and Focus](./overlays-and-focus.md) |
 | `kit/control` | `Button`, `ToggleButton`, `Link`, `Checkbox`, `Toggle`, `Switch`, `CheckboxGroup`, `RadioGroup`, `Slider`, `RangeSlider`, `Progress`, `Meter`, `Disclosure`, `Accordion`, `FormField`, `ColorPicker` | [Controls](./control.md) |
 | `kit/edit` | `TextBuffer`, `TextInput`, `TextArea`, `NumberInput` | [Text Editing](./edit.md) |
-| `kit/collection` | `Listbox`, `Select`, `Combobox`, `Table` (`GridMode`), `TreeView` | [Collections](./collection.md) |
-| `kit/nav` | `Tabs`, `Segmented`, `Breadcrumb`, `Toolbar` | [Navigation](./nav.md) |
-| `kit/overlay` | `Dialog`, `AlertDialog`, `Sheet`, `Popover`, `Tooltip`, `Menu`, `ContextMenu`, `MenuBar`, `MenuFlyout`, `ToastStore`, `Toaster` | [Overlays and Focus](./overlays-and-focus.md) |
+| `kit/collection` | `Listbox`, `Select`, `Combobox`, `CommandPalette`, `Table` (`GridMode`), `TreeView`, `TagInput`, `Sortable` | [Collections](./collection.md) |
+| `kit/nav` | `Tabs`, `Segmented`, `Breadcrumb`, `Toolbar` (`CurrentToolbar`/`RegisterToolbarItem`) | [Navigation](./nav.md) |
+| `kit/overlay` | `Dialog`, `AlertDialog`, `Sheet`, `Popover`, `Tooltip`, `Menu`, `AttachMenu`, `ContextMenu`, `MenuBar`, `MenuFlyout`, `ToastStore`, `Toaster` | [Overlays and Focus](./overlays-and-focus.md) |
 | `kit/pane` | `ScrollArea` (`ScrollbarStyle`, `ScrollbarParts`), `SplitPane` (`SashState`) | [Panes](./pane.md) |
 
 ## Four Composition Patterns
@@ -111,7 +111,7 @@ control.Slider(c, vol, func(c *ui.Ctx, p control.SliderParts) {
 ```
 ::
 ::tab{label="4. Attach* Decorators" value="attach" badge="Overlays"}
-`AttachPopover`, `AttachTooltip`, `AttachContextMenu` wire overlay triggers onto an existing `ui.Node` in the same build pass, keeping handlers in the caller's scope so open/close rebuilds never duplicate trigger listeners.
+`AttachPopover`, `AttachMenu`, `AttachTooltip`, `AttachContextMenu` wire overlay triggers onto an existing `ui.Node` in the same build pass (preserving and merging existing `Access` fields such as `control.Button` Role/Label/TestID/OnAction), keeping handlers in the caller's scope so open/close rebuilds never duplicate trigger listeners.
 ::
 :::
 

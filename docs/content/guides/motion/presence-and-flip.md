@@ -8,8 +8,8 @@ description = "Animate mount/unmount lifecycles with ui.Presence (including decl
 
 Two declarative primitives :badge[L1]{variant="tip"} animate lifecycle and layout changes with **zero L2 rebuilds during flight**:
 
-- **`ui.Presence`**: Keeps exiting subtrees mounted until their L1 exit animation settles, then unmounts and releases the channel; supports declarative `From` visual overrides alongside `PresenceState.Progress`.
-- **`Node.Animate`**: SwiftUI-style implicit L1 animation in [`ChannelBank`](./motion.md) that diffs visual properties (`Bg`, `Fg`, `Border`, `Opacity`, `Radius`, `Translate`, `Scale`, `Rotate`) and optional parent-relative 2D FLIP `Layout`/`Size` shifts across commits.
+- **`ui.Presence`**: Keeps exiting subtrees mounted until their L1 exit animation settles, then unmounts and releases the channel; supports declarative `From` (`ui.PresenceVisual`) overrides alongside `PresenceState.Progress` and composes cleanly with child `.Bind()` bindings.
+- **`Node.Animate`**: SwiftUI-style implicit L1 animation in [`ChannelBank`](./motion.md) that diffs visual properties (`Bg`, `Fg`, `Border`, `Opacity`, `Radius`, `Translate`, `Scale`, `Rotate`) and optional parent-relative 2D FLIP `AnimPos`/`AnimSize` shifts across commits.
 
 ## Enter and Exit with `ui.Presence`
 
@@ -86,9 +86,9 @@ Timed exit transition overriding `Exit`.
 ::param-field
 +++
 name = "From"
-type = 'ui.Visual'
+type = 'ui.PresenceVisual'
 +++
-Declarative enter-from / exit-to overrides (`Opacity`, `Scale`/`ScaleXY`, `Translate`/`TranslateX`/`TranslateY`) automatically bound on direct child nodes of `fn`, interpolating from `From` toward each node's committed values across `Progress` `[0..1]`.
+Declarative enter-from / exit-to overrides (`Opacity`, `Scale`, `ScaleX`, `ScaleY`, `Translate`, `TranslateX`, `TranslateY`, `Rotate`) automatically bound on direct child nodes of `fn`, interpolating from `From` toward each node's committed values across `Progress` `[0..1]` and composing with any existing child `.Bind()` channels.
 ::
 
 ::param-field
@@ -139,7 +139,7 @@ func Banner(c *ui.Ctx, show *ui.State[bool]) {
 	ui.Presence(c, visible, ui.PresenceSpec{
 		Enter: ui.SpringSnappy(),
 		Exit:  ui.SpringGentle(),
-		From:  ui.Visual{}.Opacity(0).TranslateY(-12).Scale(0.96),
+		From:  ui.PresenceVisual{}.Opacity(0).TranslateY(-12).Scale(0.96),
 	}, func(c *ui.Ctx, ps ui.PresenceState) {
 		h := ui.Row(c).
 			PadXY(16, 12).
@@ -182,7 +182,7 @@ func (n Node) Animate(a Anim) Node
 
 On each commit, `ChannelBank` snapshots previous vs. current committed properties for nodes carrying `.Animate(...)` keyed by `Anim.Key` (defaulting to the node's `ui.Key`). Any changed property included in `Anim.Props` (defaulting to `ui.AnimVisual`: `Bg`, `Fg`, `Border`, `Opacity`, `Radius`, `Translate`, `Scale`, `Rotate`) spawns or retargets a pointer-free L1 `propLease` (preserving velocity on interruption) with zero idle channels at rest.
 
-When `Layout: true` and/or `Size: true`, L1 also tracks parent-relative bounds `(X, Y, W, H)`. When a sibling shifts by `> 0.5` DIP under the same parent, L1 computes the inverse delta `(dx, dy, dw, dh) = prev - curr` and plays up to four pointer-free FLIP springs (or transitions) decaying back to `0`.
+When `Props` includes `ui.AnimPos` and/or `ui.AnimSize`, L1 also tracks parent-relative bounds `(X, Y, W, H)`. When a sibling shifts by `> 0.5` DIP under the same parent, L1 computes the inverse delta `(dx, dy, dw, dh) = prev - curr` and plays up to four pointer-free FLIP springs (or transitions) decaying back to `0`.
 
 ```lineform
 title "FLIP Measure, Invert, and Play Pipeline (L1 ChannelBank)"
@@ -241,29 +241,11 @@ Stable animation/FLIP identity. When `0`, uses the enclosing `ui.Key`; if both a
 
 ::param-field
 +++
-name = "Layout"
-type = 'bool'
-default = "false"
-+++
-Animates parent-relative X/Y position deltas (FLIP; ORs `ui.AnimPos` into `Props`).
-::
-
-::param-field
-+++
-name = "Size"
-type = 'bool'
-default = "false"
-+++
-Animates W/H size deltas (FLIP; ORs `ui.AnimSize` into `Props`), interpolating background, border, and clip rect. Set both `Layout: true, Size: true` for full 2D position + size FLIP.
-::
-
-::param-field
-+++
 name = "Props"
 type = 'ui.AnimProp'
 default = "0 (ui.AnimVisual)"
 +++
-Selective property bitmask (`uint16`) controlling which properties `.Animate(...)` tracks. Zero value defaults to `ui.AnimVisual` (`AnimBg | AnimFg | AnimBorder | AnimOpacity | AnimRadius | AnimTranslate | AnimScale | AnimRotate`). Combine individual flags (`AnimPos`, `AnimSize`, `AnimBg`, `AnimFg`, `AnimBorder`, `AnimOpacity`, `AnimRadius`, `AnimTranslate`, `AnimScale`, `AnimRotate`) or presets (`AnimColors`, `AnimTransform`, `AnimVisual`, `AnimAll`) so implicit color/border transitions never hijack scroll-linked transforms:
+Selective property bitmask (`uint16`) controlling which properties `.Animate(...)` tracks. Zero value defaults to `ui.AnimVisual` (`AnimBg | AnimFg | AnimBorder | AnimOpacity | AnimRadius | AnimTranslate | AnimScale | AnimRotate`). Include `ui.AnimPos` (X/Y layout FLIP) and/or `ui.AnimSize` (W/H size FLIP, interpolating background, border, and clip rect) in `Props`, or combine individual flags (`AnimPos`, `AnimSize`, `AnimBg`, `AnimFg`, `AnimBorder`, `AnimOpacity`, `AnimRadius`, `AnimTranslate`, `AnimScale`, `AnimRotate`) and presets (`AnimColors`, `AnimTransform`, `AnimVisual`, `AnimAll`) so implicit color/border transitions never hijack scroll-linked transforms:
 
 ```go [selective_anim.go]
 // Animate only background and border color; leave scroll-bound TranslateY untouched.
@@ -293,8 +275,7 @@ func TaskList(c *ui.Ctx, tasks []Task, expandedID *ui.State[uint64]) {
 					Clip(ui.ClipRounded).
 					Bg(bg).
 					Animate(ui.Anim{
-						Layout: true,
-						Size:   true,
+						Props:  ui.AnimVisual | ui.AnimPos | ui.AnimSize,
 						Spring: ui.SpringSnappy(),
 					}).
 					OnClick(func(*ui.InputEvent) {
@@ -324,5 +305,5 @@ func TaskList(c *ui.Ctx, tasks []Task, expandedID *ui.State[uint64]) {
 | **Scrolling** | FLIP tracks parent-relative bounds; L1 scroll transforms do not trigger false FLIPs. | Let [`Node.Scroll`](./scroll-and-pan.md) scroll in L1; never mutate `.Pos()` from scroll offsets. |
 | **Reparenting** | Cross-parent moves do not FLIP. | Keep siblings under the same parent (`Grid`, `Wrap`, `Row`, `Col`, or shared `ZStack`). |
 | **Missing / index keys** | No `ui.Key` means no-op; slice index keys swap the wrong items on reorder. | Wrap items in `ui.Key(c, item.StableID, ...)` or set `Anim.Key`. |
-| **Size FLIP + text** | `Size: true` interpolates bg/border/clip without re-wrapping text each frame. | Pair with `.Clip(ui.ClipRect)` or `.Clip(ui.ClipRounded)`. |
+| **Size FLIP + text** | `ui.AnimSize` interpolates bg/border/clip without re-wrapping text each frame. | Pair with `.Clip(ui.ClipRect)` or `.Clip(ui.ClipRounded)`. |
 | **`Presence` + FLIP** | Exiting siblings keep occupying layout flow until exit settles. | Position exiting items with `.Absolute()` or trigger sibling FLIP once removed from flow. |

@@ -23,9 +23,9 @@ import (
 	// L3 headless accessible widgets (public APIs only)
 	"ekesti.dev/etch/kit/control"    // Button, Link, Checkbox, Switch, RadioGroup, Slider, FormField, ColorPicker
 	"ekesti.dev/etch/kit/edit"       // TextBuffer, TextInput, TextArea, NumberInput
-	"ekesti.dev/etch/kit/collection" // Listbox, Select, Combobox, Table, TreeView
+	"ekesti.dev/etch/kit/collection" // Listbox, Select, Combobox, CommandPalette, Table, TreeView, TagInput, Sortable
 	"ekesti.dev/etch/kit/nav"        // Tabs, Toolbar, Breadcrumb, Segmented
-	"ekesti.dev/etch/kit/overlay"    // Dialog, AlertDialog, Sheet, Popover, Tooltip, Menu, ContextMenu, Toaster
+	"ekesti.dev/etch/kit/overlay"    // Dialog, AlertDialog, Sheet, Popover, Tooltip, Menu, AttachMenu, ContextMenu, Toaster
 	"ekesti.dev/etch/kit/pane"       // SplitPane, ScrollArea
 	"ekesti.dev/etch/kit/focus"      // roving focus, selection models, typeahead, dismiss reasons
 
@@ -99,15 +99,15 @@ These compile cleanly yet silently misbehave or deadlock if violated:
 | `ui.Pct` | Fraction in `[0, 1]` (`Pct(50)` = 5000%) | Pass `ui.Pct(0.5)` for 50%. |
 | `Shrink` default | Flex `Shrink` defaults to `0` (unlike CSS `1`) | Add `.Shrink(1)` on children that must compress. |
 | Flex 0px collapse | `Fill`/`Flex` start at `mMin = 0` and inherit `shrink = flex` | Add `.MinW(...)` / `.MinH(...)` under contention. |
-| Grid indices | `GridPlacement(colStart, rowStart, colSpan, rowSpan)` is **1-based** | `0` means auto; use `1` for first track. |
-| `ui.Visual` value | `ui.Node` mutates in place; `ui.Visual` is an immutable value | Always assign returns (`s = s.Bg(...)`). |
+| Grid indices & alignment | `GridPlacement(colStart, rowStart, colSpan, rowSpan)` is **1-based**; `AlignAuto` (zero) stretches in `Grid` | `0` means auto; use `1` for first track; pass `ui.AlignStart` explicitly when you want start alignment in `Grid`. |
+| `ui.Visual` value | `ui.Node` mutates in place; `ui.Visual` & `ui.PresenceVisual` are immutable values | Always assign returns (`s = s.Bg(...)`, `p = p.Opacity(0)`). |
 | Zero vs clear | `ui.Color{}` means unset/inherit (`IsZero() == true`) | Use `ui.Transparent()` for explicit clear. |
 | Clip vs radius | `.Radius(...)` does **not** clip children (`.Scroll()` clips rect only) | Add `.Clip(ui.ClipRounded)`. |
 | Scrollport `1e6` | Inside `.Scroll()`, scroll-axis size is **`scrollUnbounded = 1e6` DIP** | Bound the scroll container; give children intrinsic/fixed scroll-axis sizes. |
 | `Get` vs `Peek` | `Get(c)` subscribes scope; conditional hooks shift slots | `Get(c)` in narrow `ui.Scope`; `Peek()` in handlers; embed widget fields in one `ui.Use[state](c)` or wrap conditional hooks in `ui.Key`. (`c.WakeAfter` is non-positional.) |
 | `Scope` vs `Memo` | `Memo[P](c, props, fn)` skips `fn` when `props == prevProps` and reactive reads are clean | Pass a named function (`ui.Memo(c, props, Sidebar)`) for 0 closure allocs, or use `ui.Scope(c, fn)` for inline closures. `c.Env()`/`TextScale()`/`HighContrast()`/`Viewport()`/`Scale()` auto-subscribe. |
 | `*ui.Ref` queries | `Ref.IsFocused(c)` / `IsFocusVisible(c)` / `FocusWithin(c)` take `c *ui.Ctx` | Pass `c` during build for O(1) targeted focus subscription, or `nil` in handlers. Commands (`Focus`/`Blur`/`ScrollIntoView`/`RequestDraw`) are goroutine-safe. Never store `*ui.Ctx`/`ui.Node`. |
-| `ui.For` and `ui.ForN` | Comparable `T` in `ui.For` auto-diffs `item != prevItem` in O(1); pointers/non-comparables skip when clean | Use value structs, `*ui.State[T]`, or `Provide` for mutable row data; use `ui.ForN` with `ForOpts{UniformExtent, Overscan}` for index-addressed 100k+ lists. |
+| `ui.For` and `ui.ForN` | Comparable `T` in `ui.For` auto-diffs `item != prevItem` in O(1); non-comparable `T` and `ui.ForN` rebuild on parent rebuild | Use value structs, `*ui.State[T]`, or `Provide` for mutable row data; use `ui.ForN` with `ForOpts{UniformExtent, Overscan}` for index-addressed 100k+ lists. |
 | `WithSoftware` cap | Inline closures leak `shaderAssetSlots` (hard cap `65,535`) | Pass a package-level function. Debug GPU drops with `etch ctl xray`/`pixel`, `ETCH_VK_VALIDATION=1`, `ETCH_D3D12_DEBUG=1`. |
 | UTF-16 vs runes | `gfx/text`/`ui.RichText` use runes; IME uses **UTF-16** code units | Convert explicitly at `sys/input.TextInputClient` boundaries. |
 | Lifecycle and panics | No `NewWindow` before `WhenReady`; `OpenFlyout` returns `nil` in `uitest` without `EnableFlyouts()` | Call `tv.EnableFlyouts()` in flyout tests; call `root.WaitTasks(ctx)` in `OnWillQuit`/`OnQuit`. `App.Exit` skips quit hooks. |
@@ -204,7 +204,7 @@ func TestFeatureFlow(t *testing.T) {
 	}
 
 	tv.AssertNoDevWarnings(t)
-	tv.AssertAuditParity(t, 0)
+	tv.AssertAuditRebuildParity(t, 0)
 	// ETCH_UPDATE_GOLDENS=1 to update; ETCH_GOLDEN_DIFF_DIR=/tmp/diffs for diffs:
 	// tv.AssertGolden(t, "testdata/feature_flow.png", 0.0)
 }

@@ -1,7 +1,7 @@
 +++
 title = "Collections (kit/collection)"
 nav_title = "Collections"
-description = "Virtualized Listbox, Select, Combobox, Table with GridMode, and TreeView widgets in ekesti.dev/etch/kit/collection."
+description = "Virtualized Listbox, Select, Combobox, CommandPalette, Table with GridMode, TreeView, TagInput, and Sortable widgets in ekesti.dev/etch/kit/collection."
 +++
 
 # Collections (`kit/collection`)
@@ -192,7 +192,7 @@ func Combobox[T any](
 ) ui.Node
 ```
 
-Composes `edit.TextInput` (`RoleComboBox`) with a portal option list (or `Inline: true` for command palettes). Focus stays in the input while :kbd[↑] / :kbd[↓] highlight options (`ComboboxItemState{Highlighted, Selected, Disabled, Index, Count}`). Key options: `Filter` (default case-insensitive substring), `OpenOnFocus`, `AllowCustomValue`, `ClearOnEscape`, `RenderInput`, `RenderPopup`, `Scroll`/`ItemHeight`/`MaxHeight`.
+Composes `edit.TextInput` (`RoleComboBox`, via `TextInputOpts.RenderText`) with a portal option list (or `Inline: true` for embedded pickers). Focus stays in the input while :kbd[↑] / :kbd[↓] highlight options (`ComboboxItemState{Highlighted, Selected, Disabled, Index, Count}`). Key options: `Filter` (default case-insensitive substring), `OpenOnFocus`, `AllowCustomValue`, `ClearOnEscape`, `RenderInput`, `RenderPopup`, `Scroll`/`ItemHeight`/`MaxHeight`.
 
 ```go [city_combobox.go]
 city := ui.UseState(c, "")
@@ -227,6 +227,20 @@ collection.Combobox(c, city, query, cities,
 ).Size(ui.Px(220), ui.Px(32)).PadXY(10, 6).Radius(6).
 	Bg(ui.Hex(0x0F172A)).Border(ui.Stroke(1, ui.Hex(0x334155)))
 ```
+
+## `collection.CommandPalette`
+
+```go [command_palette_sig.go]
+func CommandPalette(
+	c *ui.Ctx,
+	open *ui.State[bool],
+	query *ui.State[string],
+	items []CommandItem,
+	opts ...CommandPaletteOpts,
+)
+```
+
+Headless modal command palette composing `overlay.Dialog` (modal backdrop, focus trap, :kbd[Esc]/outside dismissal, focus restoration) and `edit.TextInput` (full UTF-16 IME/CJK, caret, selection, and clipboard support). Keys filtered rows stably by `CommandItem.ID`, exposes `RoleDialog`, `RoleComboBox`, `RoleList`, and `RoleListItem`, and supports grouped sections, custom `Filter`, and keyboard navigation (:kbd[↑]/:kbd[↓]/:kbd[Home]/:kbd[End]/:kbd[Enter]/:kbd[Esc]).
 
 ## `collection.Table[T]` and `GridMode`
 

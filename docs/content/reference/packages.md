@@ -56,9 +56,9 @@ native.e -> core.w
 | [`ekesti.dev/etch/kit`](./kit-api.md) | L3 Overview | Package documentation index for optional L3 headless primitives (no runtime symbols). ([Kit Overview](../guides/kit/index.md)) |
 | [`ekesti.dev/etch/kit/control`](./kit-api.md#kitcontrol) | L3 Kit | `Button`, `Link`, `Checkbox`, `Switch`, `RadioGroup`, `Slider`, `Progress`, `Meter`, `Accordion`, `FormField`, `ColorPicker`, `Calendar`, `DatePicker`. ([Controls](../guides/kit/control.md)) |
 | [`ekesti.dev/etch/kit/edit`](./kit-api.md#kitedit) | L3 Kit | `gfx/text`-backed `TextBuffer` (UTF-16/IME, undo/redo), `TextInput`, `TextArea`, `NumberInput`. ([Text Editing](../guides/kit/edit.md)) |
-| [`ekesti.dev/etch/kit/collection`](./kit-api.md#kitcollection) | L3 Kit | `Listbox`, `Select`, `Combobox`, `Table`, `TreeView`, `Sortable`, `TagInput`. ([Collections](../guides/kit/collection.md)) |
-| [`ekesti.dev/etch/kit/nav`](./kit-api.md#kitnav) | L3 Kit | `Tabs`, `Toolbar`, `Breadcrumb`, `Segmented`. ([Navigation](../guides/kit/nav.md)) |
-| [`ekesti.dev/etch/kit/overlay`](./kit-api.md#kitoverlay) | L3 Kit | `Popover`, `HoverCard`, `Tooltip`, `Menu`, `ContextMenu`, `MenuBar`, `Dialog`, `AlertDialog`, `Sheet`, `CommandPalette`, `Toaster`. ([Overlays and Focus](../guides/kit/overlays-and-focus.md)) |
+| [`ekesti.dev/etch/kit/collection`](./kit-api.md#kitcollection) | L3 Kit | `Listbox`, `Select`, `Combobox`, `CommandPalette`, `Table`, `TreeView`, `Sortable`, `TagInput`. ([Collections](../guides/kit/collection.md)) |
+| [`ekesti.dev/etch/kit/nav`](./kit-api.md#kitnav) | L3 Kit | `Tabs`, `Toolbar` (`CurrentToolbar`/`RegisterToolbarItem`), `Breadcrumb`, `Segmented`. ([Navigation](../guides/kit/nav.md)) |
+| [`ekesti.dev/etch/kit/overlay`](./kit-api.md#kitoverlay) | L3 Kit | `Popover`, `HoverCard`, `Tooltip`, `Menu`, `AttachMenu`, `ContextMenu`, `MenuBar`, `Dialog`, `AlertDialog`, `Sheet`, `Toaster`. ([Overlays and Focus](../guides/kit/overlays-and-focus.md)) |
 | [`ekesti.dev/etch/kit/pane`](./kit-api.md#kitpane) | L3 Kit | `SplitPane`, `PanelGroup`, `Sidebar`, `ScrollArea`. ([Panes](../guides/kit/pane.md)) |
 | [`ekesti.dev/etch/kit/focus`](./kit-api.md#kitfocus) | L3 Kit | Roving focus controllers, WAI-ARIA typeahead, selection models, dismiss reasons, hover-delay groups. ([Overlays and Focus](../guides/kit/overlays-and-focus.md)) |
 

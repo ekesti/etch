@@ -85,8 +85,8 @@ Both bind bidirectionally to `value` inside an inner `ui.Memo` and return the ro
 | `Purpose`, `Password`, `MaskChar` | `TextInput` | IME/AT hint; masks text (`'•'`), sets `AccessPassword`, blocks Cut/Copy |
 | `Dir`, `Placeholder`, `Style` | Both | Text direction, placeholder, base font style (auto-scaled by `c.TextScale()`) |
 | `AcceptTab`, `NoWrap`, `Scroll` | `TextArea` | Inserts `\t`, disables soft wrap, attaches GPU scrolling following caret |
-| `OnSubmit`, `OnCancel` | Both | `OnSubmit`: :kbd[Enter] (`TextInput`) / :kbd[⌘] :kbd[Enter] or :kbd[Ctrl] :kbd[Enter] (`TextArea`); `OnCancel`: :kbd[Esc] |
-| `Render`, `RenderContextMenu` | Both | Custom renderer (wire `st.OnTextLayout`!) and context menu override |
+| `OnSubmit`, `OnCancel`, `OnTextInput` | Both | `OnSubmit`: :kbd[Enter] (`TextInput`) / :kbd[⌘] :kbd[Enter] or :kbd[Ctrl] :kbd[Enter] (`TextArea`); `OnCancel`: :kbd[Esc]; `OnTextInput`: raw text event hook |
+| `Render`, `RenderText`, `RenderContextMenu` | `Render`/`RenderContextMenu` (Both), `RenderText` (`TextInput`) | `RenderText` customizes only the text node (e.g. `ui.RichText` query highlighting or `RoleComboBox` access) while preserving built-in selection, IME underlines, `TranslateX(-ScrollX)`, caret blink, and `OnTextLayout`; `Render` replaces the full inner renderer |
 
 :::accordion
 ::accordion-item{title="Platform keyboard shortcuts (TextInput and TextArea)"}

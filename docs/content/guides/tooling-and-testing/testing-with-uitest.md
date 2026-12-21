@@ -207,7 +207,7 @@ High-level helpers advance the virtual clock realistically, dispatch OS-ordered 
 | Symbol | Signature | Behavior |
 | :--- | :--- | :--- |
 | `KeyDown` / `KeyUp` | `KeyDown(key, mods...)` · `KeyUp(key, mods...)` | Dispatch `KeyPressed` / `KeyReleased` with optional `input.Modifiers`. |
-| `PressKey` | `PressKey(key, mods...)` | Press, `+16ms`, release (auto-fills `Text` for unmodified printable ASCII). |
+| `PressKey` | `PressKey(key, mods...)` | Press, `+16ms`, release (auto-fills `Text` including shifted digits/punctuation and delivers matching `TextInput`). |
 | `TypeText` / `TypeInto` | `TypeText(s)` · `TypeInto(t, id, s)` | Deliver committed `TextInput` string (with optional click-to-focus). |
 | `Focus` | `Focus(key)` · `FocusTestID(t, id)` | Focus programmatically by `ui.NodeKey` or `TestID`. |
 | `Tab` | `Tab(shift bool)` | Send `Tab` (or `Shift+Tab`). |
@@ -274,7 +274,7 @@ if st := tv.IdleStatus(); !st.Idle {
 
 ## Testing OS-Backed `Flyout`s (`MockFlyoutHost`)
 
-Call `tv.EnableFlyouts()` to intercept `ui.Flyout` / [`kit/overlay`](../kit/overlays-and-focus.md) windows headlessly through the real `Surface` bridge. Each `*MockFlyout` exposes `Spec`, `Parent`, `Width`, `Height`, `Shown`, `Closed`, and `Show`, `Focus`, `SetAnchor`, `Invalidate`, `Close`, `OnClose`, `StepFrame`, `DispatchEvent`, and `AccessTree`.
+Call `tv.EnableFlyouts()` to intercept `ui.Flyout` / [`kit/overlay`](../kit/overlays-and-focus.md) windows headlessly through the real `Surface` bridge. Each `*MockFlyout` exposes `Spec`, `Parent`, `Width`, `Height`, `Shown`, `Closed`, and `Show`, `Focus`, `SetAnchor`, `Invalidate`, `Close`, `OnBeforeClose`, `OnClosed`, `StepFrame`, `DispatchEvent`, and `AccessTree`.
 
 ```go [flyout_test.go]
 func TestContextMenuFlyout(t *testing.T) {
@@ -344,12 +344,12 @@ ETCH_GOLDEN_DIFF_DIR=/tmp/golden-diffs go test ./... # write .actual/.expected/.
 
 ### Incremental vs. Full-Rebuild Parity
 
-`tv.AssertAuditParity(t, maxDelta...)` rebuilds a fresh `TestRoot` at the current state and compares every pixel against `tv`'s incremental state:
+`tv.AssertAuditRebuildParity(t, maxDelta...)` (or `tv.AuditRebuildParity(maxDelta)`) rebuilds a fresh `TestRoot` at the current state and compares every pixel against `tv`'s incremental state:
 
 ```go [parity_test.go]
 tv.ClickTestID(t, "toggle-sidebar")
 tv.Settle()
-tv.AssertAuditParity(t, 0)
+tv.AssertAuditRebuildParity(t, 0)
 ```
 
 ## Runtime `DevWarning` Assertions
@@ -371,7 +371,7 @@ Diagnostics default to **on** in `uitest` (disable via `TestRootOpts.DisableDiag
 
 - **Run with `-race`:** `CGO_ENABLED=1 go test -race ./...` (plus `CGO_ENABLED=0 go build ./...`).
 - **Skip `Xvfb` on Linux:** `ui/uitest` runs natively without `WAYLAND_DISPLAY`.
-- **Pick the cheapest backend:** `BackendNoop` for logic/layout/a11y; `BackendSoftware` for goldens and `AssertAuditParity`.
+- **Pick the cheapest backend:** `BackendNoop` for logic/layout/a11y; `BackendSoftware` for goldens and `AssertAuditRebuildParity`.
 - **Always `t.Cleanup(tv.Close)`** and gate on `tv.AssertNoDevWarnings(t)`.
 - **Run independent tests with `t.Parallel()`:** `ui/uitest` holds no mutable package globals; avoid shared state and `t.Setenv`.
 - **Cross-OS font shaping:** CoreText, DirectWrite, and Pango differ slightly; pin text goldens to one CI OS, suffix per OS, or set `GoldenOptions`.

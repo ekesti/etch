@@ -142,7 +142,7 @@ Cycle placement via the toolbar button or `go tool etch ctl mount`: **`in_window
 | **Elements (`Elem`)** | L2 `ui.Root` / L1 surface / L0 GPU scene tree, search filter, layout badges, callsites toggle; right pane shows box model, clipped rects, a11y, flex/grid, rebuild counts, and live overrides (`Pad`, `Gap`, `W`, `H`, `Radius`, `Opacity`, `Bg`, `Hidden`) with Go export. |
 | **L1 Runtime (`L1`)** | Cards for **Pacer** (Hz, P95, cold wakes), **Wakeups** (residency, wake reason, dirty bits, timers), **Hit Router** (regions, hover/press/focus, cursor), **Motion** ([`ChannelBank`](../motion/motion.md) tracks, hover leases), and **SceneStore** (segments, dirty ranges/area). |
 | **Perf (`Perf`)** | 7 sub-tabs listed below. |
-| **Controls (`Ctrl`)** | External `etch ctl` feed, env simulator (dark, RTL, high contrast, reduce motion, DPI, locale including `en-XA`/`ar-XB`), motion clock (`pause`/`0.1x`/`0.25x`/`1x`/step), overlay masks, Layout/Idle/Parity audits, and `DevWarning` list. |
+| **Controls (`Ctrl`)** | External `etch ctl` feed, env simulator (dark, RTL, high contrast, reduce motion, DPI, locale including `en-XA`/`ar-XB`), motion clock (`pause`/`0.1x`/`0.25x`/`1x`/step), overlay masks, Layout/Idle audits + explicit on-demand GPU-vs-Software Parity audit, and `DevWarning` list. |
 | **Vault (`Vault`)** | Vault key count, retained bytes, namespace chips (`etch.win.*`, `etch.state.*`) with two-step Clear, plus live color/float design tokens. |
 
 ### `Perf` Sub-Tabs
