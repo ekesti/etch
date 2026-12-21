@@ -1,9 +1,13 @@
 package control
 
 import (
+	"math"
 	"slices"
+	"time"
 
+	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/kit/focus"
+	"ekesti.dev/etch/motion"
 	"ekesti.dev/etch/sys/input"
 	"ekesti.dev/etch/ui"
 )
@@ -24,6 +28,7 @@ type DisclosureOpts struct {
 	TestID       string
 	Disabled     bool
 	Transition   ui.TransitionSpec
+	Fold         bool
 	KeepMounted  bool
 	OnOpenChange func(bool)
 }
@@ -133,7 +138,7 @@ func Disclosure(
 			}
 
 			if renderContent != nil {
-				panelMounted := renderCollapsiblePanel(c, isOpen, o.Transition, o.KeepMounted, o.Label, panelRef, renderContent)
+				panelMounted := renderCollapsiblePanel(c, isOpen, o.Transition, o.Fold, o.KeepMounted, o.Label, panelRef, renderContent)
 				if isOpen && panelMounted {
 					trigger.AddControls(panelRef)
 				}
@@ -160,6 +165,7 @@ type AccordionOpts[T any] struct {
 	ItemLabel    func(T) string
 	ItemTestID   func(T) string
 	Transition   ui.TransitionSpec
+	Fold         bool
 	KeepMounted  bool
 	OnOpenChange func([]T)
 }
@@ -414,7 +420,7 @@ func Accordion[T any](
 								if body == nil {
 									return
 								}
-								panelMounted := renderCollapsiblePanel(rc, itemOpen, o.Transition, o.KeepMounted, itemLabel, panelRef, body)
+								panelMounted := renderCollapsiblePanel(rc, itemOpen, o.Transition, o.Fold, o.KeepMounted, itemLabel, panelRef, body)
 								if itemOpen && panelMounted {
 									header.AddControls(panelRef)
 								}
@@ -436,10 +442,17 @@ func Accordion[T any](
 		})
 }
 
+type foldPanelCtrl struct {
+	naturalH ui.State[float32]
+	measured bool
+	bodyGen  uint64
+}
+
 func renderCollapsiblePanel(
 	c *ui.Ctx,
 	isOpen bool,
 	spec ui.TransitionSpec,
+	fold bool,
 	keepMounted bool,
 	label string,
 	panelRef *ui.Ref,
@@ -448,25 +461,91 @@ func renderCollapsiblePanel(
 	if body == nil {
 		return false
 	}
+	if fold {
+		if spec.Duration == 0 && !spec.Instant && spec.Curve == nil {
+			spec = ui.TransitionSpec{Duration: 180 * time.Millisecond, Bezier: motion.EaseOutCubic()}
+		}
+		if c != nil && c.Env().Preferences.ReduceMotion {
+			spec.Instant = true
+		}
+	}
 	mountedOut := false
 	psSpec := ui.PresenceTransition(spec)
 	psSpec.KeepMounted = keepMounted
 
+	if !fold {
+		ui.Presence(c, isOpen, psSpec, func(c *ui.Ctx, ps ui.PresenceState) {
+			mountedOut = true
+			panel := ui.Col(c).Ref(panelRef).Access(ui.Access{
+				Role:  input.RoleRegion,
+				Label: label,
+			})
+			if ps.Closed {
+				panel = panel.Collapsed()
+			}
+			panel.Body(func() {
+				body(c, panel, DisclosureState{
+					Open:     isOpen,
+					Entering: ps.Entering,
+					Exiting:  ps.Exiting,
+					Progress: ps.Progress,
+				})
+			})
+		})
+		return mountedOut
+	}
+
+	fc := ui.Use[foldPanelCtrl](c)
+	fc.bodyGen++
+	bodyGen := fc.bodyGen
+
 	ui.Presence(c, isOpen, psSpec, func(c *ui.Ctx, ps ui.PresenceState) {
 		mountedOut = true
-		panel := ui.Col(c).Ref(panelRef).Access(ui.Access{
-			Role:  input.RoleRegion,
-			Label: label,
-		})
-		if ps.Closed {
-			panel = panel.Collapsed()
-		}
-		panel.Body(func() {
-			body(c, panel, DisclosureState{
-				Open:     isOpen,
-				Entering: ps.Entering,
-				Exiting:  ps.Exiting,
-				Progress: ps.Progress,
+		// Isolate per-frame clip-height ticks inside a tiny 2-node Scope while
+		// Memo-isolating caller content so large panel subtrees never rebuild
+		// during 120-144 Hz folding.
+		ui.Scope(c, func(c *ui.Ctx) {
+			natH := fc.naturalH.Get(c)
+			clipBox := ui.Col(c).
+				Ref(panelRef).
+				Clip(ui.ClipRect).
+				Access(ui.Access{
+					Role:  input.RoleRegion,
+					Label: label,
+				})
+			if ps.Closed {
+				clipBox = clipBox.Collapsed()
+			} else {
+				clipBox = clipBox.Bind().Opacity(ps.Progress).Node()
+				if ps.Entering || ps.Exiting {
+					p := ps.Progress.Observe(c)
+					if fc.measured && natH > 0 {
+						clipBox = clipBox.H(ui.Px(max(natH*p, 0)))
+					} else if ps.Entering {
+						// Start clipped at 0px on first frame while inner Shrink(0)
+						// child still lays out to measure natural height without a 1-frame jump.
+						clipBox = clipBox.H(ui.Px(0))
+					}
+				}
+			}
+			clipBox.Body(func() {
+				ui.Memo(c, bodyGen, func(c *ui.Ctx, _ uint64) {
+					inner := ui.Col(c).Shrink(0).OnLayout(func(b, _ geom.RectF) {
+						h := float32(b.H)
+						if h > 0 && (!fc.measured || math.Abs(float64(h-fc.naturalH.Peek())) > 0.5) {
+							fc.measured = true
+							fc.naturalH.Set(h)
+						}
+					})
+					inner.Body(func() {
+						body(c, inner, DisclosureState{
+							Open:     isOpen,
+							Entering: ps.Entering,
+							Exiting:  ps.Exiting,
+							Progress: ps.Progress,
+						})
+					})
+				})
 			})
 		})
 	})
