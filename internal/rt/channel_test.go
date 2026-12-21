@@ -1059,6 +1059,62 @@ func TestSyncFrameNewlyArmedAnimationsSkipPreIdleDTAndWallDT(t *testing.T) {
 	}
 }
 
+func TestAnimateFreshRetargetDoesNotStarveActiveChannels(t *testing.T) {
+	bank := NewChannelBank()
+	spCh := bank.Create(ChanSpring, 0)
+	trCh := bank.Create(ChanTransition, 0)
+	scCh := bank.Create(ChanScroll, 0)
+	bank.ConfigureScroll(scCh, motion.ScrollSpec{MaxOffset: 500})
+
+	spSpec := AnimSpec{Kind: ChanSpring, Spring: motion.SpringSpec{Stiffness: 300, Damping: 30, Mass: 1}}
+	trSpec := AnimSpec{Kind: ChanTransition, Transition: motion.TransitionSpec{Duration: 200 * time.Millisecond}}
+	scSpec := AnimSpec{Kind: ChanScroll, Spring: motion.SpringSpec{Stiffness: 300, Damping: 30, Mass: 1}}
+
+	// Idle -> active start via AnimateFresh must defer first-step dt/wallDT.
+	bank.AnimateFresh(spCh, 100, spSpec)
+	bank.AnimateFresh(trCh, 100, trSpec)
+	bank.AnimateFresh(scCh, 100, scSpec)
+	// Same-frame retarget before first StepAllWithClock must preserve first-step deferral.
+	bank.AnimateFresh(spCh, 110, spSpec)
+	bank.AnimateFresh(trCh, 110, trSpec)
+	bank.AnimateFresh(scCh, 110, scSpec)
+
+	bank.StepAllWithClock(33*time.Millisecond, 5*time.Second, false)
+	for name, id := range map[string]ChannelID{"spring": spCh, "transition": trCh, "scroll": scCh} {
+		if v, _ := bank.Value(id); v != 0 {
+			t.Fatalf("%s idle->active AnimateFresh moved on frame 0: got %v, want 0", name, v)
+		}
+		if !bank.IsActive(id) {
+			t.Fatalf("%s expected active after frame 0", name)
+		}
+	}
+
+	// Retargeting already-active channels on consecutive frames with AnimateFresh
+	// must NOT re-arm s.fresh or starve motion.
+	prevSp, prevTr, prevSc := float32(0), float32(0), float32(0)
+	for i := 1; i <= 5; i++ {
+		target := float32(110 + i*10)
+		bank.AnimateFresh(spCh, target, spSpec)
+		bank.AnimateFresh(trCh, target, trSpec)
+		bank.AnimateFresh(scCh, target, scSpec)
+		bank.StepAllWithClock(16*time.Millisecond, 16*time.Millisecond, false)
+
+		spV, _ := bank.Value(spCh)
+		trV, _ := bank.Value(trCh)
+		scV, _ := bank.Value(scCh)
+		if spV <= prevSp {
+			t.Fatalf("frame %d: spring retarget starved (prev=%v, cur=%v, target=%v)", i, prevSp, spV, target)
+		}
+		if trV <= prevTr {
+			t.Fatalf("frame %d: transition retarget starved (prev=%v, cur=%v, target=%v)", i, prevTr, trV, target)
+		}
+		if scV <= prevSc {
+			t.Fatalf("frame %d: scroll retarget starved (prev=%v, cur=%v, target=%v)", i, prevSc, scV, target)
+		}
+		prevSp, prevTr, prevSc = spV, trV, scV
+	}
+}
+
 func TestChannelSwitchTransitionSpringTransitionNoTeleport(t *testing.T) {
 	bank := NewChannelBank()
 	ch := bank.Create(ChanTransition, 0)

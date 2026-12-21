@@ -513,12 +513,13 @@ func (b *ChannelBank) animateLocked(id ChannelID, target float32, spec AnimSpec,
 	if s == nil {
 		return false
 	}
+	wasActive := s.active
 	if s.kind == ChanScroll && s.scrollIdx > 0 {
 		sc := &b.scrolls[s.scrollIdx]
 		prev := sc.Offset()
 		active := sc.AnimateToSpec(target, spec.Spring)
 		s.active = sc.Active()
-		s.fresh = deferFirstStep && s.active
+		s.fresh = deferFirstStep && s.active && (!wasActive || s.fresh)
 		if cur := sc.Offset(); cur != prev {
 			s.prevValue, s.value, s.dirty = prev, cur, true
 			b.markChanged(slot)
@@ -567,7 +568,7 @@ func (b *ChannelBank) animateLocked(id ChannelID, target float32, spec AnimSpec,
 	default:
 		return b.setLocked(id, target)
 	}
-	s.fresh = deferFirstStep && s.active
+	s.fresh = deferFirstStep && s.active && (!wasActive || s.fresh)
 	s.dirty = true
 	b.markChanged(slot)
 	b.markActive(slot)
