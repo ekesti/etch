@@ -29,6 +29,12 @@ type (
 		pool     *descPool
 		fenceVal uint64
 	}
+	cachedD3D12RT struct {
+		tex      gpuTex
+		gen      uint64
+		scale    float32
+		lastUsed uint64
+	}
 )
 
 // Renderer executes GPUScene + RDGPlan on Direct3D 12 SM 5.1 using c0rt COM calls.
@@ -73,18 +79,20 @@ type Renderer struct {
 	depthDSV           uint32
 	depthOversizeSince uint64
 	scratchTex         gpuTex
-	dstCopyTex       gpuTex
-	swapCopyTex      gpuTex
-	blurPingTex      gpuTex
-	customBackTex    gpuTex
-	readbackBuf      gpuBuf
-	perGroupPool     []*gpuTex
-	blurPool         []*gpuTex
-	perGroupSlot     []int32
-	blurTargetSlot   []int32
-	framePerGroupIdx int
-	frameBlurIdx     int
-	exportRTs        map[uint16]*exportRT
+	dstCopyTex         gpuTex
+	swapCopyTex        gpuTex
+	blurPingTex        gpuTex
+	customBackTex      gpuTex
+	readbackBuf        gpuBuf
+	perGroupPool       []*gpuTex
+	blurPool           []*gpuTex
+	perGroupSlot       []int32
+	blurTargetSlot     []int32
+	framePerGroupIdx   int
+	frameBlurIdx       int
+	exportRTs          map[uint16]*exportRT
+	cacheRTs           map[uint64]*cachedD3D12RT
+	cacheTargetHit     []bool
 
 	srvPool, cpuSRVPool, rtvPool, dsvPool *descPool
 	activeSRVPool                         *descPool
@@ -97,56 +105,56 @@ type Renderer struct {
 	cpuCull                               scene.CPUDrawListBuilder
 	drawList                              scene.CPUDrawList
 
-	cl, cl4, cl7                                                          uintptr
-	fence, sharedFence                                                    uintptr
-	sharedFenceHandle                                                     uintptr
-	fenceSeq, exportFenceSeq, frameSeq, lastSubmittedFence, renderGen     atomic.Uint64
-	destroyed                                                             atomic.Bool
-	pendingExportSigVal                                                   uint64
-	offscreenSignalVal                                                    uint64
-	pendingBackBufIdx                                                     int
-	pendingFrameSeq                                                       uint64
-	pendingPartialDirty                                                   bool
-	slots                                                                 [maxInFlight]frameSlot
-	curSlot                                                               int
-	pixelFmt                                                              uint32
-	width, height                                                         int
-	scale                                                                 float32
-	needFullFrame                                                         bool
-	offscreenRendered                                                     bool
-	firstSent                                                             bool
-	motionActive                                                          bool
-	hasPendingSubmit                                                      bool
-	hasCustomItems                                                        bool
-	scratchCleared                                                        bool
-	mainPassOpen                                                          bool
-	mainUseDepth                                                          bool
-	mainPreserveDepth                                                     bool
-	inGraphicsPass                                                        bool
-	inComputePass                                                         bool
-	lastCBV                                                               uint64
-	lastSlotHeapBase                                                      uint32
-	backdropCount                                                         uint32
-	backdropTexs                                                          [8]*gpuTex
-	nextTexIdx                                                            int
-	nextMetaIdx                                                           int
-	boundTexs                                                             [maxBoundTextures]uint32
-	texMetasHost                                                          [64]texMetaGPU
-	texTableHost                                                          [maxTexTableSlots]uint32
-	targetPerGroup                                                        []bool
-	targetSkipped                                                         []bool
-	targetROI                                                             []geom.RectF
-	targetDst                                                             []int32
-	activeDirtyBuf                                                        []geom.RectF
-	dirtyPxRects                                                          []image.Rectangle
-	presentDirtyRects                                                     []d3d12Rect
-	waitFences                                                            []waitFenceRec
-	spansHost           []spanDescGPU
-	chunksHost          []spanChunkGPU
-	dirtyHost           [][4]float32
-	lastCPUEncodeUS     float64
-	lastGPUDurationUS   float64
-	residency           gpu.ResidencyTier
+	cl, cl4, cl7                                                      uintptr
+	fence, sharedFence                                                uintptr
+	sharedFenceHandle                                                 uintptr
+	fenceSeq, exportFenceSeq, frameSeq, lastSubmittedFence, renderGen atomic.Uint64
+	destroyed                                                         atomic.Bool
+	pendingExportSigVal                                               uint64
+	offscreenSignalVal                                                uint64
+	pendingBackBufIdx                                                 int
+	pendingFrameSeq                                                   uint64
+	pendingPartialDirty                                               bool
+	slots                                                             [maxInFlight]frameSlot
+	curSlot                                                           int
+	pixelFmt                                                          uint32
+	width, height                                                     int
+	scale                                                             float32
+	needFullFrame                                                     bool
+	offscreenRendered                                                 bool
+	firstSent                                                         bool
+	motionActive                                                      bool
+	hasPendingSubmit                                                  bool
+	hasCustomItems                                                    bool
+	scratchCleared                                                    bool
+	mainPassOpen                                                      bool
+	mainUseDepth                                                      bool
+	mainPreserveDepth                                                 bool
+	inGraphicsPass                                                    bool
+	inComputePass                                                     bool
+	lastCBV                                                           uint64
+	lastSlotHeapBase                                                  uint32
+	backdropCount                                                     uint32
+	backdropTexs                                                      [8]*gpuTex
+	nextTexIdx                                                        int
+	nextMetaIdx                                                       int
+	boundTexs                                                         [maxBoundTextures]uint32
+	texMetasHost                                                      [64]texMetaGPU
+	texTableHost                                                      [maxTexTableSlots]uint32
+	targetPerGroup                                                    []bool
+	targetSkipped                                                     []bool
+	targetROI                                                         []geom.RectF
+	targetDst                                                         []int32
+	activeDirtyBuf                                                    []geom.RectF
+	dirtyPxRects                                                      []image.Rectangle
+	presentDirtyRects                                                 []d3d12Rect
+	waitFences                                                        []waitFenceRec
+	spansHost                                                         []spanDescGPU
+	chunksHost                                                        []spanChunkGPU
+	dirtyHost                                                         [][4]float32
+	lastCPUEncodeUS                                                   float64
+	lastGPUDurationUS                                                 float64
+	residency                                                         gpu.ResidencyTier
 }
 
 func NewHostRenderer(host driver.RenderHost) (*Renderer, error) { return NewRenderer(nil, host) }
@@ -235,6 +243,7 @@ func newRendererBase(dev *Device, offscreen, composed bool, pf uint32, w, h int,
 		srvPool: srvPool, activeSRVPool: srvPool, cpuSRVPool: cpuSRVPool, rtvPool: rtvPool, dsvPool: dsvPool,
 		store:             newStagedUploadStore(dev.dev, cpuSRVPool, rtvPool),
 		exportRTs:         make(map[uint16]*exportRT, 4),
+		cacheRTs:          make(map[uint64]*cachedD3D12RT, 8),
 		residency:         gpu.ResidencyActive,
 		pendingBackBufIdx: -1,
 	}
@@ -1278,6 +1287,10 @@ func (r *Renderer) Destroy() {
 		releaseCOM(ert.tex.res)
 	}
 	clear(r.exportRTs)
+	for _, crt := range r.cacheRTs {
+		releaseCOM(crt.tex.res)
+	}
+	clear(r.cacheRTs)
 	r.readbackBuf.destroy()
 	if r.store != nil {
 		r.store.destroy()

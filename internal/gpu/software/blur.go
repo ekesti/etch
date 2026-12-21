@@ -184,10 +184,17 @@ func (r *Renderer) execComputeROIBlur(sc *scene.GPUScene, plan *gpu.RDGPlan, pas
 	tgt.ensure(w, h, ox, oy, roi, false)
 	srcTgt := r.activeTarget()
 	isPopBlur := false
-	if pass.SecondaryTargetIdx >= 0 && int(pass.SecondaryTargetIdx) < len(r.targets) && r.targets[pass.SecondaryTargetIdx].active {
-		srcTgt = &r.targets[pass.SecondaryTargetIdx]
-		if pass.LayerOpIdx >= 0 && int(pass.LayerOpIdx) < len(sc.LayerOps) && sc.LayerOps[pass.LayerOpIdx].Kind != scene.LayerOpBackdrop {
-			isPopBlur = true
+	if pass.SecondaryTargetIdx >= 0 && int(pass.SecondaryTargetIdx) < len(r.targets) {
+		if ct := r.cachedTargetAt(plan, pass.SecondaryTargetIdx); ct != nil {
+			srcTgt = ct
+			if pass.LayerOpIdx >= 0 && int(pass.LayerOpIdx) < len(sc.LayerOps) && sc.LayerOps[pass.LayerOpIdx].Kind != scene.LayerOpBackdrop {
+				isPopBlur = true
+			}
+		} else if r.targets[pass.SecondaryTargetIdx].active {
+			srcTgt = &r.targets[pass.SecondaryTargetIdx]
+			if pass.LayerOpIdx >= 0 && int(pass.LayerOpIdx) < len(sc.LayerOps) && sc.LayerOps[pass.LayerOpIdx].Kind != scene.LayerOpBackdrop {
+				isPopBlur = true
+			}
 		}
 	}
 	copyTargetRectClampedRGBA(tgt.buf, tgt.stride, srcTgt, ox, oy, w, h)

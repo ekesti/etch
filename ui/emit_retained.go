@@ -74,7 +74,7 @@ func (v *Root) commitRetainedSegOrder(rs *retainedSeg, ws *emitWalkState, sc *se
 
 func (v *Root) nodeHasNoChrome(id NodeID, st *layoutStyle, vis *visualFacet, hdr *nodeHeader) bool {
 	return !st.HasScroll && !vis.HasTransform && !vis.HasAnim && !vis.HasBg && !vis.HasBorder &&
-		!vis.HasShadow && !vis.HasBrush && !vis.HasOpacity && !vis.Isolate &&
+		!vis.HasShadow && !vis.HasBrush && !vis.HasOpacity && !vis.Isolate && vis.CacheMode == CacheNone &&
 		!vis.HasColorFilter && !vis.HasExport && hdr.ClipMode == ClipNone &&
 		hdr.SparseMask&(sparseFilter|sparseMaterial) == 0 &&
 		v.nodeInteractIf(id) == nil && hdr.HitFlags == 0
@@ -83,7 +83,7 @@ func (v *Root) nodeHasNoChrome(id NodeID, st *layoutStyle, vis *visualFacet, hdr
 func (v *Root) isPureRetainedLeafBase(id NodeID, st *layoutStyle, vis *visualFacet, hdr *nodeHeader) bool {
 	return hdr.FirstChild == 0 &&
 		!st.HasScroll && !vis.HasTransform && !vis.HasAnim &&
-		!vis.HasOpacity && !vis.Isolate &&
+		!vis.HasOpacity && !vis.Isolate && vis.CacheMode == CacheNone &&
 		!vis.HasColorFilter && !vis.HasExport && hdr.ClipMode == ClipNone &&
 		hdr.SparseMask&(sparseFilter|sparseSticky|sparseMaterial) == 0 &&
 		v.nodeInteractIf(id) == nil && hdr.HitFlags == 0 &&

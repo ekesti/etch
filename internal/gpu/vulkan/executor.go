@@ -301,9 +301,33 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	tinyNoDepth := partialDirty && useCPU && r.curTBDRTier < 0 && (len(r.drawList.OpaqueIndices) == 0 || len(r.drawList.DrawIndices) <= 64)
 	r.mainUseDepth = !tinyNoDepth
 	r.mainPreserveDepth = r.mainUseDepth && vkPlanNeedsDepthPreserve(plan, r.hasCustomItems)
+	if cap(r.cacheTargetHit) < nTargets {
+		r.cacheTargetHit = make([]bool, nTargets)
+	} else {
+		r.cacheTargetHit = r.cacheTargetHit[:nTargets]
+		clear(r.cacheTargetHit)
+	}
+	for t := range nTargets {
+		td := &plan.Targets[t]
+		if td.CacheKey == 0 || td.Width == 0 || td.Height == 0 || r.targetSkipped[t] {
+			continue
+		}
+		if crt := r.cacheRTs[td.CacheKey]; crt != nil && crt.tex.img != 0 &&
+			crt.gen == td.CacheGen && crt.scale == scale &&
+			gpu.CacheDimsMatch(crt.tex.validW, crt.tex.validH, int(td.Width), int(td.Height), td.CacheFlags&scene.LayerCacheScaled != 0) {
+			crt.lastUsed = seq
+			r.cacheTargetHit[t] = true
+			stats.CachedLayerHits++
+		} else {
+			stats.CachedLayerMisses++
+		}
+	}
 	baseU := frameUniformsGPU{ItemCount: nItems, SpanCount: nSpans, VPW: vpW, VPH: vpH, Scale: scale, DirtyRectCount: dirtyCount, TargetW: float32(r.width) / scale, TargetH: float32(r.height) / scale, ChunkCount: uint32(len(r.chunksHost)), SceneFlags: sceneFlags}
 	for i := 0; i < len(plan.Passes); i++ {
 		p := &plan.Passes[i]
+		if p.DstTargetIdx >= 0 && gpu.IsDescendantOfHitCache(plan.Targets, r.cacheTargetHit, p.DstTargetIdx) {
+			continue
+		}
 		hasTgt := p.TargetIdx >= 0 && int(p.TargetIdx) < nTargets
 		switch p.Kind {
 		case gpu.RDGPassGPUCull:
@@ -393,7 +417,14 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 						continue
 					}
 					td := plan.Targets[p.TargetIdx]
-					if rt, needsClear := r.allocPerGroupTex(p.TargetIdx, int(max(td.Width, 1)), int(max(td.Height, 1)), seq); rt != nil && rt.img != 0 {
+					var rt *vkTex
+					var needsClear bool
+					if td.CacheKey != 0 {
+						rt, needsClear = r.allocCacheTex(td, scale, seq)
+					} else {
+						rt, needsClear = r.allocPerGroupTex(p.TargetIdx, int(max(td.Width, 1)), int(max(td.Height, 1)), seq)
+					}
+					if rt != nil && rt.img != 0 {
 						r.renderTargetPass(rt, needsClear, sc, useCPU, p, slot, psos.unifiedNoDepth, curTexDS, baseU, float32(p.CopyROI.X), float32(p.CopyROI.Y), float32(rt.w)/scale, float32(rt.h)/scale, seq, &stats, res)
 						r.transitionTex(rt, vkImageLayoutShaderReadOnlyOptimal, vkPipelineStage2FragmentShaderBit, vkAccess2ShaderSampledReadBit)
 					}
@@ -858,10 +889,45 @@ func validTexRect(t *vkTex, fbW, fbH int) geom.RectF {
 	return geom.RectF{W: float64(vw), H: float64(vh)}
 }
 
+func (r *Renderer) cacheTexForTarget(plan *gpu.RDGPlan, tgtIdx int32) *vkTex {
+	if tgtIdx < 0 || int(tgtIdx) >= len(plan.Targets) {
+		return nil
+	}
+	key := plan.Targets[tgtIdx].CacheKey
+	if key == 0 {
+		return nil
+	}
+	if crt := r.cacheRTs[key]; crt != nil && crt.tex.img != 0 {
+		return &crt.tex
+	}
+	return nil
+}
+
+func (r *Renderer) allocCacheTex(td gpu.RDGTargetDesc, scale float32, seq uint64) (*vkTex, bool) {
+	if r.cacheRTs == nil {
+		r.cacheRTs = make(map[uint64]*cachedVkRT, 8)
+	}
+	crt := r.cacheRTs[td.CacheKey]
+	if crt == nil {
+		crt = &cachedVkRT{}
+		r.cacheRTs[td.CacheKey] = crt
+	}
+	wasCurFrame := crt.tex.img != 0 && crt.tex.frameSeq == seq
+	pw, ph := int(max(td.Width, 1)), int(max(td.Height, 1))
+	t, realloc := r.ensureTransientTex(&crt.tex, pw, ph, r.colorFmt, vkImageUsageColorAttachmentBit|vkImageUsageSampledBit|vkImageUsageTransferSrcBit|vkImageUsageTransferDstBit, seq)
+	if t != nil && t.img != 0 {
+		t.validW, t.validH, t.frameSeq = pw, ph, seq
+		crt.gen, crt.scale, crt.lastUsed = td.CacheGen, scale, seq
+	}
+	return t, realloc || !wasCurFrame
+}
+
 func (r *Renderer) resolveLayerSrcAndMask(p *gpu.RDGPass, plan *gpu.RDGPlan, seq uint64) (srcTex *vkTex, atlasRect geom.RectF, maskTex *vkTex, maskRect geom.RectF, zeroTex vkTex) {
 	atlasRect, maskRect = p.AtlasSlotRect, p.MaskSlotRect
 	if bt := r.blurTexForTarget(p.TargetIdx, seq); bt != nil {
 		srcTex, atlasRect = bt, validTexRect(bt, bt.w, bt.h)
+	} else if ct := r.cacheTexForTarget(plan, p.TargetIdx); ct != nil {
+		srcTex, atlasRect = ct, validTexRect(ct, ct.w, ct.h)
 	} else if rt := r.perGroupTexForTarget(p.TargetIdx, seq); p.UseScissoredPerGroup && rt != nil {
 		srcTex, atlasRect = rt, validTexRect(rt, int(plan.Targets[p.TargetIdx].Width), int(plan.Targets[p.TargetIdx].Height))
 	} else {
@@ -985,7 +1051,8 @@ func (r *Renderer) encodeTBDRScratchPop(mainTex *vkTex, p *gpu.RDGPass, sc *scen
 	dstOffPxX, dstOffPxY := p.CopyROI.X*float64(scale), p.CopyROI.Y*float64(scale)
 	roiPxW, roiPxH := max(int(math.Ceil(p.CopyROI.W*float64(scale)-1e-4)), 1), max(int(math.Ceil(p.CopyROI.H*float64(scale)-1e-4)), 1)
 	ox, oy := max(int(math.Floor(dstOffPxX+1e-4)), 0), max(int(math.Floor(dstOffPxY+1e-4)), 0)
-	cw, ch := min(roiPxW, mainTex.w-ox), min(roiPxH, mainTex.h-oy)
+	ex, ey := min(int(math.Ceil(dstOffPxX+float64(roiPxW)-1e-4)), mainTex.w), min(int(math.Ceil(dstOffPxY+float64(roiPxH)-1e-4)), mainTex.h)
+	cw, ch := ex-ox, ey-oy
 	if cw <= 0 || ch <= 0 {
 		return
 	}
@@ -1084,7 +1151,11 @@ func (r *Renderer) resolveTargetTex(plan *gpu.RDGPlan, tgtIdx int32, mainTex *vk
 	if tgtIdx >= 0 && int(tgtIdx) < len(r.targetROI) {
 		if int(tgtIdx) < len(r.targetPerGroup) && r.targetPerGroup[tgtIdx] {
 			td := plan.Targets[tgtIdx]
-			if rt, needsClear := r.allocPerGroupTex(tgtIdx, int(max(td.Width, 1)), int(max(td.Height, 1)), seq); rt != nil && rt.img != 0 {
+			if td.CacheKey != 0 {
+				if rt, needsClear := r.allocCacheTex(td, r.scale, seq); rt != nil && rt.img != 0 {
+					return rt, r.targetROI[tgtIdx], needsClear
+				}
+			} else if rt, needsClear := r.allocPerGroupTex(tgtIdx, int(max(td.Width, 1)), int(max(td.Height, 1)), seq); rt != nil && rt.img != 0 {
 				return rt, r.targetROI[tgtIdx], needsClear
 			}
 		} else {
@@ -1130,7 +1201,8 @@ func (r *Renderer) encodeScratchGroupPop(mainTex *vkTex, p *gpu.RDGPass, sc *sce
 	}
 	roiPxW, roiPxH := max(int(math.Ceil(p.CopyROI.W*float64(scale)-1e-4)), 1), max(int(math.Ceil(p.CopyROI.H*float64(scale)-1e-4)), 1)
 	ox, oy := max(int(math.Floor(dstOffPxX+1e-4)), 0), max(int(math.Floor(dstOffPxY+1e-4)), 0)
-	cw, ch := min(roiPxW, dstTex.w-ox), min(roiPxH, dstTex.h-oy)
+	ex, ey := min(int(math.Ceil(dstOffPxX+float64(roiPxW)-1e-4)), dstTex.w), min(int(math.Ceil(dstOffPxY+float64(roiPxH)-1e-4)), dstTex.h)
+	cw, ch := ex-ox, ey-oy
 	if cw <= 0 || ch <= 0 {
 		return
 	}
@@ -1299,6 +1371,11 @@ func (r *Renderer) encodeROIBlur(mainTex *vkTex, sc *scene.GPUScene, plan *gpu.R
 			srcTex, ox, oy = b2, 0, 0
 			if b2.validW > 0 && b2.validH > 0 {
 				srcW, srcH = int32(b2.validW), int32(b2.validH)
+			}
+		} else if ct := r.cacheTexForTarget(plan, p.SecondaryTargetIdx); ct != nil {
+			srcTex, ox, oy = ct, 0, 0
+			if ct.validW > 0 && ct.validH > 0 {
+				srcW, srcH = int32(ct.validW), int32(ct.validH)
 			}
 		} else if pgt := r.perGroupTexForTarget(p.SecondaryTargetIdx, seq); pgt != nil {
 			srcTex, ox, oy = pgt, 0, 0
@@ -1947,6 +2024,25 @@ func (r *Renderer) trimIdleTransients(seq uint64) {
 		if t != nil {
 			trimOne(t)
 		}
+	}
+	for k, crt := range r.cacheRTs {
+		if crt.tex.img != 0 && seq > crt.lastUsed && seq-crt.lastUsed >= vkTransientIdleTrimFrames {
+			r.retireTex(crt.tex)
+			delete(r.cacheRTs, k)
+		}
+	}
+	for len(r.cacheRTs) > 64 {
+		var oldestKey uint64
+		var oldestSeq uint64 = ^uint64(0)
+		for k, crt := range r.cacheRTs {
+			if crt.lastUsed < oldestSeq {
+				oldestSeq, oldestKey = crt.lastUsed, k
+			}
+		}
+		if crt := r.cacheRTs[oldestKey]; crt != nil && crt.tex.img != 0 {
+			r.retireTex(crt.tex)
+		}
+		delete(r.cacheRTs, oldestKey)
 	}
 }
 

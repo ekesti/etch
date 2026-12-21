@@ -17,11 +17,35 @@ func (r *Renderer) executePlan(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Re
 	for i := range r.targets {
 		r.targets[i].active = false
 	}
+	if cap(r.cacheTargetHit) < len(plan.Targets) {
+		r.cacheTargetHit = make([]bool, len(plan.Targets))
+	} else {
+		r.cacheTargetHit = r.cacheTargetHit[:len(plan.Targets)]
+		clear(r.cacheTargetHit)
+	}
+	for i := range plan.Targets {
+		td := &plan.Targets[i]
+		if td.CacheKey == 0 || td.Width == 0 || td.Height == 0 {
+			continue
+		}
+		if entry := r.cacheRTs[td.CacheKey]; entry != nil && entry.rt.active &&
+			entry.gen == td.CacheGen && entry.scale == scale &&
+			gpu.CacheDimsMatch(entry.logicalW, entry.logicalH, int(td.Width), int(td.Height), td.CacheFlags&scene.LayerCacheScaled != 0) {
+			entry.lastUsed = r.frameSeq
+			r.cacheTargetHit[i] = true
+			stats.CachedLayerHits++
+		} else {
+			stats.CachedLayerMisses++
+		}
+	}
 	r.layerStack, r.roiTargets = r.layerStack[:0], r.roiTargets[:0]
 
 	items := sc.Items
 	for i := range plan.Passes {
 		pass := plan.Passes[i]
+		if pass.DstTargetIdx >= 0 && gpu.IsDescendantOfHitCache(plan.Targets, r.cacheTargetHit, pass.DstTargetIdx) {
+			continue
+		}
 		switch pass.Kind {
 		case gpu.RDGPassLayerPush:
 			r.resolvePassTarget(sc, plan, pass, scale)
@@ -30,7 +54,7 @@ func (r *Renderer) executePlan(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Re
 				r.execMainRender(sc, items, pass, tgt, res, scale, stats)
 			}
 		case gpu.RDGPassLayerPop, gpu.RDGPassScratchGroup:
-			r.execLayerPop(sc, pass)
+			r.execLayerPop(sc, plan, pass, scale)
 		case gpu.RDGPassComputeROIBlur:
 			r.execComputeROIBlur(sc, plan, pass, scale)
 			stats.BlurPasses++
@@ -38,6 +62,46 @@ func (r *Renderer) executePlan(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Re
 			r.execExport(sc, items, plan, pass, res, scale, stats)
 		}
 	}
+	r.pruneIdleCacheRTs()
+}
+
+func (r *Renderer) pruneIdleCacheRTs() {
+	if len(r.cacheRTs) == 0 {
+		return
+	}
+	const maxIdleFrames = 120
+	const maxEntries = 64
+	if r.frameSeq&31 == 0 {
+		for k, e := range r.cacheRTs {
+			if r.frameSeq > e.lastUsed && r.frameSeq-e.lastUsed >= maxIdleFrames {
+				delete(r.cacheRTs, k)
+			}
+		}
+	}
+	for len(r.cacheRTs) > maxEntries {
+		var oldestKey uint64
+		var oldestSeq uint64 = ^uint64(0)
+		for k, e := range r.cacheRTs {
+			if e.lastUsed < oldestSeq {
+				oldestSeq, oldestKey = e.lastUsed, k
+			}
+		}
+		delete(r.cacheRTs, oldestKey)
+	}
+}
+
+func (r *Renderer) cachedTargetAt(plan *gpu.RDGPlan, tgtIdx int32) *renderTarget {
+	if tgtIdx < 0 || int(tgtIdx) >= len(plan.Targets) {
+		return nil
+	}
+	key := plan.Targets[tgtIdx].CacheKey
+	if key == 0 {
+		return nil
+	}
+	if entry := r.cacheRTs[key]; entry != nil && entry.rt.active {
+		return &entry.rt
+	}
+	return nil
 }
 
 func (r *Renderer) activeTarget() *renderTarget {
@@ -72,9 +136,48 @@ func (r *Renderer) resolvePassTarget(sc *scene.GPUScene, plan *gpu.RDGPlan, pass
 	if int(pass.TargetIdx) >= len(r.targets) {
 		return nil
 	}
+	desc := plan.Targets[pass.TargetIdx]
+	if desc.CacheKey != 0 {
+		if desc.Width == 0 || desc.Height == 0 {
+			return nil
+		}
+		if r.cacheRTs == nil {
+			r.cacheRTs = make(map[uint64]*cachedLayerRT, 8)
+		}
+		entry := r.cacheRTs[desc.CacheKey]
+		if entry == nil {
+			entry = &cachedLayerRT{}
+			r.cacheRTs[desc.CacheKey] = entry
+		}
+		roi := r.passROI(sc, plan, pass)
+		ox, oy := resolveROIPixelOrigin(roi, scale)
+		if entry.lastUsed != r.frameSeq || !entry.rt.active {
+			subX := float32(roi.X*float64(scale) - float64(ox))
+			subY := float32(roi.Y*float64(scale) - float64(oy))
+			allocW := int(desc.Width)
+			if subX > 1e-4 {
+				allocW++
+			}
+			allocH := int(desc.Height)
+			if subY > 1e-4 {
+				allocH++
+			}
+			entry.rt.ensure(allocW, allocH, ox, oy, roi, true)
+			entry.rt.clear([4]float32{}, true)
+			entry.logicalW, entry.logicalH = int(desc.Width), int(desc.Height)
+			entry.subOffX, entry.subOffY = subX, subY
+			entry.gen = desc.CacheGen
+			entry.scale = scale
+			entry.lastUsed = r.frameSeq
+		}
+		if len(r.layerStack) == 0 || r.layerStack[len(r.layerStack)-1] != pass.TargetIdx {
+			r.layerStack = append(r.layerStack, pass.TargetIdx)
+		}
+		return &entry.rt
+	}
 	rt := &r.targets[pass.TargetIdx]
 	if !rt.active {
-		desc, roi := plan.Targets[pass.TargetIdx], r.passROI(sc, plan, pass)
+		roi := r.passROI(sc, plan, pass)
 		ox, oy := resolveROIPixelOrigin(roi, scale)
 		rt.ensure(int(desc.Width), int(desc.Height), ox, oy, roi, true)
 		rt.clear([4]float32{}, true)
@@ -220,7 +323,7 @@ func (r *Renderer) execSpanPassB(sc *scene.GPUScene, items []scene.Item, tgt *re
 	}
 }
 
-func (r *Renderer) execLayerPop(sc *scene.GPUScene, pass gpu.RDGPass) {
+func (r *Renderer) execLayerPop(sc *scene.GPUScene, plan *gpu.RDGPlan, pass gpu.RDGPass, scale float32) {
 	for i := len(r.layerStack) - 1; i >= 0; i-- {
 		if r.layerStack[i] == pass.TargetIdx {
 			r.layerStack = append(r.layerStack[:i], r.layerStack[i+1:]...)
@@ -237,14 +340,43 @@ func (r *Renderer) execLayerPop(sc *scene.GPUScene, pass gpu.RDGPass) {
 			return
 		}
 	}
-	src, dst := &r.targets[pass.TargetIdx], &r.mainTarget
-	if pass.DstTargetIdx >= 0 && int(pass.DstTargetIdx) < len(r.targets) && r.targets[pass.DstTargetIdx].active {
-		dst = &r.targets[pass.DstTargetIdx]
+	isCached := int(pass.TargetIdx) < len(plan.Targets) && plan.Targets[pass.TargetIdx].CacheKey != 0
+	var cachedEntry *cachedLayerRT
+	src := &r.targets[pass.TargetIdx]
+	if isCached {
+		cachedEntry = r.cacheRTs[plan.Targets[pass.TargetIdx].CacheKey]
+		if cachedEntry != nil && cachedEntry.rt.active {
+			src = &cachedEntry.rt
+		} else {
+			src = nil
+		}
 	}
-	if !src.active {
+	dst := &r.mainTarget
+	if pass.DstTargetIdx >= 0 && int(pass.DstTargetIdx) < len(r.targets) {
+		if ct := r.cachedTargetAt(plan, pass.DstTargetIdx); ct != nil {
+			dst = ct
+		} else if r.targets[pass.DstTargetIdx].active {
+			dst = &r.targets[pass.DstTargetIdx]
+		}
+	}
+	if src == nil || !src.active || src.width <= 0 || src.height <= 0 {
 		return
 	}
-	area := src.rect().Intersect(dst.rect())
+	dstRectF := geom.RectF{X: pass.CopyROI.X * float64(scale), Y: pass.CopyROI.Y * float64(scale), W: pass.CopyROI.W * float64(scale), H: pass.CopyROI.H * float64(scale)}
+	var area image.Rectangle
+	if isCached {
+		if dstRectF.W <= 0 || dstRectF.H <= 0 {
+			return
+		}
+		area = image.Rect(
+			int(math.Floor(dstRectF.X)),
+			int(math.Floor(dstRectF.Y)),
+			int(math.Ceil(dstRectF.X+dstRectF.W)),
+			int(math.Ceil(dstRectF.Y+dstRectF.H)),
+		).Intersect(dst.rect())
+	} else {
+		area = src.rect().Intersect(dst.rect())
+	}
 	var maskTgt *renderTarget
 	var mRect image.Rectangle
 	if pass.Mask != scene.MaskNone && pass.SecondaryTargetIdx >= 0 && int(pass.SecondaryTargetIdx) < len(r.targets) && r.targets[pass.SecondaryTargetIdx].active {
@@ -253,6 +385,15 @@ func (r *Renderer) execLayerPop(sc *scene.GPUScene, pass gpu.RDGPass) {
 	}
 	alpha := clamp01(op.Opacity)
 	srcSB := sampleBox{minX: 0, minY: 0, maxX: max(src.width-1, 0), maxY: max(src.height-1, 0)}
+	srcLogW, srcLogH := float32(src.width), float32(src.height)
+	srcSubX, srcSubY := float32(0), float32(0)
+	if cachedEntry != nil && cachedEntry.logicalW > 0 && cachedEntry.logicalH > 0 {
+		srcLogW, srcLogH = float32(cachedEntry.logicalW), float32(cachedEntry.logicalH)
+		srcSubX, srcSubY = cachedEntry.subOffX, cachedEntry.subOffY
+	}
+	invDstW := srcLogW / max(float32(dstRectF.W), 1e-4)
+	invDstH := srcLogH / max(float32(dstRectF.H), 1e-4)
+	dstOX, dstOY := float32(dstRectF.X), float32(dstRectF.Y)
 	r.forEachClippedRect(dst, area, func(sub image.Rectangle) {
 		for py := sub.Min.Y; py < sub.Max.Y; py++ {
 			dRow := dst.rowAt(py)
@@ -260,14 +401,24 @@ func (r *Renderer) execLayerPop(sc *scene.GPUScene, pass gpu.RDGPass) {
 			if maskTgt != nil && py >= mRect.Min.Y && py < mRect.Max.Y {
 				mRow = maskTgt.rowAt(py)
 			}
-			sy := min(max(float32(py-src.originY)+0.5, 0.5), max(float32(src.height)-0.5, 0.5))
+			var sy float32
+			if isCached {
+				sy = min(max(srcSubY+(float32(py)+0.5-dstOY)*invDstH, 0.5), max(float32(src.height)-0.5, 0.5))
+			} else {
+				sy = min(max(float32(py-src.originY)+0.5, 0.5), max(float32(src.height)-0.5, 0.5))
+			}
 			for px := sub.Min.X; px < sub.Max.X; px++ {
 				var sr, sg, sb, sa float32
-				if pass.SampleNearest {
+				if !isCached && pass.SampleNearest {
 					so := (py-src.originY)*src.stride + (px-src.originX)*4
 					sr, sg, sb, sa = float32(src.buf[so+0])*inv255*alpha, float32(src.buf[so+1])*inv255*alpha, float32(src.buf[so+2])*inv255*alpha, float32(src.buf[so+3])*inv255*alpha
 				} else {
-					sx := min(max(float32(px-src.originX)+0.5, 0.5), max(float32(src.width)-0.5, 0.5))
+					var sx float32
+					if isCached {
+						sx = min(max(srcSubX+(float32(px)+0.5-dstOX)*invDstW, 0.5), max(float32(src.width)-0.5, 0.5))
+					} else {
+						sx = min(max(float32(px-src.originX)+0.5, 0.5), max(float32(src.width)-0.5, 0.5))
+					}
 					rC, gC, bC, aC := sampleRGBA8Box(src.buf, src.stride, srcSB, sx, sy)
 					sr, sg, sb, sa = rC*alpha, gC*alpha, bC*alpha, aC*alpha
 				}

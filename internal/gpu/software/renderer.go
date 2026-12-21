@@ -107,6 +107,16 @@ func (t *renderTarget) clearRects(clearCol [4]float32, clearDepth bool, rects []
 	}
 }
 
+type cachedLayerRT struct {
+	rt               renderTarget
+	logicalW         int
+	logicalH         int
+	subOffX, subOffY float32
+	gen              uint64
+	scale            float32
+	lastUsed         uint64
+}
+
 // Renderer is the deterministic CPU Reference Oracle implementing gpu.Renderer,
 // gpu.ReadbackRenderer, gpu.OffscreenTargetExporter, and gpu.ExportPassReader.
 type Renderer struct {
@@ -122,9 +132,11 @@ type Renderer struct {
 	depthBuf        []float32
 	mainTarget      renderTarget
 	targets         []renderTarget
+	cacheTargetHit  []bool
 	layerStack      []int32
 	roiTargets      []int32
 	exportRTs       map[uint16]*renderTarget
+	cacheRTs        map[uint64]*cachedLayerRT
 	activeDirtyBuf  []geom.RectF
 	dirtyPxRects    []image.Rectangle
 	blurTmp         []float32
@@ -142,7 +154,10 @@ var (
 
 // NewRenderer creates an offscreen CPU Reference Oracle sized to width x height physical pixels.
 func NewRenderer(width, height int, scale float32) *Renderer {
-	r := &Renderer{exportRTs: make(map[uint16]*renderTarget, 4)}
+	r := &Renderer{
+		exportRTs: make(map[uint16]*renderTarget, 4),
+		cacheRTs:  make(map[uint64]*cachedLayerRT, 8),
+	}
 	_ = r.Resize(width, height, scale)
 	return r
 }
@@ -204,6 +219,7 @@ func (r *Renderer) ResetSession() {
 	}
 	r.hasRendered = false
 	clear(r.exportRTs)
+	clear(r.cacheRTs)
 }
 
 // Present completes the frame (no-op for offscreen Reference Oracle).
@@ -212,7 +228,8 @@ func (r *Renderer) Present() error { return nil }
 // SetResidency releases transient scratch allocations under hidden or low-memory pressure.
 func (r *Renderer) SetResidency(tier gpu.ResidencyTier) {
 	if tier == gpu.ResidencyHidden || tier == gpu.ResidencyLowMemory {
-		r.blurTmp, r.blurKernel, r.customBack, r.targets, r.activeDirtyBuf, r.dirtyPxRects = nil, nil, nil, nil, nil, nil
+		r.blurTmp, r.blurKernel, r.customBack, r.targets, r.cacheTargetHit, r.activeDirtyBuf, r.dirtyPxRects = nil, nil, nil, nil, nil, nil, nil
+		clear(r.cacheRTs)
 	}
 }
 
@@ -220,6 +237,7 @@ func (r *Renderer) SetResidency(tier gpu.ResidencyTier) {
 func (r *Renderer) Destroy() {
 	r.buf, r.depthBuf, r.mainTarget, r.layerStack, r.roiTargets = nil, nil, renderTarget{}, nil, nil
 	clear(r.exportRTs)
+	clear(r.cacheRTs)
 	r.SetResidency(gpu.ResidencyLowMemory)
 	r.width, r.height, r.hasRendered = 0, 0, false
 }

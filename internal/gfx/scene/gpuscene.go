@@ -15,12 +15,19 @@ const (
 	LayerOpBackdrop
 )
 
+// LayerCacheFlags control opt-in L0 static offscreen layer caching on LayerOpPush.
+const (
+	LayerCacheScaled uint8 = 1 << 0
+	LayerCacheBypass uint8 = 1 << 1
+)
+
 // LayerOp describes a pointer-free layer/mask/effect/export boundary in GPUScene.
 type LayerOp struct {
 	Kind          LayerOpKind
 	Blend         BlendMode
 	Mask          MaskMode
 	ExportOnly    bool
+	CacheFlags    uint8
 	ExportID      uint16
 	EffectPad     uint16
 	SpanIdx       uint32
@@ -31,6 +38,8 @@ type LayerOp struct {
 	ProgDir       [2]float32
 	ProgStartFrac float32
 	Bounds        geom.RectF
+	CacheKey      uint64
+	CacheGen      uint64
 }
 
 // SpanDesc partitions Items into contiguous z-ordered ranges separated by layer boundaries.

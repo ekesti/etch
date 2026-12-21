@@ -19,6 +19,12 @@ import (
 const initLayerDSPerSlot, initTBDRDSPerSlot, initBlurDSPerSlot, initCustomDSPerSlot, initTexDSPerSlot = 64, 32, 16, 32, 8
 
 type (
+	cachedVkRT struct {
+		tex      vkTex
+		gen      uint64
+		scale    float32
+		lastUsed uint64
+	}
 	exportRT struct {
 		tex       vkTex
 		w, h      int
@@ -76,64 +82,66 @@ type (
 		dep            vkDependencyInfo
 	}
 	Renderer struct {
-		dev                                                                                                   *Device
-		host                                                                                                  driver.RenderHost
-		isOffscreen, needFullFrame, offscreenRendered, offscreenExported                                      bool
+		dev                                                                                                                *Device
+		host                                                                                                               driver.RenderHost
+		isOffscreen, needFullFrame, offscreenRendered, offscreenExported                                                   bool
 		firstSent, motionActive, swapDirty, surfaceLost, mainOpened, mainOpen, scratchCleared, hasCustomItems, exportDirty bool
-		mainUseDepth, mainPreserveDepth                                                                       bool
-		colorFmt, lastReportedAge                                                                             uint32
-		width, height, curSlot, nextAcqSem, nextTexIdx, nextMetaIdx                                           int
-		curTBDRTier, curTBDRNumAtts, curTBDRWriteSlot, curLayerDepth                                          int
-		tbdrNeedPrivate, tbdrPrivate                                                                          bool
-		curImgIdx, backdropCount                                                                              uint32
-		curAcquireSem, timelineSem, exportSem                                                                 vkSemaphore
-		scale                                                                                                 float32
-		lastCPUEncodeUS                                                                                       float64
-		lastPresentNS, lastResizeNS                                                                           int64
-		timelineVal, exportVal, frameSeq, lastSubmittedFence, renderGen                                       atomic.Uint64
-		destroyed                                                                                             atomic.Bool
-		sceneUpload                                                                                           gpu.SceneUploadTracker
-		swap                                                                                                  vkSwapchainState
-		acquirer                                                                                              swapchainAcquirer
-		acqSems                                                                                               []vkSemaphore
-		store                                                                                                 *vkUploadStore
-		lastTexReg                                                                                            *gpu.TextureRegistry
-		atlasSync                                                                                             gpu.AtlasSync
-		cpuCull                                                                                               scene.CPUDrawListBuilder
-		drawList                                                                                              scene.CPUDrawList
-		offscreenTex, depthTex, scratchTex, dstCopyTex, blurPingTex, customBackTex                            vkTex
-		tbdrTex                                                                                               [4]vkTex
-		targetSlots                                                                                           []uint8
-		readbackBuf                                                                                           vkBufferMem
-		perGroupPool, blurPool                                                                                []*vkTex
-		perGroupSlot, blurTargetSlot                                                                          []int32
-		framePerGroupIdx, frameBlurIdx                                                                        int
-		exportRTs                                                                                             map[uint16]*exportRT
-		residency                                                                                             gpu.ResidencyTier
-		slots                                                                                                 [maxInFlight]frameSlot
-		dsSlots                                                                                               [maxInFlight]dsPoolSlot
-		activeSlot                                                                                            *frameSlot
-		activeDS                                                                                              *dsPoolSlot
-		activeTex                                                                                             *vkTex
-		targetPerGroup                                                                                        []bool
-		targetSkipped                                                                                         []bool
-		targetROI                                                                                             []geom.RectF
-		targetDst                                                                                             []int32
-		boundTexs                                                                                             [maxBoundTextures]vkImageView
-		texMetasHost                                                                                          [64]texMetaGPU
-		dirtyHost                                                                                             [][4]float32
-		activeDirtyBuf                                                                                        []geom.RectF
-		dirtyPxRects                                                                                          []image.Rectangle
-		waitSems                                                                                              []waitSemRec
-		spansHost                                                                                             []spanDescGPU
-		chunksHost                                                                                            []spanChunkGPU
-		clearRects                                                                                            []vkClearRect
-		scImgInfos                                                                                            [maxTexSlots]vkDescriptorImageInfo
-		scBufInfos                                                                                            [24]vkDescriptorBufferInfo
-		scWrites                                                                                              [24]vkWriteDescriptorSet
-		waitSemInfos                                                                                          []vkSemaphoreSubmitInfo
-		sigSemInfos                                                                                           [4]vkSemaphoreSubmitInfo
-		sc                                                                                                    vkScratch
+		mainUseDepth, mainPreserveDepth                                                                                    bool
+		colorFmt, lastReportedAge                                                                                          uint32
+		width, height, curSlot, nextAcqSem, nextTexIdx, nextMetaIdx                                                        int
+		curTBDRTier, curTBDRNumAtts, curTBDRWriteSlot, curLayerDepth                                                       int
+		tbdrNeedPrivate, tbdrPrivate                                                                                       bool
+		curImgIdx, backdropCount                                                                                           uint32
+		curAcquireSem, timelineSem, exportSem                                                                              vkSemaphore
+		scale                                                                                                              float32
+		lastCPUEncodeUS                                                                                                    float64
+		lastPresentNS, lastResizeNS                                                                                        int64
+		timelineVal, exportVal, frameSeq, lastSubmittedFence, renderGen                                                    atomic.Uint64
+		destroyed                                                                                                          atomic.Bool
+		sceneUpload                                                                                                        gpu.SceneUploadTracker
+		swap                                                                                                               vkSwapchainState
+		acquirer                                                                                                           swapchainAcquirer
+		acqSems                                                                                                            []vkSemaphore
+		store                                                                                                              *vkUploadStore
+		lastTexReg                                                                                                         *gpu.TextureRegistry
+		atlasSync                                                                                                          gpu.AtlasSync
+		cpuCull                                                                                                            scene.CPUDrawListBuilder
+		drawList                                                                                                           scene.CPUDrawList
+		offscreenTex, depthTex, scratchTex, dstCopyTex, blurPingTex, customBackTex                                         vkTex
+		tbdrTex                                                                                                            [4]vkTex
+		targetSlots                                                                                                        []uint8
+		readbackBuf                                                                                                        vkBufferMem
+		perGroupPool, blurPool                                                                                             []*vkTex
+		perGroupSlot, blurTargetSlot                                                                                       []int32
+		framePerGroupIdx, frameBlurIdx                                                                                     int
+		exportRTs                                                                                                          map[uint16]*exportRT
+		cacheRTs                                                                                                           map[uint64]*cachedVkRT
+		cacheTargetHit                                                                                                     []bool
+		residency                                                                                                          gpu.ResidencyTier
+		slots                                                                                                              [maxInFlight]frameSlot
+		dsSlots                                                                                                            [maxInFlight]dsPoolSlot
+		activeSlot                                                                                                         *frameSlot
+		activeDS                                                                                                           *dsPoolSlot
+		activeTex                                                                                                          *vkTex
+		targetPerGroup                                                                                                     []bool
+		targetSkipped                                                                                                      []bool
+		targetROI                                                                                                          []geom.RectF
+		targetDst                                                                                                          []int32
+		boundTexs                                                                                                          [maxBoundTextures]vkImageView
+		texMetasHost                                                                                                       [64]texMetaGPU
+		dirtyHost                                                                                                          [][4]float32
+		activeDirtyBuf                                                                                                     []geom.RectF
+		dirtyPxRects                                                                                                       []image.Rectangle
+		waitSems                                                                                                           []waitSemRec
+		spansHost                                                                                                          []spanDescGPU
+		chunksHost                                                                                                         []spanChunkGPU
+		clearRects                                                                                                         []vkClearRect
+		scImgInfos                                                                                                         [maxTexSlots]vkDescriptorImageInfo
+		scBufInfos                                                                                                         [24]vkDescriptorBufferInfo
+		scWrites                                                                                                           [24]vkWriteDescriptorSet
+		waitSemInfos                                                                                                       []vkSemaphoreSubmitInfo
+		sigSemInfos                                                                                                        [4]vkSemaphoreSubmitInfo
+		sc                                                                                                                 vkScratch
 	}
 )
 
@@ -172,7 +180,7 @@ func newRenderer(dev *Device, host driver.RenderHost, offscreen bool, w, h int, 
 	if offscreen {
 		cf = vkFormatR8G8B8A8Unorm
 	}
-	r := &Renderer{dev: dev, host: host, isOffscreen: offscreen, colorFmt: cf, width: w, height: h, scale: scale, needFullFrame: true, residency: gpu.ResidencyActive, store: newUploadStore(dev), exportRTs: make(map[uint16]*exportRT, 4)}
+	r := &Renderer{dev: dev, host: host, isOffscreen: offscreen, colorFmt: cf, width: w, height: h, scale: scale, needFullFrame: true, residency: gpu.ResidencyActive, store: newUploadStore(dev), exportRTs: make(map[uint16]*exportRT, 4), cacheRTs: make(map[uint64]*cachedVkRT, 8)}
 	dev.psoRetirer.Register(r)
 	if !offscreen {
 		if r.swap.surface, err = createPlatformSurface(dev, host.Native()); err != nil {
@@ -709,6 +717,10 @@ func (r *Renderer) Destroy() {
 		r.dev.destroyTexture(&e.tex)
 	}
 	clear(r.exportRTs)
+	for _, c := range r.cacheRTs {
+		r.dev.destroyTexture(&c.tex)
+	}
+	clear(r.cacheRTs)
 	r.readbackBuf.destroy(r.dev)
 	r.store.destroy()
 	for i := range r.dsSlots {

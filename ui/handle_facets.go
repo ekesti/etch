@@ -214,6 +214,24 @@ func (h Node) Isolate(blend BlendMode) Node {
 	return h
 }
 
+// Cache opts this node's subtree into L0 static offscreen bitmap caching.
+// Calling h.Cache() with no arguments enables CacheLayer; pass CacheScaled to
+// retain the cached texture across smooth scaling, or CacheNone to disable.
+func (h Node) Cache(mode ...CacheMode) Node {
+	m := CacheLayer
+	if len(mode) > 0 {
+		m = mode[0]
+	}
+	if h.ok() {
+		vis := h.c.v.vis(h.id)
+		if vis.CacheMode != m {
+			vis.CacheMode = m
+			h.c.v.markVisualFacetDirty(h.id)
+		}
+	}
+	return h
+}
+
 func (h Node) setXF(fn func(*transformNodeState)) Node {
 	if h.ok() {
 		fn(h.c.v.ensureTransform(h.id))

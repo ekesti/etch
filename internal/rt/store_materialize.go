@@ -109,15 +109,15 @@ type bindSlotSpec struct {
 }
 
 var targetKindSlotSpec = [...]bindSlotSpec{
-	TargetParamColor:   {hasItem: true, target: domainParam},
-	TargetBorderColor:  {hasItem: true, target: domainNone},
-	TargetRectSize:     {hasItem: true, target: domainNone},
-	TargetItemRadius:   {hasItem: true, target: domainNone},
-	TargetClipRadius:   {target: domainClip},
-	TargetClipSize:     {target: domainClip},
-	TargetBorderWidth:  {hasItem: true, target: domainNone},
-	TargetTransform2D:  {target: domainTransform},
-	TargetTransform3D:  {target: domainTransform},
+	TargetParamColor:    {hasItem: true, target: domainParam},
+	TargetBorderColor:   {hasItem: true, target: domainNone},
+	TargetRectSize:      {hasItem: true, target: domainNone},
+	TargetItemRadius:    {hasItem: true, target: domainNone},
+	TargetClipRadius:    {target: domainClip},
+	TargetClipSize:      {target: domainClip},
+	TargetBorderWidth:   {hasItem: true, target: domainNone},
+	TargetTransform2D:   {target: domainTransform},
+	TargetTransform3D:   {target: domainTransform},
 	TargetLayerOpacity:  {target: domainLayerOp},
 	TargetHoverChannel:  {},
 	TargetShaderUniform: {hasItem: true, target: domainParam},
@@ -614,6 +614,7 @@ func (st *SceneStore) materializeFrom(prefixLen int, gen uint64, work *scene.GPU
 
 	st.version++
 	work.StoreVersion, work.CurveVersion, work.CurveCompactEpoch, work.MetricVersion, work.BrushVersion = st.version, st.curveVersion, st.curveCompactEpoch, st.metricVersion, st.brushVersion
+	syncCachedLayers(meta, work)
 
 	if hitIdx != nil && (prefixLen == 0 || hitsChanged) {
 		hitIdx.Load(meta.Hits)

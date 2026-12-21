@@ -179,6 +179,7 @@ type visualFacet struct {
 	ColorFilter    [4]float32
 	HasColorFilter bool
 	HasAnim        bool
+	CacheMode      CacheMode
 	ExportID       uint16
 	ExportOnly     bool
 	HasExport      bool

@@ -275,8 +275,32 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	} else {
 		clearPSO = r.dev.corePSO(psos, corePSOClear1)
 	}
+	if cap(r.cacheTargetHit) < len(plan.Targets) {
+		r.cacheTargetHit = make([]bool, len(plan.Targets))
+	} else {
+		r.cacheTargetHit = r.cacheTargetHit[:len(plan.Targets)]
+		clear(r.cacheTargetHit)
+	}
+	for ti := range plan.Targets {
+		td := &plan.Targets[ti]
+		if td.CacheKey == 0 || td.Width == 0 || td.Height == 0 {
+			continue
+		}
+		if crt := r.cacheRTs[td.CacheKey]; crt != nil && crt.tex.tex != 0 &&
+			crt.gen == td.CacheGen && crt.scale == scale &&
+			gpu.CacheDimsMatch(crt.tex.validW, crt.tex.validH, int(td.Width), int(td.Height), td.CacheFlags&scene.LayerCacheScaled != 0) {
+			crt.lastUsed = seq
+			r.cacheTargetHit[ti] = true
+			stats.CachedLayerHits++
+		} else {
+			stats.CachedLayerMisses++
+		}
+	}
 	for i := 0; i < len(plan.Passes); i++ {
 		p := &plan.Passes[i]
+		if p.DstTargetIdx >= 0 && gpu.IsDescendantOfHitCache(plan.Targets, r.cacheTargetHit, p.DstTargetIdx) {
+			continue
+		}
 		hasTgt := p.TargetIdx >= 0 && int(p.TargetIdx) < len(plan.Targets)
 		switch p.Kind {
 		case gpu.RDGPassGPUCull:
@@ -447,11 +471,12 @@ func (r *Renderer) clearDirtyRects(re, clearPSO id, sc *scene.GPUScene, dirtyRec
 		setScissorBounds(re, 0, 0, r.width, r.height)
 	}
 }
+
 type activePassCtx struct {
-	targetTex        id
-	w, h, tbdrAtts   int
-	pixelFmt, dLoad  uint64
-	isMain           bool
+	targetTex       id
+	w, h, tbdrAtts  int
+	pixelFmt, dLoad uint64
+	isMain          bool
 }
 
 func (r *Renderer) waitFences(enc id, computeStages uint64) {
@@ -548,15 +573,43 @@ func (r *Renderer) ensureScratchTex(plan *gpu.RDGPlan) (id, uint64) {
 	}
 	return sTex, loadAct
 }
+func (r *Renderer) cacheTargetAt(plan *gpu.RDGPlan, tgtIdx int32) *cachedMetalRT {
+	if tgtIdx < 0 || int(tgtIdx) >= len(plan.Targets) {
+		return nil
+	}
+	key := plan.Targets[tgtIdx].CacheKey
+	if key == 0 {
+		return nil
+	}
+	if crt := r.cacheRTs[key]; crt != nil && crt.tex.tex != 0 {
+		return crt
+	}
+	return nil
+}
+
 func (r *Renderer) renderScratchBatch(cmd id, plan *gpu.RDGPlan, start int, sc *scene.GPUScene, useCPU bool, slot *frameSlot, psos *corePSOs, vpW, vpH, scale float32, stats *gpu.FrameStats, res gpu.Resources) int {
 	ps, uniPSO := &plan.Passes[start], psos.unifiedNoDepth
 	if isSc, _, _ := rdgTargetMeta(plan, ps.TargetIdx); ps.UseScissoredPerGroup || isSc {
 		td := plan.Targets[ps.TargetIdx]
 		pw, ph := max(int(td.Width), 1), max(int(td.Height), 1)
-		pt := r.perGroupRTs[ps.TargetIdx]
-		if pt == nil {
-			pt = &transientTex{}
-			r.perGroupRTs[ps.TargetIdx] = pt
+		var pt *transientTex
+		if td.CacheKey != 0 {
+			if r.cacheRTs == nil {
+				r.cacheRTs = make(map[uint64]*cachedMetalRT, 8)
+			}
+			crt := r.cacheRTs[td.CacheKey]
+			if crt == nil {
+				crt = &cachedMetalRT{}
+				r.cacheRTs[td.CacheKey] = crt
+			}
+			crt.gen, crt.scale, crt.lastUsed = td.CacheGen, scale, r.curFrameSeq
+			pt = &crt.tex
+		} else {
+			pt = r.perGroupRTs[ps.TargetIdx]
+			if pt == nil {
+				pt = &transientTex{}
+				r.perGroupRTs[ps.TargetIdx] = pt
+			}
 		}
 		pTex, realloc := r.ensureTransientTex(pt, pw, ph, r.pixelFmt, mtlTextureUsageRenderTarget|mtlTextureUsageShaderRead)
 		loadAct := uint64(mtlLoadActionClear)
@@ -714,6 +767,10 @@ func (r *Renderer) encodeLayerOp(cmd, targetTex id, tbdrAtts, tbdrTier int, dLoa
 			srcTex = bt.tex
 			r.binds.gop.AtlasRect = [4]float32{0, 0, float32(bt.validW), float32(bt.validH)}
 			r.binds.gop.ScratchW, r.binds.gop.ScratchH = float32(bt.w), float32(bt.h)
+		} else if crt := r.cacheTargetAt(plan, p.TargetIdx); crt != nil {
+			srcTex = crt.tex.tex
+			r.binds.gop.AtlasRect = [4]float32{0, 0, float32(crt.tex.validW), float32(crt.tex.validH)}
+			r.binds.gop.ScratchW, r.binds.gop.ScratchH = float32(crt.tex.w), float32(crt.tex.h)
 		} else if p.UseScissoredPerGroup {
 			if pgt := r.perGroupRTs[p.TargetIdx]; pgt != nil && pgt.tex != 0 && pgt.frameSeq == r.curFrameSeq {
 				srcTex = pgt.tex
@@ -748,10 +805,24 @@ func (r *Renderer) encodeLayerOp(cmd, targetTex id, tbdrAtts, tbdrTier int, dLoa
 			var clipSR geom.RectF
 			if parentSc {
 				pw, ph := max(int(dt.Width), 1), max(int(dt.Height), 1)
-				dstPgt := r.perGroupRTs[p.DstTargetIdx]
-				if dstPgt == nil {
-					dstPgt = &transientTex{}
-					r.perGroupRTs[p.DstTargetIdx] = dstPgt
+				var dstPgt *transientTex
+				if dt.CacheKey != 0 {
+					if r.cacheRTs == nil {
+						r.cacheRTs = make(map[uint64]*cachedMetalRT, 8)
+					}
+					crt := r.cacheRTs[dt.CacheKey]
+					if crt == nil {
+						crt = &cachedMetalRT{}
+						r.cacheRTs[dt.CacheKey] = crt
+					}
+					crt.gen, crt.scale, crt.lastUsed = dt.CacheGen, scale, r.curFrameSeq
+					dstPgt = &crt.tex
+				} else {
+					dstPgt = r.perGroupRTs[p.DstTargetIdx]
+					if dstPgt == nil {
+						dstPgt = &transientTex{}
+						r.perGroupRTs[p.DstTargetIdx] = dstPgt
+					}
 				}
 				var realloc bool
 				dstTex, realloc = r.ensureTransientTex(dstPgt, pw, ph, r.pixelFmt, mtlTextureUsageRenderTarget|mtlTextureUsageShaderRead)
@@ -1070,6 +1141,8 @@ func (r *Renderer) encodeROIBlur(ce, targetTex id, sc *scene.GPUScene, plan *gpu
 			if ms := r.slotAt(p.SecondaryTargetIdx, 0); ms > 0 && int(ms-1) < len(r.memColorTex) && r.memColorTex[ms-1] != 0 {
 				srcTex = r.memColorTex[ms-1]
 			}
+		} else if crt := r.cacheTargetAt(plan, p.SecondaryTargetIdx); crt != nil {
+			srcTex, ox, oy, srcW, srcH = crt.tex.tex, 0, 0, max(int32(crt.tex.validW), 1), max(int32(crt.tex.validH), 1)
 		} else if pgt := r.perGroupRTs[p.SecondaryTargetIdx]; pgt != nil && pgt.tex != 0 && pgt.frameSeq == r.curFrameSeq {
 			srcTex, ox, oy = pgt.tex, 0, 0
 		} else if r.scratchTex.tex != 0 {

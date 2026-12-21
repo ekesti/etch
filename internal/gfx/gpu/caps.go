@@ -21,19 +21,21 @@ type Caps struct {
 
 // FrameStats records compact, allocation-free per-frame telemetry from Render.
 type FrameStats struct {
-	Draws          uint32
-	Instances      uint32
-	UploadedBytes  uint64
-	DamageRects    uint32
-	BlurPasses     uint32
-	CustomDraws    uint32
-	StagedCopies   uint32
-	PurgeableBytes uint64
-	CompileNS      int64
-	EncodeNS       int64
-	PresentNS      int64
-	HostWaitNS     int64 // out-of-process display host IPC/ACK wait excluded from app frame budget
-	FullDamage     bool
+	Draws             uint32
+	Instances         uint32
+	UploadedBytes     uint64
+	DamageRects       uint32
+	BlurPasses        uint32
+	CustomDraws       uint32
+	StagedCopies      uint32
+	CachedLayerHits   uint32
+	CachedLayerMisses uint32
+	PurgeableBytes    uint64
+	CompileNS         int64
+	EncodeNS          int64
+	PresentNS         int64
+	HostWaitNS        int64 // out-of-process display host IPC/ACK wait excluded from app frame budget
+	FullDamage        bool
 }
 
 // ColorF represents premultiplied floating-point RGBA channels.

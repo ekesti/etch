@@ -37,13 +37,41 @@ const (
 	RDGFormatDepth32F
 )
 
-// RDGTargetDesc describes a pointer-free RDG transient, compute, or export target.
+// RDGTargetDesc describes a pointer-free RDG transient, compute, cached, or export target.
 type RDGTargetDesc struct {
 	ID, ExportID                       uint16
 	Memoryless, Persistent, Exportable bool
 	Format                             RDGTargetFormat
+	CacheFlags                         uint8
 	Width, Height                      uint32
+	ParentTargetIdx                    int32
+	CacheKey                           uint64
+	CacheGen                           uint64
 	TempSlotRect                       geom.RectF
+}
+
+// CacheDimsMatch reports whether a cached layer texture of size (cachedW, cachedH)
+// can satisfy a target request of size (wantW, wantH). In CacheScaled mode, dimensions
+// within [0.5x, 2.0x] of the cached texture reuse the bitmap with bilinear resampling.
+func CacheDimsMatch(cachedW, cachedH, wantW, wantH int, scaled bool) bool {
+	if cachedW <= 0 || cachedH <= 0 || wantW <= 0 || wantH <= 0 {
+		return false
+	}
+	if !scaled {
+		return cachedW == wantW && cachedH == wantH
+	}
+	return wantW*2 >= cachedW && wantW <= cachedW*2 && wantH*2 >= cachedH && wantH <= cachedH*2
+}
+
+// IsDescendantOfHitCache reports whether tgtIdx or any enclosing ancestor target
+// is already satisfied by a static layer cache hit this frame.
+func IsDescendantOfHitCache(targets []RDGTargetDesc, hits []bool, tgtIdx int32) bool {
+	for cur := tgtIdx; cur >= 0 && int(cur) < len(targets); cur = targets[cur].ParentTargetIdx {
+		if int(cur) < len(hits) && hits[cur] {
+			return true
+		}
+	}
+	return false
 }
 
 // RDGPass describes a pointer-free compiled pass in execution order.
@@ -101,6 +129,7 @@ type RDGCompiler struct {
 // when it has no direct child LayerOpMaskBegin.
 func isNoOpLayerPush(op scene.LayerOp) bool {
 	return op.Kind == scene.LayerOpPush &&
+		op.CacheKey == 0 &&
 		op.Opacity >= 1.0-1e-4 &&
 		op.Blend == scene.BlendNormal &&
 		op.Mask == scene.MaskNone &&
@@ -193,18 +222,44 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 		switch {
 		case op.Kind == scene.LayerOpPush || op.Kind == scene.LayerOpMaskBegin || pairedEffect:
 			hasBlur := (pairedEffect && (op.BlurRadius > 0 || op.EffectPad > 0)) || op.BlurRadius > 0
-			memless := dst.Mode == RDGLowerTBDRMemoryless && len(c.stack)+1 <= int(caps.MaxMemorylessDepth) && op.EffectPad == 0 && !hasBlur
+			cacheKey := uint64(0)
+			if op.Kind == scene.LayerOpPush && op.CacheKey != 0 && op.CacheFlags&scene.LayerCacheBypass == 0 {
+				cacheKey = op.CacheKey
+			}
 			pad := op.EffectPad
 			if op.BlurRadius > 0 {
 				pad = max(pad, uint16(math.Ceil(float64(op.BlurRadius)*3)))
 			}
-			roi, w, h := clampAndPixels(padRectIf(!memless, op.Bounds, pad), vp, scale)
+			var roi geom.RectF
+			var w, h uint32
+			if cacheKey != 0 {
+				padded := padRectIf(true, op.Bounds, pad)
+				if padded.W <= 0 || padded.H <= 0 || (vp.W > 0 && vp.H > 0 && (padded.X+padded.W <= vp.X || padded.X >= vp.X+vp.W || padded.Y+padded.H <= vp.Y || padded.Y >= vp.Y+vp.H)) {
+					roi, w, h = geom.RectF{}, 0, 0
+				} else {
+					s := float64(scale)
+					cw := max(uint32(math.Ceil(padded.W*s-1e-5)), 1)
+					ch := max(uint32(math.Ceil(padded.H*s-1e-5)), 1)
+					if cw > 4096 || ch > 4096 {
+						cacheKey = 0
+					} else {
+						w, h = cw, ch
+						roi = geom.RectF{X: padded.X, Y: padded.Y, W: float64(w) / s, H: float64(h) / s}
+					}
+				}
+			}
+			memless := cacheKey == 0 && dst.Mode == RDGLowerTBDRMemoryless && len(c.stack)+1 <= int(caps.MaxMemorylessDepth) && op.EffectPad == 0 && !hasBlur
+			if cacheKey == 0 {
+				roi, w, h = clampAndPixels(padRectIf(!memless, op.Bounds, pad), vp, scale)
+			}
 			frame := rdgLayerFrame{opIdx: int32(opIdx), op: op, tgtIdx: int32(len(dst.Targets)), maskTgtIdx: -1, spanStart: curSpan, memless: memless, useLocal: memless && allowLocalRead, roi: roi, slotRect: roi}
 			parentTgt := int32(-1)
 			if n := len(c.stack); n > 0 {
 				parentTgt = c.stack[n-1].tgtIdx
 			}
-			if !memless {
+			if cacheKey != 0 {
+				frame.scissored = true
+			} else if !memless {
 				// Nested offscreen ScratchRT layers MUST isolate via per-group RT to prevent ScratchRT read/write feedback loops.
 				nestedIMR := parentTgt >= 0 && !dst.Targets[parentTgt].Memoryless
 				fitAtlas := !nestedIMR && w <= 2048 && h <= 2048
@@ -227,7 +282,11 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 					frame.scissored = true
 				}
 			}
-			dst.Targets = append(dst.Targets, RDGTargetDesc{ID: uint16(frame.tgtIdx + 1), Width: w, Height: h, Format: RDGFormatBGRA8Unorm, Memoryless: memless, TempSlotRect: frame.slotRect})
+			dst.Targets = append(dst.Targets, RDGTargetDesc{
+				ID: uint16(frame.tgtIdx + 1), Width: w, Height: h, Format: RDGFormatBGRA8Unorm,
+				Memoryless: memless, Persistent: cacheKey != 0, ParentTargetIdx: parentTgt,
+				CacheKey: cacheKey, CacheGen: op.CacheGen, CacheFlags: op.CacheFlags, TempSlotRect: frame.slotRect,
+			})
 			c.stack = append(c.stack, frame)
 			if memless {
 				dst.Passes = append(dst.Passes, RDGPass{Kind: RDGPassLayerPush, Blend: op.Blend, Mask: op.Mask, UseLocalRead: frame.useLocal, SpanStart: curSpan, LayerOpIdx: frame.opIdx, TargetIdx: frame.tgtIdx, SecondaryTargetIdx: -1, DstTargetIdx: frame.tgtIdx, CopyROI: frame.roi})
@@ -256,7 +315,7 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 				blurTgtIdx := int32(len(dst.Targets))
 				dst.Targets = append(dst.Targets, RDGTargetDesc{
 					ID: uint16(blurTgtIdx + 1), Width: srcDesc.Width, Height: srcDesc.Height,
-					Format: RDGFormatRGBA8Unorm, TempSlotRect: f.roi,
+					Format: RDGFormatRGBA8Unorm, ParentTargetIdx: parentTgt, TempSlotRect: f.roi,
 				})
 				dst.Passes = append(dst.Passes, RDGPass{
 					Kind: RDGPassComputeROIBlur, EffectPad: effectPad, SpanStart: curSpan,
@@ -267,8 +326,9 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 				srcTgt = blurTgtIdx
 				effectPad = 0
 			}
+			isCachedTgt := srcTgt >= 0 && int(srcTgt) < len(dst.Targets) && dst.Targets[srcTgt].CacheKey != 0
 			pass := RDGPass{
-				Kind: RDGPassScratchGroup, Blend: f.op.Blend, Mask: f.op.Mask, EffectPad: effectPad, SampleNearest: !f.memless, UseScissoredPerGroup: f.scissored, UseLocalRead: f.useLocal,
+				Kind: RDGPassScratchGroup, Blend: f.op.Blend, Mask: f.op.Mask, EffectPad: effectPad, SampleNearest: !f.memless && !isCachedTgt, UseScissoredPerGroup: f.scissored, UseLocalRead: f.useLocal,
 				SpanStart: f.spanStart, SpanCount: curSpan - f.spanStart, LayerOpIdx: f.opIdx, TargetIdx: srcTgt, SecondaryTargetIdx: f.maskTgtIdx, DstTargetIdx: parentTgt,
 				CopyROI: f.roi, AtlasSlotRect: f.slotRect, MaskSlotRect: f.maskRect,
 			}
@@ -295,7 +355,7 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 				roi, w, h = clampAndPixels(padRectIf(!isExport, op.Bounds, op.EffectPad), vp, scale)
 			}
 			tgtIdx := int32(len(dst.Targets))
-			tgt := RDGTargetDesc{ID: uint16(tgtIdx + 1), Width: w, Height: h, Format: RDGFormatRGBA8Unorm, TempSlotRect: roi}
+			tgt := RDGTargetDesc{ID: uint16(tgtIdx + 1), Width: w, Height: h, Format: RDGFormatRGBA8Unorm, ParentTargetIdx: curTgt, TempSlotRect: roi}
 			pass := RDGPass{
 				Kind: RDGPassComputeROIBlur, EffectPad: op.EffectPad, SpanStart: curSpan,
 				LayerOpIdx: int32(opIdx), TargetIdx: tgtIdx, SecondaryTargetIdx: curTgt, DstTargetIdx: tgtIdx,

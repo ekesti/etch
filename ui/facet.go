@@ -327,6 +327,23 @@ func brushEqual(a, b Brush) bool {
 	return true
 }
 
+// CacheMode controls opt-in L0 static offscreen bitmap caching for a node subtree.
+type CacheMode uint8
+
+const (
+	// CacheNone disables static layer caching (default).
+	CacheNone CacheMode = iota
+	// CacheLayer rasterizes the subtree into a persistent offscreen GPU texture
+	// at the current display scale and reuses it across opacity, color-filter,
+	// translation, and sibling/overlay repaints while content and pixel dimensions
+	// remain unchanged.
+	CacheLayer
+	// CacheScaled behaves like CacheLayer and additionally retains the cached
+	// bitmap across smooth scale changes within [0.5x, 2.0x] of its rasterized
+	// pixel dimensions, bilinearly resampling on composite.
+	CacheScaled
+)
+
 // Shadow configures an analytic outer or inner box shadow.
 // A shadow is active when its Color is visible (or dynamic) and Blur > 0,
 // Spread != 0, OffsetX != 0, or OffsetY != 0 (supporting zero-blur ring shadows).

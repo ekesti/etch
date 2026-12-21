@@ -981,6 +981,9 @@ func (b *ChannelBank) applyMetaToScene(meta *SceneMeta, work *scene.GPUScene, gr
 	m4, d4 := b.applyInteractiveLeases(meta, work, grid)
 	mutated = mutated + m1 + mGeo + m2 + m3 + m4
 	damage = unionRectF(unionRectF(unionRectF(unionRectF(unionRectF(damage, d1), dGeo), d2), d3), d4)
+	if forceAll || mutated > 0 {
+		syncCachedLayers(meta, work)
+	}
 
 	for _, slot := range b.changed {
 		if int(slot) < len(b.slots) {

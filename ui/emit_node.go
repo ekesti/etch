@@ -316,11 +316,11 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 	hasInterBg := !noHit && in != nil && in.hasInteractive &&
 		(in.interactive.Hover.mask&styleBg != 0 || in.interactive.Press.mask&styleBg != 0 || in.interactive.Focus.mask&styleBg != 0)
 	interactiveBorder := primaryInteractiveBorder(in, noHit)
-	leafOp := hasOpCh && !hasBgColorMix && !hasInterBg && interactiveBorder == nil && !hasBorderColorMix && (tr == nil || tr.chBorderOp.handle == 0) && !vis.Isolate && vis.Blend == BlendNormal && hdr.FirstChild == 0 && (!vis.HasBorder || leafSolidBorder) && !vis.HasShadow && !vis.HasBrush && !hasMat &&
+	leafOp := hasOpCh && !hasBgColorMix && !hasInterBg && interactiveBorder == nil && !hasBorderColorMix && (tr == nil || tr.chBorderOp.handle == 0) && !vis.Isolate && vis.CacheMode == CacheNone && vis.Blend == BlendNormal && hdr.FirstChild == 0 && (!vis.HasBorder || leafSolidBorder) && !vis.HasShadow && !vis.HasBrush && !hasMat &&
 		hdr.Kind != nodeText && v.draws[id] == nil && v.images[id] == nil && v.svgs[id] == nil &&
 		(vis.HasBg || leafSolidBorder) && effBlur <= 0 && !hasEffCF && !vis.HasExport && !backdropActive && !interactiveOpacity && !animOpacity
 	pushedExport := vis.HasExport
-	pushedEffectLayer := vis.Isolate || (!leafOp && ((vis.HasOpacity && vis.Opacity < 0.999) || hasOpCh || interactiveOpacity || animOpacity)) || effBlur > 0 || hasEffCF
+	pushedEffectLayer := vis.Isolate || vis.CacheMode != CacheNone || (!leafOp && ((vis.HasOpacity && vis.Opacity < 0.999) || hasOpCh || interactiveOpacity || animOpacity)) || effBlur > 0 || hasEffCF
 	anyOuterLayer := pushedExport || pushedEffectLayer
 	var animLayerOpSlot uint32
 	animHasLayerOp := false
@@ -377,16 +377,39 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 	}
 	pushedInterOpLayer := false
 	if pushedEffectLayer {
+		layerLocalRect := rect
+		if vis.CacheMode != CacheNone {
+			layerLocalRect = v.expandVisualDamageBounds(id, vis, rect)
+		}
 		layerBounds, curXF := projectLayerBounds()
+		if vis.CacheMode != CacheNone && layerLocalRect != rect {
+			layerBounds = layerLocalRect
+			if curXF != 0 && layerLocalRect.W > 0 && layerLocalRect.H > 0 {
+				if xf, okXF := v.enc.TransformAt(curXF); okXF {
+					if pr, okP := scene.ProjectRectH(xf, layerLocalRect); okP {
+						layerBounds = pr
+					}
+				}
+			}
+		}
+		var cacheKey uint64
+		var cacheFlags uint8
+		if vis.CacheMode != CacheNone && !backdropActive {
+			cacheKey = (uint64(hdr.Gen) << 32) | uint64(id)
+			if vis.CacheMode == CacheScaled {
+				cacheFlags |= scene.LayerCacheScaled
+			}
+		}
 		op := scene.LayerOp{
-			Kind: scene.LayerOpPush, Blend: scene.BlendMode(vis.Blend),
+			Kind: scene.LayerOpPush, Blend: scene.BlendMode(vis.Blend), CacheFlags: cacheFlags,
 			EffectPad: uint16(math.Ceil(float64(effBlur * 2))), Opacity: initOpacity, BlurRadius: effBlur, ColorFilter: effCF, Bounds: layerBounds,
+			CacheKey: cacheKey,
 		}
 		v.enc.PushLayer(op)
 		if opIdx := v.enc.LastLayerOpIdx(); opIdx >= 0 {
 			animLayerOpSlot, animHasLayerOp = uint32(opIdx), true
-			if curXF != 0 && rect.W > 0 && rect.H > 0 {
-				v.enc.AddLayerGeo(uint32(opIdx), curXF, rect)
+			if curXF != 0 && layerLocalRect.W > 0 && layerLocalRect.H > 0 {
+				v.enc.AddLayerGeo(uint32(opIdx), curXF, layerLocalRect)
 			}
 			if hasOpCh && !leafOp {
 				v.enc.BindChannel(rt.ChannelBind{TargetKind: rt.TargetLayerOpacity, Channel: opCh, TargetSlot: uint32(opIdx), Bounds: layerBounds, NodeID: uint64(id)})
