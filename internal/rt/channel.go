@@ -13,16 +13,16 @@ import (
 
 // channelSlot is 100% Go-pointer-free so ChannelBank.slots triggers zero GC scan work.
 type channelSlot struct {
-	gen, scrollIdx                     int32
-	alive, active, dirty, notifySettle bool
-	kind                               ChannelKind
-	exprOp                             ExprOp
-	value, prevValue                   float32
-	exprArgA, exprArgB, exprArgT       ChannelID
-	exprValA, exprValB                 float32
-	spring                             motion.SpringState
-	tween                              motion.TweenState
-	trans                              motion.TransitionState
+	gen, scrollIdx                            int32
+	alive, active, dirty, notifySettle, fresh bool
+	kind                                      ChannelKind
+	exprOp                                    ExprOp
+	value, prevValue                          float32
+	exprArgA, exprArgB, exprArgT              ChannelID
+	exprValA, exprValB                        float32
+	spring                                    motion.SpringState
+	tween                                     motion.TweenState
+	trans                                     motion.TransitionState
 }
 
 // ChannelBank owns L1's flat pointer-free channel slots, topological ChanExpr graph,
@@ -476,6 +476,7 @@ func (b *ChannelBank) setLocked(id ChannelID, v float32) bool {
 		return false
 	}
 	s.active = false
+	s.fresh = false
 	s.spring.Snap(float64(v))
 	s.tween.Snap(v)
 	s.trans.Snap(v)
@@ -492,12 +493,22 @@ func (b *ChannelBank) setLocked(id ChannelID, v float32) bool {
 // Animate starts a zero-allocation Spring, Tween, or Transition on id.
 func (b *ChannelBank) Animate(id ChannelID, target float32, spec AnimSpec) bool {
 	b.mu.Lock()
-	ok := b.animateLocked(id, target, spec)
+	ok := b.animateLocked(id, target, spec, false)
 	b.mu.Unlock()
 	return ok
 }
 
-func (b *ChannelBank) animateLocked(id ChannelID, target float32, spec AnimSpec) bool {
+// AnimateFresh starts an animation on id that renders its initial value on the
+// current frame (deferring time advancement until the next StepAllWithClock tick)
+// so newly-armed animations during a sync frame do not consume pre-idle dt/wallDT.
+func (b *ChannelBank) AnimateFresh(id ChannelID, target float32, spec AnimSpec) bool {
+	b.mu.Lock()
+	ok := b.animateLocked(id, target, spec, true)
+	b.mu.Unlock()
+	return ok
+}
+
+func (b *ChannelBank) animateLocked(id ChannelID, target float32, spec AnimSpec, deferFirstStep bool) bool {
 	s, slot := b.resolve(id)
 	if s == nil {
 		return false
@@ -507,6 +518,7 @@ func (b *ChannelBank) animateLocked(id ChannelID, target float32, spec AnimSpec)
 		prev := sc.Offset()
 		active := sc.AnimateToSpec(target, spec.Spring)
 		s.active = sc.Active()
+		s.fresh = deferFirstStep && s.active
 		if cur := sc.Offset(); cur != prev {
 			s.prevValue, s.value, s.dirty = prev, cur, true
 			b.markChanged(slot)
@@ -551,6 +563,7 @@ func (b *ChannelBank) animateLocked(id ChannelID, target float32, spec AnimSpec)
 	default:
 		return b.setLocked(id, target)
 	}
+	s.fresh = deferFirstStep && s.active
 	s.dirty = true
 	b.markChanged(slot)
 	b.markActive(slot)
@@ -778,20 +791,25 @@ func (b *ChannelBank) StepAllWithClock(dt, wallDT time.Duration, reducedMotion b
 			continue
 		}
 		prev := s.value
+		slotDT, slotWallDT := dt, wallDT
+		if s.fresh {
+			s.fresh = false
+			slotDT, slotWallDT = 0, 0
+		}
 		switch s.kind {
 		case ChanSpring:
-			s.spring.Step(dt, reducedMotion)
+			s.spring.Step(slotDT, reducedMotion)
 			s.active, s.value = s.spring.Active(), float32(s.spring.Value())
 		case ChanTween:
-			s.tween.StepWithWall(dt, wallDT, reducedMotion)
+			s.tween.StepWithWall(slotDT, slotWallDT, reducedMotion)
 			s.active, s.value = s.tween.Active(), s.tween.Value()
 		case ChanTransition:
-			s.trans.StepWithWall(dt, wallDT, reducedMotion)
+			s.trans.StepWithWall(slotDT, slotWallDT, reducedMotion)
 			s.active, s.value = s.trans.Active(), s.trans.Value()
 		case ChanScroll:
 			if s.scrollIdx > 0 {
 				sc := &b.scrolls[s.scrollIdx]
-				sc.Step(dt, reducedMotion)
+				sc.Step(slotDT, reducedMotion)
 				s.active, s.value = sc.Active(), sc.Offset()
 			} else {
 				s.active = false

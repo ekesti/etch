@@ -301,7 +301,7 @@ func (b *ChannelBank) driveHoverChannel(cb *ChannelBind, hovered bool) {
 	if spec := interactiveSpringSpec(cb, hovered); spec.Instant {
 		b.setLocked(cb.Channel, target)
 	} else {
-		b.animateLocked(cb.Channel, target, AnimSpec{Kind: ChanSpring, Spring: spec})
+		b.animateLocked(cb.Channel, target, AnimSpec{Kind: ChanSpring, Spring: spec}, false)
 	}
 }
 

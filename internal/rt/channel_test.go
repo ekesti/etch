@@ -987,3 +987,64 @@ func TestSurfaceSparseCurveStepSleepsPacerAndFlipsOnWallClock(t *testing.T) {
 		t.Fatalf("after 1060ms wall wake: channel value = %v (ok=%v), want 1", v, ok)
 	}
 }
+
+func TestSyncFrameNewlyArmedAnimationsSkipPreIdleDTAndWallDT(t *testing.T) {
+	s := NewSurface(nil, 400, 200, 1)
+	defer s.Destroy()
+	testCommitSurface(s, 1, 1, 400, 200, 1, [4]float32{0, 0, 0, 1}, true, nil)
+
+	// Render initial idle frame at t=100ms, then sleep idle for 5 seconds.
+	now := 100 * time.Millisecond
+	if _, err := s.StepFrame(0, now); err != nil {
+		t.Fatalf("initial StepFrame: %v", err)
+	}
+
+	now += 5 * time.Second
+	s.BeginSyncFrame()
+	trCh := s.CreateChannel(ChanTransition, 0)
+	delayCh := s.CreateChannel(ChanTransition, 0)
+	spCh := s.CreateChannel(ChanSpring, 0)
+	s.AnimateChannel(trCh, 100, AnimSpec{
+		Kind:       ChanTransition,
+		Transition: motion.TransitionSpec{Duration: 200 * time.Millisecond},
+	})
+	s.AnimateChannel(delayCh, 100, AnimSpec{
+		Kind:       ChanTransition,
+		Transition: motion.TransitionSpec{Duration: 200 * time.Millisecond, Delay: 150 * time.Millisecond},
+	})
+	s.AnimateChannel(spCh, 100, AnimSpec{
+		Kind:   ChanSpring,
+		Spring: motion.SpringSpec{Stiffness: 300, Damping: 30, Mass: 1},
+	})
+
+	// Frame 0 right after a 5s idle gap (with clamped 33ms dt and 5s wallDT):
+	// newly-armed sync-frame animations must start cleanly at 0 and keep full Delay.
+	if _, err := s.StepFrame(33*time.Millisecond, now); err != nil {
+		t.Fatalf("wake StepFrame: %v", err)
+	}
+	s.EndSyncFrame()
+
+	for name, id := range map[string]ChannelID{"transition": trCh, "delayed": delayCh, "spring": spCh} {
+		if v, ok := s.ChannelBank().Value(id); !ok || v != 0 {
+			t.Fatalf("%s moved on creation frame after idle gap: got %v (ok=%v), want 0", name, v, ok)
+		}
+	}
+	if !s.MotionActive() {
+		t.Fatal("expected MotionActive=true after Frame 0 of newly-armed animations")
+	}
+
+	// Next frame (16ms later): immediate transition & spring advance normally, while 150ms delay still holds at 0.
+	now += 16 * time.Millisecond
+	if _, err := s.StepFrame(16*time.Millisecond, now); err != nil {
+		t.Fatalf("frame 1 StepFrame: %v", err)
+	}
+	if v, _ := s.ChannelBank().Value(trCh); v <= 0 || v >= 50 {
+		t.Fatalf("transition after 16ms = %v, want small positive progress in (0, 50)", v)
+	}
+	if v, _ := s.ChannelBank().Value(spCh); v <= 0 || v >= 50 {
+		t.Fatalf("spring after 16ms = %v, want small positive progress in (0, 50)", v)
+	}
+	if v, _ := s.ChannelBank().Value(delayCh); v != 0 {
+		t.Fatalf("delayed transition after 16ms (delay=150ms) = %v, want 0", v)
+	}
+}

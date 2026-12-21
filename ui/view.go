@@ -758,8 +758,15 @@ func (v *Root) dispatchEvent(ev input.SurfaceEvent) input.EventOutcome {
 			now = wall
 		}
 		dt := 8333 * time.Microsecond
+		if v.surf != nil {
+			if rp := v.surf.RefreshPeriod(); rp > 0 {
+				dt = rp
+			}
+		}
 		if prev := v.lastFrameNS.Swap(now.Nanoseconds()); prev > 0 {
-			dt = min(max(now-time.Duration(prev), time.Millisecond), 33*time.Millisecond)
+			if v.surf == nil || v.surf.MotionActive() {
+				dt = min(max(now-time.Duration(prev), time.Millisecond), 33*time.Millisecond)
+			}
 		}
 		if _, err := v.stepFrame(dt, now); ev.Paced && errors.Is(err, igpu.ErrFrameSkipped) {
 			return input.OutcomeDeferred

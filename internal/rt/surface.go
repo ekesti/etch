@@ -305,6 +305,15 @@ func (s *Surface) SetRefreshPeriod(d time.Duration) {
 		s.pacerMu.Unlock()
 	}
 }
+func (s *Surface) RefreshPeriod() time.Duration {
+	if s == nil {
+		return 0
+	}
+	s.pacerMu.Lock()
+	d := s.pacer.RefreshPeriod()
+	s.pacerMu.Unlock()
+	return d
+}
 func (s *Surface) RequestPacedFrame() {
 	if s != nil {
 		s.requestFrame(input.FramePaced, true)
@@ -580,7 +589,13 @@ func (s *Surface) SetChannel(id ChannelID, v float32) bool {
 	return s != nil && id.Valid() && s.wakeOn(s.bank.Set(id, v))
 }
 func (s *Surface) AnimateChannel(id ChannelID, target float32, spec AnimSpec) bool {
-	return s != nil && id.Valid() && s.wakeOn(s.bank.Animate(id, target, spec))
+	if s == nil || !id.Valid() {
+		return false
+	}
+	if s.inStepFrame.Load() {
+		return s.wakeOn(s.bank.AnimateFresh(id, target, spec))
+	}
+	return s.wakeOn(s.bank.Animate(id, target, spec))
 }
 func (s *Surface) ReleaseChannel(id ChannelID) bool {
 	return s != nil && id.Valid() && s.bank.Release(id)

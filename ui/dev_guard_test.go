@@ -155,8 +155,10 @@ func TestDevGuardHeavyChildScopeThreeConsecutiveFrames(t *testing.T) {
 	tv.StepFrame(16 * time.Millisecond)
 	tv.AssertNoDevWarnings(t)
 
-	// Retarget spring on frame 1 (root rebuilds due to state change, spring becomes active).
+	// Retarget spring on frame 1 (root rebuilds due to state change, spring arms at t=0).
 	active.Set(true)
+	tv.StepFrame(16 * time.Millisecond)
+	// First motion tick advances the newly-armed spring from t=0 so Observe sees a new value next frame.
 	tv.StepFrame(16 * time.Millisecond)
 	// Driven frame 1: streak = 1 (< 3), no warning yet.
 	tv.StepFrame(16 * time.Millisecond)
