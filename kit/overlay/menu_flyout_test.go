@@ -2,6 +2,7 @@ package overlay_test
 
 import (
 	"testing"
+	"time"
 
 	"ekesti.dev/etch/gfx/text"
 	"ekesti.dev/etch/internal/os/content"
@@ -360,5 +361,65 @@ func TestContextMenuOSFlyoutOutsideDismissEscapeAndFallback(t *testing.T) {
 	}
 	if !hasMenuRole {
 		t.Fatal("expected RoleMenu rendered in-window portal during fallback")
+	}
+}
+
+func TestMenuFlyoutOutsideDismissVetoAndTransition(t *testing.T) {
+	t.Parallel()
+	open := ui.NewState(true)
+	allowDismiss := false
+	var vetoReasons []focus.DismissReason
+	var containerSt overlay.OverlayState
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		overlay.Menu(c, open, []overlay.MenuItem{{ID: "one", Label: "One"}},
+			func(c *ui.Ctx, h ui.Node, _ bool) { h.Pos(10, 10).Size(ui.Px(80), ui.Px(26)) },
+			func(c *ui.Ctx, h ui.Node, it overlay.MenuItem, _ overlay.MenuRenderItemState) {
+				h.Size(ui.Px(120), ui.Px(24)).Body(func() { ui.Text(c, it.Label, text.Style{Size: 13}) })
+			},
+			overlay.MenuOpts{
+				Flyout:     true,
+				Transition: ui.TransitionSpec{Duration: 150 * time.Millisecond},
+				OnBeforeDismiss: func(r focus.DismissReason) bool {
+					vetoReasons = append(vetoReasons, r)
+					return allowDismiss
+				},
+				RenderContainer: func(c *ui.Ctx, h ui.Node, st overlay.OverlayState) {
+					containerSt = st
+					h.Bg(ui.Hex(0xFFFFFF))
+				},
+			},
+		)
+	}, uitest.TestRootOpts{Width: 320, Height: 240, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	host := tv.EnableFlyouts()
+	tv.StepFrame(0)
+
+	if len(host.Opened) != 1 {
+		t.Fatalf("expected 1 open flyout, got %d", len(host.Opened))
+	}
+	if !containerSt.InFlyout || !containerSt.Entering {
+		t.Fatalf("expected flyout transition Entering=true, got %+v", containerSt)
+	}
+
+	// Outside close vetoed by OnBeforeDismiss -> flyout stays open!
+	host.Opened[0].Close()
+	tv.StepFrame(16 * time.Millisecond)
+	if !open.Peek() || host.Opened[0].Closed {
+		t.Fatalf("expected OnBeforeDismiss veto to keep flyout open: open=%v closed=%v", open.Peek(), host.Opened[0].Closed)
+	}
+	if len(vetoReasons) == 0 || vetoReasons[0] != focus.DismissOutside {
+		t.Fatalf("expected DismissOutside veto consultation, got %v", vetoReasons)
+	}
+
+	// Allow dismiss -> outside close succeeds.
+	allowDismiss = true
+	host.Opened[0].Close()
+	tv.StepFrame(16 * time.Millisecond)
+	if open.Peek() || !host.Opened[0].Closed {
+		t.Fatalf("expected outside close after allowing dismiss: open=%v closed=%v", open.Peek(), host.Opened[0].Closed)
 	}
 }

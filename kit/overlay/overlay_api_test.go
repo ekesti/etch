@@ -4,7 +4,9 @@ import (
 	"testing"
 	"time"
 
+	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/gfx/text"
+	"ekesti.dev/etch/kit/control"
 	"ekesti.dev/etch/kit/focus"
 	"ekesti.dev/etch/kit/overlay"
 	"ekesti.dev/etch/sys/input"
@@ -517,4 +519,180 @@ func TestDialogCloseDoesNotSwallowUnderlyingClick(t *testing.T) {
 	if bgClicks != 1 || dlgClicks != 0 {
 		t.Fatalf("underlying click after Escape: bgClicks=%d dlgClicks=%d, want 1, 0", bgClicks, dlgClicks)
 	}
+}
+
+func TestAttachMenuOnControlButtonLazyItemsNativeOpenAndToggle(t *testing.T) {
+	t.Parallel()
+	open := ui.NewState(false)
+	itemsBuilt := 0
+	nativeHandled := false
+	var nativeAnchor geom.RectF
+	var picked string
+
+	tv := newOverlayTV(t, 320, 240, func(c *ui.Ctx) {
+		ui.Box(c).Fill().Body(func() {
+			btn := control.Button(c, nil, control.ButtonOpts{
+				Label:       "Actions",
+				Description: "Open actions menu",
+				TestID:      "menu-btn",
+			}).Pos(16, 18).Size(ui.Px(90), ui.Px(28))
+			overlay.AttachMenu(c, btn, open, nil, menuItemRender, overlay.MenuOpts{
+				ItemsFunc: func() []overlay.MenuItem {
+					itemsBuilt++
+					return []overlay.MenuItem{
+						{ID: "rename", Label: "Rename", OnSelect: func() { picked = "rename" }},
+						{ID: "delete", Label: "Delete", OnSelect: func() { picked = "delete" }},
+					}
+				},
+				OnNativeOpen: func(anchor geom.RectF) bool {
+					nativeAnchor = anchor
+					return nativeHandled
+				},
+			})
+		})
+	})
+
+	// While closed, ItemsFunc must NOT run and control.Button Access must be preserved + merged.
+	if itemsBuilt != 0 {
+		t.Fatalf("ItemsFunc called while closed: %d", itemsBuilt)
+	}
+	btn := tv.MustFindByTestID(t, "menu-btn")
+	findAccessByTestID := func(id string) *uitest.AccessNode {
+		tree := tv.AccessTree()
+		for i := range tree.Nodes {
+			if tree.Nodes[i].TestID == id {
+				return &tree.Nodes[i]
+			}
+		}
+		t.Fatalf("AccessNode with TestID %q not found", id)
+		return nil
+	}
+	btnAX := findAccessByTestID("menu-btn")
+	if btnAX.Role != input.RoleButton || btnAX.Label != "Actions" || btnAX.Description != "Open actions menu" {
+		t.Fatalf("AttachMenu clobbered Button Access: role=%v label=%q desc=%q", btnAX.Role, btnAX.Label, btnAX.Description)
+	}
+	if btnAX.HasPopup != input.PopupMenu {
+		t.Fatalf("expected HasPopup=PopupMenu, got %v", btnAX.HasPopup)
+	}
+
+	// OnNativeOpen returning true suppresses drawn menu and receives trigger anchor rect.
+	nativeHandled = true
+	tv.Click(btn)
+	tv.StepFrame(16 * time.Millisecond)
+	if open.Peek() || itemsBuilt != 0 {
+		t.Fatalf("expected OnNativeOpen=true to keep drawn menu closed: open=%v itemsBuilt=%d", open.Peek(), itemsBuilt)
+	}
+	if nativeAnchor.X != 16 || nativeAnchor.Y != 18 || nativeAnchor.W != 90 || nativeAnchor.H != 28 {
+		t.Fatalf("unexpected OnNativeOpen anchor = %+v, want (16,18,90,28)", nativeAnchor)
+	}
+
+	// OnNativeOpen returning false falls back to drawn menu, calls ItemsFunc lazily, and toggles cleanly.
+	nativeHandled = false
+	for i := range 3 {
+		tv.Click(btn)
+		tv.StepFrame(16 * time.Millisecond)
+		if !open.Peek() {
+			t.Fatalf("cycle %d: expected click to open AttachMenu", i)
+		}
+		if itemsBuilt == 0 {
+			t.Fatalf("cycle %d: expected ItemsFunc to run when open", i)
+		}
+		btnOpenAX := findAccessByTestID("menu-btn")
+		if btnOpenAX.Label != "Actions" || btnOpenAX.States&input.AccessExpanded == 0 {
+			t.Fatalf("open trigger Access mismatch: label=%q states=%v", btnOpenAX.Label, btnOpenAX.States)
+		}
+		tv.Click(btn)
+		tv.StepFrame(16 * time.Millisecond)
+		if open.Peek() {
+			t.Fatalf("cycle %d: second click should close AttachMenu without re-opening", i)
+		}
+	}
+
+	// Open and activate an item.
+	tv.Click(btn)
+	tv.StepFrame(16 * time.Millisecond)
+	item := tv.MustFindByTestID(t, "rename")
+	tv.Click(item)
+	tv.StepFrame(16 * time.Millisecond)
+	if picked != "rename" || open.Peek() {
+		t.Fatalf("item activation: picked=%q open=%v, want rename, false", picked, open.Peek())
+	}
+}
+
+func TestEditMenuItemsStructuredShortcutAndNativeAccelerator(t *testing.T) {
+	t.Parallel()
+	items := overlay.EditMenuItems(func(string) bool { return true }, nil)
+	want := []struct {
+		id    string
+		key   input.Key
+		accel string
+	}{
+		{"cut", input.KeyX, "CmdOrCtrl+X"},
+		{"copy", input.KeyC, "CmdOrCtrl+C"},
+		{"paste", input.KeyV, "CmdOrCtrl+V"},
+		{"selectAll", input.KeyA, "CmdOrCtrl+A"},
+	}
+	if len(items) != len(want) {
+		t.Fatalf("len(EditMenuItems) = %d, want %d", len(items), len(want))
+	}
+	for i, w := range want {
+		it := items[i]
+		if it.ID != w.id || it.ShortcutKey != w.key || it.ShortcutMods != input.ModPrimary || it.Accelerator != w.accel || it.NativeAccelerator() != w.accel {
+			t.Fatalf("item[%d] = %+v, want id=%q key=%v mods=ModPrimary accel=%q", i, it, w.id, w.key, w.accel)
+		}
+	}
+	custom := overlay.MenuItem{
+		Label:        "New Window",
+		ShortcutKey:  input.KeyN,
+		ShortcutMods: input.ModSuper | input.ModShift,
+	}
+	if got := custom.NativeAccelerator(); got != "Super+Shift+N" {
+		t.Fatalf("NativeAccelerator() = %q, want Super+Shift+N", got)
+	}
+}
+
+func TestPopupContextMenuOnNativeOpenRisingEdge(t *testing.T) {
+	t.Parallel()
+	open := ui.NewState(false)
+	nativeCalls := 0
+	nativeReturn := true
+	var gotX, gotY float32
+
+	tv := newOverlayTV(t, 300, 200, func(c *ui.Ctx) {
+		ui.Box(c).Fill().Body(func() {
+			overlay.PopupContextMenu(c, overlay.PopupContextMenuOpts{
+				ContextMenuOpts: overlay.ContextMenuOpts{
+					Open: open,
+					OnNativeOpen: func(x, y float32) bool {
+						nativeCalls++
+						gotX, gotY = x, y
+						return nativeReturn
+					},
+					ItemsFunc: func() []overlay.MenuItem {
+						return []overlay.MenuItem{{ID: "act", Label: "Act"}}
+					},
+				},
+				X:          42,
+				Y:          64,
+				RenderItem: menuItemRender,
+			})
+		})
+	})
+
+	// Rising edge handled natively: OnNativeOpen runs once and closes open.
+	open.Set(true)
+	tv.StepFrame(16 * time.Millisecond)
+	if nativeCalls != 1 || gotX != 42 || gotY != 64 || open.Peek() {
+		t.Fatalf("native handled: calls=%d pos=(%.0f,%.0f) open=%v", nativeCalls, gotX, gotY, open.Peek())
+	}
+
+	// Rising edge falling back to drawn menu: OnNativeOpen runs once and does not re-fire across frames.
+	nativeReturn = false
+	open.Set(true)
+	tv.StepFrame(16 * time.Millisecond)
+	tv.StepFrame(16 * time.Millisecond)
+	if nativeCalls != 2 || !open.Peek() {
+		t.Fatalf("native fallback: calls=%d open=%v, want 2, true", nativeCalls, open.Peek())
+	}
+	tv.MustFindByTestID(t, "act")
 }

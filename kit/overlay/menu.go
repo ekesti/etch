@@ -2,6 +2,7 @@ package overlay
 
 import (
 	"runtime"
+	"strings"
 	"time"
 
 	"ekesti.dev/etch/gfx/geom"
@@ -29,10 +30,16 @@ const (
 // activating pointer/key event (modifiers, button, position); it is nil when
 // the item was activated by assistive technology or MenuRenderItemState.SelectSwatch.
 type MenuItem struct {
-	ID            string
-	Kind          MenuItemKind
-	Label         string
-	Shortcut      string
+	ID           string
+	Kind         MenuItemKind
+	Label        string
+	Shortcut     string          // display string (e.g. "⌘X" or "Ctrl+X")
+	ShortcutKey  input.Key       // structured shortcut key (e.g. input.KeyX)
+	ShortcutMods input.Modifiers // structured shortcut modifiers (e.g. input.ModPrimary)
+	// Accelerator is the canonical sys/menu accelerator grammar (e.g.
+	// "CmdOrCtrl+X", "Super+Shift+N") so callers building native menus do not
+	// need to parse display Shortcut strings.
+	Accelerator   string
 	Disabled      bool
 	Checked       bool
 	Swatch        ui.Color
@@ -41,6 +48,41 @@ type MenuItem struct {
 	Data          any
 	OnSelect      func()
 	OnSelectEvent func(*ui.InputEvent)
+}
+
+// NativeAccelerator returns the sys/menu accelerator string for it. When
+// Accelerator is set it is returned directly; otherwise ShortcutMods and
+// ShortcutKey are formatted into Etch's sys/menu accelerator grammar.
+func (it MenuItem) NativeAccelerator() string {
+	if it.Accelerator != "" {
+		return it.Accelerator
+	}
+	if it.ShortcutKey == 0 {
+		return ""
+	}
+	name, ok := it.ShortcutKey.Name()
+	if !ok || name == "" {
+		return ""
+	}
+	if len(name) == 1 && name[0] >= 'a' && name[0] <= 'z' {
+		name = strings.ToUpper(name)
+	}
+	var parts []string
+	m := it.ShortcutMods
+	if m&input.ModSuper != 0 {
+		parts = append(parts, "Super")
+	}
+	if m&input.ModCtrl != 0 {
+		parts = append(parts, "Ctrl")
+	}
+	if m&input.ModAlt != 0 {
+		parts = append(parts, "Alt")
+	}
+	if m&input.ModShift != 0 {
+		parts = append(parts, "Shift")
+	}
+	parts = append(parts, name)
+	return strings.Join(parts, "+")
 }
 
 // MenuRenderItemState passes live interaction and hierarchy state to renderItem.
@@ -80,14 +122,13 @@ const (
 	CtrlClickDisable
 )
 
-// MenuOpts configures a headless Menu overlay.
+// MenuOpts configures a headless Menu or AttachMenu overlay.
 //
 // Disabled marks the trigger disabled, ignores activation, and closes an open
 // menu. OnBeforeDismiss is consulted before the menu closes (Escape, outside
 // click, trigger toggle, or item selection); returning false vetoes it. A
-// vetoed selection still runs the item's OnSelect. Menus report the richer
-// focus.DismissReason (which adds DismissSelection) rather than ui.DismissReason;
-// the shared values have identical numbering.
+// vetoed selection still runs the item's OnSelect. DismissReason callbacks use
+// focus.DismissReason (an alias for ui.DismissReason).
 type MenuOpts struct {
 	Anchor           ui.AnchorOpts
 	ZOrder           int32
@@ -105,11 +146,19 @@ type MenuOpts struct {
 	FlyoutRadius     float32
 	FlyoutFadeIn     bool
 	FlyoutSubmenuPad float32
-	RenderContainer  func(c *ui.Ctx, h ui.Node, st OverlayState)
-	OnSelect         func(MenuItem)
-	OnOpenChange     func(bool)
-	OnBeforeDismiss  func(focus.DismissReason) bool
-	OnDismiss        func(focus.DismissReason)
+	// ItemsFunc, when non-nil, builds menu items lazily only while the menu is
+	// open instead of requiring callers to allocate an eager []MenuItem slice on
+	// closed frames.
+	ItemsFunc func() []MenuItem
+	// OnNativeOpen, when non-nil, is called with the trigger's window-space
+	// anchor rect before opening the drawn menu. Return true if handled natively
+	// (e.g. via c.PopupMenu); return false to fall back to the drawn menu.
+	OnNativeOpen    func(anchor geom.RectF) bool
+	RenderContainer func(c *ui.Ctx, h ui.Node, st OverlayState)
+	OnSelect        func(MenuItem)
+	OnOpenChange    func(bool)
+	OnBeforeDismiss func(focus.DismissReason) bool
+	OnDismiss       func(focus.DismissReason)
 }
 
 // ContextMenuOpts configures a headless ContextMenu attached to a target region.
@@ -133,7 +182,9 @@ type ContextMenuOpts struct {
 	FlyoutRadius     float32
 	FlyoutFadeIn     bool
 	FlyoutSubmenuPad float32
-	RenderContainer  func(c *ui.Ctx, h ui.Node, st OverlayState)
+	// ItemsFunc, when non-nil, builds menu items lazily only while open.
+	ItemsFunc       func() []MenuItem
+	RenderContainer func(c *ui.Ctx, h ui.Node, st OverlayState)
 	// OnNativeOpen, when non-nil, is called at window DIP (x, y) before opening
 	// the drawn portal. Return true if handled natively; return false to fall back
 	// to the drawn menu.
@@ -146,10 +197,11 @@ type ContextMenuOpts struct {
 
 // MenuBarSection describes one top-level menu trigger and its items inside MenuBar.
 type MenuBarSection struct {
-	ID       string
-	Label    string
-	Disabled bool
-	Items    []MenuItem
+	ID        string
+	Label     string
+	Disabled  bool
+	Items     []MenuItem
+	ItemsFunc func() []MenuItem
 }
 
 // MenuBarOpts configures a horizontal MenuBar with roving focus and hover-switch.
@@ -174,11 +226,140 @@ type MenuBarOpts struct {
 }
 
 type menuTriggerSlot struct {
+	open                 *ui.State[bool]
+	o                    MenuOpts
+	trigRef              *ui.Ref
+	baseAccess           ui.Access
+	hasBaseAccess        bool
 	justDismissedOutside bool
 	suppressNextClick    bool
 	wasDisabled          bool
 	pendingFocus         int
 	trigBounds           geom.RectF
+}
+
+func (s *menuTriggerSlot) anchorRect() geom.RectF {
+	if s.trigRef != nil {
+		if b, ok := s.trigRef.Bounds(); ok && (b.W > 0 || b.H > 0) {
+			return b
+		}
+	}
+	return s.trigBounds
+}
+
+// setOpen applies an open/close transition. Trigger-driven changes pass
+// vet=true to honor Disabled, OnNativeOpen (on open), and OnBeforeDismiss
+// (on close); panel-driven closes arrive already vetted by the panel.
+func (s *menuTriggerSlot) setOpen(next bool, reason focus.DismissReason, vet bool) {
+	if vet && s.o.Disabled {
+		return
+	}
+	if s.open != nil && s.open.Peek() == next {
+		return
+	}
+	if vet && next && s.o.OnNativeOpen != nil {
+		if s.o.OnNativeOpen(s.anchorRect()) {
+			return
+		}
+	}
+	if vet && !next && s.o.OnBeforeDismiss != nil && !s.o.OnBeforeDismiss(reason) {
+		return
+	}
+	if s.open != nil {
+		s.open.Set(next)
+	}
+	if s.o.OnOpenChange != nil {
+		s.o.OnOpenChange(next)
+	}
+	if !next && s.o.OnDismiss != nil {
+		s.o.OnDismiss(reason)
+	}
+}
+
+func (s *menuTriggerSlot) onLayout(b, _ geom.RectF) { s.trigBounds = b }
+
+func (s *menuTriggerSlot) onPointerDown(ev *ui.InputEvent) {
+	if ev.Button != 0 {
+		return
+	}
+	if s.justDismissedOutside {
+		s.suppressNextClick = true
+		s.justDismissedOutside = false
+	} else {
+		s.suppressNextClick = false
+	}
+}
+
+func (s *menuTriggerSlot) onPointerCancel(*ui.InputEvent) { s.suppressNextClick = false }
+
+func (s *menuTriggerSlot) onClick(*ui.InputEvent) {
+	if s.suppressNextClick {
+		s.suppressNextClick = false
+		return
+	}
+	if s.open != nil && s.open.Peek() {
+		s.setOpen(false, focus.DismissProgrammatic, true)
+	} else {
+		s.setOpen(true, focus.DismissProgrammatic, true)
+	}
+}
+
+func (s *menuTriggerSlot) onKeyDown(ev *ui.InputEvent) {
+	if s.o.Disabled {
+		return
+	}
+	switch ev.Key {
+	case input.KeyEnter, input.KeySpace, input.KeyDown:
+		if ev.Key != input.KeyDown && !isPlainActivateKey(ev) {
+			return
+		}
+		s.suppressNextClick = false
+		s.pendingFocus = 1
+		s.setOpen(true, focus.DismissProgrammatic, true)
+		ev.StopPropagation()
+	case input.KeyUp:
+		s.suppressNextClick = false
+		s.pendingFocus = -1
+		s.setOpen(true, focus.DismissProgrammatic, true)
+		ev.StopPropagation()
+	case input.KeyEscape:
+		if s.open != nil && s.open.Peek() {
+			s.suppressNextClick = false
+			s.setOpen(false, focus.DismissEscape, true)
+			ev.StopPropagation()
+		}
+	}
+}
+
+func (s *menuTriggerSlot) onAction(kind input.AccessActionKind, _ input.AccessActionEvent) bool {
+	if kind == input.AccessPress && !s.o.Disabled {
+		s.suppressNextClick = false
+		if s.open != nil && s.open.Peek() {
+			s.setOpen(false, focus.DismissProgrammatic, true)
+		} else {
+			s.pendingFocus = 1
+			s.setOpen(true, focus.DismissProgrammatic, true)
+		}
+		return true
+	}
+	return false
+}
+
+func (s *menuTriggerSlot) wire(h ui.Node) ui.Node {
+	return h.
+		Ref(s.trigRef).
+		OnLayout(s.onLayout).
+		Focusable().
+		Input(ui.Input{OnPointerDown: s.onPointerDown, OnPointerCancel: s.onPointerCancel}).
+		OnClick(s.onClick).
+		OnKeyDown(s.onKeyDown)
+}
+
+func useMenuTriggerSlot(c *ui.Ctx, open *ui.State[bool], o MenuOpts) *menuTriggerSlot {
+	slot := ui.Use[menuTriggerSlot](c)
+	slot.trigRef = ui.Use[ui.Ref](c)
+	slot.open, slot.o = open, o
+	return slot
 }
 
 type menuLevelState struct {
@@ -432,46 +613,141 @@ func Menu(
 
 	var out ui.Node
 	ui.Scope(c, func(c *ui.Ctx) {
-		slot := ui.Use[menuTriggerSlot](c)
-		trigRef := ui.Use[ui.Ref](c)
+		slot := useMenuTriggerSlot(c, open, o)
+		trigH := slot.wire(ui.Box(c))
+		out = renderMenuTrigger(c, slot, trigH, false, items, renderTrigger, renderItem, loop, anchor, subSide)
+	})
+	return out
+}
 
-		isOpen := false
-		if open != nil {
-			isOpen = open.Get(c)
+// AttachMenu attaches Menu trigger behavior (toggle on click, Enter/Space/
+// ArrowDown/ArrowUp, Escape/outside dismissal, optional OnNativeOpen and lazy
+// ItemsFunc, and PopupMenu accessibility) to an already-created handle el, and
+// renders the anchored menu overlay. Existing Access fields on el (such as
+// Role, Label, Description, TestID, States, and OnAction from control.Button)
+// are preserved and merged rather than overwritten. AttachMenu must be called
+// in the same build that created el; it returns el.
+func AttachMenu(
+	c *ui.Ctx,
+	el ui.Node,
+	open *ui.State[bool],
+	items []MenuItem,
+	renderItem func(c *ui.Ctx, h ui.Node, item MenuItem, st MenuRenderItemState),
+	opts ...MenuOpts,
+) ui.Node {
+	if c == nil || el.Key() == 0 {
+		return el
+	}
+	var o MenuOpts
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	loop := !o.NoLoop
+	anchor := menuAnchorOrDefault(o.Anchor)
+	subSide := submenuSideOrDefault(o.SubmenuSide)
+
+	ui.Key(c, el.Key(), func() {
+		ui.Key(c, "menu", func() {
+			slot := useMenuTriggerSlot(c, open, o)
+			el.UpdateAccess(func(a *ui.Access) {
+				slot.baseAccess = *a
+				slot.hasBaseAccess = true
+			})
+			el = slot.wire(el)
+			ui.Scope(c, func(c *ui.Ctx) {
+				renderMenuTrigger(c, slot, el, true, items, nil, renderItem, loop, anchor, subSide)
+			})
+		})
+	})
+	return el
+}
+
+func renderMenuTrigger(
+	c *ui.Ctx,
+	slot *menuTriggerSlot,
+	trigH ui.Node,
+	attached bool,
+	items []MenuItem,
+	renderTrigger func(c *ui.Ctx, h ui.Node, open bool),
+	renderItem func(c *ui.Ctx, h ui.Node, item MenuItem, st MenuRenderItemState),
+	loop bool,
+	anchor ui.AnchorOpts,
+	subSide ui.AnchorSide,
+) ui.Node {
+	o := slot.o
+	open := slot.open
+	isOpen := false
+	if open != nil {
+		isOpen = open.Get(c)
+	}
+	if o.Disabled && isOpen {
+		open.Set(false)
+		isOpen = false
+		if o.OnOpenChange != nil {
+			o.OnOpenChange(false)
 		}
-		if o.Disabled && isOpen {
-			open.Set(false)
+	}
+	if !isOpen {
+		slot.justDismissedOutside = false
+		slot.pendingFocus = 0
+	}
+
+	resolvedItems := items
+	if isOpen && o.ItemsFunc != nil {
+		resolvedItems = o.ItemsFunc()
+		if len(resolvedItems) == 0 {
+			if open != nil {
+				open.Set(false)
+			}
 			isOpen = false
 		}
-		if !isOpen {
-			slot.justDismissedOutside = false
-			slot.pendingFocus = 0
-		}
+	}
 
-		// setOpen applies an open/close transition. Trigger-driven changes pass
-		// vet=true to honor Disabled and the OnBeforeDismiss veto; panel-driven
-		// closes arrive already vetted by the panel (menuPanelCfg.allowDismiss).
-		setOpen := func(next bool, reason focus.DismissReason, vet bool) {
-			if vet && o.Disabled {
-				return
+	trigH = applyDisabled(trigH, o.Disabled, &slot.wasDisabled)
+	if !o.Disabled {
+		trigH = trigH.Cursor(input.CursorPointer)
+	}
+	if attached {
+		trigH = trigH.UpdateAccess(func(a *ui.Access) {
+			if slot.hasBaseAccess {
+				*a = slot.baseAccess
 			}
-			if open != nil && open.Peek() == next {
-				return
+			if a.Role == 0 {
+				a.Role = input.RoleButton
 			}
-			if vet && !next && o.OnBeforeDismiss != nil && !o.OnBeforeDismiss(reason) {
-				return
+			if a.Label == "" && o.Label != "" {
+				a.Label = o.Label
 			}
-			if open != nil {
-				open.Set(next)
+			if a.Description == "" && o.Description != "" {
+				a.Description = o.Description
 			}
-			if o.OnOpenChange != nil {
-				o.OnOpenChange(next)
+			if a.TestID == "" && o.TestID != "" {
+				a.TestID = o.TestID
 			}
-			if !next && o.OnDismiss != nil {
-				o.OnDismiss(reason)
+			if o.Disabled {
+				a.States = (a.States &^ (input.AccessFocusable | input.AccessExpanded)) | input.AccessDisabled
+			} else {
+				a.States = (a.States &^ input.AccessDisabled) | input.AccessFocusable
+				if isOpen {
+					a.States |= input.AccessExpanded
+				} else {
+					a.States &^= input.AccessExpanded
+				}
 			}
-		}
-
+			a.HasPopup = input.PopupMenu
+			a.Actions |= input.ActionPress
+			baseOnAction := slot.baseAccess.OnAction
+			a.OnAction = func(kind input.AccessActionKind, ev input.AccessActionEvent) bool {
+				if slot.onAction(kind, ev) {
+					return true
+				}
+				if baseOnAction != nil {
+					return baseOnAction(kind, ev)
+				}
+				return false
+			}
+		})
+	} else {
 		trigStates := input.AccessFocusable
 		if isOpen {
 			trigStates |= input.AccessExpanded
@@ -479,150 +755,68 @@ func Menu(
 		if o.Disabled {
 			trigStates = input.AccessDisabled
 		}
-
-		trigH := ui.Box(c).
-			Ref(trigRef).
-			OnLayout(func(b, _ geom.RectF) {
-				slot.trigBounds = b
-			}).
-			Focusable()
-		trigH = applyDisabled(trigH, o.Disabled, &slot.wasDisabled)
-		if !o.Disabled {
-			trigH = trigH.Cursor(input.CursorPointer)
-		}
-		trigH = trigH.
-			Access(ui.Access{
-				Role:        input.RoleButton,
-				Label:       o.Label,
-				Description: o.Description,
-				TestID:      o.TestID,
-				States:      trigStates,
-				HasPopup:    input.PopupMenu,
-				Actions:     input.ActionPress,
-				OnAction: func(kind input.AccessActionKind, _ input.AccessActionEvent) bool {
-					if kind == input.AccessPress && !o.Disabled {
-						slot.suppressNextClick = false
-						if isOpen {
-							setOpen(false, focus.DismissProgrammatic, true)
-						} else {
-							slot.pendingFocus = 1
-							setOpen(true, focus.DismissProgrammatic, true)
-						}
-						return true
-					}
-					return false
-				},
-			}).
-			Input(ui.Input{
-				OnPointerDown: func(ev *ui.InputEvent) {
-					if ev.Button != 0 {
-						return
-					}
-					if slot.justDismissedOutside {
-						slot.suppressNextClick = true
-						slot.justDismissedOutside = false
-					} else {
-						slot.suppressNextClick = false
-					}
-				},
-				OnPointerCancel: func(*ui.InputEvent) {
-					slot.suppressNextClick = false
-				},
-			}).
-			OnClick(func(*ui.InputEvent) {
-				if slot.suppressNextClick {
-					slot.suppressNextClick = false
-					return
-				}
-				if open != nil && open.Peek() {
-					setOpen(false, focus.DismissProgrammatic, true)
-				} else {
-					setOpen(true, focus.DismissProgrammatic, true)
-				}
-			}).
-			OnKeyDown(func(ev *ui.InputEvent) {
-				if o.Disabled {
-					return
-				}
-				switch ev.Key {
-				case input.KeyEnter, input.KeySpace, input.KeyDown:
-					if ev.Key != input.KeyDown && !isPlainActivateKey(ev) {
-						return
-					}
-					slot.suppressNextClick = false
-					slot.pendingFocus = 1
-					setOpen(true, focus.DismissProgrammatic, true)
-					ev.StopPropagation()
-				case input.KeyUp:
-					slot.suppressNextClick = false
-					slot.pendingFocus = -1
-					setOpen(true, focus.DismissProgrammatic, true)
-					ev.StopPropagation()
-				case input.KeyEscape:
-					if isOpen {
-						slot.suppressNextClick = false
-						setOpen(false, focus.DismissEscape, true)
-						ev.StopPropagation()
-					}
-				}
-			})
-
-		if renderTrigger != nil {
-			renderTrigger(c, trigH, isOpen)
-		}
-		out = trigH
-
-		trigAnchor, ok := trigRef.Bounds()
-		if !ok || (trigAnchor.W <= 0 && trigAnchor.H <= 0) {
-			trigAnchor = slot.trigBounds
-		}
-
-		renderMenuPanel(c, isOpen, o.Transition, menuPanelCfg{
-			items:            items,
-			zOrder:           o.ZOrder,
-			anchorRef:        trigRef,
-			anchor:           anchor,
-			closeOnSelect:    o.CloseOnSelect,
-			loop:             loop,
-			submenuSide:      subSide,
-			typeaheadReset:   o.TypeaheadReset,
-			label:            o.Label,
-			transition:       o.Transition,
-			flyout:           o.Flyout,
-			flyoutMaterial:   o.FlyoutMaterial,
-			flyoutRadius:     o.FlyoutRadius,
-			flyoutFadeIn:     o.FlyoutFadeIn,
-			flyoutSubmenuPad: o.FlyoutSubmenuPad,
-			flyoutAnchor:     trigAnchor,
-			flyoutHasAnchor:  true,
-			initialFocusDir:  &slot.pendingFocus,
-			onSelect:         o.OnSelect,
-			beforeDismiss:    o.OnBeforeDismiss,
-			onCloseSelf: func(r focus.DismissReason) {
-				setOpen(false, r, false)
-				if r == focus.DismissEscape || r == focus.DismissSelection {
-					trigRef.Focus()
-				}
-			},
-			onCloseAll: func(r focus.DismissReason) {
-				setOpen(false, r, false)
-				if r == focus.DismissEscape || r == focus.DismissSelection {
-					trigRef.Focus()
-				}
-			},
-			onOutsidePortal: func() {
-				slot.justDismissedOutside = true
-			},
-			renderItem:      renderItem,
-			renderContainer: o.RenderContainer,
-			onMountedRef: func(r *ui.Ref) {
-				if isOpen {
-					trigH.AddControls(r)
-				}
-			},
+		trigH = trigH.Access(ui.Access{
+			Role:        input.RoleButton,
+			Label:       o.Label,
+			Description: o.Description,
+			TestID:      o.TestID,
+			States:      trigStates,
+			HasPopup:    input.PopupMenu,
+			Actions:     input.ActionPress,
+			OnAction:    slot.onAction,
 		})
+	}
+
+	if renderTrigger != nil {
+		renderTrigger(c, trigH, isOpen)
+	}
+
+	trigAnchor := slot.anchorRect()
+	renderMenuPanel(c, isOpen, o.Transition, menuPanelCfg{
+		items:            resolvedItems,
+		zOrder:           o.ZOrder,
+		anchorRef:        slot.trigRef,
+		anchor:           anchor,
+		closeOnSelect:    o.CloseOnSelect,
+		loop:             loop,
+		submenuSide:      subSide,
+		typeaheadReset:   o.TypeaheadReset,
+		label:            o.Label,
+		transition:       o.Transition,
+		flyout:           o.Flyout,
+		flyoutMaterial:   o.FlyoutMaterial,
+		flyoutRadius:     o.FlyoutRadius,
+		flyoutFadeIn:     o.FlyoutFadeIn,
+		flyoutSubmenuPad: o.FlyoutSubmenuPad,
+		flyoutAnchor:     trigAnchor,
+		flyoutHasAnchor:  true,
+		initialFocusDir:  &slot.pendingFocus,
+		onSelect:         o.OnSelect,
+		beforeDismiss:    o.OnBeforeDismiss,
+		onCloseSelf: func(r focus.DismissReason) {
+			slot.setOpen(false, r, false)
+			if r == focus.DismissEscape || r == focus.DismissSelection {
+				slot.trigRef.Focus()
+			}
+		},
+		onCloseAll: func(r focus.DismissReason) {
+			slot.setOpen(false, r, false)
+			if r == focus.DismissEscape || r == focus.DismissSelection {
+				slot.trigRef.Focus()
+			}
+		},
+		onOutsidePortal: func() {
+			slot.justDismissedOutside = true
+		},
+		renderItem:      renderItem,
+		renderContainer: o.RenderContainer,
+		onMountedRef: func(r *ui.Ref) {
+			if isOpen {
+				trigH.AddControls(r)
+			}
+		},
 	})
-	return out
+	return trigH
 }
 
 func renderMenuPanel(c *ui.Ctx, shown bool, transition ui.TransitionSpec, cfg menuPanelCfg) {
@@ -1405,30 +1599,35 @@ func pointInSafeTriangle(ax, ay, px, py float32, rect geom.RectF) bool {
 }
 
 // EditMenuItems returns the standard clipboard and selection edit actions
-// ("Cut", "Copy", "Paste", "Select All") with platform-appropriate shortcuts,
-// querying enabled(cmd) for disabled state and invoking run(cmd) on selection.
+// ("Cut", "Copy", "Paste", "Select All") with both platform display shortcuts
+// and structured ShortcutKey / ShortcutMods / Accelerator fields, querying
+// enabled(cmd) for disabled state and invoking run(cmd) on selection.
 func EditMenuItems(enabled func(cmd string) bool, run func(cmd string)) []MenuItem {
 	prefix := "Ctrl+"
 	if runtime.GOOS == "darwin" {
 		prefix = "⌘"
 	}
 	defs := [4]struct {
-		id, label, key string
+		id, label, keyStr string
+		key               input.Key
 	}{
-		{"cut", "Cut", "X"},
-		{"copy", "Copy", "C"},
-		{"paste", "Paste", "V"},
-		{"selectAll", "Select All", "A"},
+		{"cut", "Cut", "X", input.KeyX},
+		{"copy", "Copy", "C", input.KeyC},
+		{"paste", "Paste", "V", input.KeyV},
+		{"selectAll", "Select All", "A", input.KeyA},
 	}
 	items := make([]MenuItem, 0, len(defs))
 	for _, d := range defs {
 		cmd := d.id
 		items = append(items, MenuItem{
-			ID:       cmd,
-			Kind:     MenuAction,
-			Label:    d.label,
-			Shortcut: prefix + d.key,
-			Disabled: enabled != nil && !enabled(cmd),
+			ID:           cmd,
+			Kind:         MenuAction,
+			Label:        d.label,
+			Shortcut:     prefix + d.keyStr,
+			ShortcutKey:  d.key,
+			ShortcutMods: input.ModPrimary,
+			Accelerator:  "CmdOrCtrl+" + d.keyStr,
+			Disabled:     enabled != nil && !enabled(cmd),
 			OnSelect: func() {
 				if run != nil {
 					run(cmd)

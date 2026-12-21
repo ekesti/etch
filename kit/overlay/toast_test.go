@@ -217,3 +217,47 @@ func TestUseToastStoreRetainsAcrossRebuilds(t *testing.T) {
 	}
 	tv.AssertNoDevWarnings(t)
 }
+
+func TestToasterQueuedBeyondMaxVisibleDoesNotExpireAndHasRoleGroup(t *testing.T) {
+	t.Parallel()
+	store := overlay.NewToastStore()
+	store.Push(overlay.ToastSpec{Title: "First", Duration: 500 * time.Millisecond})
+	store.Push(overlay.ToastSpec{Title: "Second", Duration: 500 * time.Millisecond})
+	store.Push(overlay.ToastSpec{Title: "Third", Duration: 500 * time.Millisecond})
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Box(c).Fill().Body(func() {
+			overlay.Toaster(c, store, func(c *ui.Ctx, p overlay.ToastParts) {
+				p.Handle.Size(ui.Px(160), ui.Px(32)).TestID("toast-" + p.Item.Spec.Title)
+			}, overlay.ToasterOpts{
+				MaxVisible: 1,
+				Label:      "Alerts",
+				TestID:     "toast-stack",
+			})
+		})
+	}, uitest.TestRootOpts{Width: 320, Height: 240, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.SetAccessibility(true)
+	tv.StepFrame(0)
+
+	stack := tv.MustFindByTestID(t, "toast-stack")
+	if stack.Role != input.RoleGroup {
+		t.Fatalf("Toaster container Role = %v, want RoleGroup", stack.Role)
+	}
+
+	// Advance 600ms: only "First" (visible) should expire; "Second" and "Third" were queued hidden
+	// and must still be alive with Elapsed == 0!
+	tv.StepFrame(600 * time.Millisecond)
+	tv.StepFrame(16 * time.Millisecond)
+	items := store.Items(nil)
+	if len(items) != 2 || items[0].Spec.Title != "Second" || items[1].Spec.Title != "Third" {
+		t.Fatalf("expected Second & Third to survive while queued, got %+v", items)
+	}
+	if items[0].Elapsed != 0 || items[1].Elapsed != 0 {
+		t.Fatalf("queued toasts ticked while hidden: elapsed=%v, %v", items[0].Elapsed, items[1].Elapsed)
+	}
+	tv.MustFindByTestID(t, "toast-Second")
+}

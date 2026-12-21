@@ -130,6 +130,16 @@ func (s *menuFlyoutSession) mountLevel(subIdx, initFocusDir int, takeFocus bool,
 		return false
 	}
 	lv.handle = h
+	if subIdx < 0 {
+		h.OnBeforeClose(func() bool {
+			// Programmatic closeFrom removes lv from s.levels before calling Close().
+			// If lv is still at level 0, this is an outside/OS-initiated dismiss.
+			if slices.Index(s.levels, lv) == 0 {
+				return s.cfg.allowDismiss(focus.DismissOutside)
+			}
+			return true
+		})
+	}
 	h.OnClosed(func() { s.onLevelClosed(lv) })
 	h.Show(takeFocus)
 	return true
@@ -221,6 +231,12 @@ func (s *menuFlyoutSession) onLevelClosed(lv *menuFlyoutLevel) {
 	if k < 0 {
 		return
 	}
+	if k == 0 && !s.cfg.allowDismiss(focus.DismissOutside) {
+		s.closeFrom(1)
+		s.levels = s.levels[:0]
+		_ = s.openRoot(s.resolveRootAnchor())
+		return
+	}
 	s.closeFrom(k + 1)
 	s.levels = s.levels[:k]
 	if k == 0 {
@@ -293,55 +309,59 @@ func (s *menuFlyoutSession) buildLevel(fc *ui.Ctx, lv *menuFlyoutLevel) {
 		initDir, lv.needsFocus, lv.pendingFocusDir = lv.pendingFocusDir, false, 0
 	}
 
-	renderMenuLevelBody(fc, items, lv.state, menuLevelHost{
-		cfg:          s.cfg,
-		label:        label,
-		active:       true,
-		isSubmenu:    k > 0,
-		overlayState: OverlayState{Open: true, InFlyout: true, HasMaterial: fc.Env().ShowsMaterial},
-		initFocusDir: initDir,
-		needsFocus:   needsFocus,
-		recordBounds: true,
-		configurePanel: func(panel ui.Node) ui.Node {
-			return panel.Focusable().TabIndex(-1)
-		},
-		invalidate: func() {
-			if lv.handle != nil {
-				lv.handle.Invalidate()
-			}
-		},
-		onPanelHover: func(entered bool) {
-			if idx := slices.Index(s.levels, lv); idx > 0 {
-				parent := s.levels[idx-1]
-				parent.state.hoverSubPanel = entered
-				if entered {
-					parent.state.clearPendingSubClose()
+	runOverlayTransition(fc, true, s.cfg.transition, func(fc *ui.Ctx, st OverlayState) {
+		st.InFlyout = true
+		st.HasMaterial = fc.Env().ShowsMaterial
+		renderMenuLevelBody(fc, items, lv.state, menuLevelHost{
+			cfg:          s.cfg,
+			label:        label,
+			active:       true,
+			isSubmenu:    k > 0,
+			overlayState: st,
+			initFocusDir: initDir,
+			needsFocus:   needsFocus,
+			recordBounds: true,
+			configurePanel: func(panel ui.Node) ui.Node {
+				return panel.Focusable().TabIndex(-1)
+			},
+			invalidate: func() {
+				if lv.handle != nil {
+					lv.handle.Invalidate()
 				}
-			}
-		},
-		onItemHover: func() {
-			if slices.Index(s.levels, lv) > 0 && lv.handle != nil {
-				lv.handle.Focus()
-			}
-		},
-		onOpenSubmenu: func(idx int, takeFocus bool, initFocusDir int) {
-			s.openSubmenu(slices.Index(s.levels, lv), idx, takeFocus, initFocusDir)
-		},
-		onCloseSubmenu: func() { s.closeFromIndex(lv, 1) },
-		onCloseSelf: func(r focus.DismissReason) {
-			if idx := slices.Index(s.levels, lv); idx > 0 {
-				s.closeFrom(idx)
-				s.resetParent(idx-1, true)
-			} else {
-				s.dismissAll(r)
-			}
-		},
-		onDismissAll: s.dismissAll,
-		onAfterSelect: func(closed bool) {
-			if !closed {
-				s.rev.Set(s.rev.Peek() + 1)
-				s.syncAndInvalidate()
-			}
-		},
+			},
+			onPanelHover: func(entered bool) {
+				if idx := slices.Index(s.levels, lv); idx > 0 {
+					parent := s.levels[idx-1]
+					parent.state.hoverSubPanel = entered
+					if entered {
+						parent.state.clearPendingSubClose()
+					}
+				}
+			},
+			onItemHover: func() {
+				if slices.Index(s.levels, lv) > 0 && lv.handle != nil {
+					lv.handle.Focus()
+				}
+			},
+			onOpenSubmenu: func(idx int, takeFocus bool, initFocusDir int) {
+				s.openSubmenu(slices.Index(s.levels, lv), idx, takeFocus, initFocusDir)
+			},
+			onCloseSubmenu: func() { s.closeFromIndex(lv, 1) },
+			onCloseSelf: func(r focus.DismissReason) {
+				if idx := slices.Index(s.levels, lv); idx > 0 {
+					s.closeFrom(idx)
+					s.resetParent(idx-1, true)
+				} else {
+					s.dismissAll(r)
+				}
+			},
+			onDismissAll: s.dismissAll,
+			onAfterSelect: func(closed bool) {
+				if !closed {
+					s.rev.Set(s.rev.Peek() + 1)
+					s.syncAndInvalidate()
+				}
+			},
+		})
 	})
 }

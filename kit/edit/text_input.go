@@ -104,8 +104,9 @@ type TextContextMenuParts struct {
 }
 
 // MenuOpts returns overlay.PopupContextMenuOpts pre-filled with the menu's
-// state, anchor, and items. Set RenderItem / RenderContainer on the result and
-// pass it to overlay.PopupContextMenu.
+// state, anchor, and items. Set RenderItem / RenderContainer (and optionally
+// OnNativeOpen for native popup menus) on the result and pass it to
+// overlay.PopupContextMenu.
 func (p TextContextMenuParts) MenuOpts() overlay.PopupContextMenuOpts {
 	return overlay.PopupContextMenuOpts{
 		ContextMenuOpts: overlay.ContextMenuOpts{

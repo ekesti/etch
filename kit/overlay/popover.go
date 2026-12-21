@@ -47,6 +47,8 @@ type popoverSlot struct {
 	open                 *ui.State[bool]
 	o                    PopoverOpts
 	trigRef, portalRef   *ui.Ref
+	baseAccess           ui.Access
+	hasBaseAccess        bool
 	justDismissedOutside bool
 	suppressNextClick    bool
 	wasDisabled          bool
@@ -236,11 +238,12 @@ func Popover(
 }
 
 // AttachPopover attaches Popover trigger behavior (toggle on click,
-// Enter/Space, and AT press; Escape/outside dismissal; button role with
-// expanded/has-popup/controls semantics taken from opts) to an already-created
-// handle el, and renders the anchored overlay. AttachPopover owns el's Ref and
-// accessibility Role/Label/States; it must be called in the same build that
-// created el. It returns el.
+// Enter/Space, and AT press; Escape/outside dismissal; expanded/has-popup/
+// controls semantics) to an already-created handle el, and renders the
+// anchored overlay. Existing Access fields on el (such as Role, Label,
+// Description, TestID, States, and OnAction from control.Button) are preserved
+// and merged rather than overwritten. AttachPopover must be called in the same
+// build that created el; it returns el.
 func AttachPopover(
 	c *ui.Ctx,
 	el ui.Node,
@@ -262,6 +265,10 @@ func AttachPopover(
 	ui.Key(c, el.Key(), func() {
 		ui.Key(c, "popover", func() {
 			slot := usePopoverSlot(c, open, o)
+			el.UpdateAccess(func(a *ui.Access) {
+				slot.baseAccess = *a
+				slot.hasBaseAccess = true
+			})
 			el = slot.wire(el).AddControls(slot.portalRef)
 			ui.Scope(c, func(c *ui.Ctx) {
 				renderPopover(c, slot, el, true, nil, renderContent)
@@ -312,15 +319,56 @@ func renderPopover(
 		slot.justDismissedOutside = false
 	}
 
-	trigStates := input.AccessFocusable
-	if isOpen {
-		trigStates |= input.AccessExpanded
-	}
-	if o.Disabled {
-		trigStates = input.AccessDisabled
-	}
-	trigH = applyDisabled(trigH, o.Disabled, &slot.wasDisabled).
-		Access(ui.Access{
+	trigH = applyDisabled(trigH, o.Disabled, &slot.wasDisabled)
+	if attached {
+		trigH = trigH.UpdateAccess(func(a *ui.Access) {
+			if slot.hasBaseAccess {
+				*a = slot.baseAccess
+			}
+			if a.Role == 0 {
+				a.Role = input.RoleButton
+			}
+			if a.Label == "" && o.Label != "" {
+				a.Label = o.Label
+			}
+			if a.Description == "" && o.Description != "" {
+				a.Description = o.Description
+			}
+			if a.TestID == "" && o.TestID != "" {
+				a.TestID = o.TestID
+			}
+			if o.Disabled {
+				a.States = (a.States &^ (input.AccessFocusable | input.AccessExpanded)) | input.AccessDisabled
+			} else {
+				a.States = (a.States &^ input.AccessDisabled) | input.AccessFocusable
+				if isOpen {
+					a.States |= input.AccessExpanded
+				} else {
+					a.States &^= input.AccessExpanded
+				}
+			}
+			a.HasPopup = hasPopup
+			a.Actions |= input.ActionPress
+			baseOnAction := slot.baseAccess.OnAction
+			a.OnAction = func(kind input.AccessActionKind, ev input.AccessActionEvent) bool {
+				if slot.onAction(kind, ev) {
+					return true
+				}
+				if baseOnAction != nil {
+					return baseOnAction(kind, ev)
+				}
+				return false
+			}
+		})
+	} else {
+		trigStates := input.AccessFocusable
+		if isOpen {
+			trigStates |= input.AccessExpanded
+		}
+		if o.Disabled {
+			trigStates = input.AccessDisabled
+		}
+		trigH = trigH.Access(ui.Access{
 			Role:        input.RoleButton,
 			Label:       o.Label,
 			Description: o.Description,
@@ -330,6 +378,7 @@ func renderPopover(
 			Actions:     input.ActionPress,
 			OnAction:    slot.onAction,
 		})
+	}
 	if !o.Disabled {
 		trigH = trigH.Cursor(input.CursorPointer)
 	}

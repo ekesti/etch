@@ -238,9 +238,17 @@ type PopupContextMenuOpts struct {
 	RenderItem   func(c *ui.Ctx, h ui.Node, item MenuItem, st MenuRenderItemState)
 }
 
+type popupContextMenuSlot struct {
+	pendingFocus int
+	lastOpen     bool
+	inNative     bool
+}
+
 // PopupContextMenu renders a controlled context-menu overlay anchored at
 // window DIP coordinates (opts.X, opts.Y) relative to opts.Target when
 // opts.Open is true, without wrapping the caller's target node.
+// When opts.OnNativeOpen is set, it is consulted once per closed->open
+// transition; returning true suppresses the drawn menu and closes opts.Open.
 func PopupContextMenu(c *ui.Ctx, opts PopupContextMenuOpts) {
 	o := opts.ContextMenuOpts
 	open := o.Open
@@ -251,11 +259,27 @@ func PopupContextMenu(c *ui.Ctx, opts PopupContextMenuOpts) {
 	subSide := submenuSideOrDefault(o.SubmenuSide)
 
 	ui.Scope(c, func(c *ui.Ctx) {
+		slot := ui.Use[popupContextMenuSlot](c)
 		isOpen := false
 		if open != nil {
 			isOpen = open.Get(c) && !o.Disabled
 		}
-		pendingFocus := ui.Use[int](c)
+		if isOpen {
+			if o.OnNativeOpen != nil && !slot.lastOpen && !slot.inNative {
+				slot.inNative = true
+				handled := o.OnNativeOpen(px, py)
+				slot.inNative = false
+				if handled {
+					if open != nil {
+						open.Set(false)
+					}
+					isOpen = false
+				}
+			}
+			slot.lastOpen = isOpen
+		} else {
+			slot.lastOpen = false
+		}
 		setOpen := func(next bool) {
 			if open != nil {
 				if open.Peek() == next {
@@ -275,7 +299,7 @@ func PopupContextMenu(c *ui.Ctx, opts PopupContextMenuOpts) {
 			Margin:      8,
 			NoFlip:      false,
 		}
-		renderContextMenuPanel(c, isOpen, px, py, targetRef, anchor, pendingFocus, setOpen, items, renderItem, o, loop, subSide)
+		renderContextMenuPanel(c, isOpen, px, py, targetRef, anchor, &slot.pendingFocus, setOpen, items, renderItem, o, loop, subSide)
 	})
 }
 
@@ -293,8 +317,16 @@ func renderContextMenuPanel(
 	loop bool,
 	subSide ui.AnchorSide,
 ) {
+	resolvedItems := items
+	if isOpen && o.ItemsFunc != nil {
+		resolvedItems = o.ItemsFunc()
+		if len(resolvedItems) == 0 {
+			setOpen(false)
+			isOpen = false
+		}
+	}
 	renderMenuPanel(c, isOpen, o.Transition, menuPanelCfg{
-		items:            items,
+		items:            resolvedItems,
 		zOrder:           o.ZOrder,
 		anchorRef:        targetRef,
 		anchor:           anchor,
@@ -578,8 +610,12 @@ func MenuBar(
 
 					ui.Key(c, idx, func() {
 						barTrigBounds, _ := trigRef.Bounds()
+						secItems := sec.Items
+						if secOpen && sec.ItemsFunc != nil {
+							secItems = sec.ItemsFunc()
+						}
 						renderMenuPanel(c, secOpen, o.Transition, menuPanelCfg{
-							items:            sec.Items,
+							items:            secItems,
 							zOrder:           o.ZOrder,
 							anchorRef:        trigRef,
 							anchor:           ui.AnchorOpts{Side: ui.AnchorBottom, Align: ui.AnchorStart, Margin: 8},

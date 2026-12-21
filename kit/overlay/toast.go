@@ -185,16 +185,24 @@ func (s *ToastStore) Pause(id uint64, paused bool) {
 // Step advances elapsed timers on all non-paused timed toasts by dt and
 // dismisses any whose Elapsed reaches Spec.Duration.
 func (s *ToastStore) Step(dt time.Duration) {
+	s.stepLimit(dt, 0)
+}
+
+func (s *ToastStore) stepLimit(dt time.Duration, maxVisible int) {
 	if s == nil || dt <= 0 {
 		return
 	}
 	var expired []func()
 	s.mu.Lock()
 	if len(s.items) > 0 {
+		limit := len(s.items)
+		if maxVisible > 0 && maxVisible < limit {
+			limit = maxVisible
+		}
 		kept := s.items[:0]
 		for i := range s.items {
 			it := s.items[i]
-			if !it.Paused && it.Spec.Duration > 0 {
+			if i < limit && !it.Paused && it.Spec.Duration > 0 {
 				it.Elapsed += dt
 				if it.Elapsed >= it.Spec.Duration {
 					if it.Spec.OnDismiss != nil {
@@ -334,7 +342,7 @@ func Toaster(
 			if slot.wasRunning && cur > slot.lastClock {
 				dt := cur - slot.lastClock
 				slot.lastClock = cur
-				store.Step(dt)
+				store.stepLimit(dt, maxVis)
 			} else {
 				slot.lastClock = cur
 			}
@@ -444,7 +452,7 @@ func Toaster(
 			label = "Notifications"
 		}
 		p.Body(func() {
-			ui.Col(c).Size(ui.Hug, ui.Hug).Gap(gap).Access(ui.Access{Label: label, TestID: o.TestID}).Body(func() {
+			ui.Col(c).Size(ui.Hug, ui.Hug).Gap(gap).Access(ui.Access{Role: input.RoleGroup, Label: label, TestID: o.TestID}).Body(func() {
 				for i := range slot.entries {
 					ent := slot.entries[i]
 					id := ent.item.ID

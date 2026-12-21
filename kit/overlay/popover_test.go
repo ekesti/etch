@@ -425,3 +425,73 @@ func TestPopoverOnOpenChangeSyncsBeforeParentRebuild(t *testing.T) {
 		t.Fatalf("events = %v, want [true false]", events)
 	}
 }
+
+func TestAttachPopoverPreservesExistingTargetAccess(t *testing.T) {
+	t.Parallel()
+	open := ui.NewState(false)
+	customActionHits := 0
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Box(c).Size(ui.Fill, ui.Fill).Body(func() {
+			el := ui.Box(c).Pos(10, 10).Size(ui.Px(100), ui.Px(30)).
+				Focusable().
+				Access(ui.Access{
+					Role:        input.RoleButton,
+					Label:       "Settings",
+					Description: "Configure workspace",
+					TestID:      "btn-settings",
+					OnAction: func(kind input.AccessActionKind, _ input.AccessActionEvent) bool {
+						if kind == input.AccessShowMenu {
+							customActionHits++
+							return true
+						}
+						return false
+					},
+				})
+			overlay.AttachPopover(c, el, open, func(c *ui.Ctx, p overlay.PopoverContent) {
+				p.Handle.Size(ui.Px(120), ui.Px(60)).TestID("settings-pop")
+			}, overlay.PopoverOpts{
+				Label: "Popover Fallback Label",
+			})
+		})
+	}, uitest.TestRootOpts{Width: 280, Height: 200, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.SetAccessibility(true)
+	tv.StepFrame(0)
+
+	findAccessByTestID := func(id string) *uitest.AccessNode {
+		tree := tv.AccessTree()
+		for i := range tree.Nodes {
+			if tree.Nodes[i].TestID == id {
+				return &tree.Nodes[i]
+			}
+		}
+		t.Fatalf("AccessNode with TestID %q not found", id)
+		return nil
+	}
+	btn := tv.MustFindByTestID(t, "btn-settings")
+	btnAX := findAccessByTestID("btn-settings")
+	if btnAX.Label != "Settings" || btnAX.Description != "Configure workspace" || btnAX.HasPopup != input.PopupDialog {
+		t.Fatalf("initial AttachPopover Access = label:%q desc:%q popup:%v", btnAX.Label, btnAX.Description, btnAX.HasPopup)
+	}
+
+	// Open popover -> existing Label/Description/TestID must survive scope-only rebuild!
+	tv.Click(btn)
+	tv.StepFrame(16 * time.Millisecond)
+	if !open.Peek() {
+		t.Fatal("expected click to open AttachPopover")
+	}
+	btnOpenAX := findAccessByTestID("btn-settings")
+	if btnOpenAX.Label != "Settings" || btnOpenAX.Description != "Configure workspace" || btnOpenAX.States&input.AccessExpanded == 0 {
+		t.Fatalf("open AttachPopover Access = label:%q desc:%q states:%v", btnOpenAX.Label, btnOpenAX.Description, btnOpenAX.States)
+	}
+
+	// Existing custom OnAction must still be reachable through merged OnAction.
+	tv.DispatchAccessAction(btnOpenAX.ID, input.AccessShowMenu)
+	if customActionHits != 1 {
+		t.Fatalf("custom OnAction hits = %d, want 1", customActionHits)
+	}
+}
