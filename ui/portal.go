@@ -41,24 +41,44 @@ type portalEntry struct {
 }
 
 func (v *Root) upsertPortalStack(id NodeID, opts PortalOpts) {
+	v.portalStackDirty = true
 	for i := range v.portalStack {
 		if v.portalStack[i].node == id {
 			v.portalStack[i].opts = opts
-			v.portalStack[i].zOrder = cmp.Or(opts.ZOrder, v.portalStack[i].zOrder, 1000+int32(v.portalStack[i].seq))
+			if opts.ZOrder != 0 {
+				v.portalStack[i].zOrder = opts.ZOrder
+			} else {
+				v.portalStack[i].zOrder = 1000 + int32(v.portalStack[i].seq)
+			}
 			return
 		}
 	}
 	v.portalSeq++
-	v.portalStack = append(v.portalStack, portalEntry{node: id, seq: v.portalSeq, zOrder: cmp.Or(opts.ZOrder, 1000+int32(v.portalSeq)), opts: opts})
+	z := opts.ZOrder
+	if z == 0 {
+		z = 1000 + int32(v.portalSeq)
+	}
+	v.portalStack = append(v.portalStack, portalEntry{node: id, seq: v.portalSeq, zOrder: z, opts: opts})
 }
 
 func (v *Root) syncPortalStack() {
 	if v == nil {
 		return
 	}
+	if v.portalStackSynced && !v.portalStackDirty && v.portalStackSyncSeq == v.frameSeq && len(v.portals) == v.portalStackLastMapLen {
+		return
+	}
+	v.portalStackSyncs++
 	var router *hit.Router
 	if v.surf != nil {
 		router = v.surf.Router()
+	}
+	var prevBuf, nextBuf [8]hit.ModalScope
+	prevModals := prevBuf[:0]
+	for _, pe := range v.portalStack {
+		if pe.modalActive {
+			prevModals = append(prevModals, hit.ModalScope{ID: uint64(pe.node), MinZOrder: pe.zOrder, DismissOnOut: pe.opts.DismissOnOutside})
+		}
 	}
 	for id, opts := range v.portals {
 		if v.isPortalNode(id) {
@@ -69,42 +89,46 @@ func (v *Root) syncPortalStack() {
 	for _, pe := range v.portalStack {
 		opts, ok := v.portals[pe.node]
 		if !ok || !v.isPortalNode(pe.node) {
-			if pe.modalActive && router != nil {
-				router.PopModal(uint64(pe.node))
-			}
 			continue
 		}
 		pe.opts = opts
-		if pe.opts.ZOrder == 0 && v.hdr(pe.node).ZOrder < pe.zOrder {
+		if opts.ZOrder != 0 {
+			pe.zOrder = opts.ZOrder
 			v.setNodeZOrder(pe.node, pe.zOrder)
-		}
-		if want := opts.Modal && v.isNodeVisibleInTree(pe.node); want != pe.modalActive {
-			if router != nil && want {
-				router.PushModal(hit.ModalScope{ID: uint64(pe.node), MinZOrder: pe.zOrder, DismissOnOut: opts.DismissOnOutside})
-			} else if router != nil {
-				router.PopModal(uint64(pe.node))
+		} else {
+			pe.zOrder = 1000 + int32(pe.seq)
+			if v.hdr(pe.node).ZOrder < pe.zOrder {
+				v.setNodeZOrder(pe.node, pe.zOrder)
 			}
-			pe.modalActive = want
 		}
 		kept = append(kept, pe)
-	}
-	orderChanged := len(kept) != len(v.portalStack)
-	if !orderChanged {
-		for i := range kept {
-			if kept[i].node != v.portalStack[i].node || kept[i].zOrder != v.portalStack[i].zOrder {
-				orderChanged = true
-				break
-			}
-		}
 	}
 	v.portalStack = kept
 	slices.SortFunc(v.portalStack, func(a, b portalEntry) int {
 		if a.zOrder != b.zOrder {
-			return int(a.zOrder - b.zOrder)
+			return cmp.Compare(a.zOrder, b.zOrder)
 		}
-		return int(a.seq) - int(b.seq)
+		return cmp.Compare(a.seq, b.seq)
 	})
-	_ = orderChanged
+	nextModals := nextBuf[:0]
+	for i := range v.portalStack {
+		pe := &v.portalStack[i]
+		want := pe.opts.Modal && v.isNodeVisibleInTree(pe.node)
+		pe.modalActive = want
+		if want {
+			nextModals = append(nextModals, hit.ModalScope{ID: uint64(pe.node), MinZOrder: pe.zOrder, DismissOnOut: pe.opts.DismissOnOutside})
+		}
+	}
+	if router != nil && !slices.Equal(prevModals, nextModals) {
+		router.ClearModals()
+		for _, ms := range nextModals {
+			router.PushModal(ms)
+		}
+	}
+	v.portalStackSynced = true
+	v.portalStackDirty = false
+	v.portalStackSyncSeq = v.frameSeq
+	v.portalStackLastMapLen = len(v.portals)
 }
 
 func (v *Root) isPortalNode(id NodeID) bool {
@@ -125,11 +149,18 @@ func (v *Root) topModalPortal() *portalEntry {
 	return nil
 }
 
-func (v *Root) isInModalExemptPortal(id NodeID) bool {
-	v.syncPortalStack()
+func (v *Root) isInModalExemptPortalNoSync(id NodeID) bool {
+	if id == 0 {
+		return false
+	}
 	return slices.ContainsFunc(v.portalStack, func(p portalEntry) bool {
 		return p.opts.ModalExempt && v.isVisiblePortal(&p) && v.isDescendantOrEqual(id, p.node)
 	})
+}
+
+func (v *Root) isInModalExemptPortal(id NodeID) bool {
+	v.syncPortalStack()
+	return v.isInModalExemptPortalNoSync(id)
 }
 
 func (v *Root) dismissModalByID(id NodeID) {
@@ -144,6 +175,9 @@ func (v *Root) dismissModalByID(id NodeID) {
 
 func (v *Root) maybeDismissTopPortalOutside(ev input.SurfaceEvent, _ hit.RouterResult, target NodeID) bool {
 	v.syncPortalStack()
+	if target != 0 && v.isInModalExemptPortalNoSync(target) {
+		return false
+	}
 	for i := len(v.portalStack) - 1; ev.Button == 0 && i >= 0; i-- {
 		if p := &v.portalStack[i]; v.isVisiblePortal(p) {
 			if target != 0 && v.isDescendantOrEqual(target, p.node) {

@@ -29,6 +29,14 @@ func (h Node) Portal(opts PortalOpts) Node {
 		hdr := v.hdr(h.id)
 		hdr.Flags |= nodeFlagPortal | nodeFlagFloat
 		hdr.HitFlags |= uint16(hit.FlagOpaque)
+		if opts.ModalExempt {
+			hdr.HitFlags |= uint16(hit.FlagModalExempt)
+		} else {
+			hdr.HitFlags &^= uint16(hit.FlagModalExempt)
+		}
+		if opts.ZOrder != 0 {
+			v.setNodeZOrder(h.id, opts.ZOrder)
+		}
 		v.markLayoutFacetDirty(h.id)
 		if opts.FocusTrap {
 			h = h.focusTrap()

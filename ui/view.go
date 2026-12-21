@@ -87,11 +87,13 @@ type Root struct {
 	hoverChainDirty, hasPointerPos, suppressNextTextInput, imeActive, hitOrderDirty, lastShortcutCaptureActive                     bool
 	hasLastTextInput, inFrameClock, nextFrameRoot, hasEmittedOnce, lastEmitAccess, pendingFullDamage                               bool
 	orderEmitDirty, nonLeafEmitDirty, deferClipActive, hasLastFit, hadInputSinceBuild, curBuildHadInputOrResize                    bool
+	portalStackDirty, portalStackSynced                                                                                            bool
 	scopes                                                                                                                         []scopeSlot
 	freeScopes, asyncDirtyScopes, dirtyScopes, rebuiltScopes, scopeRunBuf, viewportScopes, scaleScopes, envScopes, nextFrameScopes []scopeID
 	freeNodes, onLayoutNodes, customChildScratch, onLayoutScratch, hoverChain, pressedChain                                        []NodeID
 	shortcutCaptureNodes, focusTrapNodes, layoutHoverNodes, dropTargetNodes, dirtySegNodes                                         []NodeID
 	liveNodes, liveScopes, layoutScratchHint, shortcutCapCount, layoutHoverCount, pointerZoomCount, eventDepth, activeTaskCount    int
+	portalStackLastMapLen                                                                                                          int
 	dirtyMu, timersMu, nextFrameMu, drivenMu, taskMu, postMu, shaderAssetsMu                                                       sync.Mutex
 	shaderAssets                                                                                                                   map[shaderAssetKey]igpu.MaterialHandle
 	nowNS, activeTasks, lastFrameNS                                                                                                atomic.Int64
@@ -109,6 +111,7 @@ type Root struct {
 	baseTime                                                                                                                       time.Time
 	hostClockOffset                                                                                                                time.Duration
 	frameSeq, snapGen, onLayoutGen, dragSeq, timerGen, wakeResetSeq, taskNextID, lastSentCurveVer, lastAtlasRepackEpoch            uint64
+	portalStackSyncSeq, portalStackSyncs                                                                                           uint64
 	lastSentCurveCompact                                                                                                           uint64
 	lastSentCurveLens                                                                                                              [4]int
 	childScopeCounter                                                                                                              uint64
@@ -260,6 +263,9 @@ func bindSurface(root func(*Ctx), opts RootOpts, makeSurf func() (*rt.Surface, e
 	v.ctx.v, v.lastTextScale = v, v.textScale()
 	if r := v.surf.Router(); r != nil {
 		r.SetPolicy(hit.RouterPolicy{NoAutoFocusClear: true})
+		r.SetModalExempt(func(raw uint64) bool {
+			return v.isInModalExemptPortalNoSync(v.resolveLiveNode(raw, 0))
+		})
 	}
 	v.surf.SetContentHooks(v.onAttach, v.onEnvChanged, v.dispatchEvent, v.Detach)
 	v.surf.SetFitHook(v.fitContentFrame)

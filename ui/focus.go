@@ -456,10 +456,14 @@ func (v *Root) isTrapNode(id NodeID) (trap, restore bool) {
 	if !v.nodeAlive(id) || !v.isNodeVisibleInTree(id) {
 		return false, false
 	}
+	in := v.nodeInteractIf(id)
 	if v.hdr(id).Flags&nodeFlagFocusTrap != 0 {
+		if in != nil && in.hasFocusNode {
+			return true, in.focusNode.RestoreFocus
+		}
 		return true, true
 	}
-	if in := v.nodeInteractIf(id); in != nil && in.hasFocusNode && in.focusNode.Trap {
+	if in != nil && in.hasFocusNode && in.focusNode.Trap {
 		return true, in.focusNode.RestoreFocus
 	}
 	return false, false
