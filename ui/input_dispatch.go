@@ -252,6 +252,7 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 	case input.PointerLeave:
 		v.hasPointerPos = false
 		v.updatePointerHover(0, ev)
+		v.clearLayoutHover(ev)
 	case input.PointerDown:
 		v.lastPointerX, v.lastPointerY, v.hasPointerPos = float32(ev.X), float32(ev.Y), true
 		if ev.Button == 0 {
@@ -304,7 +305,9 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 		v.windowFocused = false
 		v.hasPointerPos = false
 		v.clearPendingDrag()
-		v.updatePointerHover(0, input.SurfaceEvent{Kind: input.PointerLeave, Timestamp: ev.Timestamp})
+		leaveEv := input.SurfaceEvent{Kind: input.PointerLeave, Timestamp: ev.Timestamp}
+		v.updatePointerHover(0, leaveEv)
+		v.clearLayoutHover(leaveEv)
 		v.clearTextInputState()
 		v.syncTextInput()
 		return input.OutcomeHandled

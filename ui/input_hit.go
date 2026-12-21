@@ -87,10 +87,18 @@ func (v *Root) updatePointerHover(hitID NodeID, ev input.SurfaceEvent) bool {
 	}
 	prev := append(prevBuf[:0], v.hoverChain...)
 	v.hoverChain = append(v.hoverChain[:0], next...)
-	if aux := v.inputAux(false); aux != nil && len(aux.layoutHoverChain) > 0 {
-		aux.layoutHoverChain = append(aux.layoutHoverChain[:0], next...)
-	}
 	return v.fireHoverDiff(prev, next, HoverPointer, ev, hitID)
+}
+
+func (v *Root) clearLayoutHover(ev input.SurfaceEvent) {
+	aux := v.inputAux(false)
+	if aux == nil || len(aux.layoutHoverChain) == 0 {
+		return
+	}
+	var prevBuf [16]NodeID
+	prev := append(prevBuf[:0], aux.layoutHoverChain...)
+	aux.layoutHoverChain = aux.layoutHoverChain[:0]
+	v.fireHoverDiff(prev, nil, HoverLayout, ev, 0)
 }
 
 func (v *Root) hasPassThroughSubtreeAncestor(id NodeID) bool {
@@ -102,12 +110,84 @@ func (v *Root) hasPassThroughSubtreeAncestor(id NodeID) bool {
 	return false
 }
 
+func (v *Root) isDescendantOrEqualWithinModal(id, anc NodeID) bool {
+	for cur := id; cur != 0 && v.nodeAlive(cur); cur = v.hdr(cur).Parent {
+		if cur == anc {
+			return true
+		}
+		if v.isModalPortalNode(cur) {
+			return false
+		}
+	}
+	return false
+}
+
+func (v *Root) pointHitsLayoutHoverNode(id NodeID, in *interactNodeState, wx, wy float32, hitIDs []NodeID, useHitIdx bool) bool {
+	if useHitIdx {
+		matched := false
+		for _, hid := range hitIDs {
+			if v.isDescendantOrEqualWithinModal(hid, id) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+		if in.input.CustomHit != nil {
+			lx, ly := v.nodeLocalCoords(id, wx, wy)
+			if !in.input.CustomHit(lx, ly) {
+				return false
+			}
+		}
+		return true
+	}
+	sb := v.nodeSurfaceBounds(id)
+	vis := v.resolveDevNodeVisibleRect(id, sb)
+	if vis.W <= 0 || vis.H <= 0 {
+		return false
+	}
+	if box := v.box(id); box.HasHitSlop {
+		lx, ly := v.nodeLocalCoords(id, wx, wy)
+		slop := box.HitSlop
+		if !(lx >= -slop[3] && lx < box.Rect[2]+slop[1] && ly >= -slop[0] && ly < box.Rect[3]+slop[2]) {
+			return false
+		}
+	} else if !(float64(wx) >= vis.X && float64(wx) < vis.X+vis.W && float64(wy) >= vis.Y && float64(wy) < vis.Y+vis.H) {
+		return false
+	}
+	if in.input.CustomHit != nil {
+		lx, ly := v.nodeLocalCoords(id, wx, wy)
+		if !in.input.CustomHit(lx, ly) {
+			return false
+		}
+	}
+	return true
+}
+
 func (v *Root) refreshLayoutHover(wx, wy float32) {
-	if !v.hasPointerPos || (len(v.layoutHoverNodes) == 0 && v.layoutHoverCount == 0) {
+	if !v.hasPointerPos {
+		v.clearLayoutHover(input.SurfaceEvent{Kind: input.PointerLeave})
 		return
 	}
-	var nextBuf, prevBuf [16]NodeID
+	if len(v.layoutHoverNodes) == 0 && v.layoutHoverCount == 0 {
+		return
+	}
+	var nextBuf, prevBuf, hitIDBuf [16]NodeID
 	next, topModal := nextBuf[:0], v.topModalPortal()
+	useHitIdx := false
+	hitIDs := hitIDBuf[:0]
+	if v.surf != nil && v.surf.HitIndex() != nil && v.surf.Router() != nil {
+		ws := v.surf.WorkScene()
+		var hitBuf [16]hit.Region
+		hits := v.surf.Router().QueryHits(v.surf.HitIndex(), ws.Transforms, ws.Clips, v.surf.DIPViewport(), float64(wx), float64(wy), true, hitBuf[:0])
+		useHitIdx = true
+		for _, h := range hits {
+			if hid := v.hitTargetNode(h); hid != 0 {
+				hitIDs = append(hitIDs, hid)
+			}
+		}
+	}
 	outLH := v.layoutHoverNodes[:0]
 	for _, id := range v.layoutHoverNodes {
 		if !v.nodeAlive(id) || v.hdr(id).InteractIdx == 0 {
@@ -118,11 +198,10 @@ func (v *Root) refreshLayoutHover(wx, wy float32) {
 			continue
 		}
 		outLH = append(outLH, id)
-		if !v.hasPassThroughSubtreeAncestor(id) && !v.hasExitingAncestor(id) && (topModal == nil || v.isDescendantOrEqual(id, topModal.node)) {
-			if b, vis := v.nodeBoundsAndVisible(id); vis.W > 0 && vis.H > 0 {
-				if x0, y0 := float32(b.X+vis.X), float32(b.Y+vis.Y); wx >= x0 && wx < x0+float32(vis.W) && wy >= y0 && wy < y0+float32(vis.H) {
-					next = append(next, id)
-				}
+		if !v.hasPassThroughSubtreeAncestor(id) && !v.hasExitingAncestor(id) &&
+			(topModal == nil || v.isDescendantOrEqual(id, topModal.node) || v.isInModalExemptPortal(id)) {
+			if v.pointHitsLayoutHoverNode(id, in, wx, wy, hitIDs, useHitIdx) {
+				next = append(next, id)
 			}
 		}
 	}

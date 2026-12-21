@@ -621,7 +621,6 @@ func (v *Root) syncPostFrameLifecycle() {
 		return
 	}
 	v.syncDropFormats()
-	v.refreshLayoutHover(v.lastPointerX, v.lastPointerY)
 	v.notifyScrollOffsets()
 	v.syncTextInput()
 }
@@ -696,8 +695,12 @@ func (v *Root) stepFrame(dt, now time.Duration) (bool, error) {
 	v.promoteVSyncScopes()
 	v.notifyViewportAndScaleScopes()
 	v.drainPosts()
-	if !v.builtOnce.Load() || v.needsBuild.Load() || v.needsLayout.Load() || v.needsEmit.Load() || len(v.dirtyScopes) > 0 || v.hasAsyncDirtyScopes() {
+	didRebuild := !v.builtOnce.Load() || v.needsBuild.Load() || v.needsLayout.Load() || v.needsEmit.Load() || len(v.dirtyScopes) > 0 || v.hasAsyncDirtyScopes()
+	if didRebuild {
 		v.rebuildFrame()
+	} else if v.syncAnchoredPortals() {
+		v.emitSnapshot()
+		didRebuild = true
 	}
 	autoScrolled := v.stepDragAutoScroll(dt, true)
 	l2FollowUp := v.hasPendingFrameWork() || autoScrolled
@@ -705,13 +708,20 @@ func (v *Root) stepFrame(dt, now time.Duration) (bool, error) {
 		v.surf.SetNextFrameFollowUp(l2FollowUp)
 	}
 	rendered, err := v.surf.StepFrame(dt, now)
-	if rendered || (v.surf != nil && v.surf.ChannelBank().AnyXFMutated()) {
-		v.notifyScrollOffsets()
-		if v.imeActive || (v.focusedNode != 0 && v.windowFocused) {
-			v.syncTextInput()
+	xfMutated := v.surf != nil && v.surf.ChannelBank().AnyXFMutated()
+	if didRebuild || rendered || xfMutated {
+		if xfMutated && v.syncAnchoredPortals() {
+			v.markEmitDirty()
 		}
-		if autoScrolled && v.activeDrag.state.Active {
-			v.stepInternalDrag(input.SurfaceEvent{Kind: input.PointerMove, X: float64(v.activeDrag.state.WindowX), Y: float64(v.activeDrag.state.WindowY), Timestamp: now}, false, nil)
+		v.refreshLayoutHover(v.lastPointerX, v.lastPointerY)
+		if rendered || xfMutated {
+			v.notifyScrollOffsets()
+			if v.imeActive || (v.focusedNode != 0 && v.windowFocused) {
+				v.syncTextInput()
+			}
+			if autoScrolled && v.activeDrag.state.Active {
+				v.stepInternalDrag(input.SurfaceEvent{Kind: input.PointerMove, X: float64(v.activeDrag.state.WindowX), Y: float64(v.activeDrag.state.WindowY), Timestamp: now}, false, nil)
+			}
 		}
 	}
 	if v.surf != nil {
@@ -771,6 +781,15 @@ func (v *Root) dispatchEvent(ev input.SurfaceEvent) input.EventOutcome {
 			return input.OutcomeDeferred
 		}
 		return input.OutcomeHandled
+	}
+	switch ev.Kind {
+	case input.PointerMove, input.PointerDown:
+		v.lastPointerX, v.lastPointerY, v.hasPointerPos = float32(ev.X), float32(ev.Y), true
+	case input.PointerLeave, input.SurfaceBlur:
+		v.hasPointerPos = false
+		if v.layoutHoverCount > 0 {
+			v.clearLayoutHover(ev)
+		}
 	}
 	v.hadInputSinceBuild = true
 	prevOut, prevHas := v.dispatchL2Out, v.dispatchHasL2Out

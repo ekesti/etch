@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"slices"
+
 	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/internal/rt"
 )
@@ -114,7 +116,7 @@ func (v *Root) resolvePortalFloats(vpW, vpH float32) {
 		}
 		var offX, offY float32
 		if p := hdr.Parent; p != 0 && int(p) < v.nodeLen() {
-			pwx, pwy := v.nodeWorldOrigin(p)
+			_, _, pwx, pwy, _, _, _, _ := v.resolveAncestorFrame(p, vpW, vpH)
 			offX, offY = -pwx, -pwy
 		}
 		b := v.box(pid)
@@ -199,10 +201,14 @@ func oppositeAnchorSide(side AnchorSide) AnchorSide {
 
 func (v *Root) nodeWorldOrigin(id NodeID) (wx, wy float32) {
 	for cur := id; cur != 0 && int(cur) < v.nodeLen(); cur = v.hdr(cur).Parent {
+		if v.hdr(cur).Flags&nodeFlagPortal != 0 {
+			wx += v.box(cur).AbsX
+			wy += v.box(cur).AbsY
+			return wx, wy
+		}
 		wx += v.box(cur).Rect[0]
 		wy += v.box(cur).Rect[1]
-		if p := v.hdr(cur).Parent; p != 0 && int(p) < v.nodeLen() &&
-			v.hdr(cur).Flags&nodeFlagPortal == 0 && v.sty(p).HasScroll {
+		if p := v.hdr(cur).Parent; p != 0 && int(p) < v.nodeLen() && v.sty(p).HasScroll {
 			sx, sy := v.scrollOffsetForLayout(p)
 			wx, wy = wx-sx, wy-sy
 		}
@@ -210,13 +216,9 @@ func (v *Root) nodeWorldOrigin(id NodeID) (wx, wy float32) {
 	return wx, wy
 }
 
-func (v *Root) nodeTransformedWorldRect(id NodeID) geom.RectF {
-	box := v.box(id)
-	cur := geom.RectF{
-		X: float64(box.AbsX),
-		Y: float64(box.AbsY),
-		W: float64(box.Rect[2]),
-		H: float64(box.Rect[3]),
+func (v *Root) nodeTransformedWorldRectFromAbs(id NodeID, cur geom.RectF) geom.RectF {
+	if id == 0 || int(id) >= v.nodeLen() || !v.hdr(id).isAlive() {
+		return geom.RectF{}
 	}
 	var bank *rt.ChannelBank
 	if v.surf != nil {
@@ -251,10 +253,87 @@ func (v *Root) nodeTransformedWorldRect(id NodeID) geom.RectF {
 	return cur
 }
 
-func (v *Root) resolveAnchors(vpW, vpH float32) {
-	for aid, anc := range v.anchors {
-		if aid == 0 || int(aid) >= v.nodeLen() || !v.hdr(aid).isAlive() ||
-			v.hdr(aid).Flags&nodeFlagCollapsed != 0 || anc.target == nil {
+func (v *Root) nodeTransformedWorldRect(id NodeID) geom.RectF {
+	if id == 0 || int(id) >= v.nodeLen() || !v.hdr(id).isAlive() {
+		return geom.RectF{}
+	}
+	box := v.box(id)
+	return v.nodeTransformedWorldRectFromAbs(id, geom.RectF{
+		X: float64(box.AbsX),
+		Y: float64(box.AbsY),
+		W: float64(box.Rect[2]),
+		H: float64(box.Rect[3]),
+	})
+}
+
+func (v *Root) nodeSurfaceBounds(id NodeID) geom.RectF {
+	return v.nodeTransformedWorldRect(id)
+}
+
+func (v *Root) nodeContentSurfaceBounds(id NodeID) geom.RectF {
+	if id == 0 || int(id) >= v.nodeLen() || !v.hdr(id).isAlive() {
+		return geom.RectF{}
+	}
+	b := v.box(id)
+	insets := v.nodeContentInsets(id, v.effectiveDir(id) == DirRTL)
+	return v.nodeTransformedWorldRectFromAbs(id, geom.RectF{
+		X: float64(b.AbsX + insets.Left),
+		Y: float64(b.AbsY + insets.Top),
+		W: max(float64(b.Rect[2]-insets.Left-insets.Right), 0),
+		H: max(float64(b.Rect[3]-insets.Top-insets.Bottom), 0),
+	})
+}
+
+func (v *Root) sortedAnchorIDs(buf []NodeID) []NodeID {
+	ids := buf[:0]
+	for aid := range v.anchors {
+		if aid != 0 && int(aid) < v.nodeLen() && v.hdr(aid).isAlive() &&
+			v.hdr(aid).Flags&nodeFlagCollapsed == 0 {
+			ids = append(ids, aid)
+		}
+	}
+	if len(ids) <= 1 {
+		return ids
+	}
+	slices.Sort(ids)
+	// Topologically order chained anchors (e.g. popover -> submenu) so a parent
+	// anchored portal always resolves before any portal anchored to a node inside it.
+	for pass := 0; pass < len(ids); pass++ {
+		swapped := false
+		for i := 0; i < len(ids); i++ {
+			anc := v.anchors[ids[i]]
+			if anc.target == nil {
+				continue
+			}
+			tid := anc.target.nodeID()
+			if tid == 0 {
+				continue
+			}
+			for j := i + 1; j < len(ids); j++ {
+				if v.isDescendantOrEqual(tid, ids[j]) {
+					ids[i], ids[j] = ids[j], ids[i]
+					swapped = true
+					break
+				}
+			}
+		}
+		if !swapped {
+			break
+		}
+	}
+	return ids
+}
+
+func (v *Root) resolveAnchors(vpW, vpH float32) bool {
+	if len(v.anchors) == 0 {
+		return false
+	}
+	var idBuf [8]NodeID
+	ids := v.sortedAnchorIDs(idBuf[:0])
+	moved := false
+	for _, aid := range ids {
+		anc := v.anchors[aid]
+		if anc.target == nil {
 			continue
 		}
 		tid := anc.target.nodeID()
@@ -286,13 +365,28 @@ func (v *Root) resolveAnchors(vpW, vpH float32) {
 		}
 		var px0, py0 float32
 		if p := v.hdr(aid).Parent; p != 0 {
-			px0, py0 = v.nodeWorldOrigin(p)
+			_, _, px0, py0, _, _, _, _ = v.resolveAncestorFrame(p, vpW, vpH)
 		}
 		nx, ny := wx-px0, wy-py0
 		ab := v.box(aid)
 		if !v.hasEmittedOnce || ab.Rect[0] != nx || ab.Rect[1] != ny || ab.AbsX != wx || ab.AbsY != wy {
 			ab.Rect[0], ab.Rect[1] = nx, ny
 			v.updateNodeSubtreeAbsAndVisible(aid, vpW, vpH)
+			moved = true
 		}
 	}
+	return moved
+}
+
+func (v *Root) syncAnchoredPortals() bool {
+	if v == nil || !v.hasEmittedOnce || len(v.anchors) == 0 {
+		return false
+	}
+	vpW, vpH := float32(v.lastResizeVP.W), float32(v.lastResizeVP.H)
+	if v.surf != nil {
+		if vp := v.surf.DIPViewport(); vp.W > 0 && vp.H > 0 {
+			vpW, vpH = float32(vp.W), float32(vp.H)
+		}
+	}
+	return v.resolveAnchors(vpW, vpH)
 }

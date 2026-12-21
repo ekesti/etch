@@ -184,8 +184,10 @@ func TestForVariableHeightWindowingAndRemeasure(t *testing.T) {
 	sc.ScrollTo(0, 20000)
 	v.stepFrame(8*time.Millisecond, 28*time.Millisecond)
 	b2Deferred, ok := rows[2].ref.Bounds()
-	if !ok || float32(b2Deferred.Y) != wantY2 || float32(b2Deferred.H) != rows[2].baseH {
-		t.Fatalf("offscreen deferred row[2].Bounds() = %+v ok=%v, want Y=%.1f H=%.1f", b2Deferred, ok, wantY2, rows[2].baseH)
+	_, syDef := sc.Offset()
+	wantSurfY2 := wantY2 - syDef
+	if !ok || float32(b2Deferred.Y) != wantSurfY2 || float32(b2Deferred.H) != rows[2].baseH {
+		t.Fatalf("offscreen deferred row[2].Bounds() = %+v ok=%v, want Y=%.1f H=%.1f", b2Deferred, ok, wantSurfY2, rows[2].baseH)
 	}
 
 	// Scroll sequentially from 0 to end so all items are measured; total ContentH must be exact.
@@ -568,9 +570,11 @@ func TestForHorizontalRealizeDeferredAncestorsAndBounds(t *testing.T) {
 		t.Fatalf("expected offscreen item[2] scope to be layout-deferred after scrolling right")
 	}
 	wantX2 := float32(12) + items[0].w + 6 + items[1].w + 6
+	sxDef, _ := sc.Offset()
+	wantSurfX2 := wantX2 - sxDef
 	b2, ok := items[2].ref.Bounds()
-	if !ok || float32(b2.X) != wantX2 || float32(b2.W) != items[2].w {
-		t.Fatalf("offscreen horizontal item[2].Bounds() = %+v ok=%v, want X=%.1f W=%.1f", b2, ok, wantX2, items[2].w)
+	if !ok || float32(b2.X) != wantSurfX2 || float32(b2.W) != items[2].w {
+		t.Fatalf("offscreen horizontal item[2].Bounds() = %+v ok=%v, want X=%.1f W=%.1f", b2, ok, wantSurfX2, items[2].w)
 	}
 
 	// Verify realizeDeferredAncestors preserves horizontal deferWinLeft/deferWinRight alongside top/bot.
