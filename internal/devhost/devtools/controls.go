@@ -548,22 +548,37 @@ func renderDevWarningsSection(c *ui.Ctx, st *Store, res ctl.DevWarningsResult, s
 
 func renderAuditIssuesSection(c *ui.Ctx, st *Store, audit ctl.AuditLayoutResult, parity ctl.AuditParityResult, spotlight bool) {
 	DevSpotlightCard(c, fmt.Sprintf("RUNTIME AUDITS · %d ISSUES", len(audit.Issues)), icon.Check, true, spotlight, func() {
-		DevButton(c, "Run Audits", BtnSecondary, DevButtonOpts{
-			Icon:      icon.Search,
-			HasIcon:   true,
-			Compact:   true,
-			TestID:    "devtools-run-audits-btn",
-			AriaLabel: "Run layout, idle, and parity audits",
-		}, func() {
-			_ = st.RefreshAudits()
+		ui.Row(c).Gap(6).Cross(ui.AlignCenter).Body(func() {
+			DevButton(c, "Run Audits", BtnSecondary, DevButtonOpts{
+				Icon:      icon.Search,
+				HasIcon:   true,
+				Compact:   true,
+				TestID:    "devtools-run-audits-btn",
+				AriaLabel: "Run layout and idle audits",
+			}, func() {
+				_ = st.RefreshAudits()
+			})
+			DevButton(c, "Run Parity", BtnQuiet, DevButtonOpts{
+				Icon:      icon.Check,
+				HasIcon:   true,
+				Compact:   true,
+				TestID:    "devtools-run-parity-btn",
+				AriaLabel: "Run GPU vs software pixel parity audit",
+			}, func() {
+				_ = st.RunParityAudit()
+			})
 		})
 	}, func() {
-		pCol, pState := ColEmerald, "PASS"
-		if parity.Backend != "" && !parity.OK {
-			pCol, pState = ColCoral, "FAIL"
+		if parity.Backend == "" {
+			DevKVRow(c, "Oracle Parity", "Not run (click Run Parity)", ColTextDim)
+		} else {
+			pCol, pState := ColEmerald, "PASS"
+			if !parity.OK {
+				pCol, pState = ColCoral, "FAIL"
+			}
+			DevKVRow(c, "Oracle Parity", fmt.Sprintf("%s · %s max_delta=%d mismatch=%.2f%% errs=%d",
+				pState, FormatBackendDisplayName(parity.Backend), parity.MaxDelta, parity.MismatchPct, parity.RenderErrors), pCol)
 		}
-		DevKVRow(c, "Oracle Parity", fmt.Sprintf("%s · %s max_delta=%d mismatch=%.2f%% errs=%d",
-			pState, FormatBackendDisplayName(parity.Backend), parity.MaxDelta, parity.MismatchPct, parity.RenderErrors), pCol)
 
 		if len(audit.Issues) == 0 {
 			ui.Row(c).W(ui.Fill).Gap(6).Cross(ui.AlignCenter).Body(func() {

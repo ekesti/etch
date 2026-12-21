@@ -79,7 +79,7 @@ func (tv *TestRoot) Hover(n Node) { cx, cy := n.Center(); tv.MoveTo(cx, cy) }
 func (tv *TestRoot) clickButtonAt(x, y float64, btn int) {
 	tv.sendTimed(
 		timedEvent{time.Millisecond, Event{Kind: PointerMove, X: x, Y: y}},
-		timedEvent{time.Millisecond, Event{Kind: PointerDown, X: x, Y: y, Button: btn, Clicks: 1}},
+		timedEvent{time.Millisecond, Event{Kind: PointerDown, X: x, Y: y, Button: btn, Buttons: 1 << uint(btn), Clicks: 1}},
 		timedEvent{16 * time.Millisecond, Event{Kind: PointerUp, X: x, Y: y, Button: btn, Clicks: 1}},
 	)
 }
@@ -106,10 +106,10 @@ func (tv *TestRoot) RightClick(n Node) { cx, cy := n.Center(); tv.RightClickAt(c
 func (tv *TestRoot) DoubleClickAt(x, y float64) {
 	tv.sendTimed(
 		timedEvent{time.Millisecond, Event{Kind: PointerMove, X: x, Y: y}},
-		timedEvent{0, Event{Kind: PointerDown, X: x, Y: y, Clicks: 1}},
-		timedEvent{16 * time.Millisecond, Event{Kind: PointerUp, X: x, Y: y, Clicks: 1}},
-		timedEvent{32 * time.Millisecond, Event{Kind: PointerDown, X: x, Y: y, Clicks: 2}},
-		timedEvent{16 * time.Millisecond, Event{Kind: PointerUp, X: x, Y: y, Clicks: 2}},
+		timedEvent{0, Event{Kind: PointerDown, X: x, Y: y, Button: 0, Buttons: 1, Clicks: 1}},
+		timedEvent{16 * time.Millisecond, Event{Kind: PointerUp, X: x, Y: y, Button: 0, Clicks: 1}},
+		timedEvent{32 * time.Millisecond, Event{Kind: PointerDown, X: x, Y: y, Button: 0, Buttons: 1, Clicks: 2}},
+		timedEvent{16 * time.Millisecond, Event{Kind: PointerUp, X: x, Y: y, Button: 0, Clicks: 2}},
 	)
 }
 
@@ -121,12 +121,15 @@ func (tv *TestRoot) Drag(fromX, fromY, toX, toY float64) {
 	if tv == nil || tv.harness == nil {
 		return
 	}
-	steps := []timedEvent{{time.Millisecond, Event{Kind: PointerMove, X: fromX, Y: fromY}}, {0, Event{Kind: PointerDown, X: fromX, Y: fromY, Clicks: 1}}}
+	steps := []timedEvent{
+		{time.Millisecond, Event{Kind: PointerMove, X: fromX, Y: fromY}},
+		{0, Event{Kind: PointerDown, X: fromX, Y: fromY, Button: 0, Buttons: 1, Clicks: 1}},
+	}
 	for i := 1; i <= 4; i++ {
 		t := float64(i) / 4
-		steps = append(steps, timedEvent{16 * time.Millisecond, Event{Kind: PointerMove, X: fromX + (toX-fromX)*t, Y: fromY + (toY-fromY)*t}})
+		steps = append(steps, timedEvent{16 * time.Millisecond, Event{Kind: PointerMove, X: fromX + (toX-fromX)*t, Y: fromY + (toY-fromY)*t, Buttons: 1}})
 	}
-	tv.sendTimed(append(steps, timedEvent{time.Millisecond, Event{Kind: PointerUp, X: toX, Y: toY, Clicks: 1}})...)
+	tv.sendTimed(append(steps, timedEvent{time.Millisecond, Event{Kind: PointerUp, X: toX, Y: toY, Button: 0, Clicks: 1}})...)
 }
 
 // Scroll dispatches a smooth scroll wheel event at (x, y) and steps one frame.
@@ -152,15 +155,23 @@ func (tv *TestRoot) KeyUp(key input.Key, mods ...input.Modifiers) {
 	tv.sendAndStep(Event{Kind: KeyReleased, Key: key, Mods: combineMods(mods)})
 }
 
-// PressKey sends KeyPressed followed by KeyReleased with optional modifier bitmasks, then steps one frame.
-// For printable ASCII keys without Ctrl/Alt/Super modifiers, Text is populated automatically.
+// PressKey sends KeyPressed, followed by TextInput for printable ASCII keys
+// without shortcut modifiers, followed by KeyReleased, then steps one frame.
+// Matching real OS dispatch, ui suppresses the TextInput automatically when
+// KeyPressed was consumed by a key handler or window shortcut.
 func (tv *TestRoot) PressKey(key input.Key, mods ...input.Modifiers) {
 	m := combineMods(mods)
-	tv.sendTimed(
-		timedEvent{time.Millisecond, Event{Kind: KeyPressed, Key: key, Mods: m, Text: printableASCIIKeyText(key, m)}},
-		timedEvent{16 * time.Millisecond, Event{Kind: KeyReleased, Key: key, Mods: m}},
-	)
+	txt := printableASCIIKeyText(key, m)
+	steps := make([]timedEvent, 0, 3)
+	steps = append(steps, timedEvent{time.Millisecond, Event{Kind: KeyPressed, Key: key, Mods: m, Text: txt}})
+	if txt != "" {
+		steps = append(steps, timedEvent{0, Event{Kind: TextInput, Text: txt}})
+	}
+	steps = append(steps, timedEvent{16 * time.Millisecond, Event{Kind: KeyReleased, Key: key, Mods: m}})
+	tv.sendTimed(steps...)
 }
+
+var shiftedDigits = [10]byte{')', '!', '@', '#', '$', '%', '^', '&', '*', '('}
 
 func printableASCIIKeyText(key input.Key, mods input.Modifiers) string {
 	if mods&(input.ModCtrl|input.ModAlt|input.ModSuper) != 0 {
@@ -174,18 +185,163 @@ func printableASCIIKeyText(key input.Key, mods input.Modifiers) string {
 		}
 		return string(base + byte(key-input.KeyA))
 	}
-	if key >= input.Key0 && key <= input.Key9 && !shift {
-		return string(byte('0') + byte(key-input.Key0))
+	if key >= input.Key0 && key <= input.Key9 {
+		d := key - input.Key0
+		if shift {
+			return string(shiftedDigits[d])
+		}
+		return string(byte('0') + byte(d))
 	}
-	if key == input.KeySpace {
+	switch key {
+	case input.KeySpace:
 		return " "
+	case input.KeyMinus:
+		if shift {
+			return "_"
+		}
+		return "-"
+	case input.KeyEqual:
+		if shift {
+			return "+"
+		}
+		return "="
+	case input.KeyBracketLeft:
+		if shift {
+			return "{"
+		}
+		return "["
+	case input.KeyBracketRight:
+		if shift {
+			return "}"
+		}
+		return "]"
+	case input.KeyBackslash:
+		if shift {
+			return "|"
+		}
+		return "\\"
+	case input.KeySemicolon:
+		if shift {
+			return ":"
+		}
+		return ";"
+	case input.KeyQuote:
+		if shift {
+			return "\""
+		}
+		return "'"
+	case input.KeyBackquote:
+		if shift {
+			return "~"
+		}
+		return "`"
+	case input.KeyComma:
+		if shift {
+			return "<"
+		}
+		return ","
+	case input.KeyPeriod:
+		if shift {
+			return ">"
+		}
+		return "."
+	case input.KeySlash:
+		if shift {
+			return "?"
+		}
+		return "/"
 	}
 	return ""
 }
 
-// TypeText delivers a committed text input string and steps one frame.
+func asciiRuneToKey(r rune) (input.Key, input.Modifiers, bool) {
+	if r >= 'a' && r <= 'z' {
+		return input.KeyA + input.Key(r-'a'), 0, true
+	}
+	if r >= 'A' && r <= 'Z' {
+		return input.KeyA + input.Key(r-'A'), input.ModShift, true
+	}
+	if r >= '0' && r <= '9' {
+		return input.Key0 + input.Key(r-'0'), 0, true
+	}
+	for i, ch := range shiftedDigits {
+		if r == rune(ch) {
+			return input.Key0 + input.Key(i), input.ModShift, true
+		}
+	}
+	switch r {
+	case ' ':
+		return input.KeySpace, 0, true
+	case '-':
+		return input.KeyMinus, 0, true
+	case '_':
+		return input.KeyMinus, input.ModShift, true
+	case '=':
+		return input.KeyEqual, 0, true
+	case '+':
+		return input.KeyEqual, input.ModShift, true
+	case '[':
+		return input.KeyBracketLeft, 0, true
+	case '{':
+		return input.KeyBracketLeft, input.ModShift, true
+	case ']':
+		return input.KeyBracketRight, 0, true
+	case '}':
+		return input.KeyBracketRight, input.ModShift, true
+	case '\\':
+		return input.KeyBackslash, 0, true
+	case '|':
+		return input.KeyBackslash, input.ModShift, true
+	case ';':
+		return input.KeySemicolon, 0, true
+	case ':':
+		return input.KeySemicolon, input.ModShift, true
+	case '\'':
+		return input.KeyQuote, 0, true
+	case '"':
+		return input.KeyQuote, input.ModShift, true
+	case '`':
+		return input.KeyBackquote, 0, true
+	case '~':
+		return input.KeyBackquote, input.ModShift, true
+	case ',':
+		return input.KeyComma, 0, true
+	case '<':
+		return input.KeyComma, input.ModShift, true
+	case '.':
+		return input.KeyPeriod, 0, true
+	case '>':
+		return input.KeyPeriod, input.ModShift, true
+	case '/':
+		return input.KeySlash, 0, true
+	case '?':
+		return input.KeySlash, input.ModShift, true
+	}
+	return input.KeyUnknown, 0, false
+}
+
+// TypeText simulates typing s with realistic OS event sequencing: printable
+// ASCII runes dispatch KeyPressed -> TextInput -> KeyReleased, while non-ASCII
+// runes dispatch committed TextInput events, followed by one frame step.
 func (tv *TestRoot) TypeText(s string) {
-	tv.sendAndStep(Event{Kind: TextInput, Text: s})
+	if s == "" {
+		tv.StepFrame(16 * time.Millisecond)
+		return
+	}
+	steps := make([]timedEvent, 0, len(s)*3)
+	for _, r := range s {
+		ch := string(r)
+		if key, mods, ok := asciiRuneToKey(r); ok {
+			steps = append(steps,
+				timedEvent{time.Millisecond, Event{Kind: KeyPressed, Key: key, Mods: mods, Text: ch}},
+				timedEvent{0, Event{Kind: TextInput, Text: ch}},
+				timedEvent{time.Millisecond, Event{Kind: KeyReleased, Key: key, Mods: mods}},
+			)
+		} else {
+			steps = append(steps, timedEvent{time.Millisecond, Event{Kind: TextInput, Text: ch}})
+		}
+	}
+	tv.sendTimed(steps...)
 }
 
 // TypeInto clicks the node matching testID to focus it and types s.

@@ -240,7 +240,7 @@ func TestStackedBarChartAutoMaxValue(t *testing.T) {
 	if gotMax != 15 {
 		t.Fatalf("auto MaxValue = %.1f, want 15 (threshold exceeds max bar sum 12)", gotMax)
 	}
-	if err := tv.AuditParity(2); err != nil {
-		t.Fatalf("StackedBarChart AuditParity: %v", err)
+	if err := tv.AuditRebuildParity(2); err != nil {
+		t.Fatalf("StackedBarChart AuditRebuildParity: %v", err)
 	}
 }

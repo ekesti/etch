@@ -233,3 +233,47 @@ func TestDevToolsWarningsBadgeAndSectionDisplay(t *testing.T) {
 		t.Fatalf("renderDevWarningsSection missing details: code=%v callsite=%v hint=%v", sawCode, sawCallsite, sawHint)
 	}
 }
+
+func TestControlsRefreshSkipsParityAuditAndOverrideActiveTracksRealOverrides(t *testing.T) {
+	cli := &mockDevClient{
+		caps: ctl.Capabilities{LiveHost: true},
+		resp: map[string]any{
+			"env":                   EnvState{Dark: true, Scale: 2},
+			ctl.CmdAudit + " layout": ctl.AuditLayoutResult{NodeCount: 4},
+			ctl.CmdAudit + " idle":   ctl.AuditIdleResult{Idle: true},
+			ctl.CmdAudit + " parity": ctl.AuditParityResult{OK: true, Backend: "metal", MaxDelta: 0},
+		},
+	}
+	st := NewStore(cli)
+
+	// Refreshing TabControls must NOT automatically invoke heavyweight `ctl audit parity`.
+	if err := st.RefreshForTabSync(TabControls); err != nil {
+		t.Fatalf("RefreshForTabSync(TabControls): %v", err)
+	}
+	if slices.Contains(cli.cmds, ctl.CmdAudit+" parity") {
+		t.Fatalf("TabControls refresh must not auto-run ctl audit parity; cmds=%v", cli.cmds)
+	}
+
+	// StatusCounts must report overrideActive=false when only live surface Env (Dark/Scale=2) is reported.
+	if _, _, ov := st.StatusCounts(); ov {
+		t.Fatal("expected overrideActive=false with zero user overrides (even when live Scale=2 and Dark=true)")
+	}
+
+	// Explicit on-demand RunParityAudit invokes `ctl audit parity` and populates AuditParity.
+	if err := st.RunParityAudit(); err != nil {
+		t.Fatalf("RunParityAudit: %v", err)
+	}
+	if !slices.Contains(cli.cmds, ctl.CmdAudit+" parity") || !st.AuditParity.OK || st.AuditParity.Backend != "metal" {
+		t.Fatalf("RunParityAudit did not run/store parity: cmds=%v parity=%+v", cli.cmds, st.AuditParity)
+	}
+
+	// Applying an env override sets overrideActive=true; resetting clears it back to false.
+	st.SetEnvToggle("rtl", true)
+	if _, _, ov := st.StatusCounts(); !ov {
+		t.Fatal("expected overrideActive=true after SetEnvToggle")
+	}
+	_ = st.SetEnv("reset")
+	if _, _, ov := st.StatusCounts(); ov {
+		t.Fatal("expected overrideActive=false after SetEnv(reset)")
+	}
+}

@@ -399,8 +399,8 @@ func TestTimelineChartNilViewportFallbackAndAuditParity(t *testing.T) {
 	tv.StepFrame(0)
 
 	assertClose(t, "nil viewport defaults to FitAll span", gotParts.Viewport.Span, 48, 1e-4)
-	if err := tv.AuditParity(2); err != nil {
-		t.Fatalf("TimelineChart AuditParity: %v", err)
+	if err := tv.AuditRebuildParity(2); err != nil {
+		t.Fatalf("TimelineChart AuditRebuildParity: %v", err)
 	}
 	tv.SendEvent(uitest.Event{Kind: uitest.PointerScroll, X: 130, Y: 60, DY: 150, Precise: true})
 	tv.StepFrame(16 * time.Millisecond)

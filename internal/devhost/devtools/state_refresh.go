@@ -461,16 +461,28 @@ func (s *Store) refreshAuditsData() error {
 	_ = s.refreshAuditLayoutData()
 	var idle ctl.AuditIdleResult
 	_ = cli.DoJSON(ctl.CmdAudit+" idle", &idle)
-	var parity ctl.AuditParityResult
-	_ = cli.DoJSON(ctl.CmdAudit+" parity", &parity)
 	warns, hasWarns := fetchWarningsFromClient(cli)
 
 	s.mu.Lock()
 	s.AuditIdle = idle
-	s.AuditParity = parity
 	if hasWarns {
 		s.Warnings = warns
 	}
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *Store) refreshAuditParityData() error {
+	cli := s.Client()
+	if cli == nil {
+		return nil
+	}
+	var parity ctl.AuditParityResult
+	if err := cli.DoJSON(ctl.CmdAudit+" parity", &parity); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.AuditParity = parity
 	s.mu.Unlock()
 	return nil
 }
@@ -535,6 +547,9 @@ func (s *Store) SetEnvToggle(key string, on bool) {
 	if on {
 		val = "on"
 	}
+	s.mu.Lock()
+	s.envOverrideActive = true
+	s.mu.Unlock()
 	s.Dispatch(func() {
 		if cli := s.Client(); cli != nil {
 			_, _ = cli.Command(fmt.Sprintf("env %s %s", key, val))
@@ -544,6 +559,9 @@ func (s *Store) SetEnvToggle(key string, on bool) {
 }
 
 func (s *Store) SetScaleOverride(scale float64) {
+	s.mu.Lock()
+	s.envOverrideActive = true
+	s.mu.Unlock()
 	s.Dispatch(func() {
 		if cli := s.Client(); cli != nil {
 			_, _ = cli.Command(fmt.Sprintf("env scale %.2f", scale))

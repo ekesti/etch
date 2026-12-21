@@ -573,13 +573,6 @@ func (w *remoteWindow) handleSurfaceEvent(msg proto.SurfaceEventMsg) {
 		}
 	}
 	switch e.Kind {
-	case driver.AccessibilityOn:
-		// remoteWindow.UpdateAccessibility is a no-op; avoid building and discarding
-		// full AccessTree snapshots in Process B until devhost transports AX deltas.
-		if msg.ReqID != 0 && w.b != nil {
-			_ = w.b.writeSyncReply(proto.SyncReply{ReqID: msg.ReqID, Outcome: driver.OutcomeIgnored})
-		}
-		return
 	case driver.SurfaceResize:
 		w.mu.Lock()
 		if e.Width > 0 {

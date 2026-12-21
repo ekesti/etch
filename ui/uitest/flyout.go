@@ -1,6 +1,8 @@
 package uitest
 
 import (
+	"time"
+
 	"ekesti.dev/etch/gfx/geom"
 	osinput "ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/rt"
@@ -27,11 +29,14 @@ type mockCloseSub struct {
 type MockFlyout struct {
 	Spec    ui.FlyoutSpec
 	Parent  *MockFlyout
+	host    *MockFlyoutHost
 	surface *rt.Surface
 	Width   float64
 	Height  float64
 	Shown   bool
+	Focused bool
 	Closed  bool
+	now     time.Duration
 
 	fit           func() bool
 	changed       func()
@@ -87,9 +92,11 @@ func (tv *TestRoot) EnableFlyouts() *MockFlyoutHost {
 				MaxHeight: spec.MaxHeight,
 			},
 			Parent:  parent,
+			host:    host,
 			surface: child,
 			Width:   360,
 			Height:  320,
+			now:     max(tv.harness.now, time.Millisecond),
 		}
 		childEnv := env
 		childEnv.ShowsMaterial = spec.Material
@@ -112,9 +119,32 @@ func (f *MockFlyout) Show(focus bool) {
 	if f.fit != nil {
 		f.fit()
 	}
-	f.StepFrame()
+	f.stepFrame(0)
+	if focus {
+		f.Focus()
+	}
 }
-func (f *MockFlyout) Focus() {}
+func (f *MockFlyout) Focus() {
+	if f == nil || f.Closed {
+		return
+	}
+	if f.host != nil {
+		for _, other := range f.host.Opened {
+			if other != f && other.Focused && !other.Closed {
+				other.Focused = false
+				if other.dispatch != nil {
+					other.dispatch(osinput.SurfaceEvent{Kind: osinput.SurfaceBlur})
+				}
+			}
+		}
+	}
+	if !f.Focused {
+		f.Focused = true
+		if f.dispatch != nil {
+			f.dispatch(osinput.SurfaceEvent{Kind: osinput.SurfaceFocus})
+		}
+	}
+}
 func (f *MockFlyout) SetAnchor(a geom.RectF) {
 	f.Spec.Anchor = a
 }
@@ -122,7 +152,7 @@ func (f *MockFlyout) Invalidate() {
 	if f.changed != nil {
 		f.changed()
 	}
-	f.StepFrame()
+	f.stepFrame(0)
 }
 func (f *MockFlyout) Close() {
 	if f.Closed {
@@ -135,6 +165,7 @@ func (f *MockFlyout) Close() {
 		}
 	}
 	f.Closed = true
+	f.Focused = false
 	if f.detach != nil {
 		f.detach()
 	}
@@ -180,15 +211,32 @@ func (f *MockFlyout) OnClosed(fn func()) (off func()) {
 	}
 }
 
-// StepFrame drives a layout/emit/render tick on the flyout's child surface.
-func (f *MockFlyout) StepFrame() {
+func (f *MockFlyout) stepFrame(dt time.Duration) {
 	if f.surface == nil || f.Closed {
 		return
 	}
+	if dt < 0 {
+		dt = 0
+	}
+	f.now += dt
 	if f.Width > 0 && f.Height > 0 {
 		f.surface.Resize(float32(f.Width), float32(f.Height), f.surface.Scale())
 	}
-	f.surface.StepFrame(0, 0)
+	if f.dispatch != nil {
+		f.dispatch(osinput.SurfaceEvent{Kind: osinput.SurfaceFrame, Timestamp: f.now})
+		return
+	}
+	f.surface.StepFrame(dt, f.now)
+}
+
+// StepFrame advances the flyout's virtual clock (default 16ms when dt is omitted)
+// and drives a layout/emit/render tick on the flyout's child surface.
+func (f *MockFlyout) StepFrame(dt ...time.Duration) {
+	step := 16 * time.Millisecond
+	if len(dt) > 0 {
+		step = dt[0]
+	}
+	f.stepFrame(step)
 }
 
 // DispatchEvent delivers an input event to the flyout's child view.

@@ -210,7 +210,7 @@ func TestUITestHardenedSnapshotQueriesActionsAndDiffDir(t *testing.T) {
 	if len(keyTexts) != 2 || keyTexts[0] != "A" || keyTexts[1] != "0" {
 		t.Fatalf("PressKey ASCII Text = %v, want [A 0]", keyTexts)
 	}
-	tv.AssertAuditParity(t)
+	tv.AssertAuditRebuildParity(t)
 
 	// CompareGolden & reactive state pixel change.
 	imgA := image.NewNRGBA(image.Rect(0, 0, 8, 8))
@@ -607,4 +607,100 @@ func TestUITestAutoFlushesInitialFrameOnFirstQueryOrInput(t *testing.T) {
 	if !clicked || !keyed {
 		t.Fatalf("clicked=%v keyed=%v, want true, true", clicked, keyed)
 	}
+}
+
+func TestUITestInputButtonsPressKeyTypeTextAndMockFlyoutFidelity(t *testing.T) {
+	t.Parallel()
+	var downBtns, moveBtns uint8
+	var gotKeys []input.Key
+	var gotTexts []string
+	var flyoutNow []time.Duration
+	var flyoutFocusedEvents int
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Box(c).Size(ui.Fill, ui.Fill).Focusable().TestID("area").Input(ui.Input{
+			OnPointerDown: func(ev *ui.InputEvent) { downBtns = ev.Buttons },
+			OnPointerMove: func(ev *ui.InputEvent) {
+				if ev.Buttons != 0 {
+					moveBtns = ev.Buttons
+				}
+			},
+			OnKeyDown: func(ev *ui.InputEvent) {
+				gotKeys = append(gotKeys, ev.Key)
+			},
+			OnTextInput: func(ev *ui.InputEvent) {
+				gotTexts = append(gotTexts, ev.Text)
+			},
+		}).Body(func() {
+			ui.Box(c).Pos(10, 10).Size(ui.Px(40), ui.Px(20)).TestID("open-flyout").OnClick(func(*ui.InputEvent) {
+				f := c.OpenFlyout(ui.FlyoutSpec{
+					Anchor: geom.RectF{X: 10, Y: 10, W: 40, H: 20},
+				}, func(fc *ui.Ctx) {
+					flyoutNow = append(flyoutNow, fc.Now())
+					ui.Box(fc).Size(ui.Px(80), ui.Px(40)).OnFocus(func(bool) {
+						flyoutFocusedEvents++
+					})
+				})
+				if f != nil {
+					f.Show(true)
+				}
+			})
+		})
+	}, uitest.TestRootOpts{Width: 200, Height: 120, Scale: 1, Backend: "software", CornerStyle: ui.CornerCircular})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tv.Close()
+	host := tv.EnableFlyouts()
+	tv.StepFrame(0)
+
+	// ClickAt and Drag set Buttons: 1<<btn.
+	tv.ClickAt(150, 80)
+	if downBtns != 1 {
+		t.Fatalf("ClickAt PointerDown Buttons = %d, want 1", downBtns)
+	}
+	tv.Drag(120, 60, 170, 90)
+	if downBtns != 1 || moveBtns != 1 {
+		t.Fatalf("Drag Buttons: down=%d move=%d, want 1, 1", downBtns, moveBtns)
+	}
+
+	// PressKey fires TextInput and handles shifted digits + punctuation.
+	tv.FocusTestID(t, "area")
+	gotKeys, gotTexts = nil, nil
+	tv.PressKey(input.Key1, input.ModShift) // "!"
+	tv.PressKey(input.KeySlash, input.ModShift) // "?"
+	if len(gotTexts) != 2 || gotTexts[0] != "!" || gotTexts[1] != "?" {
+		t.Fatalf("PressKey shifted punctuation texts = %v, want [! ?]", gotTexts)
+	}
+
+	// TypeText fires KeyPressed + TextInput for ASCII and TextInput for non-ASCII.
+	gotKeys, gotTexts = nil, nil
+	tv.TypeText("a!日")
+	if len(gotKeys) != 2 || gotKeys[0] != input.KeyA || gotKeys[1] != input.Key1 {
+		t.Fatalf("TypeText keys = %v, want [KeyA Key1]", gotKeys)
+	}
+	if len(gotTexts) != 3 || gotTexts[0] != "a" || gotTexts[1] != "!" || gotTexts[2] != "日" {
+		t.Fatalf("TypeText texts = %v, want [a ! 日]", gotTexts)
+	}
+
+	// AuditRebuildParity preserves CornerStyle without pixel mismatch.
+	tv.AssertAuditRebuildParity(t, 0)
+
+	// MockFlyout.StepFrame advances c.Now() and MockFlyout.Focus updates Focused.
+	tv.ClickTestID(t, "open-flyout")
+	if len(host.Opened) != 1 {
+		t.Fatalf("expected 1 mock flyout, got %d", len(host.Opened))
+	}
+	f := host.Opened[0]
+	if !f.Focused {
+		t.Fatal("expected MockFlyout.Show(true) to set Focused=true")
+	}
+	before := flyoutNow[len(flyoutNow)-1]
+	f.StepFrame(50 * time.Millisecond)
+	f.Invalidate()
+	after := flyoutNow[len(flyoutNow)-1]
+	if after-before < 50*time.Millisecond {
+		t.Fatalf("expected MockFlyout.StepFrame to advance c.Now() by >=50ms, got before=%v after=%v", before, after)
+	}
+	_ = flyoutFocusedEvents
 }

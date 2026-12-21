@@ -31,7 +31,7 @@ func TestTodoAddToggleFilterDeleteAndClear(t *testing.T) {
 	if r2.Bounds.Y < r1.Bounds.Y+r1.Bounds.H {
 		t.Fatalf("todo-row-2 (%v) overlaps todo-row-1 (%v)", r2.Bounds, r1.Bounds)
 	}
-	tv.AssertAuditParity(t, 0)
+	tv.AssertAuditRebuildParity(t, 0)
 
 	// Add inline via Enter key submit.
 	tv.TypeInto(t, "todo-input", "Ship Etch examples")

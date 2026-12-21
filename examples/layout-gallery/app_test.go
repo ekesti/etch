@@ -108,5 +108,5 @@ func TestLayoutGalleryPrimitivesResponsiveAndScroll(t *testing.T) {
 	}
 
 	tv.AssertNoDevWarnings(t)
-	tv.AssertAuditParity(t, 0)
+	tv.AssertAuditRebuildParity(t, 0)
 }

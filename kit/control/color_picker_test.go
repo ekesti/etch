@@ -227,8 +227,8 @@ func TestColorPickerPointerDragClickStabilityAndExternalSync(t *testing.T) {
 	if math.Abs(float64(lastParts.Sat-0.95)) > 1e-3 {
 		t.Fatalf("SVPlane KeyLeft Sat = %.3f, want 0.95", lastParts.Sat)
 	}
-	if err := tv.AuditParity(2); err != nil {
-		t.Fatalf("ColorPicker AuditParity: %v", err)
+	if err := tv.AuditRebuildParity(2); err != nil {
+		t.Fatalf("ColorPicker AuditRebuildParity: %v", err)
 	}
 }
 

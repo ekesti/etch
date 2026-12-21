@@ -189,8 +189,9 @@ type Store struct {
 	ActiveCapture  ctl.FrameCaptureSummary
 	ActiveDump     ctl.FrameCaptureDump
 	PixelExplain   ctl.ExplainPixelResult
-	Env            EnvState
-	Motion         MotionClockState
+	Env               EnvState
+	envOverrideActive bool
+	Motion            MotionClockState
 	OverlayMask    string
 	Inputs         ctl.ExplainInputResult
 	VaultKeys      []string
@@ -640,8 +641,7 @@ func (s *Store) StatusCounts() (warnings, janks int, overrideActive bool) {
 	if NormalizeOverlayMask(s.OverlayMask) == "off" {
 		janks = len(filterJankFrames(s.JankBundle.Frames, s.Frames))
 	}
-	overrideActive = len(s.Overrides.Active) > 0 ||
-		s.Env.Dark || s.Env.ReduceMotion || s.Env.RightToLeft || s.Env.HighContrast || s.Env.Scale > 0
+	overrideActive = len(s.Overrides.Active) > 0 || s.envOverrideActive
 	s.mu.RUnlock()
 	return warnings, janks, overrideActive
 }

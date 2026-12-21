@@ -30,7 +30,7 @@ func TestHelloCounterAndTheme(t *testing.T) {
 	if btnNode.Bounds.Y < countNode.Bounds.Y+countNode.Bounds.H {
 		t.Fatalf("increment-btn (%v) overlaps count (%v)", btnNode.Bounds, countNode.Bounds)
 	}
-	tv.AssertAuditParity(t, 0)
+	tv.AssertAuditRebuildParity(t, 0)
 
 	tv.ClickTestID(t, "increment-btn")
 	tv.ClickTestID(t, "increment-btn")

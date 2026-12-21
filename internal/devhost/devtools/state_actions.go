@@ -393,9 +393,17 @@ func (s *Store) JumpToAtlas(sourceLabel string) {
 }
 
 func (s *Store) SetEnv(spec string) error {
-	if s == nil || strings.TrimSpace(spec) == "" {
+	trimmed := strings.TrimSpace(spec)
+	if s == nil || trimmed == "" {
 		return nil
 	}
+	s.mu.Lock()
+	if strings.EqualFold(trimmed, "reset") {
+		s.envOverrideActive = false
+	} else {
+		s.envOverrideActive = true
+	}
+	s.mu.Unlock()
 	var rpcErr error
 	s.Dispatch(func() {
 		if cli := s.Client(); cli != nil {
@@ -578,6 +586,19 @@ func (s *Store) RefreshAudits() error {
 	var err error
 	s.Dispatch(func() {
 		err = s.refreshAuditsData()
+	}, s.bump)
+	return err
+}
+
+// RunParityAudit explicitly runs the heavyweight GPU-vs-software pixel parity
+// audit on demand rather than automatically during TabControls refresh.
+func (s *Store) RunParityAudit() error {
+	if s == nil {
+		return nil
+	}
+	var err error
+	s.Dispatch(func() {
+		err = s.refreshAuditParityData()
 	}, s.bump)
 	return err
 }

@@ -284,14 +284,14 @@ func (tv *TestRoot) Definitions() []DefinitionRecord {
 func (tv *TestRoot) FramePending() bool {
 	return tv != nil && tv.harness != nil && tv.harness.FramePending()
 }
-func (tv *TestRoot) AssertAuditParity(t testing.TB, maxDelta ...float64) {
+func (tv *TestRoot) AssertAuditRebuildParity(t testing.TB, maxDelta ...float64) {
 	t.Helper()
 	var md float64
 	if len(maxDelta) > 0 && maxDelta[0] > 0 {
 		md = maxDelta[0]
 	}
-	if err := tv.AuditParity(md); err != nil {
-		t.Fatalf("uitest.AssertAuditParity: %v", err)
+	if err := tv.AuditRebuildParity(md); err != nil {
+		t.Fatalf("uitest.AssertAuditRebuildParity: %v", err)
 	}
 }
 func (tv *TestRoot) DevWarnings() []ui.DevWarning {

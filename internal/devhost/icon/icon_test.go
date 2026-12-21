@@ -201,8 +201,8 @@ func TestAllCatalogIconsAndImageRender(t *testing.T) {
 		t.Fatal("missing expected AccessNode for icon-crosshair")
 	}
 
-	if err := tv.AuditParity(2); err != nil {
-		t.Fatalf("AuditParity failed: %v", err)
+	if err := tv.AuditRebuildParity(2); err != nil {
+		t.Fatalf("AuditRebuildParity failed: %v", err)
 	}
 }
 

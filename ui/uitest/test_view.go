@@ -573,9 +573,9 @@ func (tv *TestRoot) Close() {
 	}
 }
 
-// AuditParity renders a fresh full rebuild from scratch at current state and compares
+// AuditRebuildParity renders a fresh full rebuild from scratch at current state and compares
 // pixel output against tv's incremental state, allowing per-channel deltas up to maxDelta.
-func (tv *TestRoot) AuditParity(maxDelta float64) error {
+func (tv *TestRoot) AuditRebuildParity(maxDelta float64) error {
 	w, hPx, got := tv.Readback()
 	if w <= 0 || hPx <= 0 || len(got) == 0 {
 		return tv.view.Dev().AuditParity(maxDelta)
@@ -593,6 +593,7 @@ func (tv *TestRoot) AuditParity(maxDelta float64) error {
 		Backend:            tv.backend,
 		ReducedMotion:      tv.opts.ReducedMotion,
 		RespectTextScale:   tv.opts.RespectTextScale,
+		CornerStyle:        tv.opts.CornerStyle,
 		DisableTasks:       true,
 		DisableDiagnostics: true,
 	})
