@@ -15,7 +15,7 @@ func EnvFg() EnvKey[Color]            { return envFgKey }
 func WithTextStyle(c *Ctx, style TextStyle, body func()) {
 	var base TextStyle
 	if c != nil && c.v != nil {
-		base = c.effectiveEnvTextStyle(false)
+		base = c.effectiveEnvTextStyle(true)
 	}
 	Provide(c, envTextStyleKey, mergeTextStyleOver(base, style), body)
 }
@@ -55,12 +55,11 @@ func mergeTextStyleOver(base, over TextStyle) TextStyle {
 func (c *Ctx) isBuiltinEnvKey(keyID uint32) bool {
 	return keyID == envDisabledKey.id || keyID == envTextStyleKey.id || keyID == envFgKey.id
 }
-func (c *Ctx) hasEnvDisabled() bool { return c != nil && c.envDisabled }
 func (c *Ctx) effectiveEnvDisabled(record bool) bool {
 	if c == nil || c.v == nil {
 		return false
 	}
-	if record && c.envDisabled {
+	if record {
 		c.recordContextRead(envDisabledKey.id)
 	}
 	return c.envDisabled
@@ -69,7 +68,7 @@ func (c *Ctx) effectiveEnvTextStyle(record bool) TextStyle {
 	if c == nil || c.v == nil {
 		return TextStyle{}
 	}
-	if record && c.hasEnvTextStyle {
+	if record {
 		c.recordContextRead(envTextStyleKey.id)
 	}
 	if c.hasEnvTextStyle {
@@ -81,7 +80,7 @@ func (c *Ctx) effectiveEnvFg(record bool) (Color, bool) {
 	if c == nil || c.v == nil {
 		return Color{}, false
 	}
-	if record && c.hasEnvFg {
+	if record {
 		c.recordContextRead(envFgKey.id)
 	}
 	if c.hasEnvFg {

@@ -28,7 +28,14 @@ func newHandleFlag(c *Ctx, kind nodeKind) (Node, bool) {
 		return Node{}, false
 	}
 	id, reused := c.v.reconcileChild(c.curParent, 0, kind)
-	return Node{c: c, id: id, gen: c.v.hdr(id).Gen}, reused
+	h := Node{c: c, id: id, gen: c.v.hdr(id).Gen}
+	if c.effectiveEnvDisabled(true) {
+		c.v.hdr(id).Flags |= nodeFlagDisabled
+		if !reused {
+			c.v.markFocusNode(id)
+		}
+	}
+	return h, reused
 }
 
 func Box(c *Ctx) Node                    { return newHandle(c, nodeBox) }
@@ -84,8 +91,10 @@ func buildTextNode(c *Ctx, s string, src *text.Source, style TextStyle) Node {
 		return h
 	}
 	v := h.c.v
-	if c != nil && c.hasEnvTextStyle {
-		style = mergeTextStyleOver(c.effectiveEnvTextStyle(true), style)
+	if c != nil {
+		if envStyle := c.effectiveEnvTextStyle(true); envStyle != (TextStyle{}) {
+			style = mergeTextStyleOver(envStyle, style)
+		}
 	}
 	tx := v.ensureText(h.id)
 	srcVer := tx.srcVer
@@ -101,7 +110,7 @@ func buildTextNode(c *Ctx, s string, src *text.Source, style TextStyle) Node {
 		}
 		v.markNodeDirty(h.id, nodeDirtyLayout)
 	}
-	if c != nil && c.hasEnvFg {
+	if c != nil {
 		if fg, ok := c.effectiveEnvFg(true); ok {
 			h = h.Fg(fg)
 		}

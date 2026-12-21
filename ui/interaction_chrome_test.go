@@ -416,9 +416,12 @@ func TestBorderBindingOrderCompositionOpaqueFlagAndModalGlidedClick(t *testing.T
 func TestEffectiveDirInheritanceMemoAndForN(t *testing.T) {
 	outerDir := NewState(DirAuto)
 	unrelated := NewState(0)
+	items := []int{0, 1}
 	var (
 		memoBuilds int
 		memoDir    Dir
+		forBuilds  int
+		forDir     Dir
 		forNBuilds int
 		forNDir    Dir
 		nestedLTR  Dir
@@ -435,58 +438,69 @@ func TestEffectiveDirInheritanceMemoAndForN(t *testing.T) {
 				Box(c).Dir(DirLTR).Body(func() { nestedLTR = c.EffectiveDir() })
 				Box(c).Dir(DirRTL).Body(func() { nestedRTL = c.EffectiveDir() })
 			})
-			Col(c).W(Fill).H(Px(80)).Body(func() {
-				ForN(c, 2, func(c *Ctx, idx int) {
+			Col(c).W(Fill).H(Px(40)).Body(func() {
+				For(c, items, func(idx int) int { return idx }, func(c *Ctx, idx int) {
 					if idx == 0 {
-						forNBuilds++
-						forNDir = c.EffectiveDir()
+						forBuilds++
+						forDir = c.EffectiveDir()
 					}
 					Box(c).Size(Px(40), Px(20))
-				}, ForOpts{UniformExtent: 20})
+				})
+			})
+			Memo(c, struct{}{}, func(c *Ctx, _ struct{}) {
+				Col(c).W(Fill).H(Px(40)).Body(func() {
+					ForN(c, 2, func(c *Ctx, idx int) {
+						if idx == 0 {
+							forNBuilds++
+							forNDir = c.EffectiveDir()
+						}
+						Box(c).Size(Px(40), Px(20))
+					}, ForOpts{UniformExtent: 20})
+				})
 			})
 		})
 	}, RootOpts{})
 	defer v.Detach()
 
 	v.stepFrame(16*time.Millisecond, 16*time.Millisecond)
-	if memoDir != DirLTR || forNDir != DirLTR || nestedLTR != DirLTR || nestedRTL != DirRTL {
-		t.Fatalf("initial dirs mismatch: memo=%v forN=%v nestedLTR=%v nestedRTL=%v", memoDir, forNDir, nestedLTR, nestedRTL)
+	if memoDir != DirLTR || forDir != DirLTR || forNDir != DirLTR || nestedLTR != DirLTR || nestedRTL != DirRTL {
+		t.Fatalf("initial dirs mismatch: memo=%v for=%v forN=%v nestedLTR=%v nestedRTL=%v", memoDir, forDir, forNDir, nestedLTR, nestedRTL)
 	}
-	if memoBuilds != 1 || forNBuilds != 1 {
-		t.Fatalf("expected 1 initial build, got memo=%d forN=%d", memoBuilds, forNBuilds)
+	if memoBuilds != 1 || forBuilds != 1 || forNBuilds != 1 {
+		t.Fatalf("expected 1 initial build, got memo=%d for=%d forN=%d", memoBuilds, forBuilds, forNBuilds)
 	}
 
-	// Unrelated root rebuild must keep Memo and ForN clean.
+	// Unrelated root rebuild must keep Memo, comparable For, and Memo-wrapped ForN clean.
 	unrelated.Set(1)
 	v.stepFrame(16*time.Millisecond, 32*time.Millisecond)
-	if memoBuilds != 1 || forNBuilds != 1 {
-		t.Fatalf("unrelated root rebuild should keep Memo/ForN clean, got memo=%d forN=%d", memoBuilds, forNBuilds)
+	if memoBuilds != 1 || forBuilds != 1 || forNBuilds != 1 {
+		t.Fatalf("unrelated root rebuild should keep Memo/For/Memo(ForN) clean, got memo=%d for=%d forN=%d", memoBuilds, forBuilds, forNBuilds)
 	}
 
 	// Unrelated OS Env change (EnvDark) must NOT wake EffectiveDir subscribers.
 	surf.SetEnv(input.Env{Dark: true}, input.EnvDark)
 	v.stepFrame(16*time.Millisecond, 48*time.Millisecond)
-	if memoBuilds != 1 || forNBuilds != 1 {
-		t.Fatalf("EnvDark should not wake EffectiveDir subscribers, got memo=%d forN=%d", memoBuilds, forNBuilds)
+	if memoBuilds != 1 || forBuilds != 1 || forNBuilds != 1 {
+		t.Fatalf("EnvDark should not wake EffectiveDir subscribers, got memo=%d for=%d forN=%d", memoBuilds, forBuilds, forNBuilds)
 	}
 
-	// Ancestor Node.Dir change (DirAuto -> DirRTL) must invalidate both Memo and ForN.
+	// Ancestor Node.Dir change (DirAuto -> DirRTL) must invalidate Memo, For, and ForN.
 	outerDir.Set(DirRTL)
 	v.stepFrame(16*time.Millisecond, 64*time.Millisecond)
-	if memoDir != DirRTL || forNDir != DirRTL || memoBuilds != 2 || forNBuilds != 2 {
-		t.Fatalf("after outerDir=DirRTL: memo=(%v,%d) forN=(%v,%d)", memoDir, memoBuilds, forNDir, forNBuilds)
+	if memoDir != DirRTL || forDir != DirRTL || forNDir != DirRTL || memoBuilds != 2 || forBuilds != 2 || forNBuilds != 2 {
+		t.Fatalf("after outerDir=DirRTL: memo=(%v,%d) for=(%v,%d) forN=(%v,%d)", memoDir, memoBuilds, forDir, forBuilds, forNDir, forNBuilds)
 	}
 
 	// Ancestor returns to DirAuto (resolves back to DirLTR from surface), then OS EnvRightToLeft flips to true.
 	outerDir.Set(DirAuto)
 	v.stepFrame(16*time.Millisecond, 80*time.Millisecond)
-	if memoDir != DirLTR || forNDir != DirLTR {
-		t.Fatalf("after outerDir=DirAuto: memo=%v forN=%v, want DirLTR", memoDir, forNDir)
+	if memoDir != DirLTR || forDir != DirLTR || forNDir != DirLTR {
+		t.Fatalf("after outerDir=DirAuto: memo=%v for=%v forN=%v, want DirLTR", memoDir, forDir, forNDir)
 	}
 	surf.SetEnv(input.Env{Dark: true, RightToLeft: true}, input.EnvRightToLeft)
 	v.stepFrame(16*time.Millisecond, 96*time.Millisecond)
-	if memoDir != DirRTL || forNDir != DirRTL {
-		t.Fatalf("after EnvRightToLeft=true: memo=%v forN=%v, want DirRTL", memoDir, forNDir)
+	if memoDir != DirRTL || forDir != DirRTL || forNDir != DirRTL {
+		t.Fatalf("after EnvRightToLeft=true: memo=%v for=%v forN=%v, want DirRTL", memoDir, forDir, forNDir)
 	}
 }
 

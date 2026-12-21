@@ -279,7 +279,7 @@ func (v *Root) popParent(c *Ctx) {
 		if curSparse&sparseColorBind != 0 {
 			curCB = v.colorBinds[rc.id]
 		}
-		curFlags := rn.Flags & (nodeFlagCollapsed | nodeFlagHidden | nodeFlagFloat | nodeFlagPortal | nodeFlagAnchor)
+		curFlags := rn.Flags & (nodeFlagCollapsed | nodeFlagHidden | nodeFlagDisabled | nodeFlagFloat | nodeFlagPortal | nodeFlagAnchor)
 		curLayoutFlags := rn.Flags & (nodeFlagCollapsed | nodeFlagFloat | nodeFlagExplicitPos | nodeFlagPortal | nodeFlagAnchor)
 		curInteract := rn.InteractIdx != 0
 		borderChanged := curVis.HasBorder != rc.vis.HasBorder ||
@@ -413,7 +413,7 @@ func (v *Root) reconcileChild(parent NodeID, key NodeKey, kind nodeKind) (NodeID
 					corner:           n.CornerStyle,
 					dir:              n.Dir,
 					zorder:           n.ZOrder,
-					visFlags:         prevFlags & (nodeFlagCollapsed | nodeFlagHidden | nodeFlagFloat | nodeFlagPortal | nodeFlagAnchor),
+					visFlags:         prevFlags & (nodeFlagCollapsed | nodeFlagHidden | nodeFlagDisabled | nodeFlagFloat | nodeFlagPortal | nodeFlagAnchor),
 					layoutFlags:      prevFlags & (nodeFlagCollapsed | nodeFlagFloat | nodeFlagExplicitPos | nodeFlagPortal | nodeFlagAnchor),
 					prevSparse:       prevSparse,
 					hitFlags:         n.HitFlags,

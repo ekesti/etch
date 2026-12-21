@@ -85,8 +85,8 @@ func (v *Root) dispatchRichTextSpanClick(id NodeID, ie *InputEvent) {
 
 func (h Node) TextStyle(s TextStyle) Node {
 	return h.updateTextStyle(func(dst *TextStyle) {
-		if h.c.hasEnvTextStyle {
-			*dst = mergeTextStyleOver(h.c.effectiveEnvTextStyle(true), s)
+		if envStyle := h.c.effectiveEnvTextStyle(true); envStyle != (TextStyle{}) {
+			*dst = mergeTextStyleOver(envStyle, s)
 		} else {
 			*dst = s
 		}

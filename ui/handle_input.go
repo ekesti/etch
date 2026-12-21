@@ -345,7 +345,7 @@ func (h Node) Key() NodeKey {
 }
 func (h Node) Disabled(disabled bool) Node {
 	if h.ok() {
-		if disabled {
+		if disabled || h.c.effectiveEnvDisabled(true) {
 			h.c.v.hdr(h.id).Flags |= nodeFlagDisabled
 		} else {
 			h.c.v.hdr(h.id).Flags &^= nodeFlagDisabled

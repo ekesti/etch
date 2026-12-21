@@ -1030,43 +1030,70 @@ func forNUniformWindow(c *Ctx, parentNode, scrollNode NodeID, horizontal bool, c
 }
 
 func forNVariableImpl(c *Ctx, count int, opts ForOpts, render func(*Ctx, int)) {
+	forFenwickImpl[int](c, "ForN", nil, count, opts, render, nil,
+		func(i int) NodeKey { return derivePathComparableKey(fnvOffset64, i) },
+		func(i int) int { return i },
+	)
+}
+
+func forImpl[T any, K comparable](c *Ctx, items []T, opts ForOpts, keyFn func(T) K, render func(*Ctx, T)) {
+	if c == nil || c.v == nil || keyFn == nil || render == nil {
+		return
+	}
+	forFenwickImpl(c, "For", items, len(items), opts, render, forItemEqFunc[T](),
+		func(i int) NodeKey { return derivePathComparableKey(fnvOffset64, keyFn(items[i])) },
+		nil,
+	)
+}
+
+func forFenwickImpl[T any](
+	c *Ctx,
+	slotKind string,
+	items []T,
+	n int,
+	opts ForOpts,
+	render func(*Ctx, T),
+	itemEq func(a, b unsafe.Pointer) bool,
+	getKey func(i int) NodeKey,
+	indexItem func(i int) T,
+) {
 	v := c.v
 	parentNode := c.curParent
 	parentScope := c.curScope
 	ctxStack := c.ctxStack
 	force := c.forceRebuild
-	var boxSlab []forItemBox[int]
-	allocBox := func(rem int, idx int) *forItemBox[int] {
+	var boxSlab []forItemBox[T]
+	allocBox := func(rem int, item T) *forItemBox[T] {
 		if parentScope != 0 && int(parentScope) < len(v.scopes) {
 			if pFree := v.scopes[parentScope].forBoxFree; len(pFree) > 0 {
 				last := len(pFree) - 1
 				raw := pFree[last]
 				pFree[last] = nil
 				v.scopes[parentScope].forBoxFree = pFree[:last]
-				if b, ok := raw.(*forItemBox[int]); ok {
-					b.item = idx
+				if b, ok := raw.(*forItemBox[T]); ok {
+					b.item = item
 					b.render = render
 					return b
 				}
 			}
 		}
 		if len(boxSlab) == 0 {
-			n := min(rem, 256)
-			if n < 1 {
-				n = 1
+			slabN := min(rem, 256)
+			if slabN < 1 {
+				slabN = 1
 			}
-			boxSlab = make([]forItemBox[int], n)
+			boxSlab = make([]forItemBox[T], slabN)
 		}
 		b := &boxSlab[0]
 		boxSlab = boxSlab[1:]
-		b.item = idx
+		b.item = item
 		b.render = render
 		return b
 	}
 
 	var fl *forList
 	if parentScope != 0 && int(parentScope) < len(v.scopes) {
-		nk, idx, existing, ok := acquireTypedUseSlot[*forList](c, "ForN")
+		nk, idx, existing, ok := acquireTypedUseSlot[*forList](c, slotKind)
 		if ok && existing != nil {
 			fl = existing
 		} else {
@@ -1077,7 +1104,6 @@ func forNVariableImpl(c *Ctx, count int, opts ForOpts, render func(*Ctx, int)) {
 		fl = &forList{realizedLo: 0, realizedHi: -1}
 	}
 
-	n := count
 	if n == 0 {
 		fl.reset()
 		return
@@ -1146,280 +1172,13 @@ func forNVariableImpl(c *Ctx, count int, opts ForOpts, render func(*Ctx, int)) {
 	parentRTL := v.parentRTL(parentNode)
 
 	for i := range n {
-		nk := derivePathComparableKey(fnvOffset64, i)
-		id, _ := v.reconcileChild(parentNode, nk, nodeScope)
-		hdr := v.hdr(id)
-		resolvedKey := hdr.Key
-
-		scID := hdr.OwnedScope
-		var ss *scopeSlot
-		isNew := scID == 0 || int(scID) >= len(v.scopes) || !v.scopes[scID].alive
-		if isNew {
-			scID = v.allocScope()
-			v.hdr(id).OwnedScope = scID
-			ss = &v.scopes[scID]
-			ss.alive = true
-			ss.dirty = true
-			ss.node = id
-			ss.parent = parentScope
-			if int(parentScope) < len(v.scopes) {
-				ss.depth = v.scopes[parentScope].depth + 1
-			}
-			ss.forBox = allocBox(n-i, i)
+		var item T
+		if items != nil {
+			item = items[i]
 		} else {
-			ss = &v.scopes[scID]
-			if box, ok := ss.forBox.(*forItemBox[int]); !ok {
-				ss.forBox = allocBox(n-i, i)
-				ss.dirty = true
-			} else {
-				box.render = render
-				if box.item != i {
-					box.item = i
-					ss.dirty = true
-				}
-			}
+			item = indexItem(i)
 		}
-		ss.key = resolvedKey
-		ss.fn = nil
-		ss.memoRun = nil
-		ss.forList = fl
-		ss.forIdx = int32(i)
-		fl.nodes[i] = id
-
-		if len(ss.inheritedCtx) > 0 || len(ctxStack) > 0 {
-			ss.inheritedCtx = append(ss.inheritedCtx[:0], ctxStack...)
-		}
-		canDeferHere := (isNew || ss.forDeferred) && canVirt && (!shouldVirtKnown || shouldVirt) && (shouldVirtKnown || i >= probeNeed)
-		if canDeferHere {
-			ss.forDeferred = true
-			ss.dirty = true
-			v.hdr(id).Flags |= nodeFlagDeferredLayout
-			ss.forExt, ss.forMeasured = 0, false
-			fl.extents[i], fl.measured[i] = 0, false
-		} else {
-			if !isNew && !ss.forDeferred && !ss.dirty && !force && !contextsChangedForScope(ss, ctxStack) && !v.dirChangedForScope(ss) {
-				for _, kid := range ss.ctxReads {
-					c.recordContextRead(kid)
-				}
-				for _, kid := range ss.ctxSubtreeReads {
-					propagateContextSubtreeRead(v, c.curScope, kid)
-				}
-				if ss.readsDir {
-					v.recordDirRead(c.curScope)
-				}
-				fl.extents[i], fl.measured[i] = ss.forExt, ss.forMeasured
-			} else {
-				v.runScopeBuild(c, scID, false)
-				ss = &v.scopes[scID]
-				ss.forExt, ss.forMeasured = 0, false
-				fl.extents[i], fl.measured[i] = 0, false
-			}
-			if !shouldVirtKnown && i < probeNeed {
-				pe, pc := ss.forExt, Auto
-				if !ss.forMeasured || pe <= 0 {
-					pe, pc = v.probeForItemExtent(id, horizontal, crossAvail, parentRTL)
-				}
-				if pe > 0 {
-					probeSum += pe
-					probeCount++
-					probeCross = pc
-					fl.extents[i], fl.measured[i] = pe, true
-					ss.forExt, ss.forMeasured = pe, true
-				}
-			}
-			if v.hdr(id).Flags&nodeFlagDeferredLayout == 0 {
-				fl.extraRealized = append(fl.extraRealized, int32(i))
-			}
-		}
-
-		if !shouldVirtKnown && i == probeNeed-1 {
-			if probeCount > 0 {
-				fl.estExtent = probeSum / float32(probeCount)
-				fl.deferCross = probeCross
-			} else {
-				fl.estExtent = 32
-				fl.deferCross = Fill
-			}
-			estTotal := float32(n)*fl.estExtent + float32(max(n-1, 0))*gap
-			shouldVirt = canVirt && n > 1 && (opts.Virtualize == ForVirtualizeAlways || estTotal > (vpMain+ov)*1.5)
-			shouldVirtKnown = true
-			if rem := n - 1 - i; rem > 0 {
-				estPerItem := 4
-				if shouldVirt {
-					estPerItem = 1
-				}
-				if shouldVirt || n >= 32 {
-					v.reserveNodesAndScopes(rem, estPerItem)
-				}
-			}
-		}
-	}
-
-	if !shouldVirt {
-		fl.active = false
-		fl.realizedLo = 0
-		fl.realizedHi = -1
-		fl.extraRealized = fl.extraRealized[:0]
-		for i := range fl.nodes {
-			id := fl.nodes[i]
-			if scID := v.hdr(id).OwnedScope; scID != 0 && int(scID) < len(v.scopes) && v.scopes[scID].forDeferred {
-				v.scopes[scID].forDeferred = false
-				v.hdr(id).Flags &^= nodeFlagDeferredLayout
-				v.runScopeBuild(c, scID, false)
-			}
-		}
-		return
-	}
-
-	fl.active = true
-	fl.parentNode = parentNode
-	fl.scrollNode = scrollNode
-	fl.horizontal = horizontal
-	fl.lastGap = gap
-	fl.rebuildTree()
-
-	winFirst, winLast := fl.windowRange(winStart-fl.baseMain, winEnd-fl.baseMain, gap)
-	for i := winFirst; i <= winLast; i++ {
-		id := fl.nodes[i]
-		scID := v.hdr(id).OwnedScope
-		if scID == 0 || int(scID) >= len(v.scopes) {
-			continue
-		}
-		ss := &v.scopes[scID]
-		if ss.forDeferred {
-			ss.forDeferred = false
-			v.hdr(id).Flags &^= nodeFlagDeferredLayout
-			v.runScopeBuild(c, scID, false)
-			fl.extraRealized = append(fl.extraRealized, int32(i))
-		}
-	}
-	fl.realizedLo = 0
-	fl.realizedHi = -1
-}
-
-func forImpl[T any, K comparable](c *Ctx, items []T, opts ForOpts, keyFn func(T) K, render func(*Ctx, T)) {
-	if c == nil || c.v == nil || keyFn == nil || render == nil {
-		return
-	}
-	v := c.v
-	parentNode := c.curParent
-	parentScope := c.curScope
-	ctxStack := c.ctxStack
-	force := c.forceRebuild
-	var boxSlab []forItemBox[T]
-	allocBox := func(rem int, item T) *forItemBox[T] {
-		if parentScope != 0 && int(parentScope) < len(v.scopes) {
-			if pFree := v.scopes[parentScope].forBoxFree; len(pFree) > 0 {
-				last := len(pFree) - 1
-				raw := pFree[last]
-				pFree[last] = nil
-				v.scopes[parentScope].forBoxFree = pFree[:last]
-				if b, ok := raw.(*forItemBox[T]); ok {
-					b.item = item
-					b.render = render
-					return b
-				}
-			}
-		}
-		if len(boxSlab) == 0 {
-			n := min(rem, 256)
-			if n < 1 {
-				n = 1
-			}
-			boxSlab = make([]forItemBox[T], n)
-		}
-		b := &boxSlab[0]
-		boxSlab = boxSlab[1:]
-		b.item = item
-		b.render = render
-		return b
-	}
-
-	var fl *forList
-	if parentScope != 0 && int(parentScope) < len(v.scopes) {
-		nk, idx, existing, ok := acquireTypedUseSlot[*forList](c, "For")
-		if ok && existing != nil {
-			fl = existing
-		} else {
-			fl = &forList{realizedLo: 0, realizedHi: -1}
-			storeUseSlot(v, parentScope, nk, idx, fl, fl.reset)
-		}
-	} else {
-		fl = &forList{realizedLo: 0, realizedHi: -1}
-	}
-
-	n := len(items)
-	if n == 0 {
-		fl.reset()
-		return
-	}
-
-	scrollNode, horizontal, canVirt := v.canLazyForParent(parentNode)
-	if opts.Virtualize == ForVirtualizeNever {
-		canVirt = false
-	}
-
-	var vpMain, crossAvail, gap, ov, winStart, winEnd float32
-	if canVirt {
-		vpMain, crossAvail, gap = v.forScrollMetrics(parentNode, scrollNode, horizontal)
-		if opts.Overscan > 0 {
-			ov = opts.Overscan
-		} else {
-			ov = max(vpMain*2, 1024)
-		}
-		sx, sy := v.scrollOffsetForLayout(scrollNode)
-		scrollMain, _ := axisSplit(horizontal, sx, sy)
-		winStart = scrollMain - ov
-		winEnd = scrollMain + vpMain + ov
-	}
-
-	if opts.UniformExtent > 0 {
-		fl.uniformExtent = opts.UniformExtent
-		fl.estExtent = opts.UniformExtent
-		fl.deferCross = Fill
-	} else {
-		fl.uniformExtent = 0
-		if opts.EstimatedExtent > 0 && fl.estExtent <= 0 {
-			fl.estExtent = opts.EstimatedExtent
-			fl.deferCross = Fill
-		}
-	}
-
-	shouldVirtKnown := false
-	shouldVirt := false
-	probeNeed := 0
-	if canVirt && n > 1 {
-		if fl.estExtent > 0 {
-			shouldVirtKnown = true
-			estTotal := float32(n)*fl.estExtent + float32(max(n-1, 0))*gap
-			shouldVirt = opts.Virtualize == ForVirtualizeAlways || estTotal > (vpMain+ov)*1.5
-		} else {
-			probeNeed = min(n, 4)
-		}
-	}
-
-	if shouldVirtKnown {
-		estPerItem := 4
-		if shouldVirt {
-			estPerItem = 1
-		}
-		if shouldVirt || n >= 32 {
-			v.reserveNodesAndScopes(n, estPerItem)
-		}
-	}
-
-	fl.ensureLen(n)
-	fl.maxCross = 0
-	fl.extraRealized = fl.extraRealized[:0]
-	var probeSum float32
-	var probeCount int
-	var probeCross Size
-	parentRTL := v.parentRTL(parentNode)
-	itemEq := forItemEqFunc[T]()
-
-	for i := range items {
-		item := items[i]
-		nk := derivePathComparableKey(fnvOffset64, keyFn(item))
+		nk := getKey(i)
 		id, _ := v.reconcileChild(parentNode, nk, nodeScope)
 		hdr := v.hdr(id)
 		resolvedKey := hdr.Key
@@ -1446,13 +1205,17 @@ func forImpl[T any, K comparable](c *Ctx, items []T, opts ForOpts, keyFn func(T)
 				ss.dirty = true
 			} else {
 				box.render = render
-				if itemEq != nil {
+				if items != nil && itemEq != nil {
 					if !itemEq(unsafe.Pointer(&box.item), unsafe.Pointer(&items[i])) {
 						box.item = item
 						ss.dirty = true
 					}
 				} else {
+					// Either ForN (index-backed, closure may read updated parent state,
+					// matching forNUniformWindow) or non-comparable T: mark dirty so
+					// existing rows never freeze with stale data.
 					box.item = item
+					ss.dirty = true
 				}
 			}
 		}
@@ -1463,9 +1226,21 @@ func forImpl[T any, K comparable](c *Ctx, items []T, opts ForOpts, keyFn func(T)
 		ss.forIdx = int32(i)
 		fl.nodes[i] = id
 
-		if len(ss.inheritedCtx) > 0 || len(ctxStack) > 0 {
+		// Check ancestor context and Dir changes BEFORE updating ss.inheritedCtx.
+		if !isNew {
+			if contextsChangedForScope(ss, ctxStack) || v.dirChangedForScope(ss) {
+				ss.dirty = true
+			}
+			if len(ss.inheritedCtx) > 0 || len(ctxStack) > 0 {
+				ss.inheritedCtx = append(ss.inheritedCtx[:0], ctxStack...)
+			}
+		} else if len(ctxStack) > 0 {
 			ss.inheritedCtx = append(ss.inheritedCtx[:0], ctxStack...)
 		}
+		if !isNew && !ss.dirty && v.takeScopeDirty(scID) {
+			ss.dirty = true
+		}
+
 		canDeferHere := (isNew || ss.forDeferred) && canVirt && (!shouldVirtKnown || shouldVirt) && (shouldVirtKnown || i >= probeNeed)
 		if canDeferHere {
 			ss.forDeferred = true
@@ -1474,7 +1249,7 @@ func forImpl[T any, K comparable](c *Ctx, items []T, opts ForOpts, keyFn func(T)
 			ss.forExt, ss.forMeasured = 0, false
 			fl.extents[i], fl.measured[i] = 0, false
 		} else {
-			if !isNew && !ss.forDeferred && !ss.dirty && !force && !contextsChangedForScope(ss, ctxStack) && !v.dirChangedForScope(ss) {
+			if !isNew && !ss.forDeferred && !ss.dirty && !force {
 				for _, kid := range ss.ctxReads {
 					c.recordContextRead(kid)
 				}

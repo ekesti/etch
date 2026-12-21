@@ -52,7 +52,7 @@ func SVG(c *Ctx, doc *svg.Doc, opts ...SVGOpts) Node {
 		handle = handle.Access(Access{Role: input.RoleImage, Label: o.Alt, TestID: o.TestID})
 	}
 	if handle.id != 0 && c != nil && c.v != nil {
-		if o.Tint.IsZero() && o.CurrentColor.IsZero() && c.hasEnvFg {
+		if o.Tint.IsZero() && o.CurrentColor.IsZero() {
 			if fg, ok := c.effectiveEnvFg(true); ok {
 				handle = handle.Fg(fg)
 			}

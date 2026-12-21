@@ -180,17 +180,21 @@ func TestForComparableAutoDiffAndZeroAlloc(t *testing.T) {
 		t.Fatalf("steady-state For comparable unchanged rebuild allocs = %v, want 0", allocs)
 	}
 
-	// 4. Non-comparable struct items (contains slice) work safely without panicking.
+	// 4. Non-comparable struct items (contains slice) rebuild safely on parent update instead of freezing.
 	type nonCompItem struct {
 		ID   int
 		Tags []string
 	}
 	ncList := NewState([]nonCompItem{{ID: 1, Tags: []string{"a"}}})
 	var ncBuilds int
+	var seenTags1 []string
 	vNC := newView(rt.NewSurface(nil, 200, 100, 1), func(c *Ctx) {
 		Col(c).Fill().Body(func() {
 			For(c, ncList.Get(c), func(it nonCompItem) int { return it.ID }, func(ic *Ctx, it nonCompItem) {
 				ncBuilds++
+				if it.ID == 1 {
+					seenTags1 = it.Tags
+				}
 				Box(ic).Size(Fill, Px(20))
 			})
 		})
@@ -199,8 +203,8 @@ func TestForComparableAutoDiffAndZeroAlloc(t *testing.T) {
 	vNC.rebuildFrame()
 	ncList.Set([]nonCompItem{{ID: 1, Tags: []string{"a", "b"}}, {ID: 2, Tags: []string{"c"}}})
 	vNC.rebuildFrame()
-	if ncBuilds != 2 {
-		t.Fatalf("non-comparable item builds = %d, want 2", ncBuilds)
+	if ncBuilds != 3 || len(seenTags1) != 2 || seenTags1[1] != "b" {
+		t.Fatalf("non-comparable item builds = %d, tags1=%v, want 3 builds and [a b]", ncBuilds, seenTags1)
 	}
 }
 

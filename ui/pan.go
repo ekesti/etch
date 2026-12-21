@@ -73,7 +73,7 @@ func (h Node) OnPan(opts PanOpts) Node {
 	if !h.ok() {
 		return h
 	}
-	if !opts.Disabled && h.c.hasEnvDisabled() && h.c.effectiveEnvDisabled(true) {
+	if !opts.Disabled && h.c.effectiveEnvDisabled(true) {
 		opts.Disabled = true
 	}
 	var st *panGestureState
