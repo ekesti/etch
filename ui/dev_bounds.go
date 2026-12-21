@@ -25,6 +25,14 @@ func (v *Root) buildLiveLocalTransform2D(tr *transformNodeState, box *layoutBox,
 	hasRot := tr.hasRot
 
 	readLive := func(f Channel) (float32, bool) {
+		if f.ch.Valid() {
+			if bank != nil {
+				if live, okB := bank.Value(f.ch); okB {
+					return live, true
+				}
+			}
+			return f.val, true
+		}
 		if f.handle == 0 {
 			return 0, false
 		}

@@ -1,5 +1,10 @@
 package ui
 
+import (
+	"ekesti.dev/etch/gfx/geom"
+	"ekesti.dev/etch/internal/rt"
+)
+
 func (v *Root) layoutFloats(parent NodeID, parentW, parentH float32, rtl bool) {
 	pSt := v.sty(parent)
 	mainAl, crossAl := pSt.MainAlign, pSt.CrossAlign
@@ -205,6 +210,47 @@ func (v *Root) nodeWorldOrigin(id NodeID) (wx, wy float32) {
 	return wx, wy
 }
 
+func (v *Root) nodeTransformedWorldRect(id NodeID) geom.RectF {
+	box := v.box(id)
+	cur := geom.RectF{
+		X: float64(box.AbsX),
+		Y: float64(box.AbsY),
+		W: float64(box.Rect[2]),
+		H: float64(box.Rect[3]),
+	}
+	var bank *rt.ChannelBank
+	if v.surf != nil {
+		bank = v.surf.ChannelBank()
+	}
+	cur = v.applyDevNodeLocalTransform(id, cur, bank)
+	if v.hdr(id).Flags&nodeFlagPortal == 0 {
+		for anc := v.hdr(id).Parent; anc != 0 && int(anc) < v.nodeLen() && v.hdr(anc).isAlive(); anc = v.hdr(anc).Parent {
+			if v.sty(anc).HasScroll {
+				sx, sy := v.scrollOffsetForLayout(anc)
+				if sn := v.scrolls[anc]; sn != nil && bank != nil {
+					if sn.chX.Valid() {
+						if val, ok := bank.Value(sn.chX); ok {
+							sx = val
+						}
+					}
+					if sn.chY.Valid() {
+						if val, ok := bank.Value(sn.chY); ok {
+							sy = val
+						}
+					}
+				}
+				cur.X -= float64(sx)
+				cur.Y -= float64(sy)
+			}
+			cur = v.applyDevNodeLocalTransform(anc, cur, bank)
+			if v.hdr(anc).Flags&nodeFlagPortal != 0 {
+				break
+			}
+		}
+	}
+	return cur
+}
+
 func (v *Root) resolveAnchors(vpW, vpH float32) {
 	for aid, anc := range v.anchors {
 		if aid == 0 || int(aid) >= v.nodeLen() || !v.hdr(aid).isAlive() ||
@@ -216,8 +262,8 @@ func (v *Root) resolveAnchors(vpW, vpH float32) {
 			continue
 		}
 		v.realizeDeferredAncestors(tid)
-		tx, ty := v.nodeWorldOrigin(tid)
-		tw, th := v.box(tid).Rect[2], v.box(tid).Rect[3]
+		tr := v.nodeTransformedWorldRect(tid)
+		tx, ty, tw, th := float32(tr.X), float32(tr.Y), float32(tr.W), float32(tr.H)
 		aw, ah := v.box(aid).Rect[2], v.box(aid).Rect[3]
 		rtl := v.effectiveDir(aid) == DirRTL
 		if !rtl && v.hdr(aid).Dir == DirAuto && v.hdr(aid).Flags&nodeFlagPortal != 0 {
@@ -242,7 +288,11 @@ func (v *Root) resolveAnchors(vpW, vpH float32) {
 		if p := v.hdr(aid).Parent; p != 0 {
 			px0, py0 = v.nodeWorldOrigin(p)
 		}
-		v.box(aid).Rect[0], v.box(aid).Rect[1] = wx-px0, wy-py0
-		v.updateNodeSubtreeAbsAndVisible(aid, vpW, vpH)
+		nx, ny := wx-px0, wy-py0
+		ab := v.box(aid)
+		if !v.hasEmittedOnce || ab.Rect[0] != nx || ab.Rect[1] != ny || ab.AbsX != wx || ab.AbsY != wy {
+			ab.Rect[0], ab.Rect[1] = nx, ny
+			v.updateNodeSubtreeAbsAndVisible(aid, vpW, vpH)
+		}
 	}
 }

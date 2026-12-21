@@ -10,7 +10,9 @@ import (
 // Disabled marks the trigger disabled, ignores activation, and closes an open
 // popover. OnBeforeDismiss is consulted before every dismissal (Escape,
 // outside click, trigger toggle, PopoverContent.Close); returning false vetoes
-// it. OnDismiss reports the exact ui.DismissReason after the popover closed.
+// it. OnOpenChange reports synchronous open-state transitions (opening via
+// trigger click/keyboard/AT, closing via dismiss or becoming Disabled).
+// OnDismiss reports the exact ui.DismissReason after the popover closed.
 type PopoverOpts struct {
 	Anchor             ui.AnchorOpts
 	ZOrder             int32
@@ -24,6 +26,7 @@ type PopoverOpts struct {
 	Description        string
 	TestID             string
 	Transition         ui.TransitionSpec
+	OnOpenChange       func(bool)
 	OnBeforeDismiss    func(ui.DismissReason) bool
 	OnDismiss          func(ui.DismissReason)
 }
@@ -76,6 +79,9 @@ func (s *popoverSlot) dismiss(r ui.DismissReason) bool {
 	if r == ui.DismissEscape {
 		s.trigRef.Focus()
 	}
+	if s.o.OnOpenChange != nil {
+		s.o.OnOpenChange(false)
+	}
 	if s.o.OnDismiss != nil {
 		s.o.OnDismiss(r)
 	}
@@ -92,6 +98,9 @@ func (s *popoverSlot) toggle() {
 		s.dismiss(ui.DismissProgrammatic)
 	} else {
 		s.open.Set(true)
+		if s.o.OnOpenChange != nil {
+			s.o.OnOpenChange(true)
+		}
 	}
 }
 
@@ -295,6 +304,9 @@ func renderPopover(
 	if o.Disabled && isOpen {
 		open.Set(false)
 		isOpen = false
+		if o.OnOpenChange != nil {
+			o.OnOpenChange(false)
+		}
 	}
 	if !isOpen {
 		slot.justDismissedOutside = false
