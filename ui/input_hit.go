@@ -118,7 +118,7 @@ func (v *Root) refreshLayoutHover(wx, wy float32) {
 			continue
 		}
 		outLH = append(outLH, id)
-		if !v.hasPassThroughSubtreeAncestor(id) && (topModal == nil || v.isDescendantOrEqual(id, topModal.node)) {
+		if !v.hasPassThroughSubtreeAncestor(id) && !v.hasExitingAncestor(id) && (topModal == nil || v.isDescendantOrEqual(id, topModal.node)) {
 			if b, vis := v.nodeBoundsAndVisible(id); vis.W > 0 && vis.H > 0 {
 				if x0, y0 := float32(b.X+vis.X), float32(b.Y+vis.Y); wx >= x0 && wx < x0+float32(vis.W) && wy >= y0 && wy < y0+float32(vis.H) {
 					next = append(next, id)

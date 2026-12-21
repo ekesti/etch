@@ -381,7 +381,7 @@ func (v *Root) canEmitRetainedSeedsInPlace(scale float32, accessOn, devOn bool) 
 			return false
 		}
 		hdr, box, st, vis := v.hdr(id), v.box(id), v.sty(id), v.vis(id)
-		if !hdr.isAlive() || hdr.Flags&(nodeFlagHidden|nodeFlagCollapsed|nodeFlagDeferredLayout) != 0 {
+		if !hdr.isAlive() || hdr.Flags&(nodeFlagHidden|nodeFlagCollapsed|nodeFlagDeferredLayout) != 0 || v.hasExitingAncestor(id) {
 			return false
 		}
 		switch hdr.Kind {

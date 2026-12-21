@@ -363,7 +363,11 @@ func (v *Root) emitSnapshot() {
 			v.syncPortalStack()
 			for _, pe := range v.portalStack {
 				if pe.node != 0 && int(pe.node) < v.nodeLen() && v.hdr(pe.node).isAlive() {
+					prevEx, prevPT := ws.inExiting, ws.inPassThrough
+					ws.inExiting = v.hasExitingAncestor(pe.node)
+					ws.inPassThrough = v.hasPassThroughSubtreeAncestor(pe.node)
 					v.emitSubtreeZ(pe.node, &ws, pe.zOrder, true, vpRect)
+					ws.inExiting, ws.inPassThrough = prevEx, prevPT
 				}
 			}
 

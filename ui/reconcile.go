@@ -467,9 +467,6 @@ func (v *Root) reconcileChild(parent NodeID, key NodeKey, kind nodeKind) (NodeID
 		v.hdr(fr.newLast).NextSibling = id
 	}
 	fr.newLast = id
-	if c.exitingDepth > 0 {
-		v.hdr(id).Flags |= nodeFlagExiting
-	}
 	if v.dev != nil && explicit {
 		if fr.seenKeys == nil {
 			if np := len(v.seenKeyPool); np > 0 {

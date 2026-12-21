@@ -342,6 +342,142 @@ func TestPresenceZeroIdleChannelSettleAndExiting(t *testing.T) {
 	}
 }
 
+func TestPresenceInterruptExitRestoresNestedScopeMemoPortalClicksAndFocus(t *testing.T) {
+	sr := software.NewRenderer(240, 120, 1)
+	defer sr.Destroy()
+
+	open := NewState(true)
+	var scopeBtn, memoBtn, portalBtn NodeID
+	var scopeClicks, memoClicks, portalClicks, memoBuilds atomic.Int32
+
+	memoLeaf := func(c *Ctx, _ int) {
+		memoBuilds.Add(1)
+		b := Box(c).Size(Px(60), Px(40)).Focusable().OnClick(func(*InputEvent) {
+			memoClicks.Add(1)
+		})
+		memoBtn = b.id
+	}
+
+	v := newHeadlessView(sr, 240, 120, 1, func(c *Ctx) {
+		Row(c).Size(Px(240), Px(120)).Body(func() {
+			Presence(c, open.Get(c), PresenceTransition(TransitionSpec{
+				Duration: 240 * time.Millisecond,
+			}), func(c *Ctx, ps PresenceState) {
+				row := Row(c).Size(Px(240), Px(120))
+				row.Bind().Opacity(ps.Progress)
+				row.Body(func() {
+					// Nested ui.Scope (reused nodeScope on interrupted exit).
+					Scope(c, func(c *Ctx) {
+						b := Box(c).Size(Px(60), Px(40)).Focusable().OnClick(func(*InputEvent) {
+							scopeClicks.Add(1)
+						})
+						scopeBtn = b.id
+					})
+					// Clean ui.Memo whose body never re-runs during exit or cancel.
+					Memo(c, 1, memoLeaf)
+					// Portal inside Presence emitted via portalStack.
+					pb := Box(c).Absolute().Portal(PortalOpts{ZOrder: 10}).Pos(140, 10).Size(Px(60), Px(40)).Focusable().OnClick(func(*InputEvent) {
+						portalClicks.Add(1)
+					})
+					portalBtn = pb.id
+				})
+			})
+		})
+	}, RootOpts{DisableTasks: true})
+	defer v.Detach()
+
+	now := 16 * time.Millisecond
+	step := func(n int) {
+		for range n {
+			now += 16 * time.Millisecond
+			_, _ = v.stepFrame(16*time.Millisecond, now)
+		}
+	}
+	clickAt := func(x, y float64) {
+		v.dispatchEvent(input.SurfaceEvent{Kind: input.PointerMove, X: x, Y: y})
+		v.dispatchEvent(input.SurfaceEvent{Kind: input.PointerDown, X: x, Y: y, Button: 0})
+		v.dispatchEvent(input.SurfaceEvent{Kind: input.PointerUp, X: x, Y: y, Button: 0})
+	}
+	assertFocusAndHit := func(phase string, want bool) {
+		t.Helper()
+		for _, tc := range []struct {
+			name string
+			id   NodeID
+		}{
+			{"scope", scopeBtn},
+			{"memo", memoBtn},
+			{"portal", portalBtn},
+		} {
+			if got := v.isNodeFocusable(tc.id); got != want {
+				t.Fatalf("%s: %s isNodeFocusable=%v, want %v", phase, tc.name, got, want)
+			}
+			if got := v.buildDevNodeInfo(tc.id).HitTarget; got != want {
+				t.Fatalf("%s: %s DevNodeInfo.HitTarget=%v, want %v", phase, tc.name, got, want)
+			}
+		}
+		v.focus.sync(v)
+		gotTab := v.focus.nextFocusNode(v, v.rootNode, 0, false)
+		if want && gotTab == 0 {
+			t.Fatalf("%s: expected Tab focus traversal to find focusable node inside Presence", phase)
+		}
+		if !want && gotTab != 0 {
+			t.Fatalf("%s: expected Tab focus traversal to skip exiting Presence subtree, got node %d", phase, gotTab)
+		}
+	}
+
+	// 1. Initially open: all 3 controls clickable & focusable.
+	step(20)
+	if memoBuilds.Load() != 1 {
+		t.Fatalf("expected 1 initial Memo build, got %d", memoBuilds.Load())
+	}
+	assertFocusAndHit("initial-open", true)
+	clickAt(30, 20)
+	clickAt(90, 20)
+	clickAt(170, 30)
+	if scopeClicks.Load() != 1 || memoClicks.Load() != 1 || portalClicks.Load() != 1 {
+		t.Fatalf("initial clicks = (scope=%d memo=%d portal=%d), want (1,1,1)",
+			scopeClicks.Load(), memoClicks.Load(), portalClicks.Load())
+	}
+
+	// 2. Start closing (mid-flight ~80ms): clicks, focusability, Tab order, and HitTarget must all be blocked.
+	open.Set(false)
+	step(5)
+	assertFocusAndHit("mid-exit", false)
+	clickAt(30, 20)
+	clickAt(90, 20)
+	clickAt(170, 30)
+	if scopeClicks.Load() != 1 || memoClicks.Load() != 1 || portalClicks.Load() != 1 {
+		t.Fatalf("mid-exit clicks should be blocked, got (scope=%d memo=%d portal=%d)",
+			scopeClicks.Load(), memoClicks.Load(), portalClicks.Load())
+	}
+
+	// 3. Interrupt exit mid-flight (open -> closing -> open): all 3 must immediately recover without unmounting.
+	open.Set(true)
+	step(1)
+	assertFocusAndHit("cancel-exit-immediate", true)
+	clickAt(30, 20)
+	clickAt(90, 20)
+	clickAt(170, 30)
+	if scopeClicks.Load() != 2 || memoClicks.Load() != 2 || portalClicks.Load() != 2 {
+		t.Fatalf("post-interrupt clicks = (scope=%d memo=%d portal=%d), want (2,2,2)",
+			scopeClicks.Load(), memoClicks.Load(), portalClicks.Load())
+	}
+	if memoBuilds.Load() != 1 {
+		t.Fatalf("expected clean Memo body to stay at 1 build across exit+cancel, got %d", memoBuilds.Load())
+	}
+
+	// 4. After settling back open, clicks & focus still work.
+	step(20)
+	assertFocusAndHit("cancel-exit-settled", true)
+	clickAt(30, 20)
+	clickAt(90, 20)
+	clickAt(170, 30)
+	if scopeClicks.Load() != 3 || memoClicks.Load() != 3 || portalClicks.Load() != 3 {
+		t.Fatalf("settled post-interrupt clicks = (scope=%d memo=%d portal=%d), want (3,3,3)",
+			scopeClicks.Load(), memoClicks.Load(), portalClicks.Load())
+	}
+}
+
 func TestMotionDisambiguationSpecChangeAndOnSettle(t *testing.T) {
 	sr := software.NewRenderer(128, 128, 1)
 	defer sr.Destroy()

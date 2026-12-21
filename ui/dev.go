@@ -331,7 +331,7 @@ func (v *Root) buildDevNodeInfo(id NodeID) DevNodeInfo {
 		hit.FlagCapturable|hit.FlagDraggable|hit.FlagOpaque|hit.FlagScrollable|
 		hit.FlagPreserveFocus|hit.FlagDropTarget|hit.FlagScrollHandler|hit.FlagDragWindow) |
 		hitFlagOutsidePress
-	hitTarget := visible && !passThrough && h.Flags&nodeFlagExiting == 0 &&
+	hitTarget := visible && !passThrough && !v.hasExitingAncestor(id) &&
 		(st.HasScroll || h.Cursor != 0 || h.HitFlags&activeHitMask != 0 || (in != nil && !in.isEmpty()))
 	scopeIDVal := h.Scope
 	if h.OwnedScope != 0 {

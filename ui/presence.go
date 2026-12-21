@@ -104,6 +104,29 @@ func (v *Root) clearSettleScope(ch rt.ChannelID) {
 	}
 }
 
+func (v *Root) setNodeExiting(id NodeID, exiting bool) {
+	if v == nil || id == 0 {
+		return
+	}
+	hdr := v.hdr(id)
+	was := hdr.Flags&nodeFlagExiting != 0
+	if was == exiting {
+		return
+	}
+	if exiting {
+		hdr.Flags |= nodeFlagExiting
+	} else {
+		hdr.Flags &^= nodeFlagExiting
+	}
+	v.markNodeDirty(id, nodeDirtySubtreeEmit)
+	v.hitOrderDirty = true
+	v.orderEmitDirty = true
+	v.nonLeafEmitDirty = true
+	v.hoverChainDirty = true
+	v.markFocusNode(id)
+	v.markEmitDirty()
+}
+
 func (v *Root) onChannelSettled(ch rt.ChannelID) {
 	if v == nil || !ch.Valid() {
 		return
@@ -167,16 +190,19 @@ func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceSta
 	dirty := visible || mem.mounted || mem.settled || (spec.KeepMounted && !mem.keepMountedRendered)
 	return scopeWithNodeKey(c, 0, dirty, func(c *Ctx) {
 		v := c.v
+		scopeNode := c.curParent
 		renderClosedKeepMounted := func() {
+			v.setNodeExiting(scopeNode, false)
 			mem.hasRendered = true
 			mem.keepMountedRendered = true
 			closedProg := ConstChannel(0)
 			fn(c, PresenceState{Progress: closedProg, Closed: true})
 			if spec.From.mask&(styleOpacity|styleScale|styleTranslateX|styleTranslateY) != 0 {
-				applyPresenceFrom(c, c.curParent, spec.From, closedProg)
+				applyPresenceFrom(c, scopeNode, spec.From, closedProg)
 			}
 		}
 		if !visible && !mem.mounted {
+			v.setNodeExiting(scopeNode, false)
 			mem.hasRendered = true
 			if spec.KeepMounted {
 				renderClosedKeepMounted()
@@ -217,6 +243,7 @@ func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceSta
 				mem.settled = false
 				mem.gen++
 				if !ensureCh() {
+					v.setNodeExiting(scopeNode, false)
 					fn(c, PresenceState{Progress: ConstChannel(1)})
 					return
 				}
@@ -234,6 +261,7 @@ func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceSta
 				mem.gen++
 				v.clearSettleScope(mem.ch)
 				if !ensureCh() {
+					v.setNodeExiting(scopeNode, false)
 					fn(c, PresenceState{Progress: ConstChannel(1)})
 					return
 				}
@@ -254,6 +282,7 @@ func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceSta
 					mem.settled = false
 					mem.gen++
 					releaseCh()
+					v.setNodeExiting(scopeNode, false)
 					if spec.KeepMounted {
 						renderClosedKeepMounted()
 					}
@@ -272,6 +301,7 @@ func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceSta
 				mem.settled = false
 				mem.gen++
 				releaseCh()
+				v.setNodeExiting(scopeNode, false)
 				if spec.KeepMounted {
 					renderClosedKeepMounted()
 				}
@@ -282,21 +312,19 @@ func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceSta
 		}
 
 		if !mem.mounted || !mem.ch.Valid() {
+			v.setNodeExiting(scopeNode, false)
 			if spec.KeepMounted {
 				renderClosedKeepMounted()
 			}
 			return
 		}
+		v.setNodeExiting(scopeNode, mem.exiting)
 		prog := Channel{
 			val:    mem.curVal,
 			handle: c.allocFloatExpr(floatExpr{kind: floatExprChannel, ch: mem.ch, val: mem.curVal}),
 			ch:     mem.ch,
 		}
 		entering := visible && !enterInstant && mem.curVal < 1
-		if mem.exiting {
-			c.exitingDepth++
-			defer func() { c.exitingDepth-- }()
-		}
 		fn(c, PresenceState{Progress: prog, Entering: entering, Exiting: mem.exiting})
 		if spec.From.mask&(styleOpacity|styleScale|styleTranslateX|styleTranslateY) != 0 {
 			applyPresenceFrom(c, c.curParent, spec.From, prog)

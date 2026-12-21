@@ -183,7 +183,6 @@ type Ctx struct {
 	curScope          scopeID
 	curParent         NodeID
 	forceRebuild      bool
-	exitingDepth      int
 	buildFrames       []buildFrame
 	oldSibScratch     []NodeID
 	reusedChecks      []reusedVisCheck
