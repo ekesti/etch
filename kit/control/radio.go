@@ -19,7 +19,7 @@ type RadioItemState struct {
 type RadioGroupOpts[T any] struct {
 	Orientation  focus.Orientation
 	NoLoop       bool
-	RTL          bool
+	Dir          ui.Dir
 	Disabled     bool
 	ReadOnly     bool
 	Invalid      bool
@@ -105,10 +105,11 @@ func RadioGroup[T any](
 			ErrorMessage: errMsg,
 		}).
 		Body(func() {
+			isRTL := o.Dir == ui.DirRTL || (o.Dir == ui.DirAuto && c != nil && c.Env().RightToLeft)
 			rovingOpts := focus.RovingOpts{
 				Orientation: o.Orientation,
 				Loop:        loop,
-				RTL:         o.RTL,
+				RTL:         isRTL,
 			}
 			st := ui.Use(c, func(st *radioGroupState[T]) {
 				st.roving = focus.NewRovingController(rovingOpts)

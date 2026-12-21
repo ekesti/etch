@@ -22,7 +22,7 @@ type TabsOpts[T any] struct {
 	Orientation  focus.Orientation
 	Activation   TabActivationMode
 	NoLoop       bool
-	RTL          bool
+	Dir          ui.Dir
 	Disabled     bool
 	ItemDisabled func(T) bool
 	ItemLabel    func(T) string
@@ -104,10 +104,11 @@ func Tabs[T any](
 
 	ui.Scope(c, func(c *ui.Ctx) {
 		loop := !o.NoLoop
+		isRTL := o.Dir == ui.DirRTL || (o.Dir == ui.DirAuto && c != nil && c.Env().RightToLeft)
 		rovingOpts := focus.RovingOpts{
 			Orientation: o.Orientation,
 			Loop:        loop,
-			RTL:         o.RTL,
+			RTL:         isRTL,
 		}
 
 		ctrl := ui.Use(c, func(ctrl *tabsController[T]) {

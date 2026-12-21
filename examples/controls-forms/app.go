@@ -240,10 +240,10 @@ func focusRing(h ui.Node, focused bool, accent ui.Color) ui.Node {
 	return h
 }
 
-func renderFieldShell(c *ui.Ctx, p control.FormFieldParts, pal palette, title string, controlFn func()) {
+func renderFieldShell(c *ui.Ctx, p control.FormFieldParts, pal palette, controlFn func()) {
 	p.Root.Gap(4).Body(func() {
 		p.Label().Gap(4).Cross(ui.AlignCenter).Body(func() {
-			ui.Text(c, title).FontSize(12).Weight(600).Fg(pal.text)
+			ui.Text(c, p.LabelText).FontSize(12).Weight(600).Fg(pal.text)
 			if p.Required {
 				ui.Text(c, "*").FontSize(12).Fg(pal.danger)
 			}
@@ -251,23 +251,12 @@ func renderFieldShell(c *ui.Ctx, p control.FormFieldParts, pal palette, title st
 		controlFn()
 		if p.HasDescription {
 			p.Description().Body(func() {
-				ui.Text(c, " ").Collapsed()
+				ui.Text(c, p.DescriptionText).FontSize(11).Fg(pal.muted)
 			})
 		}
 		if p.HasError {
 			p.Error().Body(func() {
-				errTxt := ""
-				switch title {
-				case "Username":
-					errTxt = "Username must be at least 3 characters."
-				case "Password":
-					errTxt = "Password must be at least 6 characters."
-				case "Terms":
-					errTxt = "You must accept the terms to continue."
-				}
-				if errTxt != "" {
-					ui.Text(c, errTxt).FontSize(11).Fg(pal.danger)
-				}
+				ui.Text(c, p.ErrorText).FontSize(11).Fg(pal.danger)
 			})
 		}
 	})
@@ -328,7 +317,7 @@ func Root(c *ui.Ctx, m *Model) {
 
 					// Username (single-line TextInput + validation).
 					control.FormField(c, func(c *ui.Ctx, p control.FormFieldParts) {
-						renderFieldShell(c, p, pal, "Username", func() {
+						renderFieldShell(c, p, pal, func() {
 							focused := ui.UseState(c, false)
 							borderCol := pal.border
 							if p.Invalid {
@@ -359,7 +348,7 @@ func Root(c *ui.Ctx, m *Model) {
 
 					// Password input.
 					control.FormField(c, func(c *ui.Ctx, p control.FormFieldParts) {
-						renderFieldShell(c, p, pal, "Password", func() {
+						renderFieldShell(c, p, pal, func() {
 							focused := ui.UseState(c, false)
 							borderCol := pal.border
 							if p.Invalid {
@@ -691,7 +680,7 @@ func Root(c *ui.Ctx, m *Model) {
 							p.BindControl(cb)
 							if p.HasError {
 								p.Error().Body(func() {
-									ui.Text(c, "You must accept the terms to continue.").FontSize(11).Fg(pal.danger)
+									ui.Text(c, p.ErrorText).FontSize(11).Fg(pal.danger)
 								})
 							}
 						})

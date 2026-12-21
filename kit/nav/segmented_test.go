@@ -341,3 +341,50 @@ func TestSegmentedVerticalDisabledAndInstantSpring(t *testing.T) {
 		t.Fatalf("Loop=false ArrowRight Active = %q, want Two", uncontrolledParts.Active)
 	}
 }
+
+func TestSegmentedAndTabsDirAutoInheritsEnvRTL(t *testing.T) {
+	t.Parallel()
+	segActive := ui.NewState("A")
+	tabActive := ui.NewState("T1")
+	var segRefs [2]*ui.Ref
+	var tabRefs [2]*ui.Ref
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Col(c).Fill().Body(func() {
+			nav.Segmented(c, segActive, []string{"A", "B"}, func(c *ui.Ctx, parts nav.SegmentedParts[string]) {
+				parts.RenderItems(func(c *ui.Ctx, ih ui.Node, item string, st nav.SegmentedItemState) {
+					segRefs[st.Index] = ui.Use[ui.Ref](c)
+					ih.Ref(segRefs[st.Index]).Size(ui.Px(50), ui.Px(24))
+				})
+			}, nav.SegmentedOpts[string]{Dir: ui.DirAuto})
+
+			nav.Tabs(c, tabActive, []string{"T1", "T2"}, func(c *ui.Ctx, api nav.TabsAPI[string]) {
+				api.TabList(c, func(renderItems func(func(c *ui.Ctx, h ui.Node, item string, st nav.TabState))) {
+					renderItems(func(c *ui.Ctx, h ui.Node, item string, st nav.TabState) {
+						tabRefs[st.Index] = ui.Use[ui.Ref](c)
+						h.Ref(tabRefs[st.Index]).Size(ui.Px(50), ui.Px(24))
+					})
+				})
+			}, nav.TabsOpts[string]{Dir: ui.DirAuto})
+		})
+	}, uitest.TestRootOpts{Width: 200, Height: 100, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.SetRTL(true)
+
+	segRefs[0].Focus()
+	tv.StepFrame(16 * time.Millisecond)
+	tv.PressKey(input.KeyLeft)
+	if segActive.Peek() != "B" {
+		t.Fatalf("RTL Segmented ArrowLeft = %q, want B", segActive.Peek())
+	}
+
+	tabRefs[0].Focus()
+	tv.StepFrame(16 * time.Millisecond)
+	tv.PressKey(input.KeyLeft)
+	if tabActive.Peek() != "T2" {
+		t.Fatalf("RTL Tabs ArrowLeft = %q, want T2", tabActive.Peek())
+	}
+}

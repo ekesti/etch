@@ -66,7 +66,7 @@ type SortableOpts[T any] struct {
 	UseDragHandle bool
 	DragThreshold float32
 	Loop          bool
-	RTL           bool
+	Dir           ui.Dir
 	Disabled      bool
 	Label         string
 	Description   string
@@ -197,17 +197,18 @@ func Sortable[T any](
 
 	root.Body(func() {
 		ui.Scope(c, func(sc *ui.Ctx) {
-		ctrl := ui.Use(sc, func(c *sortableController) {
-			c.comparable = isComparable[T]()
-			c.roving = focus.NewRovingController(focus.RovingOpts{Orientation: orient, Loop: o.Loop, RTL: o.RTL})
-			c.focusedIdx = ui.NewState(-1)
-			c.dragFrom = ui.NewState(-1)
-			c.dropIndex = ui.NewState(-1)
-			c.mountedRefs = make(map[any]*ui.Ref)
-			c.itemRects = make(map[any]geom.RectF)
-		})
-		keys := newItemKeys("Sortable", "SortableOpts.ItemKey", ctrl.comparable, o.ItemKey)
-		ctrl.roving.SetOpts(focus.RovingOpts{Orientation: orient, Loop: o.Loop, RTL: o.RTL})
+			isRTL := o.Dir == ui.DirRTL || (o.Dir == ui.DirAuto && sc != nil && sc.Env().RightToLeft)
+			ctrl := ui.Use(sc, func(c *sortableController) {
+				c.comparable = isComparable[T]()
+				c.roving = focus.NewRovingController(focus.RovingOpts{Orientation: orient, Loop: o.Loop, RTL: isRTL})
+				c.focusedIdx = ui.NewState(-1)
+				c.dragFrom = ui.NewState(-1)
+				c.dropIndex = ui.NewState(-1)
+				c.mountedRefs = make(map[any]*ui.Ref)
+				c.itemRects = make(map[any]geom.RectF)
+			})
+			keys := newItemKeys("Sortable", "SortableOpts.ItemKey", ctrl.comparable, o.ItemKey)
+			ctrl.roving.SetOpts(focus.RovingOpts{Orientation: orient, Loop: o.Loop, RTL: isRTL})
 
 		count := len(items)
 		isItemDisabled := func(i int) bool {
@@ -379,7 +380,7 @@ func Sortable[T any](
 									return
 								}
 								if ev.Mods&input.ModAlt != 0 {
-									if delta, ok := sortableAxisDelta(orient, o.RTL, ev.Key); ok && ev.Mods&(input.ModCtrl|input.ModSuper) == 0 {
+									if delta, ok := sortableAxisDelta(orient, isRTL, ev.Key); ok && ev.Mods&(input.ModCtrl|input.ModSuper) == 0 {
 										to := idx + delta
 										if to >= 0 && to < count && !isItemDisabled(to) {
 											ctrl.pendingFocusKey = k

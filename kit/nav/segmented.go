@@ -12,7 +12,7 @@ import (
 type SegmentedOpts[T any] struct {
 	Orientation  focus.Orientation
 	NoLoop       bool
-	RTL          bool
+	Dir          ui.Dir
 	Disabled     bool
 	ItemDisabled func(T) bool
 	ItemLabel    func(T) string
@@ -179,10 +179,11 @@ func Segmented[T any](
 
 	dipSpring := o.Spring.ForDIP()
 	loop := !o.NoLoop
+	isRTL := o.Dir == ui.DirRTL || (o.Dir == ui.DirAuto && c != nil && c.Env().RightToLeft)
 	rovingOpts := focus.RovingOpts{
 		Orientation: o.Orientation,
 		Loop:        loop,
-		RTL:         o.RTL,
+		RTL:         isRTL,
 	}
 
 	var root ui.Node

@@ -44,17 +44,39 @@ type SplitPaneOpts struct {
 }
 
 type splitPaneState struct {
-	extent        ui.State[float32]
-	extentVal     float32
-	hovered       ui.State[bool]
-	focused       ui.State[bool]
-	dragState     ui.State[bool]
-	collapsed     ui.State[bool]
-	fallbackRatio ui.State[float32]
-	savedRatio    float32
-	dragging      bool
-	startPos      float32
-	startRatio    float32
+	extent         ui.State[float32]
+	extentVal      float32
+	lastEffRatio   float32
+	lastSashPx     float32
+	hasApplied     bool
+	parentBuildGen uint64
+	hovered        ui.State[bool]
+	focused        ui.State[bool]
+	dragState      ui.State[bool]
+	collapsed      ui.State[bool]
+	fallbackRatio  ui.State[float32]
+	savedRatio     float32
+	dragging       bool
+	startPos       float32
+	startRatio     float32
+}
+
+func splitPaneSizes(effRatio float32) (firstMain, secondMain ui.Size) {
+	switch {
+	case effRatio <= 0:
+		return ui.Px(0), ui.Flex(1)
+	case effRatio >= 1:
+		return ui.Flex(1), ui.Px(0)
+	default:
+		return ui.Flex(effRatio), ui.Flex(1 - effRatio)
+	}
+}
+
+func initSplitPaneBox(h ui.Node, main ui.Size, isVert bool) ui.Node {
+	if isVert {
+		return h.Size(ui.Fill, main).MinH(ui.Px(0))
+	}
+	return h.Size(main, ui.Fill).MinW(ui.Px(0))
 }
 
 // SplitPane builds a two-pane resizable split container with a focusable,
@@ -96,24 +118,45 @@ func SplitPane(
 	}
 
 	root.Body(func() {
-		ui.Scope(c, func(c *ui.Ctx) {
-			st := ui.Use(c, func(s *splitPaneState) {
-				initRatio := float32(0.5)
-				if o.DefaultRatio > 0 {
-					initRatio = clamp01(o.DefaultRatio)
-				}
-				s.fallbackRatio.Set(initRatio)
-			})
+		st := ui.Use(c, func(s *splitPaneState) {
+			initRatio := float32(0.5)
+			if o.DefaultRatio > 0 {
+				initRatio = clamp01(o.DefaultRatio)
+			}
+			s.fallbackRatio.Set(initRatio)
+		})
+		// Increment on every parent build of SplitPane so pane Memos re-run
+		// when caller props change, while staying constant across sash drag
+		// and resize rebuilds of the inner Scope.
+		st.parentBuildGen++
+		paneGen := st.parentBuildGen
 
+		ui.Scope(c, func(c *ui.Ctx) {
 			ratioState := ratio
 			if ratioState == nil {
 				ratioState = &st.fallbackRatio
 			}
 
+			computeLayout := func(rawRatio, ext float32, isCollapsed bool) (effRatio, lo, hi, sashPx float32) {
+				sashPx = sashSize
+				if ext > 0 && sashPx > ext {
+					sashPx = ext
+				}
+				avail := max(ext-sashPx, 0)
+				lo, hi = splitRatioBounds(avail, o)
+				effRatio = clampRange(rawRatio, lo, hi)
+				if isCollapsed && o.Collapsible {
+					effRatio = 0
+				}
+				return effRatio, lo, hi, sashPx
+			}
+
 			rawRatio := ratioState.Get(c)
 			ext := st.extent.Get(c)
+			if st.extentVal > 0 {
+				ext = st.extentVal
+			}
 			isCollapsed := st.collapsed.Get(c)
-
 			if isCollapsed && rawRatio > 0 {
 				isCollapsed = false
 				st.collapsed.Set(false)
@@ -123,23 +166,11 @@ func SplitPane(
 				st.dragState.Set(false)
 			}
 
-			sashPx := sashSize
-			if ext > 0 && sashPx > ext {
-				sashPx = ext
-			}
-			avail := max(ext-sashPx, 0)
-			lo, hi := splitRatioBounds(avail, o)
-
-			effRatio := clampRange(rawRatio, lo, hi)
-			if isCollapsed && o.Collapsible {
-				effRatio = 0
-			}
-
-			var firstPx, secondPx float32
-			if ext > 0 {
-				firstPx = avail * effRatio
-				secondPx = max(avail-firstPx, 0)
-			}
+			effRatio, lo, hi, sashPx := computeLayout(rawRatio, ext, isCollapsed)
+			st.lastEffRatio = effRatio
+			st.lastSashPx = sashPx
+			st.hasApplied = true
+			firstMain, secondMain := splitPaneSizes(effRatio)
 
 			applyRatio := func(next float32) {
 				prev := ratioState.Peek()
@@ -191,29 +222,21 @@ func SplitPane(
 				}
 				if m != st.extentVal {
 					st.extentVal = m
-					st.extent.Set(m)
+					// Only rebuild if the new extent actually changes clamped
+					// ratio or sash size, eliminating the 2-frame initial bounce.
+					nextEff, _, _, nextSashPx := computeLayout(ratioState.Peek(), m, st.collapsed.Peek())
+					if !st.hasApplied || nextEff != st.lastEffRatio || nextSashPx != st.lastSashPx {
+						st.extent.Set(m)
+					}
 				}
 			}).Body(func() {
-				first := ui.Box(c)
-				if ext > 0 {
-					if isVert {
-						first = first.Size(ui.Fill, ui.Px(firstPx))
-					} else {
-						first = first.Size(ui.Px(firstPx), ui.Fill)
-					}
-				} else {
-					firstMain := ui.Px(0)
-					if effRatio > 0 {
-						firstMain = ui.Flex(effRatio)
-					}
-					if isVert {
-						first = first.Size(ui.Fill, firstMain)
-					} else {
-						first = first.Size(firstMain, ui.Fill)
-					}
-				}
+				firstSlot := initSplitPaneBox(ui.Box(c), firstMain, isVert)
 				if renderFirst != nil {
-					renderFirst(c, first)
+					firstSlot.Body(func() {
+						ui.Memo(c, paneGen, func(c *ui.Ctx, _ uint64) {
+							renderFirst(c, ui.Box(c).Fill())
+						})
+					})
 				}
 
 				ui.Key(c, "sash", func() {
@@ -226,18 +249,10 @@ func SplitPane(
 							dragging = false
 						}
 						sash := ui.Box(c)
-						if ext > 0 {
-							if isVert {
-								sash = sash.Size(ui.Fill, ui.Px(sashPx))
-							} else {
-								sash = sash.Size(ui.Px(sashPx), ui.Fill)
-							}
+						if isVert {
+							sash = sash.Size(ui.Fill, ui.Px(sashPx))
 						} else {
-							if isVert {
-								sash = sash.Size(ui.Fill, ui.Px(sashSize))
-							} else {
-								sash = sash.Size(ui.Px(sashSize), ui.Fill)
-							}
+							sash = sash.Size(ui.Px(sashPx), ui.Fill)
 						}
 						if !o.Disabled {
 							if isVert {
@@ -446,27 +461,13 @@ func SplitPane(
 					})
 				})
 
-				second := ui.Box(c)
-				if ext > 0 {
-					if isVert {
-						second = second.Size(ui.Fill, ui.Px(secondPx))
-					} else {
-						second = second.Size(ui.Px(secondPx), ui.Fill)
-					}
-				} else {
-					rem := max(1-effRatio, 0)
-					secondMain := ui.Px(0)
-					if rem > 0 {
-						secondMain = ui.Flex(rem)
-					}
-					if isVert {
-						second = second.Size(ui.Fill, secondMain)
-					} else {
-						second = second.Size(secondMain, ui.Fill)
-					}
-				}
+				secondSlot := initSplitPaneBox(ui.Box(c), secondMain, isVert)
 				if renderSecond != nil {
-					renderSecond(c, second)
+					secondSlot.Body(func() {
+						ui.Memo(c, paneGen, func(c *ui.Ctx, _ uint64) {
+							renderSecond(c, ui.Box(c).Fill())
+						})
+					})
 				}
 			})
 		})

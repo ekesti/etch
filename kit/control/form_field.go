@@ -26,20 +26,23 @@ type FormFieldOpts struct {
 // FormFieldParts exposes lazy slot builders and BindControl for composing any L3
 // control inside a FormField in caller-defined visual order without duplicating A11y wiring.
 type FormFieldParts struct {
-	Root           ui.Node
-	Label          func() ui.Node
-	Description    func() ui.Node
-	Error          func() ui.Node
-	LabelRef       *ui.Ref
-	DescRef        *ui.Ref
-	ErrorRef       *ui.Ref
-	ControlRef     *ui.Ref
-	HasDescription bool
-	HasError       bool
-	Invalid        bool
-	Required       bool
-	Disabled       bool
-	BindControl    func(ui.Node) ui.Node
+	Root            ui.Node
+	Label           func() ui.Node
+	Description     func() ui.Node
+	Error           func() ui.Node
+	LabelText       string
+	DescriptionText string
+	ErrorText       string
+	LabelRef        *ui.Ref
+	DescRef         *ui.Ref
+	ErrorRef        *ui.Ref
+	ControlRef      *ui.Ref
+	HasDescription  bool
+	HasError        bool
+	Invalid         bool
+	Required        bool
+	Disabled        bool
+	BindControl     func(ui.Node) ui.Node
 }
 
 type formFieldCtrl struct {
@@ -154,7 +157,10 @@ func FormField(
 					})
 					return errH
 				},
-				LabelRef:       &ctrl.labelRef,
+				LabelText:       o.Label,
+				DescriptionText: o.Description,
+				ErrorText:       o.Error,
+				LabelRef:        &ctrl.labelRef,
 				DescRef:        descRef,
 				ErrorRef:       errRef,
 				ControlRef:     &ctrl.controlRef,

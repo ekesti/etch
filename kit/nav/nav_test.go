@@ -635,3 +635,73 @@ func TestBreadcrumbCurrentPageSeparatorsNavigationAndZeroRootLeak(t *testing.T) 
 		t.Fatalf("expected 0 disabled nav calls and 0 single-item separators, got nav=%d sep=%d", disNavCalls, disSepCalls)
 	}
 }
+
+func TestToolbarPreservesDisabledIsolatesRovingContextAndDirRTL(t *testing.T) {
+	t.Parallel()
+	rootBuilds := 0
+	disabledClicks := 0
+	var rFirst, rDis, rLast *ui.Ref
+	var sawCurrentOutside, sawCurrentInside bool
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		rootBuilds++
+		sawCurrentOutside = nav.CurrentToolbar(c) != nil
+		ui.Col(c).Size(ui.Px(300), ui.Px(80)).Body(func() {
+			nav.Toolbar(c, func(tb *nav.ToolbarScope) {
+				sawCurrentInside = nav.CurrentToolbar(c) == tb
+
+				rFirst = ui.Use[ui.Ref](c)
+				// Reusable widget auto-registers via nav.RegisterToolbarItem without taking tb!
+				nav.RegisterToolbarItem(c, control.Button(c, func() {})).Ref(rFirst).Size(ui.Px(60), ui.Px(28)).TestID("tb-first")
+
+				// Pre-disabled Button passed to tb.Item(btn) WITHOUT repeating disabled=true
+				// must stay disabled and be skipped by roving arrows!
+				rDis = ui.Use[ui.Ref](c)
+				tb.Item(control.Button(c, func() { disabledClicks++ }, control.ButtonOpts{
+					Label:    "DisabledBtn",
+					Disabled: true,
+				})).Ref(rDis).Size(ui.Px(60), ui.Px(28)).TestID("tb-dis")
+
+				rLast = ui.Use[ui.Ref](c)
+				nav.RegisterToolbarItem(c, control.Button(c, func() {})).Ref(rLast).Size(ui.Px(60), ui.Px(28)).TestID("tb-last")
+			}, nav.ToolbarOpts{Label: "Tools"})
+		})
+	}, uitest.TestRootOpts{Width: 300, Height: 80, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.StepFrame(0)
+
+	if sawCurrentOutside || !sawCurrentInside {
+		t.Fatalf("CurrentToolbar: outside=%v inside=%v, want false, true", sawCurrentOutside, sawCurrentInside)
+	}
+
+	// Clicking the disabled button must not trigger onClick (it was NOT silently re-enabled!).
+	tv.ClickTestID(t, "tb-dis")
+	if disabledClicks != 0 {
+		t.Fatalf("ToolbarScope.Item re-enabled disabled button: clicks=%d", disabledClicks)
+	}
+
+	// Roving ArrowRight skips tb-dis -> lands on rLast without rebuilding parent scope!
+	baseBuilds := rootBuilds
+	rFirst.Focus()
+	tv.StepFrame(16 * time.Millisecond)
+	tv.PressKey(input.KeyRight)
+	if !rLast.IsFocused(nil) {
+		t.Fatal("expected ArrowRight to skip pre-disabled button and focus rLast")
+	}
+	if rootBuilds != baseBuilds {
+		t.Fatalf("Toolbar roving arrow press rebuilt parent scope: %d -> %d", baseBuilds, rootBuilds)
+	}
+
+	// Inheriting Env.RightToLeft via Dir: ui.DirAuto reverses Left/Right arrows!
+	tv.SetRTL(true)
+	rFirst.Focus()
+	tv.StepFrame(16 * time.Millisecond)
+	tv.PressKey(input.KeyLeft) // In RTL, ArrowLeft advances forward -> rLast
+	if !rLast.IsFocused(nil) {
+		t.Fatal("expected RTL ArrowLeft (inherited from Env.RightToLeft via DirAuto) to advance to rLast")
+	}
+	tv.AssertNoDevWarnings(t)
+}
