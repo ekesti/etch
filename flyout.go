@@ -8,46 +8,24 @@ import (
 	"ekesti.dev/etch/internal/os/driver"
 )
 
-// Placement is where a flyout goes from its anchor: the side, and how it
-// lines up with the anchor along that side, as in "bottom-start", below
-// the anchor with their left edges lined up.
-type Placement string
+// AnchorSide specifies which side of an anchor rectangle a flyout or overlay prefers.
+type AnchorSide uint8
 
-// Placements.
 const (
-	PlacementBottomStart Placement = "bottom-start"
-	PlacementBottom      Placement = "bottom"
-	PlacementBottomEnd   Placement = "bottom-end"
-	PlacementTopStart    Placement = "top-start"
-	PlacementTop         Placement = "top"
-	PlacementTopEnd      Placement = "top-end"
-	PlacementRightStart  Placement = "right-start"
-	PlacementRight       Placement = "right"
-	PlacementRightEnd    Placement = "right-end"
-	PlacementLeftStart   Placement = "left-start"
-	PlacementLeft        Placement = "left"
-	PlacementLeftEnd     Placement = "left-end"
+	AnchorBottom AnchorSide = iota
+	AnchorTop
+	AnchorLeft
+	AnchorRight
 )
 
-// placements are the sides and alignments of the placements.
-var placements = map[Placement]struct {
-	side  driver.Side
-	align driver.Align
-}{
-	"":                   {driver.SideBottom, driver.AlignStart},
-	PlacementBottomStart: {driver.SideBottom, driver.AlignStart},
-	PlacementBottom:      {driver.SideBottom, driver.AlignCenter},
-	PlacementBottomEnd:   {driver.SideBottom, driver.AlignEnd},
-	PlacementTopStart:    {driver.SideTop, driver.AlignStart},
-	PlacementTop:         {driver.SideTop, driver.AlignCenter},
-	PlacementTopEnd:      {driver.SideTop, driver.AlignEnd},
-	PlacementRightStart:  {driver.SideRight, driver.AlignStart},
-	PlacementRight:       {driver.SideRight, driver.AlignCenter},
-	PlacementRightEnd:    {driver.SideRight, driver.AlignEnd},
-	PlacementLeftStart:   {driver.SideLeft, driver.AlignStart},
-	PlacementLeft:        {driver.SideLeft, driver.AlignCenter},
-	PlacementLeftEnd:     {driver.SideLeft, driver.AlignEnd},
-}
+// AnchorAlign specifies cross-axis alignment along the anchor side.
+type AnchorAlign uint8
+
+const (
+	AnchorStart AnchorAlign = iota
+	AnchorCenter
+	AnchorEnd
+)
 
 // TrayAnchor anchors a flyout to a tray icon (returned by shell.Tray.Anchor).
 type TrayAnchor struct {
@@ -66,12 +44,13 @@ type FlyoutOptions struct {
 	// that opens it (such as Ref.Bounds), or a point (a rectangle of
 	// zero size), such as the pointer's.
 	Anchor Rectangle
-	// Placement is where the flyout goes from Anchor (default
-	// PlacementBottomStart). Where the display's work area has no room
-	// for it there, the flyout flips to the other side of the anchor, or
-	// to its other end, if that has room, then slides back into the work
-	// area, then shrinks to fit it.
-	Placement Placement
+	// Side is the side of Anchor where the flyout opens (default AnchorBottom).
+	// Where the display's work area has no room for it there, the flyout flips
+	// to the other side of the anchor, or to its other end, if that has room,
+	// then slides back into the work area, then shrinks to fit it.
+	Side AnchorSide
+	// Align lines the flyout up with Anchor along Side (default AnchorStart).
+	Align AnchorAlign
 	// Gap is the distance between Anchor and the flyout, in DIPs.
 	Gap int
 	// Width and Height of the flyout in DIPs (default 200x200).
@@ -149,6 +128,10 @@ type FlyoutOptions struct {
 
 	// Content makes the flyout show native UI built with etch.
 	Content Content
+	// OnBeforeClose runs before the flyout closes; returning false cancels the close.
+	OnBeforeClose func() bool
+	// OnClosed runs once after the flyout has closed.
+	OnClosed func()
 }
 
 // NewFlyout creates a flyout: a window without a frame, a background, a
@@ -174,7 +157,7 @@ func NewFlyout(opts FlyoutOptions) (*Window, error) {
 			fit.native, fit.show = (*Window).connectFit, (*Window).fitBeforeShow
 		}
 	}
-	return createWindow("NewFlyout", WindowOptions{
+	w, err := createWindow("NewFlyout", WindowOptions{
 		Width:             cmp.Or(opts.Width, 200),
 		Height:            cmp.Or(opts.Height, 200),
 		UseContentSize:    true,
@@ -191,6 +174,21 @@ func NewFlyout(opts FlyoutOptions) (*Window, error) {
 		Hidden:            opts.Hidden,
 		Vibrancy:          opts.Vibrancy,
 	}, nil, nil, &flyoutOptions{fo, opts.Tray, fit})
+	if err != nil {
+		return nil, err
+	}
+	if opts.OnBeforeClose != nil {
+		fn := opts.OnBeforeClose
+		w.OnClose(func(e *CloseEvent) {
+			if !fn() {
+				e.PreventDefault()
+			}
+		})
+	}
+	if opts.OnClosed != nil {
+		w.OnClosed(opts.OnClosed)
+	}
+	return w, nil
 }
 
 // flyoutOptions carries what newWindow needs of a flyout: its tray's
@@ -202,14 +200,34 @@ type flyoutOptions struct {
 }
 
 func (o *FlyoutOptions) platform() (*driver.Flyout, error) {
-	p, ok := placements[o.Placement]
-	if !ok {
-		return nil, fmt.Errorf("etch: unknown flyout placement %q", o.Placement)
+	var side driver.Side
+	switch o.Side {
+	case AnchorBottom:
+		side = driver.SideBottom
+	case AnchorTop:
+		side = driver.SideTop
+	case AnchorLeft:
+		side = driver.SideLeft
+	case AnchorRight:
+		side = driver.SideRight
+	default:
+		return nil, fmt.Errorf("etch: unknown flyout anchor side %d", o.Side)
+	}
+	var align driver.Align
+	switch o.Align {
+	case AnchorStart:
+		align = driver.AlignStart
+	case AnchorCenter:
+		align = driver.AlignCenter
+	case AnchorEnd:
+		align = driver.AlignEnd
+	default:
+		return nil, fmt.Errorf("etch: unknown flyout anchor align %d", o.Align)
 	}
 	return &driver.Flyout{
 		Anchor:    driver.Rect(o.Anchor),
-		Side:      p.side,
-		Align:     p.align,
+		Side:      side,
+		Align:     align,
 		Gap:       o.Gap,
 		Focusable: o.Focusable,
 		Popover:   o.Popover,

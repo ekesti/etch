@@ -202,23 +202,24 @@ type Content interface {
 
 // FlyoutSpec places a flyout Conn.Flyout opens: against Anchor, a
 // rectangle in DIPs of the content area of Parent (a flyout Conn.Flyout
-// returned, or of the window when Parent is nil), on the side and along
-// it as Placement names (etch.Placement), Gap DIPs from it.
+// returned, or of the window when Parent is nil), on Side and aligned by
+// Align (etch.AnchorSide / etch.AnchorAlign), Gap DIPs from it.
 type FlyoutSpec struct {
-	Parent    Flyout
-	Anchor    [4]float64 // x, y, width, height
-	Placement string
-	Gap       int
-	Material  bool
-	Radius    float64
+	Parent   Flyout
+	Anchor   [4]float64 // x, y, width, height
+	Side     uint8
+	Align    uint8
+	Gap      int
+	Material bool
+	Radius   float64
 	// FadeIn fades it in as it shows (FlyoutOptions.FadeIn).
 	FadeIn bool
-	// NoFocus keeps keyboard focus on the parent window (tooltips, hover cards, autocomplete).
-	NoFocus bool
+	// Focusable gives keyboard focus and outside-click dismissal to the flyout.
+	Focusable bool
 	// Popover requests native popover presentation when supported (AppKit NSPopover).
 	Popover bool
-	// NoShadow disables the system flyout window shadow.
-	NoShadow bool
+	// Shadow enables the system flyout window shadow.
+	Shadow bool
 	// Min/Max fit-content bounds in DIPs (0 = unbounded).
 	MinWidth, MinHeight int
 	MaxWidth, MaxHeight int
@@ -236,9 +237,11 @@ type Flyout interface {
 	Invalidate()
 	// Close closes it and the flyouts it holds.
 	Close()
-	// OnClose has fn called once as it closes, by Close or as the user
+	// OnBeforeClose registers a cancelable close listener; returning false vetoes close.
+	OnBeforeClose(fn func() bool)
+	// OnClosed has fn called once after it closes, by Close or as the user
 	// dismisses it.
-	OnClose(fn func())
+	OnClosed(fn func())
 }
 
 // EmbeddedView is an embedded platform view placed by content.

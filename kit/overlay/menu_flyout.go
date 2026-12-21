@@ -84,37 +84,28 @@ func (s *menuFlyoutSession) resolveRootAnchor() geom.RectF {
 	return s.cfg.flyoutAnchor
 }
 
-func (s *menuFlyoutSession) rootPlacement() (ui.Placement, int) {
+func (s *menuFlyoutSession) rootPlacement() (ui.AnchorSide, ui.AnchorAlign, int) {
 	if s.cfg.flyoutIsContext {
 		if s.rtl {
-			return ui.PlacementBottomEnd, 0
+			return ui.AnchorBottom, ui.AnchorEnd, 0
 		}
-		return ui.PlacementBottomStart, 0
+		return ui.AnchorBottom, ui.AnchorStart, 0
 	}
-	return flyoutPlacementFromAnchor(s.cfg.anchor, s.rtl), int(math.Round(float64(s.cfg.anchor.Offset)))
+	side, align := flyoutPlacementFromAnchor(s.cfg.anchor, s.rtl)
+	return side, align, int(math.Round(float64(s.cfg.anchor.Offset)))
 }
 
-func flyoutPlacementFromAnchor(a ui.AnchorOpts, rtl bool) ui.Placement {
-	side := "bottom"
-	switch a.Side {
-	case ui.AnchorTop:
-		side = "top"
-	case ui.AnchorLeft:
-		side = "left"
-	case ui.AnchorRight:
-		side = "right"
+func flyoutPlacementFromAnchor(a ui.AnchorOpts, rtl bool) (ui.AnchorSide, ui.AnchorAlign) {
+	side := a.Side
+	align := a.Align
+	if (side == ui.AnchorBottom || side == ui.AnchorTop) && rtl {
+		if align == ui.AnchorStart {
+			align = ui.AnchorEnd
+		} else if align == ui.AnchorEnd {
+			align = ui.AnchorStart
+		}
 	}
-	if a.Align == ui.AnchorCenter {
-		return ui.Placement(side)
-	}
-	end := a.Align == ui.AnchorEnd
-	if (side == "bottom" || side == "top") && rtl {
-		end = !end
-	}
-	if end {
-		return ui.Placement(side + "-end")
-	}
-	return ui.Placement(side + "-start")
+	return side, align
 }
 
 func (s *menuFlyoutSession) mountLevel(subIdx, initFocusDir int, takeFocus bool, spec ui.FlyoutSpec) bool {
@@ -127,6 +118,8 @@ func (s *menuFlyoutSession) mountLevel(subIdx, initFocusDir int, takeFocus bool,
 		needsFocus:      takeFocus,
 		state:           newMenuLevelState(s.cfg.loop, s.cfg.typeaheadReset),
 	}
+	spec.Focusable = true
+	spec.Shadow = true
 	spec.Material = s.cfg.flyoutMaterial
 	spec.Radius = s.cfg.flyoutRadius
 	spec.FadeIn = s.cfg.flyoutFadeIn
@@ -137,7 +130,7 @@ func (s *menuFlyoutSession) mountLevel(subIdx, initFocusDir int, takeFocus bool,
 		return false
 	}
 	lv.handle = h
-	h.OnClose(func() { s.onLevelClosed(lv) })
+	h.OnClosed(func() { s.onLevelClosed(lv) })
 	h.Show(takeFocus)
 	return true
 }
@@ -148,10 +141,10 @@ func (s *menuFlyoutSession) openRoot(anchor geom.RectF) bool {
 		initDir = *s.cfg.initialFocusDir
 		*s.cfg.initialFocusDir = 0
 	}
-	placement, gap := s.rootPlacement()
+	side, align, gap := s.rootPlacement()
 	s.rootAnchor = anchor
 	s.levels = s.levels[:0]
-	return s.mountLevel(-1, initDir, true, ui.FlyoutSpec{Anchor: anchor, Placement: placement, Gap: gap})
+	return s.mountLevel(-1, initDir, true, ui.FlyoutSpec{Anchor: anchor, Side: side, Align: align, Gap: gap})
 }
 
 func (s *menuFlyoutSession) openSubmenu(parentLevelIdx, itemIdx int, takeFocus bool, initFocusDir int) bool {
@@ -183,14 +176,15 @@ func (s *menuFlyoutSession) openSubmenu(parentLevelIdx, itemIdx int, takeFocus b
 		}
 	}
 	pad := float64(s.cfg.flyoutSubmenuPad)
-	placement := ui.PlacementRightStart
+	side := ui.AnchorRight
 	if s.cfg.submenuSide == ui.AnchorLeft || (s.cfg.submenuSide == 0 && s.rtl) {
-		placement = ui.PlacementLeftStart
+		side = ui.AnchorLeft
 	}
 	return s.mountLevel(itemIdx, initFocusDir, takeFocus, ui.FlyoutSpec{
-		Parent:    above.handle,
-		Anchor:    geom.RectF{X: row.X, Y: row.Y - pad, W: row.W, H: row.H + 2*pad},
-		Placement: placement,
+		Parent: above.handle,
+		Anchor: geom.RectF{X: row.X, Y: row.Y - pad, W: row.W, H: row.H + 2*pad},
+		Side:   side,
+		Align:  ui.AnchorStart,
 	})
 }
 

@@ -37,8 +37,11 @@ func TestNewWindowAndFlyoutErrors(t *testing.T) {
 		t.Error("NewFlyout with neither Parent nor Tray succeeded")
 	}
 	live, _ := testWindow(t, WindowOptions{Hidden: true})
-	if _, err := NewFlyout(FlyoutOptions{Parent: live, Placement: "bogus"}); err == nil {
-		t.Error("NewFlyout with unknown placement succeeded")
+	if _, err := NewFlyout(FlyoutOptions{Parent: live, Side: AnchorSide(99)}); err == nil {
+		t.Error("NewFlyout with unknown anchor side succeeded")
+	}
+	if _, err := NewFlyout(FlyoutOptions{Parent: live, Align: AnchorAlign(99)}); err == nil {
+		t.Error("NewFlyout with unknown anchor align succeeded")
 	}
 	if _, err := NewFlyout(FlyoutOptions{Parent: parent}); !errors.Is(err, ErrWindowClosed) {
 		t.Errorf("NewFlyout with destroyed parent = %v, want ErrWindowClosed", err)

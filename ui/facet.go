@@ -5,6 +5,7 @@ import (
 	"slices"
 	"unsafe"
 
+	"ekesti.dev/etch"
 	"ekesti.dev/etch/gfx/text"
 )
 
@@ -448,23 +449,23 @@ func StickyBottom(dp float32) StickyOpts { return StickyOpts{Bottom: dp, PinBott
 func StickyLeft(dp float32) StickyOpts   { return StickyOpts{Left: dp, PinLeft: true} }
 func StickyRight(dp float32) StickyOpts  { return StickyOpts{Right: dp, PinRight: true} }
 
-// AnchorSide specifies which side of the target node an anchored overlay prefers.
-type AnchorSide uint8
+// AnchorSide specifies which side of the target node an anchored overlay or flyout prefers.
+type AnchorSide = etch.AnchorSide
 
 const (
-	AnchorBottom AnchorSide = iota
-	AnchorTop
-	AnchorLeft
-	AnchorRight
+	AnchorBottom = etch.AnchorBottom
+	AnchorTop    = etch.AnchorTop
+	AnchorLeft   = etch.AnchorLeft
+	AnchorRight  = etch.AnchorRight
 )
 
 // AnchorAlign specifies cross-axis alignment relative to the anchor target node.
-type AnchorAlign uint8
+type AnchorAlign = etch.AnchorAlign
 
 const (
-	AnchorStart AnchorAlign = iota
-	AnchorCenter
-	AnchorEnd
+	AnchorStart  = etch.AnchorStart
+	AnchorCenter = etch.AnchorCenter
+	AnchorEnd    = etch.AnchorEnd
 )
 
 // AnchorOpts configures Portal anchor positioning, flipping, and viewport clamping.

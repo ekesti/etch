@@ -230,20 +230,21 @@ type Flyout interface {
 	SetAnchor([4]float64)
 	Invalidate()
 	Close()
-	OnClose(func())
+	OnBeforeClose(func() bool)
+	OnClosed(func())
 }
 
 // FlyoutSpec configures a child OS flyout window opened via Surface.OpenFlyout.
 type FlyoutSpec struct {
-	Parent                     Flyout
-	Anchor                     [4]float64
-	Placement                  string
-	Gap                        int
-	Material, FadeIn           bool
-	Radius                     float64
-	NoFocus, Popover, NoShadow bool
-	MinWidth, MinHeight        int
-	MaxWidth, MaxHeight        int
+	Parent                    Flyout
+	Anchor                    [4]float64
+	Side, Align               uint8
+	Gap                       int
+	Material, FadeIn          bool
+	Radius                    float64
+	Focusable, Popover, Shadow bool
+	MinWidth, MinHeight       int
+	MaxWidth, MaxHeight       int
 }
 
 // OpenFlyout opens a child OS flyout attached to this surface's window (or spec.Parent),
@@ -261,9 +262,9 @@ func (s *Surface) OpenFlyout(spec FlyoutSpec, child *Surface) Flyout {
 		parent = spec.Parent
 	}
 	return c.Flyout(content.FlyoutSpec{
-		Parent: parent, Anchor: spec.Anchor, Placement: spec.Placement, Gap: spec.Gap,
+		Parent: parent, Anchor: spec.Anchor, Side: spec.Side, Align: spec.Align, Gap: spec.Gap,
 		Material: spec.Material, Radius: spec.Radius, FadeIn: spec.FadeIn,
-		NoFocus: spec.NoFocus, Popover: spec.Popover, NoShadow: spec.NoShadow,
+		Focusable: spec.Focusable, Popover: spec.Popover, Shadow: spec.Shadow,
 		MinWidth: spec.MinWidth, MinHeight: spec.MinHeight, MaxWidth: spec.MaxWidth, MaxHeight: spec.MaxHeight,
 	}, child)
 }
@@ -275,9 +276,9 @@ func (s *Surface) AttachFlyoutHost(env input.Env, open func(FlyoutSpec, *Surface
 		Flyout: func(spec content.FlyoutSpec, ct content.Content) content.Flyout {
 			cs, _ := ct.(*Surface)
 			return open(FlyoutSpec{
-				Parent: spec.Parent, Anchor: spec.Anchor, Placement: spec.Placement, Gap: spec.Gap,
+				Parent: spec.Parent, Anchor: spec.Anchor, Side: spec.Side, Align: spec.Align, Gap: spec.Gap,
 				Material: spec.Material, Radius: spec.Radius, FadeIn: spec.FadeIn,
-				NoFocus: spec.NoFocus, Popover: spec.Popover, NoShadow: spec.NoShadow,
+				Focusable: spec.Focusable, Popover: spec.Popover, Shadow: spec.Shadow,
 				MinWidth: spec.MinWidth, MinHeight: spec.MinHeight, MaxWidth: spec.MaxWidth, MaxHeight: spec.MaxHeight,
 			}, cs)
 		},

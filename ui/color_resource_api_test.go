@@ -239,34 +239,56 @@ func TestDragPreviewBGRAConversion(t *testing.T) {
 }
 
 type stubRTFlyout struct {
-	onClose []func()
+	onBeforeClose []func() bool
+	onClosed      []func()
 }
 
-func (s *stubRTFlyout) Show(bool)           {}
-func (s *stubRTFlyout) Focus()              {}
-func (s *stubRTFlyout) SetAnchor([4]float64) {}
-func (s *stubRTFlyout) Invalidate()         {}
-func (s *stubRTFlyout) OnClose(fn func())   { s.onClose = append(s.onClose, fn) }
+func (s *stubRTFlyout) Show(bool)                    {}
+func (s *stubRTFlyout) Focus()                       {}
+func (s *stubRTFlyout) SetAnchor([4]float64)         {}
+func (s *stubRTFlyout) Invalidate()                  {}
+func (s *stubRTFlyout) OnBeforeClose(fn func() bool) { s.onBeforeClose = append(s.onBeforeClose, fn) }
+func (s *stubRTFlyout) OnClosed(fn func())           { s.onClosed = append(s.onClosed, fn) }
 func (s *stubRTFlyout) Close() {
-	for _, fn := range append([]func(){}, s.onClose...) {
+	for _, fn := range append([]func() bool{}, s.onBeforeClose...) {
+		if !fn() {
+			return
+		}
+	}
+	for _, fn := range append([]func(){}, s.onClosed...) {
 		fn()
 	}
 }
 
-func TestFlyoutOnCloseUnsubscribe(t *testing.T) {
+func TestFlyoutOnBeforeCloseAndOnClosedUnsubscribe(t *testing.T) {
 	t.Parallel()
 	sf := &stubRTFlyout{}
 	v := newView(rt.NewSurface(nil, 100, 100, 1), func(c *Ctx) {}, RootOpts{DisableTasks: true})
 	f := &Flyout{f: sf, view: v}
-	sf.OnClose(f.handleClose)
+	sf.OnBeforeClose(f.handleBeforeClose)
+	sf.OnClosed(f.handleClose)
 
-	var a, b int
-	offA := f.OnClose(func() { a++ })
-	_ = f.OnClose(func() { b++ })
+	var a, b, beforeCalls int
+	allowClose := false
+	offBefore := f.OnBeforeClose(func() bool {
+		beforeCalls++
+		return allowClose
+	})
+	offA := f.OnClosed(func() { a++ })
+	_ = f.OnClosed(func() { b++ })
 	offA()
+
+	// First Close is vetoed by OnBeforeClose returning false.
+	f.Close()
+	if beforeCalls != 1 || b != 0 || v.detached.Load() {
+		t.Fatalf("expected vetoed close to keep flyout open: beforeCalls=%d b=%d detached=%v", beforeCalls, b, v.detached.Load())
+	}
+
+	// Unsubscribing the veto allows Close to proceed and fire OnClosed.
+	offBefore()
 	f.Close()
 
-	if a != 0 || b != 1 {
-		t.Fatalf("Flyout OnClose counts: a=%d b=%d, want a=0 b=1", a, b)
+	if a != 0 || b != 1 || !v.detached.Load() {
+		t.Fatalf("Flyout OnClosed counts: a=%d b=%d detached=%v, want a=0 b=1 detached=true", a, b, v.detached.Load())
 	}
 }

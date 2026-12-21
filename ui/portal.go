@@ -6,30 +6,10 @@ import (
 	"slices"
 	"sync"
 
-	"ekesti.dev/etch"
 	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/rt"
 	"ekesti.dev/etch/internal/rt/hit"
-)
-
-// Placement aliases etch.Placement so packages below root etch (e.g. kit/overlay)
-// can specify FlyoutSpec.Placement with zero root-etch import.
-type Placement = etch.Placement
-
-const (
-	PlacementBottomStart = etch.PlacementBottomStart
-	PlacementBottom      = etch.PlacementBottom
-	PlacementBottomEnd   = etch.PlacementBottomEnd
-	PlacementTopStart    = etch.PlacementTopStart
-	PlacementTop         = etch.PlacementTop
-	PlacementTopEnd      = etch.PlacementTopEnd
-	PlacementRightStart  = etch.PlacementRightStart
-	PlacementRight       = etch.PlacementRight
-	PlacementRightEnd    = etch.PlacementRightEnd
-	PlacementLeftStart   = etch.PlacementLeftStart
-	PlacementLeft        = etch.PlacementLeft
-	PlacementLeftEnd     = etch.PlacementLeftEnd
 )
 
 // DismissReason identifies why a Portal, overlay, or transient surface was closed.
@@ -258,15 +238,25 @@ func (v *Root) fitContentFrame() bool {
 
 // FlyoutSpec configures a child OS flyout window opened via Ctx.OpenFlyout.
 type FlyoutSpec struct {
-	Parent                     *Flyout
-	Anchor                     geom.RectF
-	Placement                  etch.Placement
-	Gap                        int
-	Material, FadeIn           bool
-	Radius                     float32
-	NoFocus, Popover, NoShadow bool
-	MinWidth, MinHeight        int
-	MaxWidth, MaxHeight        int
+	Parent                    *Flyout
+	Anchor                    geom.RectF
+	Side                      AnchorSide
+	Align                     AnchorAlign
+	Gap                       int
+	Material, FadeIn          bool
+	Radius                    float32
+	Focusable, Popover, Shadow bool
+	MinWidth, MinHeight       int
+	MaxWidth, MaxHeight       int
+	// OnBeforeClose runs before the flyout closes; returning false cancels the close.
+	OnBeforeClose func() bool
+	// OnClosed runs once after the flyout has closed.
+	OnClosed func()
+}
+
+type flyoutBeforeCloseListener struct {
+	id uint64
+	fn func() bool
 }
 
 type flyoutCloseListener struct {
@@ -276,21 +266,39 @@ type flyoutCloseListener struct {
 
 // Flyout controls a child OS flyout window opened via Ctx.OpenFlyout.
 type Flyout struct {
-	f         rt.Flyout
-	view      *Root
-	once      sync.Once
-	mu        sync.Mutex
-	closed    bool
-	nextSubID uint64
-	onClose   []flyoutCloseListener
+	f             rt.Flyout
+	view          *Root
+	once          sync.Once
+	mu            sync.Mutex
+	closed        bool
+	nextSubID     uint64
+	onBeforeClose []flyoutBeforeCloseListener
+	onClosed      []flyoutCloseListener
+}
+
+func (h *Flyout) handleBeforeClose() bool {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return true
+	}
+	subs := append([]flyoutBeforeCloseListener(nil), h.onBeforeClose...)
+	h.mu.Unlock()
+	for _, s := range subs {
+		if s.fn != nil && !s.fn() {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *Flyout) handleClose() {
 	h.once.Do(func() {
 		h.mu.Lock()
 		h.closed = true
-		subs := append([]flyoutCloseListener(nil), h.onClose...)
-		h.onClose = nil
+		subs := append([]flyoutCloseListener(nil), h.onClosed...)
+		h.onClosed = nil
+		h.onBeforeClose = nil
 		h.mu.Unlock()
 		h.view.Detach()
 		for _, s := range subs {
@@ -309,9 +317,9 @@ func (h *Flyout) Show(focus bool) { h.with(func(f rt.Flyout) { f.Show(focus) }) 
 func (h *Flyout) Focus()          { h.with(func(f rt.Flyout) { f.Focus() }) }
 func (h *Flyout) Invalidate()     { h.with(func(f rt.Flyout) { f.Invalidate() }) }
 
-// OnClose registers fn to run when the flyout closes and returns an unsubscribe
-// function that removes the listener if called before close.
-func (h *Flyout) OnClose(fn func()) (off func()) {
+// OnBeforeClose registers a cancelable close listener; returning false vetoes closing.
+// Returns an unsubscribe function that removes the listener if called before close.
+func (h *Flyout) OnBeforeClose(fn func() bool) (off func()) {
 	if h == nil || fn == nil {
 		return func() {}
 	}
@@ -322,13 +330,40 @@ func (h *Flyout) OnClose(fn func()) (off func()) {
 	}
 	h.nextSubID++
 	id := h.nextSubID
-	h.onClose = append(h.onClose, flyoutCloseListener{id: id, fn: fn})
+	h.onBeforeClose = append(h.onBeforeClose, flyoutBeforeCloseListener{id: id, fn: fn})
 	h.mu.Unlock()
 	return func() {
 		h.mu.Lock()
-		for i, s := range h.onClose {
+		for i, s := range h.onBeforeClose {
 			if s.id == id {
-				h.onClose = append(h.onClose[:i], h.onClose[i+1:]...)
+				h.onBeforeClose = append(h.onBeforeClose[:i], h.onBeforeClose[i+1:]...)
+				break
+			}
+		}
+		h.mu.Unlock()
+	}
+}
+
+// OnClosed registers fn to run once after the flyout closes and returns an unsubscribe
+// function that removes the listener if called before close.
+func (h *Flyout) OnClosed(fn func()) (off func()) {
+	if h == nil || fn == nil {
+		return func() {}
+	}
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return func() {}
+	}
+	h.nextSubID++
+	id := h.nextSubID
+	h.onClosed = append(h.onClosed, flyoutCloseListener{id: id, fn: fn})
+	h.mu.Unlock()
+	return func() {
+		h.mu.Lock()
+		for i, s := range h.onClosed {
+			if s.id == id {
+				h.onClosed = append(h.onClosed[:i], h.onClosed[i+1:]...)
 				break
 			}
 		}
@@ -338,7 +373,7 @@ func (h *Flyout) OnClose(fn func()) (off func()) {
 func (h *Flyout) SetAnchor(a geom.RectF) {
 	h.with(func(f rt.Flyout) { f.SetAnchor([4]float64{a.X, a.Y, a.W, a.H}) })
 }
-func (h *Flyout) Close() { h.with(func(f rt.Flyout) { f.Close(); h.handleClose() }) }
+func (h *Flyout) Close() { h.with(func(f rt.Flyout) { f.Close() }) }
 
 // OpenFlyout opens a child OS flyout anchored to this View's window (or spec.Parent),
 // sharing text, GPU resources, and active Provide context. Returns nil when headless or unsupported.
@@ -368,9 +403,10 @@ func (v *Root) OpenFlyout(spec FlyoutSpec, root func(*Ctx)) *Flyout {
 	childOpts.DisableDevControl = true
 	childView, _ := bindSurface(wrappedRoot, childOpts, func() (*rt.Surface, error) { return childSurf, nil }, v.textSys)
 	rSpec := rt.FlyoutSpec{
-		Anchor: [4]float64{spec.Anchor.X, spec.Anchor.Y, spec.Anchor.W, spec.Anchor.H}, Placement: string(spec.Placement),
+		Anchor: [4]float64{spec.Anchor.X, spec.Anchor.Y, spec.Anchor.W, spec.Anchor.H},
+		Side:   uint8(spec.Side), Align: uint8(spec.Align),
 		Gap: spec.Gap, Material: spec.Material, Radius: float64(spec.Radius), FadeIn: spec.FadeIn,
-		NoFocus: spec.NoFocus, Popover: spec.Popover, NoShadow: spec.NoShadow,
+		Focusable: spec.Focusable, Popover: spec.Popover, Shadow: spec.Shadow,
 		MinWidth: spec.MinWidth, MinHeight: spec.MinHeight, MaxWidth: spec.MaxWidth, MaxHeight: spec.MaxHeight,
 	}
 	if spec.Parent != nil {
@@ -382,7 +418,14 @@ func (v *Root) OpenFlyout(spec FlyoutSpec, root func(*Ctx)) *Flyout {
 		return nil
 	}
 	h := &Flyout{f: f, view: childView}
-	f.OnClose(h.handleClose)
+	if spec.OnBeforeClose != nil {
+		_ = h.OnBeforeClose(spec.OnBeforeClose)
+	}
+	if spec.OnClosed != nil {
+		_ = h.OnClosed(spec.OnClosed)
+	}
+	f.OnBeforeClose(h.handleBeforeClose)
+	f.OnClosed(h.handleClose)
 	return h
 }
 

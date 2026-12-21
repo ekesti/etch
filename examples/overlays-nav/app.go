@@ -136,8 +136,11 @@ func (m *Model) openQuickPickerFlyout(c *ui.Ctx) {
 	var f *ui.Flyout
 	f = c.OpenFlyout(ui.FlyoutSpec{
 		Anchor:    anchor,
-		Placement: "bottom-start",
+		Side:      ui.AnchorBottom,
+		Align:     ui.AnchorStart,
 		Gap:       6,
+		Focusable: true,
+		Shadow:    true,
 		Radius:    10,
 		FadeIn:    true,
 		MinWidth:  220,
@@ -163,7 +166,7 @@ func (m *Model) openQuickPickerFlyout(c *ui.Ctx) {
 	})
 	if f != nil {
 		m.activeFlyout = f
-		f.OnClose(func() {
+		f.OnClosed(func() {
 			if m.activeFlyout == f {
 				m.activeFlyout = nil
 			}

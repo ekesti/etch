@@ -16,15 +16,16 @@ import (
 )
 
 type mockFlyout struct {
-	host      *mockFlyoutHost
-	spec      content.FlyoutSpec
-	ct        content.Content
-	conn      *content.Conn
-	shown     bool
-	showFocus bool
-	focused   int
-	closed    bool
-	onClose   []func()
+	host          *mockFlyoutHost
+	spec          content.FlyoutSpec
+	ct            content.Content
+	conn          *content.Conn
+	shown         bool
+	showFocus     bool
+	focused       int
+	closed        bool
+	onBeforeClose []func() bool
+	onClosed      []func()
 }
 
 func (f *mockFlyout) Show(takeFocus bool) {
@@ -57,14 +58,22 @@ func (f *mockFlyout) Close() {
 	if f.closed {
 		return
 	}
+	for _, fn := range append([]func() bool{}, f.onBeforeClose...) {
+		if !fn() {
+			return
+		}
+	}
 	f.closed = true
-	cbs := append([]func(){}, f.onClose...)
+	cbs := append([]func(){}, f.onClosed...)
 	for _, fn := range cbs {
 		fn()
 	}
 }
-func (f *mockFlyout) OnClose(fn func()) {
-	f.onClose = append(f.onClose, fn)
+func (f *mockFlyout) OnBeforeClose(fn func() bool) {
+	f.onBeforeClose = append(f.onBeforeClose, fn)
+}
+func (f *mockFlyout) OnClosed(fn func()) {
+	f.onClosed = append(f.onClosed, fn)
 }
 func (f *mockFlyout) sendKey(k input.Key) {
 	if f.conn != nil && f.conn.Event != nil {
@@ -183,7 +192,7 @@ func TestMenuOSFlyoutRootSubmenuKeyboardAndDismiss(t *testing.T) {
 		t.Fatalf("expected 1 active flyout, got %d", len(host.active()))
 	}
 	rootFl := host.active()[0]
-	if rootFl.spec.Placement != "bottom-start" || !rootFl.spec.Material || rootFl.spec.Radius != 10 || !rootFl.spec.FadeIn {
+	if rootFl.spec.Side != uint8(ui.AnchorBottom) || rootFl.spec.Align != uint8(ui.AnchorStart) || !rootFl.spec.Focusable || !rootFl.spec.Shadow || !rootFl.spec.Material || rootFl.spec.Radius != 10 || !rootFl.spec.FadeIn {
 		t.Fatalf("unexpected root flyout spec: %+v", rootFl.spec)
 	}
 	if rootFl.spec.Anchor != ([4]float64{24, 16, 90, 28}) {
@@ -207,8 +216,8 @@ func TestMenuOSFlyoutRootSubmenuKeyboardAndDismiss(t *testing.T) {
 	if subFl.spec.Parent != rootFl {
 		t.Fatalf("expected submenu flyout Parent == rootFl")
 	}
-	if subFl.spec.Placement != "right-start" {
-		t.Fatalf("expected submenu Placement right-start, got %q", subFl.spec.Placement)
+	if subFl.spec.Side != uint8(ui.AnchorRight) || subFl.spec.Align != uint8(ui.AnchorStart) {
+		t.Fatalf("expected submenu Side=AnchorRight Align=AnchorStart, got (%d, %d)", subFl.spec.Side, subFl.spec.Align)
 	}
 	// Parent row is at Y=4+24=28, H=24; with FlyoutSubmenuPad=5 -> Y=23, H=34!
 	if subFl.spec.Anchor[1] != 23 || subFl.spec.Anchor[3] != 34 {
@@ -301,7 +310,7 @@ func TestContextMenuOSFlyoutOutsideDismissEscapeAndFallback(t *testing.T) {
 		t.Fatalf("expected ContextMenu flyout open, open=%v active=%d", open.Peek(), len(host.active()))
 	}
 	fl := host.active()[0]
-	if fl.spec.Anchor != ([4]float64{140, 88, 0, 0}) || fl.spec.Placement != "bottom-start" {
+	if fl.spec.Anchor != ([4]float64{140, 88, 0, 0}) || fl.spec.Side != uint8(ui.AnchorBottom) || fl.spec.Align != uint8(ui.AnchorStart) {
 		t.Fatalf("unexpected context menu flyout anchor/placement: %+v", fl.spec)
 	}
 

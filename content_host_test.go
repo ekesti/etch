@@ -442,9 +442,10 @@ func TestContentFlyoutExtendedSpecAndSetAnchor(t *testing.T) {
 	onMain(func() {
 		fly = parentCt.conn.Flyout(content.FlyoutSpec{
 			Anchor:    [4]float64{10, 20, 40, 24},
-			Placement: string(PlacementBottomStart),
-			NoFocus:   true,
-			NoShadow:  true,
+			Side:      uint8(AnchorBottom),
+			Align:     uint8(AnchorStart),
+			Focusable: false,
+			Shadow:    false,
 			MinWidth:  120,
 			MinHeight: 40,
 			MaxWidth:  300,
@@ -457,5 +458,47 @@ func TestContentFlyoutExtendedSpecAndSetAnchor(t *testing.T) {
 	_ = parentWin
 	if fly == nil || flyCt.conn == nil {
 		t.Fatal("expected content Flyout to attach content")
+	}
+	if parentCt.conn.Escape != nil {
+		t.Fatal("normal window Conn.Escape should be nil so unhandled Escape returns OutcomeIgnored")
+	}
+	if flyCt.conn.Escape == nil {
+		t.Fatal("flyout window Conn.Escape should be wired")
+	}
+}
+
+func TestFlyoutOptionsUnifiedSideAlignCallbacks(t *testing.T) {
+	parent, _ := testWindow(t, WindowOptions{Hidden: true})
+	var beforeCalls, closedCalls int
+	allow := false
+	fl, err := NewFlyout(FlyoutOptions{
+		Parent:    parent,
+		Side:      AnchorRight,
+		Align:     AnchorEnd,
+		Focusable: true,
+		Shadow:    true,
+		Hidden:    true,
+		OnBeforeClose: func() bool {
+			beforeCalls++
+			return allow
+		},
+		OnClosed: func() {
+			closedCalls++
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewFlyout: %v", err)
+	}
+	if fl.flyout.Side != driver.SideRight || fl.flyout.Align != driver.AlignEnd || !fl.flyout.Focusable {
+		t.Fatalf("driver.Flyout = %+v, want SideRight/AlignEnd/Focusable=true", fl.flyout)
+	}
+	fl.Close()
+	if beforeCalls != 1 || closedCalls != 0 || fl.IsDestroyed() {
+		t.Fatalf("expected OnBeforeClose=false to veto close: before=%d closed=%d destroyed=%v", beforeCalls, closedCalls, fl.IsDestroyed())
+	}
+	allow = true
+	fl.Close()
+	if beforeCalls != 2 || closedCalls != 1 || !fl.IsDestroyed() {
+		t.Fatalf("expected OnBeforeClose=true to close and invoke OnClosed: before=%d closed=%d destroyed=%v", beforeCalls, closedCalls, fl.IsDestroyed())
 	}
 }

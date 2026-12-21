@@ -127,7 +127,12 @@ func (w *Window) attachContent(ct Content) {
 				w.native.TitleBarDoubleClicked()
 			}
 		},
-		Escape: w.escape,
+		Escape: func() func() {
+			if w.flyout != nil || w.panel {
+				return w.escape
+			}
+			return nil
+		}(),
 		OpenURL: func(url string, done func(error)) {
 			// The system may take a while, as Windows' shell does: not
 			// in the frame.
@@ -201,16 +206,17 @@ func (w *Window) contentFlyout(spec content.FlyoutSpec, ct content.Content) cont
 			X: int(math.Round(a[0])), Y: int(math.Round(a[1])),
 			Width: int(math.Round(a[2])), Height: int(math.Round(a[3])),
 		},
-		Placement:    Placement(spec.Placement),
+		Side:         AnchorSide(spec.Side),
+		Align:        AnchorAlign(spec.Align),
 		Gap:          spec.Gap,
 		FitContent:   true,
 		MinWidth:     spec.MinWidth,
 		MinHeight:    spec.MinHeight,
 		MaxWidth:     spec.MaxWidth,
 		MaxHeight:    spec.MaxHeight,
-		Focusable:    !spec.NoFocus,
+		Focusable:    spec.Focusable,
 		Popover:      spec.Popover,
-		Shadow:       !spec.NoShadow,
+		Shadow:       spec.Shadow,
 		Hidden:       true,
 		Vibrancy:     material,
 		CornerRadius: int(math.Round(spec.Radius)),
@@ -240,9 +246,19 @@ func (f *flyoutOfContent) SetAnchor(a [4]float64) {
 		Width: int(math.Round(a[2])), Height: int(math.Round(a[3])),
 	})
 }
-func (f *flyoutOfContent) Invalidate()       { f.w.Invalidate() }
-func (f *flyoutOfContent) Close()            { f.w.Close() }
-func (f *flyoutOfContent) OnClose(fn func()) { f.w.OnClosed(fn) }
+func (f *flyoutOfContent) Invalidate() { f.w.Invalidate() }
+func (f *flyoutOfContent) Close()      { f.w.Close() }
+func (f *flyoutOfContent) OnBeforeClose(fn func() bool) {
+	if fn == nil {
+		return
+	}
+	f.w.OnClose(func(e *CloseEvent) {
+		if !fn() {
+			e.PreventDefault()
+		}
+	})
+}
+func (f *flyoutOfContent) OnClosed(fn func()) { f.w.OnClosed(fn) }
 
 // Invalidate marks DirtyTree and redraws the window's Content, as after a
 // change of the state its user interface shows. Safe from any goroutine;

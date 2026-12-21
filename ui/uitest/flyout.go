@@ -13,6 +13,11 @@ type MockFlyoutHost struct {
 	Opened []*MockFlyout
 }
 
+type mockBeforeCloseSub struct {
+	id uint64
+	fn func() bool
+}
+
 type mockCloseSub struct {
 	id uint64
 	fn func()
@@ -28,12 +33,13 @@ type MockFlyout struct {
 	Shown   bool
 	Closed  bool
 
-	fit      func() bool
-	changed  func()
-	dispatch func(osinput.SurfaceEvent)
-	detach   func()
-	nextSub  uint64
-	onClose  []mockCloseSub
+	fit           func() bool
+	changed       func()
+	dispatch      func(osinput.SurfaceEvent)
+	detach        func()
+	nextSub       uint64
+	onBeforeClose []mockBeforeCloseSub
+	onClosed      []mockCloseSub
 }
 
 // mockFlyoutAdapter adapts *MockFlyout to internal rt.Flyout so MockFlyout's
@@ -42,11 +48,12 @@ type mockFlyoutAdapter struct {
 	f *MockFlyout
 }
 
-func (a *mockFlyoutAdapter) Show(focus bool)   { a.f.Show(focus) }
-func (a *mockFlyoutAdapter) Focus()            { a.f.Focus() }
-func (a *mockFlyoutAdapter) Invalidate()       { a.f.Invalidate() }
-func (a *mockFlyoutAdapter) Close()            { a.f.Close() }
-func (a *mockFlyoutAdapter) OnClose(fn func()) { _ = a.f.OnClose(fn) }
+func (a *mockFlyoutAdapter) Show(focus bool)              { a.f.Show(focus) }
+func (a *mockFlyoutAdapter) Focus()                       { a.f.Focus() }
+func (a *mockFlyoutAdapter) Invalidate()                  { a.f.Invalidate() }
+func (a *mockFlyoutAdapter) Close()                       { a.f.Close() }
+func (a *mockFlyoutAdapter) OnBeforeClose(fn func() bool) { _ = a.f.OnBeforeClose(fn) }
+func (a *mockFlyoutAdapter) OnClosed(fn func())           { _ = a.f.OnClosed(fn) }
 func (a *mockFlyoutAdapter) SetAnchor(r [4]float64) {
 	a.f.SetAnchor(geom.RectF{X: r[0], Y: r[1], W: r[2], H: r[3]})
 }
@@ -65,14 +72,15 @@ func (tv *TestRoot) EnableFlyouts() *MockFlyoutHost {
 		f := &MockFlyout{
 			Spec: ui.FlyoutSpec{
 				Anchor:    geom.RectF{X: spec.Anchor[0], Y: spec.Anchor[1], W: spec.Anchor[2], H: spec.Anchor[3]},
-				Placement: ui.Placement(spec.Placement),
+				Side:      ui.AnchorSide(spec.Side),
+				Align:     ui.AnchorAlign(spec.Align),
 				Gap:       spec.Gap,
 				Material:  spec.Material,
 				Radius:    float32(spec.Radius),
 				FadeIn:    spec.FadeIn,
-				NoFocus:   spec.NoFocus,
+				Focusable: spec.Focusable,
 				Popover:   spec.Popover,
-				NoShadow:  spec.NoShadow,
+				Shadow:    spec.Shadow,
 				MinWidth:  spec.MinWidth,
 				MinHeight: spec.MinHeight,
 				MaxWidth:  spec.MaxWidth,
@@ -120,29 +128,52 @@ func (f *MockFlyout) Close() {
 	if f.Closed {
 		return
 	}
+	before := append([]mockBeforeCloseSub(nil), f.onBeforeClose...)
+	for _, s := range before {
+		if s.fn != nil && !s.fn() {
+			return
+		}
+	}
 	f.Closed = true
 	if f.detach != nil {
 		f.detach()
 	}
-	subs := append([]mockCloseSub(nil), f.onClose...)
-	f.onClose = nil
+	subs := append([]mockCloseSub(nil), f.onClosed...)
+	f.onClosed = nil
+	f.onBeforeClose = nil
 	for _, s := range subs {
 		if s.fn != nil {
 			s.fn()
 		}
 	}
 }
-func (f *MockFlyout) OnClose(fn func()) (off func()) {
+func (f *MockFlyout) OnBeforeClose(fn func() bool) (off func()) {
 	if f == nil || fn == nil || f.Closed {
 		return func() {}
 	}
 	f.nextSub++
 	id := f.nextSub
-	f.onClose = append(f.onClose, mockCloseSub{id: id, fn: fn})
+	f.onBeforeClose = append(f.onBeforeClose, mockBeforeCloseSub{id: id, fn: fn})
 	return func() {
-		for i, s := range f.onClose {
+		for i, s := range f.onBeforeClose {
 			if s.id == id {
-				f.onClose = append(f.onClose[:i], f.onClose[i+1:]...)
+				f.onBeforeClose = append(f.onBeforeClose[:i], f.onBeforeClose[i+1:]...)
+				break
+			}
+		}
+	}
+}
+func (f *MockFlyout) OnClosed(fn func()) (off func()) {
+	if f == nil || fn == nil || f.Closed {
+		return func() {}
+	}
+	f.nextSub++
+	id := f.nextSub
+	f.onClosed = append(f.onClosed, mockCloseSub{id: id, fn: fn})
+	return func() {
+		for i, s := range f.onClosed {
+			if s.id == id {
+				f.onClosed = append(f.onClosed[:i], f.onClosed[i+1:]...)
 				break
 			}
 		}

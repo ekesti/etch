@@ -13,16 +13,17 @@ import (
 )
 
 type fakeConnFlyout struct {
-	spec       content.FlyoutSpec
-	ct         content.Content
-	conn       *content.Conn
-	shown      bool
-	showFocus  bool
-	focused    int
-	invalCount int
-	closed     bool
-	onClose    []func()
-	anchor     [4]float64
+	spec          content.FlyoutSpec
+	ct            content.Content
+	conn          *content.Conn
+	shown         bool
+	showFocus     bool
+	focused       int
+	invalCount    int
+	closed        bool
+	onBeforeClose []func() bool
+	onClosed      []func()
+	anchor        [4]float64
 }
 
 func (f *fakeConnFlyout) Show(focus bool) {
@@ -44,13 +45,21 @@ func (f *fakeConnFlyout) Close() {
 	if f.closed {
 		return
 	}
+	for _, fn := range append([]func() bool(nil), f.onBeforeClose...) {
+		if !fn() {
+			return
+		}
+	}
 	f.closed = true
-	for _, fn := range f.onClose {
+	for _, fn := range f.onClosed {
 		fn()
 	}
 }
-func (f *fakeConnFlyout) OnClose(fn func()) {
-	f.onClose = append(f.onClose, fn)
+func (f *fakeConnFlyout) OnBeforeClose(fn func() bool) {
+	f.onBeforeClose = append(f.onBeforeClose, fn)
+}
+func (f *fakeConnFlyout) OnClosed(fn func()) {
+	f.onClosed = append(f.onClosed, fn)
 }
 
 func TestViewFlyoutConnFitEscapeMaterialAndLifecycle(t *testing.T) {
@@ -89,7 +98,10 @@ func TestViewFlyoutConnFitEscapeMaterialAndLifecycle(t *testing.T) {
 		if opened == nil {
 			opened = c.OpenFlyout(ui.FlyoutSpec{
 				Anchor:    geom.RectF{X: 20, Y: 30, W: 80, H: 24},
-				Placement: "bottom-start",
+				Side:      ui.AnchorBottom,
+				Align:     ui.AnchorStart,
+				Focusable: true,
+				Shadow:    true,
 				Material:  true,
 				Radius:    10,
 				FadeIn:    true,
