@@ -204,7 +204,8 @@ func (v *Root) layoutLinear(parent NodeID, horizontal, rtl bool, insets Edge, in
 		hugMain, hugCross = hugW, hugH
 	}
 	startMain, startCross := axisSplit(horizontal, insets.Left, insets.Top)
-	mainAl := st.MainAlign
+	mainAl := resolveAlign(st.MainAlign, AlignStart)
+	crossAl = resolveAlign(crossAl, AlignStart)
 
 	if hugMain {
 		return v.layoutLinearHugMain(parent, horizontal, rtl, insets, innerW, innerH, availMain, availCross, minMain, minCross, hugCross, gap, mainAl, crossAl)
@@ -240,10 +241,11 @@ func (v *Root) layoutLinear(parent NodeID, horizontal, rtl bool, insets Edge, in
 			}
 			ca := crossAl
 			if chSt.HasAlignSelf {
-				if chSt.AlignSelf != AlignStart && (hugCross || chSt.AlignSelf != AlignStretch) {
+				selfAl := resolveAlign(chSt.AlignSelf, crossAl)
+				if selfAl != AlignStart && (hugCross || selfAl != AlignStretch) {
 					break
 				}
-				ca = chSt.AlignSelf
+				ca = selfAl
 			}
 			if hasSizeLimits(chSt) || v.effectiveShrinkWeight(ch, horizontal) > 0 {
 				break
@@ -333,7 +335,7 @@ func (v *Root) layoutLinear(parent NodeID, horizontal, rtl bool, insets Edge, in
 			} else {
 				ca := crossAl
 				if chSt.HasAlignSelf {
-					ca = chSt.AlignSelf
+					ca = resolveAlign(chSt.AlignSelf, crossAl)
 				}
 				_, crossFill, _ := linearCrossParams(crossAxis, ca, hugCross, availCross)
 				mw, mh, _ := v.measureNode(ch, innerW, innerH, !horizontal && crossFill, horizontal && crossFill, rtl)
@@ -382,7 +384,7 @@ func (v *Root) layoutLinear(parent NodeID, horizontal, rtl bool, insets Edge, in
 		chSt := v.sty(it.id)
 		ca := crossAl
 		if chSt.HasAlignSelf {
-			ca = chSt.AlignSelf
+			ca = resolveAlign(chSt.AlignSelf, crossAl)
 			if ca != AlignStart && (hugCross || ca != AlignStretch) {
 				needPass3 = true
 			}
@@ -465,7 +467,7 @@ func (v *Root) finalizeLinearFixup(
 		}
 		ca := crossAl
 		if v.sty(it.id).HasAlignSelf {
-			ca = v.sty(it.id).AlignSelf
+			ca = resolveAlign(v.sty(it.id).AlignSelf, crossAl)
 		}
 		ca = flipRTLAlign(ca, rtl && !horizontal)
 
@@ -536,7 +538,7 @@ func (v *Root) layoutLinearHugMain(parent NodeID, horizontal, rtl bool, insets E
 		mainAxis, crossAxis := v.linearChildAxes(ch, horizontal)
 		ca := crossAl
 		if chSt.HasAlignSelf {
-			ca = chSt.AlignSelf
+			ca = resolveAlign(chSt.AlignSelf, crossAl)
 		}
 		wantCrossStretch, crossFill, pass1CrossAvail := linearCrossParams(crossAxis, ca, hugCross, availCross)
 		if !needFixup && ((ca != AlignStart && (hugCross || ca != AlignStretch)) || (hugCross && wantCrossStretch)) {

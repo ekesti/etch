@@ -25,6 +25,7 @@ type gridItemState struct {
 	prevY       float32
 	prevW       float32
 	prevH       float32
+	measH       float32
 	baseline    float32
 	sizeChanged bool
 }
@@ -380,13 +381,8 @@ func (v *Root) solveGrid(parent NodeID, rtl bool, insets Edge, innerW, innerH fl
 	g, hasGrid := v.grids[parent]
 	colGap, rowGap := st.GapCol, st.GapRow
 
-	mainAl, crossAl := AlignStretch, AlignStretch
-	if st.MainAlign != AlignStart {
-		mainAl = st.MainAlign
-	}
-	if st.CrossAlign != AlignStart {
-		crossAl = st.CrossAlign
-	}
+	mainAl := resolveAlign(st.MainAlign, AlignStretch)
+	crossAl := resolveAlign(st.CrossAlign, AlignStretch)
 
 	for ch := hdr.FirstChild; ch != 0; ch = v.hdr(ch).NextSibling {
 		if !measureOnly && (v.hdr(ch).Flags&nodeFlagCollapsed != 0 || v.isTransparentEmptyScope(ch)) {
@@ -504,7 +500,7 @@ func (v *Root) solveGrid(parent NodeID, rtl bool, insets Edge, innerW, innerH fl
 		szW, szH := v.effectiveAxis(it.id, 0), v.effectiveAxis(it.id, 1)
 		caH := mainAl
 		if chSt.HasAlignSelf {
-			caH = chSt.AlignSelf
+			caH = resolveAlign(chSt.AlignSelf, mainAl)
 		}
 		fillW := szW.Kind() == SizeFill || (caH == AlignStretch && szW.Kind() == SizeAuto)
 
@@ -514,7 +510,7 @@ func (v *Root) solveGrid(parent NodeID, rtl bool, insets Edge, innerW, innerH fl
 		} else {
 			caV := crossAl
 			if chSt.HasAlignSelf {
-				caV = chSt.AlignSelf
+				caV = resolveAlign(chSt.AlignSelf, crossAl)
 			}
 			fillH := szH.Kind() == SizeFill || (caV == AlignStretch && szH.Kind() == SizeAuto)
 			rowHAvail, forceRowH := innerH, false
@@ -533,6 +529,7 @@ func (v *Root) solveGrid(parent NodeID, rtl bool, insets Edge, innerW, innerH fl
 			}
 		}
 		it.prevX, it.prevY, it.prevW, it.prevH = prevRect[0], prevRect[1], prevRect[2], prevRect[3]
+		it.measH = chSz
 		it.baseline, it.sizeChanged = cBase, prevRect[2] != cw || prevRect[3] != chSz
 		v.gridItemScratch[itemBase+i] = it
 
@@ -557,11 +554,7 @@ func (v *Root) solveGrid(parent NodeID, rtl bool, insets Edge, innerW, innerH fl
 	for span := 2; span <= maxRowSpan; span++ {
 		for i := range numItems {
 			if it := v.gridItemScratch[itemBase+i]; int(it.rowSpan) == span {
-				chSz := it.prevH
-				if !measureOnly {
-					chSz = v.box(it.id).Rect[3]
-				}
-				distributeSpanDeficit(rows, int(it.row), span, rowGap, chSz, false)
+				distributeSpanDeficit(rows, int(it.row), span, rowGap, it.measH, false)
 			}
 		}
 	}
@@ -576,16 +569,12 @@ func (v *Root) solveGrid(parent NodeID, rtl bool, insets Edge, innerW, innerH fl
 		}
 		ca := crossAl
 		if v.sty(it.id).HasAlignSelf {
-			ca = v.sty(it.id).AlignSelf
+			ca = resolveAlign(v.sty(it.id).AlignSelf, crossAl)
 		}
 		if ca == AlignBaseline {
 			hasRow0Base = true
 			maxAscent = max(maxAscent, it.baseline)
-			chSz := v.box(it.id).Rect[3]
-			if measureOnly {
-				chSz = it.prevH
-			}
-			maxDescent = max(maxDescent, chSz-it.baseline)
+			maxDescent = max(maxDescent, it.measH-it.baseline)
 		}
 	}
 	if hasRow0Base {
@@ -625,7 +614,7 @@ func (v *Root) solveGrid(parent NodeID, rtl bool, insets Edge, innerW, innerH fl
 		chSt := v.sty(it.id)
 		axH, axV := mainAl, crossAl
 		if chSt.HasAlignSelf {
-			axH, axV = chSt.AlignSelf, chSt.AlignSelf
+			axH, axV = resolveAlign(chSt.AlignSelf, mainAl), resolveAlign(chSt.AlignSelf, crossAl)
 		}
 		axH = flipRTLAlign(axH, rtl)
 

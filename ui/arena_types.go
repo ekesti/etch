@@ -53,7 +53,6 @@ const (
 	nodeFlagSubtreeDeferred
 	nodeFlagDirtySeg
 	nodeFlagExiting
-	nodeFlagPadLogical
 	nodeFlagPassThroughSubtree
 
 	// nodeFlagsPersistent lists node header flags owned by node lifetime, layout deferral,
@@ -137,6 +136,7 @@ type layoutStyle struct {
 	MinH, MaxH     Size
 	Aspect         float32
 	Pad            Edge
+	PadLogicalMask uint8 // bit 0: PadStart, bit 1: PadEnd
 	Margin         Edge
 	GapRow, GapCol float32
 	Shrink         float32
@@ -234,6 +234,7 @@ type textNodeState struct {
 	docClipped     bool
 	spans          []TextSpan
 	selectable     bool
+	reusedPending  bool
 	dirty          bool
 	hasSel         bool
 	selStart       int

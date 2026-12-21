@@ -26,7 +26,9 @@ func RichText(c *Ctx, spans ...TextSpan) Node {
 	h := buildTextNode(c, b.String(), nil, TextStyle{})
 	if h.id != 0 {
 		if tx := h.c.v.nodeText(h.id); tx != nil {
-			if !textSpansVisualEqual(tx.spans, spans) {
+			if tx.reusedPending {
+				tx.spans = append(tx.spans[:0], spans...)
+			} else if !textSpansVisualEqual(tx.spans, spans) {
 				tx.spans, tx.layout, tx.dirty = append(tx.spans[:0], spans...), nil, true
 				h.c.v.markNodeDirty(h.id, nodeDirtyLayout|nodeDirtySubtreeEmit)
 			} else if len(spans) > 0 {

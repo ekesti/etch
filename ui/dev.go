@@ -398,6 +398,7 @@ var alignNames = [...]string{
 	AlignCenter:       "center",
 	AlignEnd:          "end",
 	AlignStretch:      "stretch",
+	AlignBaseline:     "baseline",
 	AlignSpaceBetween: "between",
 	AlignSpaceAround:  "around",
 	AlignSpaceEvenly:  "evenly",

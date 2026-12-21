@@ -141,40 +141,45 @@ func (h Node) H(s Size) Node {
 	}
 	return h
 }
-func (h Node) setPad(e Edge, logical bool) Node {
+func (h Node) Pad(e Edge) Node {
 	if h.ok() {
 		st := h.c.v.sty(h.id)
-		hdr := h.c.v.hdr(h.id)
-		wasLogical := hdr.Flags&nodeFlagPadLogical != 0
-		if st.Pad != e || wasLogical != logical {
-			st.Pad = e
-			if logical {
-				hdr.Flags |= nodeFlagPadLogical
-			} else {
-				hdr.Flags &^= nodeFlagPadLogical
-			}
+		next := e
+		if st.PadLogicalMask&1 != 0 {
+			next.Left = st.Pad.Left
+		}
+		if st.PadLogicalMask&2 != 0 {
+			next.Right = st.Pad.Right
+		}
+		if st.Pad != next {
+			st.Pad = next
 			h.c.v.markLayoutFacetDirty(h.id)
 		}
 	}
 	return h
 }
-func (h Node) Pad(e Edge) Node                 { return h.setPad(e, false) }
 func (h Node) PadAll(dp float32) Node          { return h.Pad(EdgeAll(dp)) }
 func (h Node) PadXY(x, y float32) Node         { return h.Pad(EdgeXY(x, y)) }
 func (h Node) PadTRBL(t, r, b, l float32) Node { return h.Pad(EdgeTRBL(t, r, b, l)) }
 func (h Node) PadStart(dp float32) Node {
 	if h.ok() {
-		e := h.c.v.sty(h.id).Pad
-		e.Left = dp
-		return h.setPad(e, true)
+		st := h.c.v.sty(h.id)
+		if st.Pad.Left != dp || st.PadLogicalMask&1 == 0 {
+			st.Pad.Left = dp
+			st.PadLogicalMask |= 1
+			h.c.v.markLayoutFacetDirty(h.id)
+		}
 	}
 	return h
 }
 func (h Node) PadEnd(dp float32) Node {
 	if h.ok() {
-		e := h.c.v.sty(h.id).Pad
-		e.Right = dp
-		return h.setPad(e, true)
+		st := h.c.v.sty(h.id)
+		if st.Pad.Right != dp || st.PadLogicalMask&2 == 0 {
+			st.Pad.Right = dp
+			st.PadLogicalMask |= 2
+			h.c.v.markLayoutFacetDirty(h.id)
+		}
 	}
 	return h
 }
@@ -341,7 +346,7 @@ func (h Node) Dir(d Dir) Node {
 }
 
 func (h Node) modText(fn func(*textNodeState) bool) Node {
-	if tx := h.curText(); tx != nil && fn(tx) {
+	if tx := h.curText(); tx != nil && fn(tx) && !tx.reusedPending {
 		tx.dirty = true
 		h.c.v.markNodeDirty(h.id, nodeDirtyLayout)
 	}
@@ -496,19 +501,48 @@ func (h Node) Sticky(opts StickyOpts) Node {
 	return h
 }
 
+// UpdateAccess reads the node's existing Access metadata (or zero Access),
+// invokes fn(&a), and stores the updated metadata via Access(a).
+func (h Node) UpdateAccess(fn func(*Access)) Node {
+	if h.ok() && fn != nil {
+		var a Access
+		if h.c.v.hdr(h.id).SparseMask&sparseAccess != 0 {
+			a = h.c.v.accesses[h.id]
+		}
+		fn(&a)
+		return h.Access(a)
+	}
+	return h
+}
+
+// IsDisabled reports whether h is currently disabled (explicitly or via EnvDisabled).
+func (h Node) IsDisabled() bool {
+	return h.ok() && h.c.v.isNodeDisabled(h.id)
+}
+
 func (h Node) Body(fn func()) Node {
 	if h.ok() && fn != nil {
 		// Re-entrant: when already declaring this node's children (e.g. a kit
 		// control declared internal parts and then invokes a caller render
 		// callback that calls parts.Root.Body), append into the open frame
 		// instead of re-opening it, which would detach the earlier children.
-		if n := len(h.c.buildFrames); n > 0 && h.c.buildFrames[n-1].parent == h.id {
+		n := len(h.c.buildFrames)
+		if n > 0 && h.c.buildFrames[n-1].parent == h.id {
 			fn()
+			return h
+		}
+		if n > 0 && h.c.buildFrames[n-1].hasBodyCalled(h.id) {
+			h.c.v.pushParentAppend(h.c, h.id)
+			fn()
+			h.c.v.popParent(h.c)
 			return h
 		}
 		h.c.v.pushParent(h.c, h.id)
 		fn()
 		h.c.v.popParent(h.c)
+		if n := len(h.c.buildFrames); n > 0 {
+			h.c.buildFrames[n-1].markBodyCalled(h.id)
+		}
 	}
 	return h
 }

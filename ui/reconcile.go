@@ -4,10 +4,11 @@ import (
 	"fmt"
 	"math"
 
+	igpu "ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/rt/hit"
 )
 
-const sparseVisualCheckMask = sparseBrush | sparseShadow | sparseFilter | sparseTransform | sparseAnim
+const sparseVisualCheckMask = sparseBrush | sparseShadow | sparseFilter | sparseTransform | sparseAnim | sparseMaterial
 
 func fnvMixF32(h uint64, v float32) uint64 {
 	if v == 0 {
@@ -68,11 +69,11 @@ func (v *Root) hashSparseVisuals(id NodeID, mask uint32) uint64 {
 		f := v.filters[id]
 		h = fnvMixU32(fnvMixByte(h, 3), uint32(len(f.filters)))
 		for _, fl := range f.filters {
-			h = fnvMixF32(fnvMixByte(h, byte(fl.Kind)), fl.Value)
+			h = fnvMixF32(fnvMixF32(fnvMixF32(fnvMixF32(fnvMixByte(h, byte(fl.Kind)), fl.Value), fl.DirX), fl.DirY), fl.StartFrac)
 		}
 		h = fnvMixU32(fnvMixByte(h, 4), uint32(len(f.backdrop)))
 		for _, fl := range f.backdrop {
-			h = fnvMixF32(fnvMixByte(h, byte(fl.Kind)), fl.Value)
+			h = fnvMixF32(fnvMixF32(fnvMixF32(fnvMixF32(fnvMixByte(h, byte(fl.Kind)), fl.Value), fl.DirX), fl.DirY), fl.StartFrac)
 		}
 	}
 	if mask&sparseTransform != 0 {
@@ -125,6 +126,74 @@ func (v *Root) hashSparseVisuals(id NodeID, mask uint32) uint64 {
 			}
 		}
 	}
+	if mask&sparseMaterial != 0 {
+		m := v.materials[id]
+		h = fnvMixU32(fnvMixByte(fnvMixByte(fnvMixByte(h, 7), byte(m.Kind)), m.flags), uint32(m.assetSlot))
+		h = fnvMixF32(fnvMixF32(fnvMixColor(h, m.Tint), m.BlurRadius), m.Saturation)
+		h = fnvMixU32(h, uint32(igpu.MaterialID(m.Shader)))
+		for i := range 3 {
+			for j := range 4 {
+				h = fnvMixF32(h, m.Uniforms[i][j])
+			}
+		}
+	}
+	return h
+}
+
+func hashTextMeta(tx *textNodeState) uint64 {
+	h := fnvOffset64
+	o := tx.opts
+	h = fnvMixStr(fnvMixU32(h, uint32(o.MaxLines)), o.Ellipsis)
+	var b byte
+	if o.NoWrap {
+		b |= 1
+	}
+	if o.NoBreakWords {
+		b |= 2
+	}
+	if o.Justify {
+		b |= 4
+	}
+	if o.Balance {
+		b |= 8
+	}
+	if o.Pretty {
+		b |= 16
+	}
+	if tx.selectable {
+		b |= 32
+	}
+	h = fnvMixF32(fnvMixByte(fnvMixByte(fnvMixByte(h, byte(o.Truncate)), b), byte(o.Align)), o.Indent)
+	h = fnvMixU32(h, uint32(len(o.Spans)))
+	for i := range o.Spans {
+		sp := &o.Spans[i]
+		h = fnvMixStr(fnvMixU32(h, uint32(sp.End)), sp.Family)
+		h = fnvMixF32(fnvMixByte(fnvMixU32(fnvMixF32(h, sp.Size), uint32(sp.Weight)), byte(sp.FontStyle)), sp.LetterSpacing)
+		if sp.SpacingSet {
+			h = fnvMixByte(h, 1)
+		} else {
+			h = fnvMixByte(h, 0)
+		}
+		h = fnvMixStr(fnvMixStr(h, sp.Features), sp.Lang)
+		h = fnvMixF32(fnvMixF32(fnvMixF32(fnvMixF32(fnvMixF32(fnvMixF32(h, sp.ObjectWidth), sp.ObjectHeight), sp.ObjectDescent), sp.BaselineShift), sp.PaddingX), sp.PaddingStart)
+	}
+	h = fnvMixU32(h, uint32(len(tx.spans)))
+	for i := range tx.spans {
+		sp := &tx.spans[i]
+		h = fnvMixStr(fnvMixColor(fnvMixColor(fnvMixStr(h, sp.Text), sp.Color), sp.Bg), sp.Font)
+		h = fnvMixU32(fnvMixF32(fnvMixF32(h, sp.FontSize), sp.LetterSpacing), uint32(sp.Weight))
+		var sb byte
+		if sp.Italic {
+			sb |= 1
+		}
+		if sp.Underline {
+			sb |= 2
+		}
+		if sp.Strikethrough {
+			sb |= 4
+		}
+		h = fnvMixByte(h, sb)
+	}
 	return h
 }
 
@@ -133,6 +202,7 @@ type reusedVisCheck struct {
 	vis              visualFacet
 	sty              layoutStyle
 	colorBind        colorBindNode
+	hitSlop          [4]float32
 	clip             ClipMode
 	corner           CornerStyle
 	dir              Dir
@@ -145,8 +215,10 @@ type reusedVisCheck struct {
 	hadImage         bool
 	hadSVG           bool
 	hadDraw          bool
+	hadText          bool
 	sparseVisHash    uint64
 	sparseBorderHash uint64
+	textMetaHash     uint64
 }
 
 type buildFrame struct {
@@ -165,8 +237,33 @@ type buildFrame struct {
 	listChanged          bool
 	reordered            bool
 	hasPendingChildPrune bool
+	bodyCalledLen        uint8
+	bodyCalled           [4]NodeID
 	oldKeyCache          map[NodeKey]int
 	seenKeys             map[NodeKey]NodeID
+}
+
+func (fr *buildFrame) hasBodyCalled(id NodeID) bool {
+	for i := range int(fr.bodyCalledLen) {
+		if fr.bodyCalled[i] == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (fr *buildFrame) markBodyCalled(id NodeID) {
+	if fr.hasBodyCalled(id) {
+		return
+	}
+	if int(fr.bodyCalledLen) < len(fr.bodyCalled) {
+		fr.bodyCalled[fr.bodyCalledLen] = id
+		fr.bodyCalledLen++
+	} else {
+		// Keep the most recent containers so h.Body(fn1).Body(fn2) always hits.
+		copy(fr.bodyCalled[:], fr.bodyCalled[1:])
+		fr.bodyCalled[len(fr.bodyCalled)-1] = id
+	}
 }
 
 func (v *Root) pushParent(c *Ctx, parent NodeID) {
@@ -189,6 +286,36 @@ func (v *Root) pushParent(c *Ctx, parent NodeID) {
 		oldCursor:        oldStart,
 		oldEnd:           len(c.oldSibScratch),
 		reusedCheckStart: len(c.reusedChecks),
+		pathHash:         ph,
+	})
+	v.buildDepth.Store(int32(len(c.buildFrames)))
+	c.curParent = parent
+}
+
+// pushParentAppend opens a child-declaration frame on parent without detaching
+// or pruning children already added during an earlier sequential Body() call
+// in the same build pass.
+func (v *Root) pushParentAppend(c *Ctx, parent NodeID) {
+	v.hdr(parent).Dirty &^= nodeDirtyPendingChildren
+	var last NodeID
+	var ord uint32
+	for cur := v.hdr(parent).FirstChild; cur != 0; cur = v.hdr(cur).NextSibling {
+		last = cur
+		ord++
+	}
+	ph := uint64(v.hdr(parent).Key)
+	if ph == 0 {
+		ph = fnvMixU32(fnvOffset64, uint32(c.curScope))
+	}
+	oldPos := len(c.oldSibScratch)
+	c.buildFrames = append(c.buildFrames, buildFrame{
+		parent:           parent,
+		oldStart:         oldPos,
+		oldCursor:        oldPos,
+		oldEnd:           oldPos,
+		reusedCheckStart: len(c.reusedChecks),
+		newLast:          last,
+		ordinal:          ord,
 		pathHash:         ph,
 	})
 	v.buildDepth.Store(int32(len(c.buildFrames)))
@@ -272,6 +399,16 @@ func (v *Root) popParent(c *Ctx) {
 				v.markNodeDirty(rc.id, nodeDirtySubtreeEmit)
 			}
 		}
+		if rc.hadText {
+			if tx := v.nodeText(rc.id); tx != nil {
+				tx.reusedPending = false
+				if hashTextMeta(tx) != rc.textMetaHash {
+					tx.layout = nil
+					tx.dirty = true
+					v.markNodeDirty(rc.id, nodeDirtyLayout|nodeDirtySubtreeEmit)
+				}
+			}
+		}
 		if !v.hasEmittedOnce {
 			continue
 		}
@@ -289,13 +426,14 @@ func (v *Root) popParent(c *Ctx) {
 		}
 		sparseVisChanged := (curSparse^rc.prevSparse)&sparseVisualCheckMask != 0 ||
 			(curSparse&sparseVisualCheckMask != 0 && v.hashSparseVisuals(rc.id, curSparse) != rc.sparseVisHash)
-		if *curVis != rc.vis || curCB != rc.colorBind || borderChanged || sparseVisChanged ||
+		hitSlopChanged := v.box(rc.id).HitSlop != rc.hitSlop
+		if *curVis != rc.vis || curCB != rc.colorBind || borderChanged || sparseVisChanged || hitSlopChanged ||
 			rn.ClipMode != rc.clip || rn.CornerStyle != rc.corner || rn.ZOrder != rc.zorder || curFlags != rc.visFlags ||
 			curInteract != rc.hadInteract || rn.HitFlags != rc.hitFlags ||
 			rc.hadImage != (rn.SparseMask&sparseImage != 0) || rc.hadSVG != (rn.SparseMask&sparseSVG != 0) || rc.hadDraw != (rn.SparseMask&sparseDraw != 0) {
 			v.markNodeDirty(rc.id, nodeDirtySubtreeEmit)
 		}
-		if curInteract != rc.hadInteract || rn.HitFlags != rc.hitFlags || rn.ZOrder != rc.zorder || curFlags != rc.visFlags {
+		if curInteract != rc.hadInteract || rn.HitFlags != rc.hitFlags || rn.ZOrder != rc.zorder || curFlags != rc.visFlags || hitSlopChanged {
 			v.hitOrderDirty = true
 			v.markFocusNode(rc.id)
 		}
@@ -394,8 +532,13 @@ func (v *Root) reconcileChild(parent NodeID, key NodeKey, kind nodeKind) (NodeID
 			hadImage := prevSparse&sparseImage != 0
 			hadSVG := prevSparse&sparseSVG != 0
 			hadDraw := prevSparse&sparseDraw != 0
-			if v.hasEmittedOnce || prevSparse != 0 || n.InteractIdx != 0 || prevFlags&nodeFlagAnchor != 0 {
-				var visHash, brdHash uint64
+			var tx *textNodeState
+			if kind == nodeText {
+				tx = v.nodeText(id)
+			}
+			hadText := tx != nil
+			if v.hasEmittedOnce || prevSparse != 0 || n.InteractIdx != 0 || prevFlags&nodeFlagAnchor != 0 || hadText {
+				var visHash, brdHash, txHash uint64
 				if v.hasEmittedOnce {
 					if prevSparse&sparseVisualCheckMask != 0 {
 						visHash = v.hashSparseVisuals(id, prevSparse)
@@ -404,11 +547,15 @@ func (v *Root) reconcileChild(parent NodeID, key NodeKey, kind nodeKind) (NodeID
 						brdHash = hashBorder(v.borders[id])
 					}
 				}
+				if hadText {
+					txHash = hashTextMeta(tx)
+				}
 				c.reusedChecks = append(c.reusedChecks, reusedVisCheck{
 					id:               id,
 					vis:              *v.vis(id),
 					sty:              *v.sty(id),
 					colorBind:        prevCB,
+					hitSlop:          v.box(id).HitSlop,
 					clip:             n.ClipMode,
 					corner:           n.CornerStyle,
 					dir:              n.Dir,
@@ -421,8 +568,10 @@ func (v *Root) reconcileChild(parent NodeID, key NodeKey, kind nodeKind) (NodeID
 					hadImage:         hadImage,
 					hadSVG:           hadSVG,
 					hadDraw:          hadDraw,
+					hadText:          hadText,
 					sparseVisHash:    visHash,
 					sparseBorderHash: brdHash,
+					textMetaHash:     txHash,
 				})
 			}
 			if v.hasEmittedOnce {
@@ -436,7 +585,15 @@ func (v *Root) reconcileChild(parent NodeID, key NodeKey, kind nodeKind) (NodeID
 			n.HitFlags, n.ZOrder, n.ClipMode, n.CornerStyle, n.Cursor, n.Dir = 0, 0, ClipNone, CornerAuto, 0, DirAuto
 			*v.vis(id) = visualFacet{Opacity: 1}
 			*v.sty(id) = layoutStyle{}
-			v.box(id).HasHitSlop = false
+			b := v.box(id)
+			b.HitSlop = [4]float32{}
+			b.HasHitSlop = false
+			if hadText {
+				tx.opts = TextOpts{}
+				tx.spans = tx.spans[:0]
+				tx.selectable = false
+				tx.reusedPending = true
+			}
 			if n.InteractIdx != 0 {
 				v.resetInteractForReuse(id)
 			}

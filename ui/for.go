@@ -511,7 +511,7 @@ func (v *Root) canWindowForParent(parentNode NodeID, allowInDev bool) (scrollNod
 		return 0, false, false
 	}
 	horizontal = pk == nodeRow
-	if ph.Flags&(nodeFlagPortal|nodeFlagFloat) != 0 || v.vis(parentNode).HasTransform || pst.MainAlign != AlignStart {
+	if ph.Flags&(nodeFlagPortal|nodeFlagFloat) != 0 || v.vis(parentNode).HasTransform || resolveAlign(pst.MainAlign, AlignStart) != AlignStart {
 		return 0, false, false
 	}
 	if horizontal && v.effectiveDir(parentNode) == DirRTL {
@@ -520,7 +520,7 @@ func (v *Root) canWindowForParent(parentNode NodeID, allowInDev bool) (scrollNod
 	_, crossIdx := axisIndices(horizontal)
 	crossSz := axisSizeStyle(pst, crossIdx)
 	hugCross := crossSz.Kind() == SizeAuto || crossSz.Kind() == SizeHug
-	switch pst.CrossAlign {
+	switch resolveAlign(pst.CrossAlign, AlignStart) {
 	case AlignStart:
 	case AlignStretch, AlignCenter, AlignEnd:
 		if hugCross {
@@ -767,7 +767,7 @@ func (v *Root) layoutForListLinear(
 		chSt := v.sty(ch)
 		ca := crossAl
 		if chSt.HasAlignSelf {
-			ca = chSt.AlignSelf
+			ca = resolveAlign(chSt.AlignSelf, crossAl)
 		}
 		mainAxis, crossAxis := v.linearChildAxes(ch, horizontal)
 		mMin, mMax, cMin, cMax, cAspect, _ := v.axisSizeLimits(ch, horizontal, availMain, availCross)

@@ -56,7 +56,7 @@ func sizeBox(c *Ctx, w, h float32) Node {
 func buildMediaNode(c *Ctx, w, hSize, radius float32, alt string, st imageNodeState) Node {
 	h := sizeBox(c, w, hSize)
 	if radius > 0 {
-		h = h.Radius(radius)
+		h = h.Radius(radius).Clip(ClipRounded)
 	}
 	if alt != "" {
 		h = h.Access(Access{Role: input.RoleImage, Label: alt})
@@ -112,7 +112,7 @@ func Texture(c *Ctx, tex gpu.TextureHandle, opts ...TextureOpts) Node {
 	return buildMediaNode(c, o.Width, o.Height, o.Radius, o.Alt, imageNodeState{tex: tex, fit: o.Fit, tint: o.Tint, srcW: srcW, srcH: srcH, filterNearest: o.FilterNearest, isTex: true})
 }
 
-func (v *Root) emitImageNode(_ NodeID, rect geom.RectF, im *imageNodeState) {
+func (v *Root) emitImageNode(id NodeID, rect geom.RectF, im *imageNodeState) {
 	if im == nil || rect.W <= 0 || rect.H <= 0 || (im.isTex && !im.tex.Valid()) || (!im.isTex && !im.img.Valid()) {
 		return
 	}
@@ -127,6 +127,18 @@ func (v *Root) emitImageNode(_ NodeID, rect geom.RectF, im *imageNodeState) {
 	if im.tint != (Color{}) {
 		tint = im.tint.Premul()
 	}
+	var extra0 float32
+	if id != 0 && v.hdr(id).ClipMode != ClipRounded {
+		if r := v.vis(id).Radii; r[0] > 0 && r[0] == r[1] && r[1] == r[2] && r[2] == r[3] {
+			extra0 = r[0]
+			switch v.resolveCornerStyle(v.hdr(id).CornerStyle) {
+			case CornerContinuous:
+				flags |= scene.FlagSquircle
+			case CornerBevel:
+				flags |= scene.FlagBevel
+			}
+		}
+	}
 	srcW, srcH := im.srcW, im.srcH
 	if srcW <= 0 || srcH <= 0 {
 		srcW, srcH = mediaIntrinsicSize(v, im.isTex, imgID, texID, float32(srcW), float32(srcH))
@@ -134,7 +146,7 @@ func (v *Root) emitImageNode(_ NodeID, rect geom.RectF, im *imageNodeState) {
 	dst, uv := computeImageFitRects(rect, srcW, srcH, im.fit)
 	v.enc.EmitItem(scene.KindImage, scene.ParamID(itemID), 0, scene.PackXFFlags(v.enc.CurrentTransform(), flags),
 		[4]float32{float32(dst.X), float32(dst.Y), float32(dst.W), float32(dst.H)}, tint,
-		[4]float32{float32(uv.X), float32(uv.Y), float32(uv.W), float32(uv.H)}, 0,
+		[4]float32{float32(uv.X), float32(uv.Y), float32(uv.W), float32(uv.H)}, extra0,
 		[4]float32{float32(dst.X), float32(dst.Y), float32(dst.X + dst.W), float32(dst.Y + dst.H)}, scene.BucketUnified)
 }
 

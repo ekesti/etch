@@ -73,7 +73,10 @@ func EdgeTRBL(t, r, b, l float32) Edge { return Edge{Top: t, Right: r, Bottom: b
 type Align uint8
 
 const (
-	AlignStart Align = iota
+	// AlignAuto selects the container's default alignment (AlignStart in Row/Col/Wrap/Box,
+	// AlignStretch in Grid).
+	AlignAuto Align = iota
+	AlignStart
 	AlignCenter
 	AlignEnd
 	AlignStretch

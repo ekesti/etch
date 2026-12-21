@@ -158,12 +158,12 @@ func (v *Root) measureNodeIndep(id NodeID, availW, availH float32, forceW, force
 			if v.hdr(ch).Flags&nodeFlagCollapsed != 0 || v.isEffectiveFloat(ch) || v.isTransparentEmptyScope(ch) {
 				continue
 			}
-			if cst := v.sty(ch); w >= 0 && cst.W.Kind() == SizeFill && innerAvailW < 1e8 {
+			if effW := v.effectiveAxis(ch, 0); w >= 0 && effW.Kind() == SizeFill && innerAvailW < 1e8 {
 				cMinW, cMaxW := float32(0), float32(math.MaxFloat32)
-				if hasSizeLimits(cst) {
+				if hasSizeLimits(v.sty(ch)) {
 					cMinW, cMaxW, _, _, _ = v.sizeLimits(ch, innerAvailW, innerAvailH)
 				}
-				items = append(items, wrapMItem{id: ch, w: min(max(0, cMinW), cMaxW), flexW: max(cst.W.Value(), 1), maxW: cMaxW})
+				items = append(items, wrapMItem{id: ch, w: min(max(0, cMinW), cMaxW), flexW: max(effW.Value(), 1), maxW: cMaxW})
 				allIndepW, allIndepH = false, false
 			} else {
 				cw, chSz, cb, ciW, ciH := v.measureNodeIndep(ch, innerAvailW, innerAvailH, false, false, rtl)
@@ -256,9 +256,9 @@ func (v *Root) measureNodeIndep(id NodeID, availW, availH float32, forceW, force
 			if lk == nodeScope {
 				return forceW && (ew == SizeAuto || ew == SizeFill), forceH && (eh == SizeAuto || eh == SizeFill)
 			}
-			ca := crossAl
+			ca := resolveAlign(crossAl, AlignStart)
 			if cst := v.sty(ch); cst.HasAlignSelf {
-				ca = cst.AlignSelf
+				ca = resolveAlign(cst.AlignSelf, ca)
 			}
 			switch lk {
 			case nodeRow:

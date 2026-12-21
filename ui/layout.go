@@ -72,8 +72,9 @@ func borderInwardFactor(pos BorderPosition) float32 {
 }
 
 func (v *Root) nodeContentInsets(id NodeID, rtl bool) Edge {
-	e := v.sty(id).Pad
-	if rtl && v.hdr(id).Flags&nodeFlagPadLogical != 0 {
+	st := v.sty(id)
+	e := st.Pad
+	if rtl && st.PadLogicalMask != 0 {
 		e.Left, e.Right = e.Right, e.Left
 	}
 	if v.vis(id).HasBorder {
@@ -141,9 +142,16 @@ func clampConstraintSize(w, h, minW, maxW, minH, maxH, aspect float32, wFixed, h
 	return min(max(w, minW), maxW), min(max(h, minH), maxH)
 }
 
+func resolveAlign(a, def Align) Align {
+	if a == AlignAuto {
+		return def
+	}
+	return a
+}
+
 func flipRTLAlign(a Align, flip bool) Align {
 	if flip {
-		if a == AlignStart {
+		if a == AlignAuto || a == AlignStart {
 			return AlignEnd
 		}
 		if a == AlignEnd {
@@ -447,7 +455,7 @@ func (v *Root) layoutBoxOrStack(
 	maxR, maxB := insets.Left, insets.Top
 	isScope := hdr.Kind == nodeScope
 	alignBox := hdr.Kind == nodeZStack || hdr.Kind == nodeBox
-	crossAl, mainAl := st.CrossAlign, st.MainAlign
+	crossAl, mainAl := resolveAlign(st.CrossAlign, AlignStart), resolveAlign(st.MainAlign, AlignStart)
 	firstBase := float32(-1)
 	scratchBase := len(v.layoutChildScratch)
 	needFillPass2 := false
@@ -519,7 +527,7 @@ func (v *Root) layoutBoxOrStack(
 			if boxItems[i].frozen {
 				axH, axV := mainAl, crossAl
 				if cst := v.sty(ch); cst.HasAlignSelf {
-					axH, axV = cst.AlignSelf, cst.AlignSelf
+					axH, axV = resolveAlign(cst.AlignSelf, mainAl), resolveAlign(cst.AlignSelf, crossAl)
 				}
 				cr := &v.box(ch).Rect
 				cr[0] = insets.Left + crossAlignOffset(flipRTLAlign(axH, rtl), cr[2], finInnerW)
@@ -629,7 +637,7 @@ func (v *Root) effectiveScopeLayout(id NodeID, hdr *nodeHeader, st *layoutStyle)
 			} else if pk == nodeCol && gapRow == 0 {
 				gapRow = pst.GapRow
 			}
-			if crossAl == AlignStart {
+			if crossAl == AlignAuto {
 				crossAl = pst.CrossAlign
 			}
 			return lk, gapCol, gapRow, crossAl

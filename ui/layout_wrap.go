@@ -10,7 +10,7 @@ type wrapLineItem struct {
 func (v *Root) layoutWrap(parent NodeID, rtl bool, insets Edge, innerW, innerH float32, hugW, hugH bool) (usedW, usedH, outBaseline float32, hasFloat bool) {
 	hdr, st := v.hdr(parent), v.sty(parent)
 	colGap, rowGap := st.GapCol, st.GapRow
-	alignContent, mainAl, crossAl := st.AlignContent, st.MainAlign, st.CrossAlign
+	alignContent, mainAl, crossAl := resolveAlign(st.AlignContent, AlignStart), resolveAlign(st.MainAlign, AlignStart), resolveAlign(st.CrossAlign, AlignStart)
 
 	childBase := len(v.layoutChildScratch)
 	lineBase := len(v.layoutLineScratch)
@@ -30,8 +30,9 @@ func (v *Root) layoutWrap(parent NodeID, rtl bool, insets Edge, innerW, innerH f
 		if hasSizeLimits(cst) {
 			cMinW, cMaxW, cMinH, cMaxH, _ = v.sizeLimits(ch, innerW, innerH)
 		}
-		if !hugW && cst.W.Kind() == SizeFill {
-			flexW, mainSz = max(cst.W.Value(), 1), min(max(0, cMinW), cMaxW)
+		effW := v.effectiveAxis(ch, 0)
+		if !hugW && effW.Kind() == SizeFill {
+			flexW, mainSz = max(effW.Value(), 1), min(max(0, cMinW), cMaxW)
 		} else {
 			mw, mh, _ := v.measureNode(ch, innerW, innerH, false, false, rtl)
 			mainSz, crossSz = min(max(mw, cMinW), cMaxW), min(max(mh, cMinH), cMaxH)
@@ -94,7 +95,7 @@ func (v *Root) layoutWrap(parent NodeID, rtl bool, insets Edge, innerW, innerH f
 			it.frozen = prevRect[2] != cr[2] || prevRect[3] != cr[3]
 			ca := crossAl
 			if v.sty(it.id).HasAlignSelf {
-				ca = v.sty(it.id).AlignSelf
+				ca = resolveAlign(v.sty(it.id).AlignSelf, crossAl)
 			}
 			if ca == AlignBaseline {
 				hasBase, maxBase, maxDesc = true, max(maxBase, it.baseline), max(maxDesc, it.crossSz-it.baseline)
@@ -136,7 +137,7 @@ func (v *Root) layoutWrap(parent NodeID, rtl bool, insets Edge, innerW, innerH f
 			}
 			ca := crossAl
 			if v.sty(it.id).HasAlignSelf {
-				ca = v.sty(it.id).AlignSelf
+				ca = resolveAlign(v.sty(it.id).AlignSelf, crossAl)
 			}
 			offY := crossAlignOffset(ca, it.crossSz, ln.crossSize)
 			if ca == AlignBaseline && ln.maxBase > 0 {
