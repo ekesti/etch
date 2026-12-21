@@ -5,6 +5,7 @@ package metal
 import (
 	"testing"
 
+	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/gfx/scene"
 )
@@ -150,5 +151,41 @@ func TestAnalyzeMainPassPlanDrawableRead(t *testing.T) {
 	}
 	if _, _, _, _, need := analyzeMainPassPlan(scCustom, planPlain, gpu.Resources{}, true); !need {
 		t.Fatal("custom item with CustomBindBackdrop must require drawable read")
+	}
+}
+
+func TestAnalyzeMainPassPlanElidedIdleLayerKeepsPartialDamage(t *testing.T) {
+	caps := gpu.Caps{Backend: gpu.BackendMetal, UnifiedMemory: true, MaxMemorylessDepth: gpu.DefaultMaxMemorylessDepth}
+	sc := &scene.GPUScene{
+		Scale: 1, LayoutWidth: 800, LayoutHeight: 600,
+		Spans: []scene.SpanDesc{
+			{FirstItem: 0, ItemCount: 1, LayerOpIdx: -1},
+			{FirstItem: 1, ItemCount: 1, LayerOpIdx: 0},
+		},
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 1.0, Blend: scene.BlendNormal, Bounds: geom.RectF{X: 10, Y: 10, W: 100, H: 40}},
+			{Kind: scene.LayerOpPop, SpanIdx: 2},
+		},
+	}
+	var comp gpu.RDGCompiler
+	var plan gpu.RDGPlan
+	comp.Compile(sc, caps, scene.CullCPU, geom.RectF{W: 800, H: 600}, &plan)
+
+	tbdrAtts, tbdrTier, tbdrPriv, mainStore, needRead := analyzeMainPassPlan(sc, &plan, gpu.Resources{}, true)
+	if tbdrAtts != 0 || tbdrTier != -1 || tbdrPriv || mainStore || needRead {
+		t.Fatalf("elided idle opacity-1.0 layer forced TBDR/store: atts=%d tier=%d priv=%v store=%v read=%v", tbdrAtts, tbdrTier, tbdrPriv, mainStore, needRead)
+	}
+	// Even without framebuffer fetch, elided layers must not force mainNeedStore.
+	_, _, _, mainStoreNoFBF, _ := analyzeMainPassPlan(sc, &plan, gpu.Resources{}, false)
+	if mainStoreNoFBF {
+		t.Fatal("elided idle opacity-1.0 layer must not force mainNeedStore when !supportsFBF")
+	}
+
+	// Dropping opacity below 1.0 activates TBDR attachment cleanly.
+	sc.LayerOps[0].Opacity = 0.5
+	comp.Compile(sc, caps, scene.CullCPU, geom.RectF{W: 800, H: 600}, &plan)
+	tbdrAtts, tbdrTier, _, _, _ = analyzeMainPassPlan(sc, &plan, gpu.Resources{}, true)
+	if tbdrAtts != 1 || tbdrTier != 0 {
+		t.Fatalf("active opacity-0.5 layer: atts=%d tier=%d, want 1, 0", tbdrAtts, tbdrTier)
 	}
 }

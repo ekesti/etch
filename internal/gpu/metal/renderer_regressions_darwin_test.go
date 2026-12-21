@@ -196,8 +196,8 @@ fragment float4 _etch_custom_fs(_CustomIn in [[stage_in]], texture2d<float> t0 [
 				{FirstItem: 1, ItemCount: 2, LayerOpIdx: 0},
 			}
 			sc.LayerOps = []scene.LayerOp{
-				{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 1.0, Bounds: geom.RectF{X: 20, Y: 16, W: 80, H: 60}},
-				{Kind: scene.LayerOpPop, SpanIdx: 2, Opacity: 1.0, Bounds: geom.RectF{X: 20, Y: 16, W: 80, H: 60}},
+				{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 0.99, Bounds: geom.RectF{X: 20, Y: 16, W: 80, H: 60}},
+				{Kind: scene.LayerOpPop, SpanIdx: 2, Opacity: 0.99, Bounds: geom.RectF{X: 20, Y: 16, W: 80, H: 60}},
 			}
 			addTestBounds(sc)
 			sc.Bounds[2].PSOBucket = scene.PackCustomRef(gpu.MaterialID(swapRB), 1)
@@ -246,10 +246,10 @@ fragment float4 _etch_custom_fs(_CustomIn in [[stage_in]], texture2d<float> t0 [
 			{FirstItem: 2, ItemCount: 2, LayerOpIdx: 1},
 		}
 		sc.LayerOps = []scene.LayerOp{
-			{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 1.0, Bounds: geom.RectF{X: 10, Y: 10, W: 100, H: 76}},
-			{Kind: scene.LayerOpPush, SpanIdx: 2, Opacity: 1.0, Bounds: geom.RectF{X: 24, Y: 20, W: 64, H: 48}},
-			{Kind: scene.LayerOpPop, SpanIdx: 3, Opacity: 1.0, Bounds: geom.RectF{X: 24, Y: 20, W: 64, H: 48}},
-			{Kind: scene.LayerOpPop, SpanIdx: 3, Opacity: 1.0, Bounds: geom.RectF{X: 10, Y: 10, W: 100, H: 76}},
+			{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 0.99, Bounds: geom.RectF{X: 10, Y: 10, W: 100, H: 76}},
+			{Kind: scene.LayerOpPush, SpanIdx: 2, Opacity: 0.99, Bounds: geom.RectF{X: 24, Y: 20, W: 64, H: 48}},
+			{Kind: scene.LayerOpPop, SpanIdx: 3, Opacity: 0.99, Bounds: geom.RectF{X: 24, Y: 20, W: 64, H: 48}},
+			{Kind: scene.LayerOpPop, SpanIdx: 3, Opacity: 0.99, Bounds: geom.RectF{X: 10, Y: 10, W: 100, H: 76}},
 		}
 		addTestBounds(sc)
 		sc.Bounds[3].PSOBucket = scene.PackCustomRef(gpu.MaterialID(swapRB), 1)

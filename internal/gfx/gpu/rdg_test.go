@@ -390,3 +390,101 @@ func TestRDGClampAndPixelsSnapsToPhysicalPixelGrid(t *testing.T) {
 		})
 	}
 }
+
+func TestRDGElidesNoOpOpacityOneLayerPush(t *testing.T) {
+	t.Parallel()
+	tbdrCaps := Caps{Backend: BackendMetal, UnifiedMemory: true, MaxMemorylessDepth: DefaultMaxMemorylessDepth}
+	imrCaps := Caps{Backend: BackendVulkan, IMRScratchBudgetBytes: DefaultIMRScratchBudgetBytes}
+	vp := geom.RectF{W: 800, H: 600}
+
+	// 1. Idle opacity-1.0 LayerOpPush/Pop elides cleanly on both TBDR and IMR (0 targets, 1 merged MainRender).
+	scIdle := &scene.GPUScene{
+		Scale: 1, LayoutWidth: 800, LayoutHeight: 600,
+		Spans: []scene.SpanDesc{
+			{FirstItem: 0, ItemCount: 1, LayerOpIdx: -1},
+			{FirstItem: 1, ItemCount: 2, LayerOpIdx: 0},
+			{FirstItem: 3, ItemCount: 1, LayerOpIdx: -1},
+		},
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 1.0, Blend: scene.BlendNormal, Bounds: geom.RectF{X: 10, Y: 10, W: 100, H: 40}},
+			{Kind: scene.LayerOpPop, SpanIdx: 2},
+		},
+	}
+	for _, tc := range []struct {
+		name string
+		caps Caps
+	}{{"tbdr", tbdrCaps}, {"imr", imrCaps}} {
+		var c RDGCompiler
+		var plan RDGPlan
+		c.Compile(scIdle, tc.caps, scene.CullCPU, vp, &plan)
+		if len(plan.Targets) != 0 {
+			t.Fatalf("%s: expected 0 targets for elided opacity-1.0 LayerOpPush, got %d", tc.name, len(plan.Targets))
+		}
+		if len(plan.Passes) != 1 || plan.Passes[0].Kind != RDGPassMainRender || plan.Passes[0].SpanStart != 0 || plan.Passes[0].SpanCount != 3 {
+			t.Fatalf("%s: expected single merged MainRender(0..3), got %+v", tc.name, plan.Passes)
+		}
+	}
+
+	// 2. Opacity-1.0 LayerOpPush wrapping LayerOpMaskBegin MUST NOT be elided.
+	scMask := &scene.GPUScene{
+		Scale: 1, LayoutWidth: 800, LayoutHeight: 600,
+		Spans: []scene.SpanDesc{
+			{FirstItem: 0, ItemCount: 1, LayerOpIdx: 0},
+			{FirstItem: 1, ItemCount: 1, LayerOpIdx: 1},
+		},
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 1.0, Blend: scene.BlendNormal, Bounds: geom.RectF{W: 100, H: 100}},
+			{Kind: scene.LayerOpMaskBegin, SpanIdx: 0, Mask: scene.MaskAlpha, Opacity: 1.0, Bounds: geom.RectF{W: 100, H: 100}},
+			{Kind: scene.LayerOpMaskEnd, SpanIdx: 1},
+			{Kind: scene.LayerOpPop, SpanIdx: 2},
+		},
+	}
+	var c RDGCompiler
+	var plan RDGPlan
+	c.Compile(scMask, tbdrCaps, scene.CullCPU, vp, &plan)
+	if len(plan.Targets) != 2 {
+		t.Fatalf("masked opacity-1.0 LayerOpPush was wrongly elided: len(Targets)=%d, want 2", len(plan.Targets))
+	}
+
+	// 3. Opacity-1.0 LayerOpPush with Blend, ColorFilter, Blur, or Opacity < 1 MUST NOT be elided.
+	nonElidable := []struct {
+		name string
+		op   scene.LayerOp
+	}{
+		{"blend", scene.LayerOp{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 1.0, Blend: scene.BlendMultiply, Bounds: geom.RectF{W: 64, H: 64}}},
+		{"colorFilter", scene.LayerOp{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 1.0, ColorFilter: [4]float32{1, 0, 0, 1}, Bounds: geom.RectF{W: 64, H: 64}}},
+		{"blur", scene.LayerOp{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 1.0, BlurRadius: 4, EffectPad: 12, Bounds: geom.RectF{W: 64, H: 64}}},
+		{"partialOpacity", scene.LayerOp{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 0.8, Bounds: geom.RectF{W: 64, H: 64}}},
+	}
+	for _, tc := range nonElidable {
+		sc := &scene.GPUScene{
+			Scale: 1, LayoutWidth: 800, LayoutHeight: 600,
+			Spans:    []scene.SpanDesc{{FirstItem: 0, ItemCount: 1}, {FirstItem: 1, ItemCount: 1}},
+			LayerOps: []scene.LayerOp{tc.op, {Kind: scene.LayerOpPop, SpanIdx: 2}},
+		}
+		c.Compile(sc, tbdrCaps, scene.CullCPU, vp, &plan)
+		if len(plan.Targets) == 0 {
+			t.Fatalf("%s: non-noop LayerOpPush was wrongly elided", tc.name)
+		}
+	}
+
+	// 4. Nested idle LayerOpPush inside real Opacity:0.5 layer elides inner only (1 target total).
+	scNested := &scene.GPUScene{
+		Scale: 1, LayoutWidth: 800, LayoutHeight: 600,
+		Spans: []scene.SpanDesc{
+			{FirstItem: 0, ItemCount: 1},
+			{FirstItem: 1, ItemCount: 1},
+			{FirstItem: 2, ItemCount: 1},
+		},
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 0.5, Bounds: geom.RectF{W: 200, H: 100}},
+			{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 1.0, Bounds: geom.RectF{W: 100, H: 50}},
+			{Kind: scene.LayerOpPop, SpanIdx: 2},
+			{Kind: scene.LayerOpPop, SpanIdx: 3},
+		},
+	}
+	c.Compile(scNested, tbdrCaps, scene.CullCPU, vp, &plan)
+	if len(plan.Targets) != 1 {
+		t.Fatalf("nested idle inside active layer: len(Targets)=%d, want 1", len(plan.Targets))
+	}
+}

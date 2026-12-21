@@ -17,8 +17,8 @@ import (
 // Render executes sc according to plan and res on Metal 3.0/3.2 with 0 steady-state allocs.
 func analyzeMainPassPlan(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resources, supportsFBF bool) (tbdrAtts, tbdrTier int, tbdrNeedPrivate, mainNeedStore, needDrawableRead bool) {
 	tbdrTier = -1
-	mainNeedStore = !supportsFBF && len(sc.LayerOps) > 0
-	if plan.Mode == gpu.RDGLowerTBDRMemoryless && len(sc.LayerOps) > 0 {
+	mainNeedStore = !supportsFBF && len(plan.Targets) > 0
+	if plan.Mode == gpu.RDGLowerTBDRMemoryless && len(plan.Targets) > 0 {
 		d, maxD := 0, 0
 		for i := range plan.Passes {
 			switch p := &plan.Passes[i]; p.Kind {

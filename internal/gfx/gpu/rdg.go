@@ -91,7 +91,22 @@ type RDGCompiler struct {
 	tmpPasses            []RDGPass
 	pairStack            []int
 	opPaired             []bool
+	opHasMask            []bool
+	opElided             []bool
 	atlasX, atlasY, rowH uint32
+}
+
+// isNoOpLayerPush reports whether a paired LayerOpPush has no compositing effect
+// (opacity == 1, normal blend, no mask/blur/pad/color-filter) and can be elided
+// when it has no direct child LayerOpMaskBegin.
+func isNoOpLayerPush(op scene.LayerOp) bool {
+	return op.Kind == scene.LayerOpPush &&
+		op.Opacity >= 1.0-1e-4 &&
+		op.Blend == scene.BlendNormal &&
+		op.Mask == scene.MaskNone &&
+		op.BlurRadius <= 0 &&
+		op.EffectPad == 0 &&
+		op.ColorFilter[3] == 0
 }
 
 // Compile lowers sc into dst for caps, cullMode, and viewport.
@@ -118,21 +133,41 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 	}
 	c.stack, c.atlasX, c.atlasY, c.rowH = c.stack[:0], 0, 0, 0
 	c.pairStack = c.pairStack[:0]
-	if cap(c.opPaired) < len(sc.LayerOps) {
-		c.opPaired = make([]bool, len(sc.LayerOps))
+	nOps := len(sc.LayerOps)
+	if cap(c.opPaired) < nOps {
+		c.opPaired = make([]bool, nOps)
 	} else {
-		c.opPaired = c.opPaired[:len(sc.LayerOps)]
+		c.opPaired = c.opPaired[:nOps]
 		clear(c.opPaired)
+	}
+	if cap(c.opHasMask) < nOps {
+		c.opHasMask = make([]bool, nOps)
+	} else {
+		c.opHasMask = c.opHasMask[:nOps]
+		clear(c.opHasMask)
+	}
+	if cap(c.opElided) < nOps {
+		c.opElided = make([]bool, nOps)
+	} else {
+		c.opElided = c.opElided[:nOps]
+		clear(c.opElided)
 	}
 	for i, op := range sc.LayerOps {
 		switch op.Kind {
 		case scene.LayerOpPush, scene.LayerOpMaskBegin, scene.LayerOpEffect:
+			if op.Kind == scene.LayerOpMaskBegin && len(c.pairStack) > 0 {
+				c.opHasMask[c.pairStack[len(c.pairStack)-1]] = true
+			}
 			c.pairStack = append(c.pairStack, i)
 		case scene.LayerOpPop, scene.LayerOpMaskEnd:
 			if n := len(c.pairStack); n > 0 {
 				pushIdx := c.pairStack[n-1]
 				c.pairStack = c.pairStack[:n-1]
 				c.opPaired[pushIdx] = true
+				if op.Kind == scene.LayerOpPop && isNoOpLayerPush(sc.LayerOps[pushIdx]) && !c.opHasMask[pushIdx] {
+					c.opElided[pushIdx] = true
+					c.opElided[i] = true
+				}
 			}
 		}
 	}
@@ -143,6 +178,9 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 	}
 	curSpan, numSpans := uint32(0), uint32(len(sc.Spans))
 	for opIdx, op := range sc.LayerOps {
+		if c.opElided[opIdx] {
+			continue
+		}
 		if targetSpan := min(op.SpanIdx, numSpans); targetSpan > curSpan {
 			curTgt, curOpIdx, curLocal, curROI := int32(-1), int32(-1), false, geom.RectF{}
 			if n := len(c.stack); n > 0 {
