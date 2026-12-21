@@ -159,6 +159,7 @@ type sidebarCtrl struct {
 	hovered           ui.State[bool]
 	focused           ui.State[bool]
 	dragState         ui.State[bool]
+	parentBuildGen    uint64
 	dragging          bool
 	moved             bool
 	startPos          float32
@@ -220,11 +221,13 @@ func Sidebar(
 	}
 
 	root.Body(func() {
-		ui.Scope(c, func(c *ui.Ctx) {
-			st := ui.Use(c, func(s *sidebarCtrl) {
-				s.fallbackWidth.Set(defaultW)
-			})
+		st := ui.Use(c, func(s *sidebarCtrl) {
+			s.fallbackWidth.Set(defaultW)
+		})
+		st.parentBuildGen++
+		paneGen := st.parentBuildGen
 
+		ui.Scope(c, func(c *ui.Ctx) {
 			widthState := o.Width
 			if widthState == nil {
 				widthState = &st.fallbackWidth
@@ -309,7 +312,11 @@ func Sidebar(
 						Role: input.RoleMain,
 					})
 				if renderContent != nil {
-					renderContent(c, ch)
+					ch.Body(func() {
+						ui.Memo(c, paneGen, func(c *ui.Ctx, _ uint64) {
+							renderContent(c, ui.Box(c).Fill())
+						})
+					})
 				}
 			}
 
@@ -703,16 +710,23 @@ func (s *PanelGroupState) syncSpecs(specs []PanelSpec) {
 }
 
 type panelGroupCtrl struct {
-	fallback    PanelGroupState
-	extent      ui.State[float32]
-	extentVal   float32
-	hovered     []*ui.State[bool]
-	focused     []*ui.State[bool]
-	dragged     []*ui.State[bool]
-	dragHandle  int
-	startPos    float32
-	startSizes  []float32
-	startClosed []bool
+	fallback       PanelGroupState
+	extentVal      float32
+	parentBuildGen uint64
+	hovered        []*ui.State[bool]
+	focused        []*ui.State[bool]
+	dragged        []*ui.State[bool]
+	dragHandle     int
+	startPos       float32
+	startSizes     []float32
+	startClosed    []bool
+}
+
+type panelMemoKey struct {
+	gen       uint64
+	idx       int
+	size      float32
+	collapsed bool
 }
 
 func (c *panelGroupCtrl) ensureHandleStates(n int) {
@@ -774,12 +788,14 @@ func PanelGroup(
 	}
 
 	root.Body(func() {
-		ui.Scope(c, func(c *ui.Ctx) {
-			ctrl := ui.Use(c, func(p *panelGroupCtrl) {
-				p.fallback.initFromSpecs(specs)
-				p.dragHandle = -1
-			})
+		ctrl := ui.Use(c, func(p *panelGroupCtrl) {
+			p.fallback.initFromSpecs(specs)
+			p.dragHandle = -1
+		})
+		ctrl.parentBuildGen++
+		paneGen := ctrl.parentBuildGen
 
+		ui.Scope(c, func(c *ui.Ctx) {
 			st := state
 			if st == nil {
 				st = &ctrl.fallback
@@ -789,7 +805,7 @@ func PanelGroup(
 
 			sizes := cloneF32(st.sizes.Get(c))
 			collapsed := cloneBool(st.collapsed.Get(c))
-			ext := ctrl.extent.Get(c)
+			ext := ctrl.extentVal
 
 			if o.Disabled && ctrl.dragHandle >= 0 {
 				idx := ctrl.dragHandle
@@ -845,10 +861,7 @@ func PanelGroup(
 				if isVert {
 					m = float32(bounds.H)
 				}
-				if m != ctrl.extentVal {
-					ctrl.extentVal = m
-					ctrl.extent.Set(m)
-				}
+				ctrl.extentVal = m
 			})
 
 			inner.Body(func() {
@@ -868,22 +881,14 @@ func PanelGroup(
 
 					ui.Key(c, paneKey, func() {
 						ph := ui.Box(c)
-						if ext > 0 {
-							if isVert {
-								ph = ph.Size(ui.Fill, ui.Px(px))
-							} else {
-								ph = ph.Size(ui.Px(px), ui.Fill)
-							}
+						main := ui.Px(0)
+						if !isCol && sz > 0 {
+							main = ui.Flex(sz)
+						}
+						if isVert {
+							ph = ph.Size(ui.Fill, main)
 						} else {
-							main := ui.Px(0)
-							if sz > 0 {
-								main = ui.Flex(sz)
-							}
-							if isVert {
-								ph = ph.Size(ui.Fill, main)
-							} else {
-								ph = ph.Size(main, ui.Fill)
-							}
+							ph = ph.Size(main, ui.Fill)
 						}
 						if isCol {
 							ph = ph.Collapsed()
@@ -896,12 +901,16 @@ func PanelGroup(
 							})
 						}
 						if sp.Render != nil {
-							sp.Render(c, ph, PanelState{
-								ID:        sp.ID,
-								Index:     idx,
-								Size:      sz,
-								PixelSize: px,
-								Collapsed: isCol,
+							ph.Body(func() {
+								ui.Memo(c, panelMemoKey{gen: paneGen, idx: idx, size: sz, collapsed: isCol}, func(c *ui.Ctx, _ panelMemoKey) {
+									sp.Render(c, ui.Box(c).Fill(), PanelState{
+										ID:        sp.ID,
+										Index:     idx,
+										Size:      sz,
+										PixelSize: px,
+										Collapsed: isCol,
+									})
+								})
 							})
 						}
 					})
