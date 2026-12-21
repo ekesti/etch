@@ -345,7 +345,10 @@ func TestDirtyGridCoalesceAndBufferAgeRing(t *testing.T) {
 }
 
 func TestSurfaceCadenceAmbientSkipsIdleTicks(t *testing.T) {
+	ms := &mockDriverSurface{}
 	s := NewSurface(nil, 800, 600, 1)
+	defer s.Destroy()
+	s.AttachConn(&content.Conn{Surface: ms})
 	ch := s.CreateChannel(ChanTween, 0)
 	s.AnimateChannel(ch, 1, AnimSpec{
 		Kind:  ChanTween,
@@ -354,6 +357,7 @@ func TestSurfaceCadenceAmbientSkipsIdleTicks(t *testing.T) {
 	testCommitSurface(s, 1, 1, 800, 600, 1, [4]float32{0, 0, 0, 1}, true, nil)
 
 	const dt = 8333 * time.Microsecond
+	reqBefore := len(ms.requests)
 	renderedCount := 0
 	for i := range 60 {
 		ok, err := s.StepFrame(dt, time.Duration(i+1)*dt)
@@ -363,9 +367,15 @@ func TestSurfaceCadenceAmbientSkipsIdleTicks(t *testing.T) {
 		if ok {
 			renderedCount++
 		}
-		if !s.motionActive.Load() {
-			t.Fatalf("StepFrame[%d]: expected motionActive=true while infinite ambient tween runs", i)
+		if s.motionActive.Load() {
+			t.Fatalf("StepFrame[%d]: expected motionActive=false for ambient-paced tween (must not spin VSync/ProMotion)", i)
 		}
+	}
+	if len(ms.requests) != reqBefore {
+		t.Fatalf("expected 0 VSync requestFrame calls for ambient tween, got %d -> %d", reqBefore, len(ms.requests))
+	}
+	if d, ok := s.ChannelBank().NextWake(); !ok || d <= 0 {
+		t.Fatalf("ambient tween NextWake = (%v, %v), want (>0, true)", d, ok)
 	}
 	if renderedCount < 14 || renderedCount > 20 {
 		t.Fatalf("renderedCount=%d in 60 120Hz frames for 30Hz ambient tween, want ~15-17", renderedCount)
@@ -1046,5 +1056,125 @@ func TestSyncFrameNewlyArmedAnimationsSkipPreIdleDTAndWallDT(t *testing.T) {
 	}
 	if v, _ := s.ChannelBank().Value(delayCh); v != 0 {
 		t.Fatalf("delayed transition after 16ms (delay=150ms) = %v, want 0", v)
+	}
+}
+
+func TestChannelSwitchTransitionSpringTransitionNoTeleport(t *testing.T) {
+	bank := NewChannelBank()
+	ch := bank.Create(ChanTransition, 0)
+	trSpec := AnimSpec{Kind: ChanTransition, Transition: motion.TransitionSpec{Duration: 200 * time.Millisecond}}
+	spSpec := AnimSpec{Kind: ChanSpring, Spring: motion.SpringSnappy()}
+
+	// Phase 1: Transition 0 -> 1, interrupt mid-flight (~0.4).
+	bank.Animate(ch, 1, trSpec)
+	bank.StepAll(80*time.Millisecond, false)
+	v1, _ := bank.Value(ch)
+	if v1 <= 0.2 || v1 >= 0.8 {
+		t.Fatalf("phase 1 mid-flight = %v, want in (0.2, 0.8)", v1)
+	}
+
+	// Phase 2: Switch to Spring toward 0, advance until well below v1.
+	bank.Animate(ch, 0, spSpec)
+	for range 12 {
+		bank.StepAll(16*time.Millisecond, false)
+	}
+	v2, _ := bank.Value(ch)
+	if v2 >= v1-0.1 {
+		t.Fatalf("phase 2 spring value = %v, expected well below %v", v2, v1)
+	}
+
+	// Phase 3: Switch back to Transition toward 1 (same target as Phase 1!).
+	// Must start smoothly from v2 without teleporting back to stale v1 or snapping in 0 frames.
+	bank.Animate(ch, 1, trSpec)
+	if !bank.IsActive(ch) {
+		t.Fatal("phase 3 transition unexpectedly inactive (0-frame snap)")
+	}
+	bank.StepAll(16*time.Millisecond, false)
+	v3, _ := bank.Value(ch)
+	if v3 < v2 || v3 > v2+0.25 {
+		t.Fatalf("phase 3 first step = %v (from v2=%v, stale v1=%v): teleported or snapped", v3, v2, v1)
+	}
+	bank.StepAll(200*time.Millisecond, false)
+	vEnd, _ := bank.Value(ch)
+	if bank.IsActive(ch) || vEnd != 1 {
+		t.Fatalf("phase 3 settled = (%v, active=%v), want (1, false)", vEnd, bank.IsActive(ch))
+	}
+}
+
+func TestChannelSetExprNoOpSkipsTopoAndWake(t *testing.T) {
+	ms := &mockDriverSurface{}
+	s := NewSurface(nil, 400, 200, 1)
+	defer s.Destroy()
+	s.AttachConn(&content.Conn{Surface: ms})
+
+	base := s.CreateChannel(ChanScroll, 0)
+	expr := s.CreateChannel(ChanExpr, 0)
+	s.SetExpr(expr, ExprMul, base, 0, 0, 0, 0.01)
+	testCommitSurface(s, 1, 1, 400, 200, 1, [4]float32{0, 0, 0, 1}, true, nil)
+
+	// Render initial frame to clear dirty state and build topo.
+	if _, err := s.StepFrame(16*time.Millisecond, 16*time.Millisecond); err != nil {
+		t.Fatalf("initial StepFrame: %v", err)
+	}
+	reqBefore := len(ms.requests)
+	skipsBefore := s.IdleSkips
+
+	// Re-applying identical SetExpr must not mark topoDirty, bankChanged, or wake Surface.
+	if changed := s.SetExpr(expr, ExprMul, base, 0, 0, 0, 0.01); changed {
+		t.Fatal("unchanged SetExpr returned true")
+	}
+	if s.ChannelBank().topoDirty {
+		t.Fatal("unchanged SetExpr marked topoDirty")
+	}
+	if s.ChannelBank().HasPendingChanges() {
+		t.Fatal("unchanged SetExpr marked HasPendingChanges")
+	}
+	if len(ms.requests) != reqBefore {
+		t.Fatalf("unchanged SetExpr triggered wake (%d -> %d)", reqBefore, len(ms.requests))
+	}
+	rendered, err := s.StepFrame(16*time.Millisecond, 32*time.Millisecond)
+	if err != nil || rendered || s.IdleSkips != skipsBefore+1 {
+		t.Fatalf("expected IdleSkip after unchanged SetExpr: rendered=%v err=%v skips=%d->%d", rendered, err, skipsBefore, s.IdleSkips)
+	}
+}
+
+func TestTargetRectSizeExpandsEnclosingLayerOpBounds(t *testing.T) {
+	s := NewSurface(nil, 400, 300, 1)
+	defer s.Destroy()
+	wCh := s.CreateChannel(ChanSpring, 100)
+	hCh := s.CreateChannel(ChanSpring, 50)
+
+	var opIdx int32
+	testCommitSurface(s, 1, 1, 400, 300, 1, [4]float32{0, 0, 0, 1}, true, func(enc *Encoder) {
+		enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpPush, Opacity: 0.5, Bounds: geom.RectF{X: 10, Y: 20, W: 100, H: 50}})
+		opIdx = enc.LastLayerOpIdx()
+		it := enc.EmitItem(scene.KindRect, 0, 0, 0, [4]float32{10, 20, 100, 50}, [4]float32{1, 0, 0, 1}, [4]float32{}, 0, [4]float32{10, 20, 110, 70}, 0)
+		enc.BindChannel(ChannelBind{
+			TargetKind: TargetRectSize,
+			NodeID:     1,
+			ItemSlot:   it.Slot,
+			Channel:    wCh,
+			ChannelY:   hCh,
+			Bounds:     geom.RectF{X: 10, Y: 20, W: 100, H: 50},
+		})
+		enc.PopLayer()
+	})
+
+	if _, err := s.StepFrame(16*time.Millisecond, 16*time.Millisecond); err != nil {
+		t.Fatalf("initial StepFrame: %v", err)
+	}
+	// Grow bound width/height beyond initial LayerOp.Bounds.
+	s.SetChannel(wCh, 240)
+	s.SetChannel(hCh, 120)
+	if _, err := s.StepFrame(16*time.Millisecond, 32*time.Millisecond); err != nil {
+		t.Fatalf("grow StepFrame: %v", err)
+	}
+	got := s.workScene.LayerOps[opIdx].Bounds
+	if got.W < 240 || got.H < 120 {
+		t.Fatalf("LayerOp.Bounds = %+v after TargetRectSize growth, want W>=240 H>=120", got)
+	}
+	spBounds := s.workScene.Spans[s.workScene.LayerOps[opIdx].SpanIdx].Bounds
+	if spBounds != got {
+		t.Fatalf("Span.Bounds = %+v, want matching LayerOp.Bounds %+v", spBounds, got)
 	}
 }

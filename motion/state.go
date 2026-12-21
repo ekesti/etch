@@ -55,12 +55,19 @@ func (s *SpringState) OffsetValue(delta float64) {
 // SetTarget retargets s to target using spec (or s.Spec() if spec.Stiffness == 0 && !spec.Instant).
 func (s *SpringState) SetTarget(target float64, spec SpringSpec) {
 	target = sanitizeFloat64(target)
-	if spec.Stiffness > 0 || spec.Instant || s.spec.Stiffness <= 0 {
-		s.spec = resolveSpringSpec(spec)
-	}
-	if s.spec.Instant {
+	if spec.Instant {
+		if spec.Stiffness > 0 || s.spec.Stiffness <= 0 {
+			s.spec = resolveSpringSpec(spec)
+		} else {
+			s.spec.Instant = true
+		}
 		s.value, s.target, s.velocity, s.active = target, target, 0, false
 		return
+	}
+	if spec.Stiffness > 0 || s.spec.Stiffness <= 0 {
+		s.spec = resolveSpringSpec(spec)
+	} else {
+		s.spec.Instant = false
 	}
 	if s.spec.InitialVelocity != 0 && !s.active {
 		s.velocity = s.spec.InitialVelocity
@@ -205,8 +212,9 @@ func (t *TweenState) Start(from, to float32, spec TweenSpec) {
 func (t *TweenState) IsAmbientPaced() bool { return t.active && t.Spec().EffectiveFPS() > 0 }
 
 // NextWake returns the delay until t's next value change: (0, true) when
-// continuously animating, (delay, true) while waiting out Delay or holding a
-// discrete CurveStep plateau, and (0, false) when settled.
+// continuously animating at native display refresh, (delay, true) while waiting
+// out Delay, holding a discrete CurveStep plateau, or pacing an EffectiveFPS()
+// capped tween, and (0, false) when settled.
 func (t *TweenState) NextWake() (time.Duration, bool) {
 	if !t.active {
 		return 0, false
@@ -224,6 +232,26 @@ func (t *TweenState) NextWake() (time.Duration, bool) {
 			return half - remInCycle, true
 		}
 		return t.duration - remInCycle, true
+	}
+	if fps := t.Spec().EffectiveFPS(); fps > 0 {
+		period := time.Duration(float64(time.Second) / float64(fps))
+		if period > 0 {
+			rem := period
+			if t.stepped {
+				rem = period - t.accum
+				if rem <= 0 {
+					return 0, true
+				}
+			}
+			if t.repeat >= 0 && t.duration > 0 {
+				totalDur := time.Duration(1+t.repeat) * t.duration
+				run := t.elapsed - t.delay
+				if left := totalDur - run; left > 0 && left < rem {
+					rem = left
+				}
+			}
+			return rem, true
+		}
 	}
 	return 0, true
 }
@@ -253,6 +281,7 @@ func (t *TweenState) StepWithWall(dt, wallDT time.Duration, reducedMotion bool) 
 	if wallDT < dt {
 		wallDT = dt
 	}
+	sp := t.Spec()
 	if !t.hasCurve && t.curveKind == CurveStep {
 		stepDT = wallDT
 	} else if t.elapsed < t.delay && wallDT > 0 {
@@ -262,6 +291,8 @@ func (t *TweenState) StepWithWall(dt, wallDT time.Duration, reducedMotion bool) 
 		} else {
 			stepDT = remDelay + min(wallDT-remDelay, max(dt, 0))
 		}
+	} else if sp.EffectiveFPS() > 0 {
+		stepDT = wallDT
 	}
 	if stepDT > 0 {
 		t.elapsed += stepDT
@@ -270,7 +301,7 @@ func (t *TweenState) StepWithWall(dt, wallDT time.Duration, reducedMotion bool) 
 		return false
 	}
 	run, dur := t.elapsed-t.delay, t.duration
-	cycle, totalCycles, sp := int(run/dur), 1+max(t.repeat, 0), t.Spec()
+	cycle, totalCycles := int(run/dur), 1+max(t.repeat, 0)
 	if t.repeat >= 0 && cycle >= totalCycles {
 		u := 1.0
 		if t.reverse && totalCycles%2 == 0 {
@@ -343,7 +374,7 @@ func (tr *TransitionState) Initialized() bool { return tr.initialized }
 // Snap immediately settles tr at val and marks it initialized.
 func (tr *TransitionState) Snap(val float32) {
 	v := sanitizeFloat32(val)
-	tr.from, tr.target, tr.value, tr.elapsed, tr.active, tr.initialized = v, v, v, 0, false, true
+	tr.from, tr.target, tr.value, tr.prevSpan, tr.elapsed, tr.active, tr.initialized = v, v, v, 0, 0, false, true
 }
 
 func (tr *TransitionState) setCurve(spec TransitionSpec) {
@@ -357,16 +388,16 @@ func (tr *TransitionState) setCurve(spec TransitionSpec) {
 func (tr *TransitionState) SetTarget(target float32, spec TransitionSpec) {
 	target, spec = sanitizeFloat32(target), sanitizeTransitionSpec(spec)
 	if !tr.initialized {
-		tr.from, tr.target, tr.value, tr.delay, tr.instant, tr.noProportionalReverse, tr.initialized = target, target, target, spec.Delay, spec.Instant, spec.NoProportionalReverse, true
+		tr.from, tr.target, tr.value, tr.prevSpan, tr.elapsed, tr.dur, tr.delay, tr.instant, tr.noProportionalReverse, tr.active, tr.initialized = target, target, target, 0, 0, 0, spec.Delay, spec.Instant, spec.NoProportionalReverse, false, true
+		tr.setCurve(spec)
+		return
+	}
+	if spec.Instant || spec.Duration <= 0 {
+		tr.from, tr.target, tr.value, tr.prevSpan, tr.elapsed, tr.dur, tr.delay, tr.instant, tr.noProportionalReverse, tr.active = target, target, target, 0, 0, 0, 0, spec.Instant, spec.NoProportionalReverse, false
 		tr.setCurve(spec)
 		return
 	}
 	if tr.target == target && tr.active {
-		return
-	}
-	if spec.Instant || spec.Duration <= 0 {
-		tr.from, tr.target, tr.value, tr.elapsed, tr.dur, tr.active = target, target, target, 0, 0, false
-		tr.setCurve(spec)
 		return
 	}
 	dur := reverseDuration(spec, tr.active, tr.prevSpan, tr.value, target)

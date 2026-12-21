@@ -269,3 +269,81 @@ func TestTransitionDelayNextWakeAndWallClock(t *testing.T) {
 		t.Fatalf("at delay boundary: val=%v active=%v, want 0, true", tr.Value(), tr.Active())
 	}
 }
+
+func TestTweenAmbientNextWakeAndWallClock(t *testing.T) {
+	var tw TweenState
+	tw.Start(0, 100, TweenSpec{Duration: 1000 * time.Millisecond, Repeat: -1, MaxFPS: 5})
+	const wantPeriod = 200 * time.Millisecond
+	if d, ok := tw.NextWake(); !ok || d != wantPeriod {
+		t.Fatalf("initial MaxFPS=5 NextWake = (%v, %v), want (%v, true)", d, ok, wantPeriod)
+	}
+
+	// Simulate sparse wake after 200ms with clamped 16ms dt: wallDT advances the 5Hz tween on schedule.
+	if changed := tw.StepWithWall(16*time.Millisecond, wantPeriod, false); !changed {
+		t.Fatalf("expected value change at 200ms wall wake, val=%v", tw.Value())
+	}
+	if math.Abs(float64(tw.Value()-20)) > 0.5 {
+		t.Fatalf("at 200ms/1000ms val = %v, want ~20", tw.Value())
+	}
+	if d, ok := tw.NextWake(); !ok || d != wantPeriod {
+		t.Fatalf("post-step NextWake = (%v, %v), want (%v, true)", d, ok, wantPeriod)
+	}
+
+	// Partial wake (50ms) does not emit a new sample and reports remaining 150ms.
+	if changed := tw.StepWithWall(16*time.Millisecond, 50*time.Millisecond, false); changed {
+		t.Fatalf("unexpected change at 50ms partial wake, val=%v", tw.Value())
+	}
+	if d, ok := tw.NextWake(); !ok || d != 150*time.Millisecond {
+		t.Fatalf("partial wake NextWake = (%v, %v), want (150ms, true)", d, ok)
+	}
+
+	// Finite MaxFPS tween clamps its final wake to remaining total duration.
+	var fin TweenState
+	fin.Start(0, 100, TweenSpec{Duration: 300 * time.Millisecond, Repeat: 0, MaxFPS: 5})
+	fin.StepWithWall(16*time.Millisecond, 200*time.Millisecond, false)
+	if d, ok := fin.NextWake(); !ok || d != 100*time.Millisecond {
+		t.Fatalf("finite tail NextWake = (%v, %v), want (100ms, true)", d, ok)
+	}
+	fin.StepWithWall(16*time.Millisecond, 100*time.Millisecond, false)
+	if fin.Active() || fin.Value() != 100 {
+		t.Fatalf("finite settled = (val=%v, active=%v), want (100, false)", fin.Value(), fin.Active())
+	}
+}
+
+func TestSpringSetTargetClearsStickyInstant(t *testing.T) {
+	s := NewSpringState(0, SpringSnappy())
+	s.SetTarget(50, SpringSpec{Instant: true})
+	if s.Active() || s.Value() != 50 {
+		t.Fatalf("instant snap failed: val=%v active=%v", s.Value(), s.Active())
+	}
+	// Passing zero-value SpringSpec{} must clear sticky Instant and animate using preserved SpringSnappy params.
+	s.SetTarget(100, SpringSpec{})
+	if !s.Active() || s.Value() == 100 {
+		t.Fatalf("expected non-instant animation after Instant:true, got val=%v active=%v", s.Value(), s.Active())
+	}
+	if s.Spec().Instant {
+		t.Fatal("expected s.Spec().Instant == false after non-instant SetTarget")
+	}
+	if s.Spec().Stiffness != SpringSnappy().Stiffness {
+		t.Fatalf("expected preserved stiffness %v, got %v", SpringSnappy().Stiffness, s.Spec().Stiffness)
+	}
+}
+
+func TestTransitionReentryAndInstantSnap(t *testing.T) {
+	tr := NewTransitionState(0)
+	tr.SetTarget(100, TransitionSpec{Duration: 200 * time.Millisecond})
+	tr.Step(50*time.Millisecond, false)
+	if !tr.Active() || tr.Value() <= 0 || tr.Value() >= 100 {
+		t.Fatalf("mid-flight transition unexpected: val=%v active=%v", tr.Value(), tr.Active())
+	}
+	// Calling SetTarget with the same active target + Instant:true must snap immediately.
+	tr.SetTarget(100, TransitionSpec{Instant: true})
+	if tr.Active() || tr.Value() != 100 {
+		t.Fatalf("Instant snap on active target failed: val=%v active=%v", tr.Value(), tr.Active())
+	}
+	// Re-entering a new non-instant transition after instant snap must animate cleanly with full duration.
+	tr.SetTarget(0, TransitionSpec{Duration: 200 * time.Millisecond})
+	if !tr.Active() || tr.Spec().Duration != 200*time.Millisecond {
+		t.Fatalf("re-entry after instant snap: active=%v dur=%v, want true, 200ms", tr.Active(), tr.Spec().Duration)
+	}
+}

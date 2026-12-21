@@ -530,10 +530,14 @@ func (b *ChannelBank) animateLocked(id ChannelID, target float32, spec AnimSpec,
 		}
 		return active || sc.Offset() != prev
 	}
+	prevKind := s.kind
+	if prevKind == ChanExpr && spec.Kind != ChanExpr {
+		b.topoDirty = true
+	}
 	switch spec.Kind {
 	case ChanSpring:
 		s.kind = ChanSpring
-		if !s.spring.Active() {
+		if prevKind != ChanSpring || !s.spring.Active() {
 			s.spring = motion.NewSpringState(float64(s.value), spec.Spring)
 		}
 		s.spring.SetTarget(float64(target), spec.Spring)
@@ -552,7 +556,7 @@ func (b *ChannelBank) animateLocked(id ChannelID, target float32, spec AnimSpec,
 		}
 	case ChanTransition:
 		s.kind = ChanTransition
-		if !s.trans.Initialized() {
+		if prevKind != ChanTransition || !s.trans.Initialized() {
 			s.trans = motion.NewTransitionState(s.value)
 		}
 		s.trans.SetTarget(target, spec.Transition)
@@ -614,7 +618,8 @@ func (b *ChannelBank) ApplyWheelEvent(id ChannelID, delta float32, precise bool,
 	return active
 }
 
-// SetExpr binds a topological ChanExpr slot (`value = op(argA, argB, argT)`).
+// SetExpr binds a topological ChanExpr slot (`value = op(argA, argB, argT)`),
+// reporting whether the evaluated output or active state changed.
 func (b *ChannelBank) SetExpr(id ChannelID, op ExprOp, argA, argB, argT ChannelID, valA, valB float32) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -622,15 +627,26 @@ func (b *ChannelBank) SetExpr(id ChannelID, op ExprOp, argA, argB, argT ChannelI
 	if s == nil {
 		return false
 	}
+	edgesChanged := s.kind != ChanExpr || s.exprArgA != argA || s.exprArgB != argB || s.exprArgT != argT
+	specChanged := edgesChanged || s.exprOp != op || s.exprValA != valA || s.exprValB != valB
+	active := b.isOperandActiveLocked(argA) || b.isOperandActiveLocked(argB) || b.isOperandActiveLocked(argT)
+	out := b.evalExprLocked(op, argA, argB, argT, valA, valB)
+	valChanged := out != s.value
+	if !specChanged && !valChanged && s.active == active {
+		return false
+	}
 	s.kind, s.exprOp = ChanExpr, op
 	s.exprArgA, s.exprArgB, s.exprArgT = argA, argB, argT
 	s.exprValA, s.exprValB = valA, valB
-	s.active = b.isOperandActiveLocked(argA) || b.isOperandActiveLocked(argB) || b.isOperandActiveLocked(argT)
-	out := b.evalExprLocked(op, argA, argB, argT, valA, valB)
-	s.prevValue, s.value = s.value, out
-	s.dirty, b.topoDirty = true, true
-	b.markChanged(slot)
-	return true
+	s.active = active
+	if edgesChanged {
+		b.topoDirty = true
+	}
+	if valChanged {
+		s.prevValue, s.value, s.dirty = s.value, out, true
+		b.markChanged(slot)
+	}
+	return valChanged || active
 }
 
 func (b *ChannelBank) isOperandActiveLocked(id ChannelID) bool {
@@ -958,7 +974,7 @@ func (b *ChannelBank) applyMetaToScene(meta *SceneMeta, work *scene.GPUScene, gr
 	if (len(meta.LayerGeos) > 0 || len(meta.OverlayGeos) > 0) && (forceAll || m1 > 0) {
 		mGeo, dGeo = b.reprojectLayerGeos(meta, work, grid, forceAll)
 	}
-	m2, d2 := b.applyDirectBinds(meta, work, grid, forceAll)
+	m2, d2 := b.applyDirectBinds(meta, work, grid, forceAll, mGeo > 0)
 	m3, d3 := b.applyAnimPropsLocked(meta, work, grid)
 	b.compactSettledAnimLeasesLocked()
 	m4, d4 := b.applyInteractiveLeases(meta, work, grid)
@@ -1212,7 +1228,7 @@ func (b *ChannelBank) recordXFKeyBoundsDamage(key uint64, bounds geom.RectF, xfG
 	return damage
 }
 
-func (b *ChannelBank) applyDirectBinds(meta *SceneMeta, work *scene.GPUScene, grid *DirtyGrid, forceAll bool) (mutated int, damage geom.RectF) {
+func (b *ChannelBank) applyDirectBinds(meta *SceneMeta, work *scene.GPUScene, grid *DirtyGrid, forceAll, reprojectedLayers bool) (mutated int, damage geom.RectF) {
 	b.directMutItems = b.directMutItems[:0]
 	b.directMutParams = b.directMutParams[:0]
 	for _, bindIdx := range b.directBinds {
@@ -1227,7 +1243,7 @@ func (b *ChannelBank) applyDirectBinds(meta *SceneMeta, work *scene.GPUScene, gr
 				b.DroppedStaleBinds++
 				continue
 			}
-			if !forceAll && (sW == nil || !sW.dirty) && (sH == nil || !sH.dirty) {
+			if !forceAll && !reprojectedLayers && (sW == nil || !sW.dirty) && (sH == nil || !sH.dirty) {
 				continue
 			}
 			if int(cb.ItemSlot) < len(work.Items) && int(cb.ItemSlot) < len(work.Bounds) {
@@ -1239,13 +1255,19 @@ func (b *ChannelBank) applyDirectBinds(meta *SceneMeta, work *scene.GPUScene, gr
 				if sH != nil {
 					h = max(sH.value+cb.FromScalar[1], 0)
 				}
-				if w != it.Geom[2] || h != it.Geom[3] {
+				sizeChanged := w != it.Geom[2] || h != it.Geom[3]
+				xfIdx := bindItemXF(work, &cb)
+				if sizeChanged {
 					oldLocal, padR, padB := cullBoundsRect(bd), max(bd.LX1-(it.Geom[0]+it.Geom[2]), 0), max(bd.LY1-(it.Geom[1]+it.Geom[3]), 0)
 					it.Geom[2], it.Geom[3], bd.LX1, bd.LY1 = w, h, it.Geom[0]+w+padR, it.Geom[1]+h+padB
 					b.emitItemPatch(work, cb.ItemSlot)
 					mutated++
-					xfIdx := bindItemXF(work, &cb)
 					damage = projectSceneDamage(work, grid, projectSceneDamage(work, grid, damage, xfIdx, oldLocal), xfIdx, cullBoundsRect(bd))
+				}
+				if sizeChanged || forceAll || reprojectedLayers {
+					lm, ld := b.expandEnclosingLayerBounds(work, cb.ItemSlot, xfIdx, cullBoundsRect(bd), grid, damage)
+					mutated += lm
+					damage = ld
 				}
 			}
 			continue
@@ -1433,6 +1455,68 @@ func (b *ChannelBank) applyDirectBinds(meta *SceneMeta, work *scene.GPUScene, gr
 		}
 	}
 	return mutated, damage
+}
+
+func (b *ChannelBank) expandEnclosingLayerBounds(work *scene.GPUScene, itemSlot uint32, xfIdx uint16, localRect geom.RectF, grid *DirtyGrid, damage geom.RectF) (mutated int, outDamage geom.RectF) {
+	outDamage = damage
+	if len(work.LayerOps) == 0 || len(work.Spans) == 0 || localRect.W <= 0 || localRect.H <= 0 {
+		return 0, outDamage
+	}
+	worldRect := localRect
+	if int(xfIdx) < len(work.Transforms) {
+		if pr, ok := scene.ProjectRectH(work.Transforms[xfIdx], localRect); ok {
+			worldRect = pr
+		}
+	}
+	if worldRect.W <= 0 || worldRect.H <= 0 {
+		return 0, outDamage
+	}
+	type openLayer struct {
+		opIdx     int
+		startItem uint32
+	}
+	var stack [32]openLayer
+	depth := 0
+	expand := func(opIdx int) {
+		op := &work.LayerOps[opIdx]
+		expanded := unionRectF(op.Bounds, worldRect)
+		if expanded != op.Bounds {
+			outDamage = markSceneDamage(grid, markSceneDamage(grid, outDamage, op.Bounds), expanded)
+			op.Bounds = expanded
+			if int(op.SpanIdx) < len(work.Spans) {
+				work.Spans[op.SpanIdx].Bounds = expanded
+			}
+			mutated++
+		}
+	}
+	for opIdx := range work.LayerOps {
+		op := &work.LayerOps[opIdx]
+		switch op.Kind {
+		case scene.LayerOpPush, scene.LayerOpEffect, scene.LayerOpMaskBegin:
+			if int(op.SpanIdx) < len(work.Spans) && depth < len(stack) {
+				stack[depth] = openLayer{opIdx: opIdx, startItem: work.Spans[op.SpanIdx].FirstItem}
+				depth++
+			}
+		case scene.LayerOpPop, scene.LayerOpMaskEnd:
+			if depth > 0 {
+				depth--
+				top := stack[depth]
+				endItem := uint32(len(work.Items))
+				if int(op.SpanIdx) < len(work.Spans) {
+					endItem = work.Spans[op.SpanIdx].FirstItem
+				}
+				if itemSlot >= top.startItem && itemSlot < endItem {
+					expand(top.opIdx)
+				}
+			}
+		}
+	}
+	for i := 0; i < depth; i++ {
+		if itemSlot >= stack[i].startItem {
+			expand(stack[i].opIdx)
+		}
+	}
+	return mutated, outDamage
 }
 
 func (b *ChannelBank) reprojectLayerGeos(meta *SceneMeta, work *scene.GPUScene, grid *DirtyGrid, forceAll bool) (mutated int, damage geom.RectF) {
