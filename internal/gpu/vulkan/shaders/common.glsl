@@ -152,23 +152,38 @@ float sd_rounded_box(vec2 p, vec2 b, float r) {
 
 float sd_rounded_box4_ext(vec2 p, vec2 b, vec4 r, bool isSquircle, bool isBevel) {
     vec2 rx = (p.x >= 0.0) ? r.yz : r.xw;
-    float rad = clamp((p.y >= 0.0) ? rx.y : rx.x, 0.0, min(b.x, b.y));
-    vec2 q = abs(p) - b + rad;
-    if (rad <= 0.001) return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
-    vec2 m = max(q, 0.0);
+    float mmin = min(b.x, b.y);
+    float rad = clamp((p.y >= 0.0) ? rx.y : rx.x, 0.0, mmin);
+    if (rad <= 0.001) {
+        vec2 q0 = abs(p) - b;
+        return length(max(q0, 0.0)) + min(max(q0.x, q0.y), 0.0);
+    }
     if (isBevel) {
+        vec2 q = abs(p) - b + rad;
+        vec2 m = max(q, 0.0);
         if (q.x > 0.0 && q.y > 0.0) return (m.x + m.y - rad) * 0.70710678;
         return length(m) + min(max(q.x, q.y), 0.0) - rad;
     }
     if (isSquircle) {
+        float s = min(rad * 1.528665, mmin);
+        vec2 q = abs(p) - b + s;
         if (q.x > 0.0 && q.y > 0.0) {
-            vec2 u = m / rad;
-            vec2 u2 = u * u;
-            return pow(u2.x * u2.x + u2.y * u2.y, 0.25) * rad + min(max(q.x, q.y), 0.0) - rad;
+            float t = s / rad;
+            if (t <= 1.0005) return length(q) - s;
+            float invN = -log2(1.0 - 0.29289322 / t);
+            float n = 1.0 / invN;
+            vec2 u = q / s;
+            float g = pow(pow(u.x, n) + pow(u.y, n), invN);
+            vec2 ug = u / g;
+            float nm1 = n - 1.0;
+            vec2 grad = vec2(pow(ug.x, nm1), pow(ug.y, nm1));
+            float denom = mix(1.0, length(grad), min(g, 1.0));
+            return (g - 1.0) * s / max(denom, 1e-4);
         }
-        return length(m) + min(max(q.x, q.y), 0.0) - rad;
+        return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - s;
     }
-    return length(m) + min(max(q.x, q.y), 0.0) - rad;
+    vec2 q = abs(p) - b + rad;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;
 }
 
 float eval_rect_sdf(vec2 p, vec2 hs, float extra0, uint flags) {

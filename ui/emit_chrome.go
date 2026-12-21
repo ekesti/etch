@@ -8,6 +8,23 @@ import (
 	"ekesti.dev/etch/internal/rt"
 )
 
+func (v *Root) resolveCornerStyle(cs CornerStyle) CornerStyle {
+	if cs != CornerAuto {
+		return cs
+	}
+	if v != nil && v.opts.CornerStyle != CornerAuto {
+		return v.opts.CornerStyle
+	}
+	return CornerContinuous
+}
+
+func (v *Root) cornerStyleFlagsFor(cs CornerStyle, radii [4]float32, dynamicRadius bool) scene.ItemFlags {
+	if !dynamicRadius && radii == ([4]float32{}) {
+		return 0
+	}
+	return cornerStyleFlags(v.resolveCornerStyle(cs))
+}
+
 func cornerStyleFlags(cs CornerStyle) scene.ItemFlags {
 	switch cs {
 	case CornerContinuous:
@@ -130,7 +147,7 @@ func (v *Root) emitBoxShadows(id NodeID, hdr *nodeHeader, vis *visualFacet, rect
 		return
 	}
 	extra0, rFl := rt.PackRadii4(vis.Radii)
-	flBase := rFl | cornerStyleFlags(hdr.CornerStyle)
+	flBase := rFl | v.cornerStyleFlagsFor(hdr.CornerStyle, vis.Radii, false)
 	if inset {
 		flBase |= scene.FlagInsetShadow
 	}
@@ -149,7 +166,9 @@ func (v *Root) emitBoxShadows(id NodeID, hdr *nodeHeader, vis *visualFacet, rect
 }
 
 func (v *Root) emitBoxSurface(id NodeID, hdr *nodeHeader, vis *visualFacet, rect geom.RectF, leafOp bool, opVal float32, hoverBorder *Border, devOn bool) (bgItem, borderItem rt.ItemHandle) {
-	cornerFlags := cornerStyleFlags(hdr.CornerStyle)
+	dynRad := (hdr.SparseMask&sparseTransform != 0 && v.transforms[id] != nil && v.transforms[id].chRadius.handle != 0) ||
+		(vis.HasAnim && v.anims[id].flags&rt.AnimFlagRadius != 0)
+	cornerFlags := v.cornerStyleFlagsFor(hdr.CornerStyle, vis.Radii, dynRad)
 	var border Border
 	hasBaseBorder := false
 	if vis.HasBorder {
@@ -351,7 +370,9 @@ func (v *Root) emitBoxOverlayBorder(id NodeID, hdr *nodeHeader, vis *visualFacet
 		a := clamp01(tr.chBorderOp.val)
 		borderCol = [4]float32{borderCol[0] * a, borderCol[1] * a, borderCol[2] * a, borderCol[3] * a}
 	}
-	return v.emitBorderStroke(id, rect, vis.Radii, border, borderCol, cornerStyleFlags(hdr.CornerStyle), borderFlags, sides, uniform, !needHoverBorder, devOn)
+	dynRad := (hdr.SparseMask&sparseTransform != 0 && v.transforms[id] != nil && v.transforms[id].chRadius.handle != 0) ||
+		(vis.HasAnim && v.anims[id].flags&rt.AnimFlagRadius != 0)
+	return v.emitBorderStroke(id, rect, vis.Radii, border, borderCol, v.cornerStyleFlagsFor(hdr.CornerStyle, vis.Radii, dynRad), borderFlags, sides, uniform, !needHoverBorder, devOn)
 }
 
 func (v *Root) expandVisualDamageBounds(id NodeID, vis *visualFacet, rect geom.RectF) geom.RectF {

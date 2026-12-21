@@ -27,6 +27,7 @@ import (
 type RootOpts struct {
 	ReducedMotion     *bool
 	RespectTextScale  *bool
+	CornerStyle       CornerStyle // default CornerStyle for nodes with CornerAuto (defaults to CornerContinuous)
 	Context           context.Context
 	DisableTasks      bool
 	DisableDevControl bool

@@ -136,11 +136,13 @@ const (
 type CornerStyle uint8
 
 const (
-	// CornerCircular uses G1 circular-arc rounded corners (default).
-	CornerCircular CornerStyle = iota
-	// CornerContinuous uses G2 continuous-curvature squircle corners.
+	// CornerAuto inherits RootOpts.CornerStyle (which defaults to CornerContinuous).
+	CornerAuto CornerStyle = iota
+	// CornerContinuous uses G2 continuous-curvature corners (Apple/macOS-style superellipse, default).
 	CornerContinuous
-	// CornerBevel selects G0 straight chamfered corners (rendered cleanly once backend bevel support lands).
+	// CornerCircular uses G1 circular-arc rounded corners.
+	CornerCircular
+	// CornerBevel selects G0 straight chamfered corners.
 	CornerBevel
 )
 

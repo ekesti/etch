@@ -517,32 +517,42 @@ fn _etch_sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
 
 fn _etch_sd_rounded_box4_ext(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>, isSquircle: bool, isBevel: bool) -> f32 {
     let rx = select(r.xw, r.yz, p.x >= 0.0);
-    let rad = clamp(select(rx.x, rx.y, p.y >= 0.0), 0.0, min(b.x, b.y));
-    let q = abs(p) - b + vec2<f32>(rad);
+    let mmin = min(b.x, b.y);
+    let rad = clamp(select(rx.x, rx.y, p.y >= 0.0), 0.0, mmin);
     if (rad <= 0.001) {
-        return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0);
+        let q0 = abs(p) - b;
+        return length(max(q0, vec2<f32>(0.0))) + min(max(q0.x, q0.y), 0.0);
     }
-    let m = max(q, vec2<f32>(0.0));
     if (isBevel) {
+        let q = abs(p) - b + vec2<f32>(rad);
+        let m = max(q, vec2<f32>(0.0));
         if (q.x > 0.0 && q.y > 0.0) {
             return (m.x + m.y - rad) * 0.70710678;
         }
         return length(m) + min(max(q.x, q.y), 0.0) - rad;
     }
     if (isSquircle) {
+        let s = min(rad * 1.528665, mmin);
+        let q = abs(p) - b + vec2<f32>(s);
         if (q.x > 0.0 && q.y > 0.0) {
-            let u = m / vec2<f32>(rad);
-            let u2 = u * u;
-            let s = u2.x * u2.x + u2.y * u2.y;
-            var p4: f32 = 0.0;
-            if (s > 0.0) {
-                p4 = pow(s, 0.25);
+            let t = s / rad;
+            if (t <= 1.0005) {
+                return length(q) - s;
             }
-            return p4 * rad + min(max(q.x, q.y), 0.0) - rad;
+            let invN = -log2(1.0 - 0.29289322 / t);
+            let n = 1.0 / invN;
+            let u = q / vec2<f32>(s);
+            let g = pow(pow(u.x, n) + pow(u.y, n), invN);
+            let ug = u / vec2<f32>(g);
+            let nm1 = n - 1.0;
+            let grad = vec2<f32>(pow(ug.x, nm1), pow(ug.y, nm1));
+            let denom = mix(1.0, length(grad), min(g, 1.0));
+            return (g - 1.0) * s / max(denom, 1e-4);
         }
-        return length(m) + min(max(q.x, q.y), 0.0) - rad;
+        return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - s;
     }
-    return length(m) + min(max(q.x, q.y), 0.0) - rad;
+    let q = abs(p) - b + vec2<f32>(rad);
+    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - rad;
 }
 
 fn _etch_xform_inv(xf: _EtchTransform, sp: vec2<f32>) -> vec2<f32> {

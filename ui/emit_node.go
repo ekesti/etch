@@ -384,7 +384,7 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 	}
 	if backdropActive {
 		extra0, rFl := rt.PackRadii4(vis.Radii)
-		fl := rFl | cornerStyleFlags(hdr.CornerStyle)
+		fl := rFl | v.cornerStyleFlagsFor(hdr.CornerStyle, vis.Radii, false)
 		rx, ry, rw, rh := float32(rect.X), float32(rect.Y), float32(rect.W), float32(rect.H)
 		if bdHasCF {
 			bdBounds, curXF := projectLayerBounds()
@@ -415,7 +415,7 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 				v.emitMaterialGlassLayer(id, vis, rect, mat, effZ, initOpacity, childHasClip, childClip)
 			}
 			if matHasTint && matTint[3] > 0 && rect.W > 0 && rect.H > 0 {
-				mtItem := v.enc.FillRectBorderFlags(rect, vis.Radii, matTint, 0, [4]float32{}, 0, scene.KindRect, cornerStyleFlags(hdr.CornerStyle), scene.BucketUnified)
+				mtItem := v.enc.FillRectBorderFlags(rect, vis.Radii, matTint, 0, [4]float32{}, 0, scene.KindRect, v.cornerStyleFlagsFor(hdr.CornerStyle, vis.Radii, false), scene.BucketUnified)
 				if ws.devOn && mtItem.Gen != 0 {
 					v.enc.TagDevItem(mtItem.Slot, uint64(id))
 				}
@@ -450,7 +450,7 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 		hasInterBg := in.interactive.Hover.mask&styleBg != 0 || in.interactive.Press.mask&styleBg != 0 || in.interactive.Focus.mask&styleBg != 0
 		if hasInterBg && !vis.HasBrush && rect.W > 0 && rect.H > 0 {
 			if bgItem.Gen == 0 {
-				bgItem = v.enc.FillRectBorderFlags(rect, vis.Radii, [4]float32{}, 0, [4]float32{}, 0, scene.KindRect, cornerStyleFlags(hdr.CornerStyle), scene.BucketUnified)
+				bgItem = v.enc.FillRectBorderFlags(rect, vis.Radii, [4]float32{}, 0, [4]float32{}, 0, scene.KindRect, v.cornerStyleFlagsFor(hdr.CornerStyle, vis.Radii, false), scene.BucketUnified)
 				if ws.devOn && bgItem.Gen != 0 {
 					v.enc.TagDevItem(bgItem.Slot, uint64(id))
 				}
@@ -625,10 +625,13 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 			if bl > 0 || bt > 0 || br > 0 || bb > 0 {
 				radii = [4]float32{max(radii[0]-max(bl, bt), 0), max(radii[1]-max(br, bt), 0), max(radii[2]-max(br, bb), 0), max(radii[3]-max(bl, bb), 0)}
 			}
-			if hdr.CornerStyle == CornerContinuous {
-				clipFlags |= uint32(scene.ClipFlagSquircle)
-			} else if hdr.CornerStyle == CornerBevel {
-				clipFlags |= uint32(scene.ClipFlagBevel)
+			if radii != ([4]float32{}) || hasClipRadCh || animRadius {
+				effCS := v.resolveCornerStyle(hdr.CornerStyle)
+				if effCS == CornerContinuous {
+					clipFlags |= uint32(scene.ClipFlagSquircle)
+				} else if effCS == CornerBevel {
+					clipFlags |= uint32(scene.ClipFlagBevel)
+				}
 			}
 			if radii[0] == radii[1] && radii[1] == radii[2] && radii[2] == radii[3] {
 				clipFlags |= uint32(scene.ClipFlagUniform)

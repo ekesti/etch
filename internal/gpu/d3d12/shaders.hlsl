@@ -322,22 +322,39 @@ float sd_rounded_box(float2 p, float2 b, float r) {
 }
 
 float sd_rounded_box4_ext(float2 p, float2 b, float4 r, bool isSquircle, bool isBevel) {
-    float2 rx = (p.x > 0.0) ? r.yz : r.xw;
-    float rad = clamp((p.y > 0.0) ? rx.y : rx.x, 0.0, min(b.x, b.y));
-    float2 q = abs(p) - b + rad;
-    if (rad <= 0.001) return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
-    float2 m = max(q, 0.0);
+    float2 rx = (p.x >= 0.0) ? r.yz : r.xw;
+    float mmin = min(b.x, b.y);
+    float rad = clamp((p.y >= 0.0) ? rx.y : rx.x, 0.0, mmin);
+    if (rad <= 0.001) {
+        float2 q0 = abs(p) - b;
+        return length(max(q0, 0.0)) + min(max(q0.x, q0.y), 0.0);
+    }
     if (isBevel) {
+        float2 q = abs(p) - b + rad;
+        float2 m = max(q, 0.0);
         if (q.x > 0.0 && q.y > 0.0) return (m.x + m.y - rad) * 0.70710678;
         return length(m) + min(max(q.x, q.y), 0.0) - rad;
     }
     if (isSquircle) {
-        float2 u = m / rad;
-        float u2x = u.x * u.x, u2y = u.y * u.y;
-        float s = u2x * u2x + u2y * u2y;
-        return ((s > 0.0) ? pow(s, 0.25) : 0.0) * rad + min(max(q.x, q.y), 0.0) - rad;
+        float s = min(rad * 1.528665, mmin);
+        float2 q = abs(p) - b + s;
+        if (q.x > 0.0 && q.y > 0.0) {
+            float t = s / rad;
+            if (t <= 1.0005) return length(q) - s;
+            float invN = -log2(1.0 - 0.29289322 / t);
+            float n = 1.0 / invN;
+            float2 u = q / s;
+            float g = pow(pow(u.x, n) + pow(u.y, n), invN);
+            float2 ug = u / g;
+            float nm1 = n - 1.0;
+            float2 grad = float2(pow(ug.x, nm1), pow(ug.y, nm1));
+            float denom = lerp(1.0, length(grad), min(g, 1.0));
+            return (g - 1.0) * s / max(denom, 1e-4);
+        }
+        return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - s;
     }
-    return length(m) + min(max(q.x, q.y), 0.0) - rad;
+    float2 q = abs(p) - b + rad;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;
 }
 
 float eval_rect_sdf(float2 p, float2 hs, float extra0, uint flags) {

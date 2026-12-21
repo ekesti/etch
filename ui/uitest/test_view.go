@@ -55,6 +55,7 @@ type TestRootOpts struct {
 	Backend            Backend
 	ReducedMotion      *bool
 	RespectTextScale   *bool
+	CornerStyle        ui.CornerStyle
 	Context            context.Context
 	DisableTasks       bool
 	DisableDiagnostics bool
@@ -192,6 +193,7 @@ func NewTestRoot(root func(*ui.Ctx), opts TestRootOpts) (*TestRoot, error) {
 	vOpts := ui.RootOpts{
 		ReducedMotion:    opts.ReducedMotion,
 		RespectTextScale: opts.RespectTextScale,
+		CornerStyle:      opts.CornerStyle,
 		Context:          opts.Context,
 		DisableTasks:     opts.DisableTasks,
 	}

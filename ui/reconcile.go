@@ -433,7 +433,7 @@ func (v *Root) reconcileChild(parent NodeID, key NodeKey, kind nodeKind) (NodeID
 				v.markFocusNode(id)
 			}
 			n.Flags &= nodeFlagsPersistent
-			n.HitFlags, n.ZOrder, n.ClipMode, n.CornerStyle, n.Cursor, n.Dir = 0, 0, ClipNone, CornerCircular, 0, DirAuto
+			n.HitFlags, n.ZOrder, n.ClipMode, n.CornerStyle, n.Cursor, n.Dir = 0, 0, ClipNone, CornerAuto, 0, DirAuto
 			*v.vis(id) = visualFacet{Opacity: 1}
 			*v.sty(id) = layoutStyle{}
 			v.box(id).HasHitSlop = false

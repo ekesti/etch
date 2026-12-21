@@ -616,7 +616,7 @@ type Border struct {
 }
 func Stroke(width float32, col Color) Border; func StrokeSides(top, right, bottom, left float32, col Color) Border
 
-type CornerStyle uint8 // CornerCircular, CornerContinuous, CornerBevel
+type CornerStyle uint8 // CornerAuto (inherits RootOpts.CornerStyle, default CornerContinuous), CornerContinuous, CornerCircular, CornerBevel
 type ClipMode uint8    // ClipNone, ClipRect, ClipRounded
 type MaskMode uint8    // MaskNone, MaskAlpha, MaskLuminance, MaskInvertedAlpha
 type BlendMode uint8   // BlendNormal, BlendMultiply, BlendScreen, BlendOverlay, BlendDarken, BlendLighten,

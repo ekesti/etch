@@ -291,7 +291,7 @@ func (v *Root) emitMaterialShader(id NodeID, hdr *nodeHeader, vis *visualFacet, 
 		bindID = v.enc.AllocCustomBinding(scene.CustomTexBinding{MatID: matID, BackdropBlur: m.BlurRadius, Flags: scene.CustomBindBackdrop})
 	}
 	extra0, flags := rt.PackRadii4(vis.Radii)
-	it := v.enc.EmitItem(scene.KindCustom, pid, 0, scene.PackXFFlags(v.enc.CurrentTransform(), flags|cornerStyleFlags(hdr.CornerStyle)),
+	it := v.enc.EmitItem(scene.KindCustom, pid, 0, scene.PackXFFlags(v.enc.CurrentTransform(), flags|v.cornerStyleFlagsFor(hdr.CornerStyle, vis.Radii, false)),
 		[4]float32{float32(rect.X), float32(rect.Y), float32(rect.W), float32(rect.H)}, tint, m.Uniforms[0], extra0,
 		[4]float32{float32(rect.X), float32(rect.Y), float32(rect.X + rect.W), float32(rect.Y + rect.H)}, scene.PackCustomRef(matID, bindID))
 	if devOn && it.Gen != 0 {

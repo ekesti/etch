@@ -34,6 +34,11 @@ func sdRoundedBoxUniform(px, py, hx, hy, r float32) float32 {
 	return max(qx, qy) - rr
 }
 
+const (
+	continuousCornerRunIn = 1.528665
+	circleCornerInset     = 0.29289322 // 1 - 1/sqrt(2)
+)
+
 func sdBoxExt(px, py, hx, hy float32, r [4]float32, isSquircle, isBevel bool) float32 {
 	rad := r[0]
 	if px >= 0 {
@@ -44,21 +49,47 @@ func sdBoxExt(px, py, hx, hy float32, r [4]float32, isSquircle, isBevel bool) fl
 	} else if py >= 0 {
 		rad = r[3]
 	}
-	rad = min(max(rad, 0), min(hx, hy))
-	qx, qy := abs32(px)-hx+rad, abs32(py)-hy+rad
-	mx, my := max(qx, 0), max(qy, 0)
+	mmin := min(hx, hy)
+	rad = min(max(rad, 0), mmin)
 	if rad <= 1e-3 {
+		qx, qy := abs32(px)-hx, abs32(py)-hy
+		mx, my := max(qx, 0), max(qy, 0)
 		return float32(math.Sqrt(float64(mx*mx+my*my))) + min(max(qx, qy), 0)
 	}
-	boxD := min(max(qx, qy), 0)
-	if isBevel && qx > 0 && qy > 0 {
-		return (mx + my - rad) * 0.70710678
+	if isBevel {
+		qx, qy := abs32(px)-hx+rad, abs32(py)-hy+rad
+		mx, my := max(qx, 0), max(qy, 0)
+		if qx > 0 && qy > 0 {
+			return (mx + my - rad) * 0.70710678
+		}
+		return float32(math.Sqrt(float64(mx*mx+my*my))) + min(max(qx, qy), 0) - rad
 	}
-	if isSquircle && qx > 0 && qy > 0 {
-		ux, uy := float64(mx/rad), float64(my/rad)
-		return float32(math.Pow(ux*ux*ux*ux+uy*uy*uy*uy, 0.25))*rad + boxD - rad
+	if isSquircle {
+		s := min(rad*continuousCornerRunIn, mmin)
+		qx, qy := abs32(px)-hx+s, abs32(py)-hy+s
+		if qx > 0 && qy > 0 {
+			t := float64(s / rad)
+			if t <= 1.0005 {
+				return float32(math.Sqrt(float64(qx*qx+qy*qy))) - s
+			}
+			invN := -math.Log2(1.0 - circleCornerInset/t)
+			n := 1.0 / invN
+			ux, uy := float64(qx/s), float64(qy/s)
+			g := math.Pow(math.Pow(ux, n)+math.Pow(uy, n), invN)
+			nm1 := n - 1.0
+			gx := math.Pow(ux/g, nm1)
+			gy := math.Pow(uy/g, nm1)
+			gradLen := math.Sqrt(gx*gx + gy*gy)
+			w := min(g, 1.0)
+			denom := 1.0 + (gradLen-1.0)*w
+			return float32((g - 1.0) * float64(s) / max(denom, 1e-4))
+		}
+		mx, my := max(qx, 0), max(qy, 0)
+		return float32(math.Sqrt(float64(mx*mx+my*my))) + min(max(qx, qy), 0) - s
 	}
-	return float32(math.Sqrt(float64(mx*mx+my*my))) + boxD - rad
+	qx, qy := abs32(px)-hx+rad, abs32(py)-hy+rad
+	mx, my := max(qx, 0), max(qy, 0)
+	return float32(math.Sqrt(float64(mx*mx+my*my))) + min(max(qx, qy), 0) - rad
 }
 
 func evalItemBoxSDF(it scene.Item, flags scene.ItemFlags, lx, ly float32) float32 {

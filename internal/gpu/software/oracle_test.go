@@ -910,28 +910,47 @@ func TestOracleSDFAOTParity(t *testing.T) {
 		if py >= 0 {
 			rad = rx1
 		}
-		rad = min(max(rad, 0), min(bx, by))
-		qx, qy := abs32(px)-bx+rad, abs32(py)-by+rad
-		mx, my := max(qx, 0), max(qy, 0)
+		mmin := min(bx, by)
+		rad = min(max(rad, 0), mmin)
 		if rad <= 0.001 {
+			qx, qy := abs32(px)-bx, abs32(py)-by
+			mx, my := max(qx, 0), max(qy, 0)
 			return float32(math.Sqrt(float64(mx*mx+my*my))) + min(max(qx, qy), 0)
 		}
-		boxD := min(max(qx, qy), 0)
 		if isBevel {
+			qx, qy := abs32(px)-bx+rad, abs32(py)-by+rad
+			mx, my := max(qx, 0), max(qy, 0)
 			if qx > 0 && qy > 0 {
 				return (mx + my - rad) * 0.70710678
 			}
-			return float32(math.Sqrt(float64(mx*mx+my*my))) + boxD - rad
+			return float32(math.Sqrt(float64(mx*mx+my*my))) + min(max(qx, qy), 0) - rad
 		}
 		if isSquircle {
+			s := min(rad*1.528665, mmin)
+			qx, qy := abs32(px)-bx+s, abs32(py)-by+s
 			if qx > 0 && qy > 0 {
-				ux, uy := mx/rad, my/rad
-				u2x, u2y := ux*ux, uy*uy
-				return float32(math.Pow(float64(u2x*u2x+u2y*u2y), 0.25))*rad + boxD - rad
+				t := float64(s / rad)
+				if t <= 1.0005 {
+					return float32(math.Sqrt(float64(qx*qx+qy*qy))) - s
+				}
+				invN := -math.Log2(1.0 - 0.29289322/t)
+				n := 1.0 / invN
+				ux, uy := float64(qx/s), float64(qy/s)
+				g := math.Pow(math.Pow(ux, n)+math.Pow(uy, n), invN)
+				nm1 := n - 1.0
+				gx := math.Pow(ux/g, nm1)
+				gy := math.Pow(uy/g, nm1)
+				gradLen := math.Sqrt(gx*gx + gy*gy)
+				w := min(g, 1.0)
+				denom := 1.0 + (gradLen-1.0)*w
+				return float32((g - 1.0) * float64(s) / max(denom, 1e-4))
 			}
-			return float32(math.Sqrt(float64(mx*mx+my*my))) + boxD - rad
+			mx, my := max(qx, 0), max(qy, 0)
+			return float32(math.Sqrt(float64(mx*mx+my*my))) + min(max(qx, qy), 0) - s
 		}
-		return float32(math.Sqrt(float64(mx*mx+my*my))) + boxD - rad
+		qx, qy := abs32(px)-bx+rad, abs32(py)-by+rad
+		mx, my := max(qx, 0), max(qy, 0)
+		return float32(math.Sqrt(float64(mx*mx+my*my))) + min(max(qx, qy), 0) - rad
 	}
 
 	radiiCases := [][4]float32{
@@ -956,6 +975,60 @@ func TestOracleSDFAOTParity(t *testing.T) {
 					t.Fatalf("r4=%v sq=%v bv=%v pt=%v: sdBoxExt=%v != AOT=%v (diff=%v)", r4, m.sq, m.bv, pt, got, want, diff)
 				}
 			}
+		}
+	}
+}
+
+func TestContinuousCornerSDFInvariants(t *testing.T) {
+	t.Parallel()
+	const hx, hy, r = float32(40), float32(24), float32(8)
+	r4 := [4]float32{r, r, r, r}
+
+	// 1. 45-degree corner apex matches circular radius r (no "smaller radius" shrinkage).
+	diagInset := r * (1 - float32(math.Sqrt2)*0.5)
+	apexX, apexY := hx-diagInset, hy-diagInset
+	dCirc := sdBoxExt(apexX, apexY, hx, hy, r4, false, false)
+	dCont := sdBoxExt(apexX, apexY, hx, hy, r4, true, false)
+	if math.Abs(float64(dCirc)) > 1e-4 || math.Abs(float64(dCont)) > 1e-3 {
+		t.Fatalf("45-deg apex mismatch: dCirc=%v dCont=%v, want ~0", dCirc, dCont)
+	}
+
+	// 2. Tangent run-in starts earlier (~1.5287*r) than circular arc (r), so at x=hx-1.2*r, y=hy
+	// circular is still flat (d==0) while continuous has already curved smoothly inward (d>0).
+	dCircRun := sdBoxExt(hx-1.2*r, hy, hx, hy, r4, false, false)
+	dContRun := sdBoxExt(hx-1.2*r, hy, hx, hy, r4, true, false)
+	if dCircRun > 1e-4 || dContRun <= 0.01 {
+		t.Fatalf("expected continuous run-in before r: dCirc=%v dCont=%v", dCircRun, dContRun)
+	}
+
+	// 3. Pills & circles (r == min(hx, hy)) relax cleanly to exact circular arcs.
+	pillR := [4]float32{hy, hy, hy, hy}
+	for _, pt := range [][2]float32{{hx - 4, hy - 4}, {hx - 12, hy - 2}, {hx - 2, hy - 12}, {hx, hy}} {
+		dc := sdBoxExt(pt[0], pt[1], hx, hy, pillR, false, false)
+		ds := sdBoxExt(pt[0], pt[1], hx, hy, pillR, true, false)
+		if math.Abs(float64(dc-ds)) > 1e-4 {
+			t.Fatalf("pill corner pt=%v: circular=%v continuous=%v, want exact circle", pt, dc, ds)
+		}
+	}
+
+	// 4. Unit boundary gradient |∇d| ≈ 1 at 45° for crisp 1px AA & uniform border strokes.
+	const eps = float32(1e-3)
+	gx := (sdBoxExt(apexX+eps, apexY, hx, hy, r4, true, false) - sdBoxExt(apexX-eps, apexY, hx, hy, r4, true, false)) / (2 * eps)
+	gy := (sdBoxExt(apexX, apexY+eps, hx, hy, r4, true, false) - sdBoxExt(apexX, apexY-eps, hx, hy, r4, true, false)) / (2 * eps)
+	gLen := math.Hypot(float64(gx), float64(gy))
+	if math.Abs(gLen-1.0) > 0.02 {
+		t.Fatalf("boundary gradient magnitude at 45° = %v, want 1.0 ± 0.02", gLen)
+	}
+
+	// 5. C0 continuity across corner-box seam (q.x == 0, q.y > 0) and deep interior origin.
+	s := r * continuousCornerRunIn
+	seamX := hx - s
+	for _, dy := range []float32{0.5, 4.0, s - 0.5} {
+		py := hy - s + dy
+		dLeft := sdBoxExt(seamX-1e-4, py, hx, hy, r4, true, false)
+		dRight := sdBoxExt(seamX+1e-4, py, hx, hy, r4, true, false)
+		if math.Abs(float64(dLeft-dRight)) > 1e-3 {
+			t.Fatalf("seam discontinuity at dy=%v: left=%v right=%v", dy, dLeft, dRight)
 		}
 	}
 }

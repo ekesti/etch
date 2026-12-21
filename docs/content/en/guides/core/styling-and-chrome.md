@@ -113,8 +113,9 @@ ui.Box(c).Radius(12).Border(ui.Border{
 - **Uniform radius:** `.Radius(r float32)` sets all four corners to `r` DIPs.
 - **Per-corner radii:** `.Corners(tl, tr, br, bl float32)` sets top-left, top-right, bottom-right, and bottom-left independently.
 - **Corner continuity (`.CornerStyle`):**
-  - **`ui.CornerCircular`** (default) — Standard G1 circular-arc rounded corners.
-  - **`ui.CornerContinuous`** — G2 continuous-curvature **squircle** corners (Apple/macOS superellipse feel). Honored across backgrounds, borders, shadows, and `ClipRounded`!
+  - **`ui.CornerAuto`** (zero value) — Inherits `RootOpts.CornerStyle` (which defaults to `ui.CornerContinuous`).
+  - **`ui.CornerContinuous`** (default) — G2 continuous-curvature corners (Apple/macOS-style superellipse with expanded tangent run-in and circular pill/circle relaxation). Honored across backgrounds, borders, shadows, and `ClipRounded` on all backends.
+  - **`ui.CornerCircular`** — Standard G1 circular-arc rounded corners.
   - **`ui.CornerBevel`** — G0 straight chamfered corners.
 
 ```go [squircle.go]
