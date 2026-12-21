@@ -1,3 +1,4 @@
+#:schema ../node_modules/@ekesti/prophecy/schema/collection.schema.json
 preset = "docs"
 title = "Guides"
 toc = { depth = 3 }

@@ -1,3 +1,4 @@
+#:schema ../node_modules/@ekesti/prophecy/schema/collection.schema.json
 preset = "docs"
 title = "API Reference"
 toc = { depth = 3 }

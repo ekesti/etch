@@ -1,4 +1,7 @@
+#:schema ./node_modules/@ekesti/prophecy/schema/prophecy.schema.json
 prophecy = 1
+
+plugins = ["@ppcp/benchmark"]
 
 [site]
 id = "etch-docs"
@@ -6,21 +9,15 @@ title = "Etch"
 description = "Native desktop UI in pure Go, from the widgets down to the GPU."
 preset = "docs"
 
-[i18n]
-default = "en"
-locales = ["en"]
-
 [[nav]]
 to = "/overview"
 label = "Overview"
 
 [[nav]]
-to = "/guides/getting-started"
-label = "Guides"
+to = "guides"
 
 [[nav]]
-to = "/reference"
-label = "Reference"
+to = "reference"
 
 [[nav]]
 to = "/benchmark"
@@ -36,7 +33,7 @@ accent = "#9a88dc"
 scheme = "auto"
 
 [footer]
-note = "Copyright © 2026 Ekesti Labs · Apache-2.0"
+note = "© 2026 Ekesti Labs · Apache-2.0"
 
 [[footer.groups]]
 title = "Start"
