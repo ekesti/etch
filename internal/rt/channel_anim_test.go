@@ -72,9 +72,9 @@ func TestAnimNodeVisualPropsAndZeroIdleCleanup(t *testing.T) {
 
 	w2, m2 := build(2, bg2, fg2, bd2, 1.0, 16)
 	bank.InstallMeta(m2, w2)
-	// Changed components: Bg.R (1) + Fg.RGB (3) + Border.RGBA (4) + Opacity (1) + Radius (1) = 10 scalar leases.
-	if got := bank.ActiveAnimLeaseCount(); got != 10 {
-		t.Fatalf("expected 10 changed-component propLeases, got %d", got)
+	// Changed properties: Bg (1 Oklab) + Fg (1 Oklab) + Border (1 Oklab) + Opacity (1) + Radius (1) = 5 leases.
+	if got := bank.ActiveAnimLeaseCount(); got != 5 {
+		t.Fatalf("expected 5 changed-property propLeases, got %d", got)
 	}
 	if !bank.HasImmediateMotion() {
 		t.Fatal("expected HasImmediateMotion true while propLeases active")
@@ -440,7 +440,7 @@ func TestAnimNodeReparentAndResizeSuppressFLIPAndComposeWithInteractive(t *testi
 	if bank.findPropLeaseLocked(88, animPropPosX) != nil {
 		t.Fatal("expected window resize to suppress Pos FLIP lease")
 	}
-	if bank.findPropLeaseLocked(88, animPropBgR) == nil {
+	if bank.findPropLeaseLocked(88, animPropBg) == nil {
 		t.Fatal("expected visual Bg lease to still spawn on window resize")
 	}
 
@@ -554,5 +554,143 @@ func TestAnimNodeShrinkSizeExpandsLayerOpAndSpanBounds(t *testing.T) {
 				t.Fatalf("expected settled LayerOp/Span width 76, got op=%v span=%v", w2.LayerOps[0].Bounds.W, w2.Spans[w2.LayerOps[0].SpanIdx].Bounds.W)
 			}
 		})
+	}
+}
+
+func TestAnimTransformComposesWithBindTransform(t *testing.T) {
+	bank := NewChannelBank()
+	chX := bank.Create(ChanSpring, 50)
+	chScale := bank.Create(ChanSpring, 0.8)
+
+	build := func(snap uint64, sx, tx float32, bindTranslate bool) (*scene.GPUScene, *SceneMeta, uint16) {
+		var xf uint16
+		w, m := testBuildScene(snap, 800, 600, 1, [4]float32{0, 0, 0, 1}, true, func(enc *Encoder) {
+			r := geom.RectF{X: 0, Y: 0, W: 100, H: 40}
+			xf = enc.PushLocalTransform2D(scene.Transform2D{sx, 0, 0, sx, tx, 0}, false)
+			_ = enc.FillRect(r, [4]float32{}, [4]float32{1, 1, 1, 1}, 0, scene.KindRect, 0)
+			if bindTranslate {
+				enc.BindChannel(ChannelBind{
+					TargetKind: TargetTransform2D, TargetSlot: uint32(xf),
+					Channel: chX, AxisX: 1,
+					BaseTransform: scene.Transform2D{sx, 0, 0, sx, tx, 0},
+					Bounds:        r,
+				})
+			} else {
+				enc.BindChannel(ChannelBind{
+					TargetKind: TargetTransform2D, TargetSlot: uint32(xf),
+					ChannelScale: chScale, HasScale: true, ScaleSpan: 1,
+					BaseTransform: scene.Transform2D{sx, 0, 0, sx, tx, 0},
+					Bounds:        r,
+				})
+			}
+			enc.PopTransform()
+			enc.AddAnimNode(AnimNode{
+				Key:           707,
+				Flags:         AnimFlagSX | AnimFlagSY | AnimFlagTX,
+				UseTransition: true,
+				Transition:    AnimTransitionFromMotion(motion.TransitionSpec{Duration: 200 * time.Millisecond}),
+				Rect:          r,
+				RelRect:       r,
+				TX:            tx,
+				SX:            sx,
+				SY:            sx,
+				TransformSlot: xf,
+			})
+		})
+		return w, m, xf
+	}
+
+	// Case 1: Bind().TranslateX(chX=50) + Anim scaling 1.0 -> 2.0 (at midpoint 100ms, sx=1.5 AND tx must remain 50!).
+	w1, m1, _ := build(1, 1.0, 0, true)
+	bank.applyMetaToScene(m1, w1, nil, true)
+	w2, m2, xf2 := build(2, 2.0, 0, true)
+	bank.InstallMeta(m2, w2)
+	bank.StepAll(100*time.Millisecond, false)
+	bank.applyMetaToScene(m2, w2, nil, true)
+	if gotSX := w2.Transforms[xf2].H[0][0]; math.Abs(float64(gotSX-1.5)) > 0.05 {
+		t.Fatalf("case 1 mid-flight scale = %v, want ~1.5", gotSX)
+	}
+	if gotTX := w2.Transforms[xf2].H[0][3]; math.Abs(float64(gotTX-50)) > 0.5 {
+		t.Fatalf("case 1 Anim scale clobbered Bind().TranslateX: got tx=%v, want 50", gotTX)
+	}
+
+	// Case 2: Bind().Scale(chScale=0.8) + Anim translating 0 -> 40 (at midpoint 100ms, tx=20 AND sx must remain 0.8!).
+	bank2 := NewChannelBank()
+	chScale2 := bank2.Create(ChanSpring, 0.8)
+	build2 := func(snap uint64, tx float32) (*scene.GPUScene, *SceneMeta, uint16) {
+		var xf uint16
+		w, m := testBuildScene(snap, 800, 600, 1, [4]float32{0, 0, 0, 1}, true, func(enc *Encoder) {
+			r := geom.RectF{X: 0, Y: 0, W: 100, H: 40}
+			xf = enc.PushLocalTransform2D(scene.Transform2D{1, 0, 0, 1, tx, 0}, false)
+			_ = enc.FillRect(r, [4]float32{}, [4]float32{1, 1, 1, 1}, 0, scene.KindRect, 0)
+			enc.BindChannel(ChannelBind{
+				TargetKind: TargetTransform2D, TargetSlot: uint32(xf),
+				ChannelScale: chScale2, HasScale: true, ScaleSpan: 1,
+				BaseTransform: scene.Transform2D{1, 0, 0, 1, tx, 0},
+				Bounds:        r,
+			})
+			enc.PopTransform()
+			enc.AddAnimNode(AnimNode{
+				Key:           808,
+				Flags:         AnimFlagTX,
+				UseTransition: true,
+				Transition:    AnimTransitionFromMotion(motion.TransitionSpec{Duration: 200 * time.Millisecond}),
+				Rect:          r,
+				RelRect:       r,
+				TX:            tx,
+				SX:            1,
+				SY:            1,
+				TransformSlot: xf,
+			})
+		})
+		return w, m, xf
+	}
+	w3, m3, _ := build2(1, 0)
+	bank2.applyMetaToScene(m3, w3, nil, true)
+	w4, m4, xf4 := build2(2, 40)
+	bank2.InstallMeta(m4, w4)
+	bank2.StepAll(100*time.Millisecond, false)
+	bank2.applyMetaToScene(m4, w4, nil, true)
+	if gotTX := w4.Transforms[xf4].H[0][3]; math.Abs(float64(gotTX-20)) > 0.5 {
+		t.Fatalf("case 2 mid-flight tx = %v, want ~20", gotTX)
+	}
+	if gotSX := w4.Transforms[xf4].H[0][0]; math.Abs(float64(gotSX-0.8)) > 0.02 {
+		t.Fatalf("case 2 Anim translate clobbered Bind().Scale: got sx=%v, want 0.8", gotSX)
+	}
+}
+
+func TestAnimColorUsesOklabInterpolation(t *testing.T) {
+	bank := NewChannelBank()
+	build := func(snap uint64, bg [4]float32) (*scene.GPUScene, *SceneMeta) {
+		return testBuildScene(snap, 400, 200, 1, [4]float32{0, 0, 0, 1}, true, func(enc *Encoder) {
+			r := geom.RectF{X: 10, Y: 10, W: 80, H: 40}
+			it := enc.FillRect(r, [4]float32{}, bg, 0, scene.KindRect, 0)
+			enc.AddAnimNode(AnimNode{
+				Key:           909,
+				Flags:         AnimFlagBg,
+				UseTransition: true,
+				Transition:    AnimTransitionFromMotion(motion.TransitionSpec{Duration: 200 * time.Millisecond}),
+				Rect:          r,
+				Bg:            bg,
+				HasBgItem:     true,
+				BgItemSlot:    it.Slot,
+			})
+		})
+	}
+	blue := [4]float32{0, 0, 1, 1}
+	yellow := [4]float32{1, 1, 0, 1}
+	w1, m1 := build(1, blue)
+	bank.applyMetaToScene(m1, w1, nil, true)
+	w2, m2 := build(2, yellow)
+	bank.InstallMeta(m2, w2)
+	bank.StepAll(100*time.Millisecond, false)
+	bank.applyMetaToScene(m2, w2, nil, true)
+
+	want := scene.OklabPremulLerp(blue, yellow, 0.5)
+	got := w2.Items[0].Color0
+	for c := range 4 {
+		if math.Abs(float64(got[c]-want[c])) > 1e-3 {
+			t.Fatalf("Anim Bg midpoint ch %d = %v, want Oklab %v (full got=%v want=%v)", c, got[c], want[c], got, want)
+		}
 	}
 }

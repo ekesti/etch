@@ -1045,6 +1045,7 @@ func (b *ChannelBank) applyTransforms(meta *SceneMeta, work *scene.GPUScene, gri
 			continue
 		}
 		evalNode := node
+		var bindDelta bindTransformDelta
 		if cb != nil && cb.TargetKind == TargetTransform2D && !evalNode.Is3D {
 			xf2d := cb.BaseTransform
 			if xf2d == (scene.Transform2D{}) && evalNode.Local2D != (scene.Transform2D{}) {
@@ -1099,20 +1100,27 @@ func (b *ChannelBank) applyTransforms(meta *SceneMeta, work *scene.GPUScene, gri
 				sx, sy := baseSX, baseSY
 				if scaleValCh != nil {
 					sx = evalScale(scaleValCh.value)
+					bindDelta.hasSX, bindDelta.sx = true, sx
 					if !cb.IndependentScale && sScaleY == nil {
 						if math.Abs(float64(baseSX)) > 1e-4 {
 							sy = baseSY * (sx / baseSX)
 						} else {
 							sy = sx
 						}
+						bindDelta.hasSY, bindDelta.sy = true, sy
 					}
 				}
 				if sScaleY != nil {
 					sy = evalScale(sScaleY.value)
+					bindDelta.hasSY, bindDelta.sy = true, sy
+				}
+				if sRot != nil {
+					bindDelta.hasRot, bindDelta.rot = true, sRot.value
 				}
 				xf2d[0], xf2d[1], xf2d[2], xf2d[3] = c*sx, sn*sx, -sn*sy, c*sy
 			}
 			tx, ty := xf2d[4], xf2d[5]
+			baseTX, baseTY := tx, ty
 			if cb.HasSticky {
 				if cb.FromScalar[3] != 0 {
 					sxVal := float32(0)
@@ -1139,6 +1147,9 @@ func (b *ChannelBank) applyTransforms(meta *SceneMeta, work *scene.GPUScene, gri
 					ty += cb.AxisY * sY.value
 				}
 			}
+			bindDelta.dx, bindDelta.dy = tx-baseTX, ty-baseTY
+			bindDelta.hasBind = s != nil || sY != nil || scaleValCh != nil || sScaleY != nil || sRot != nil
+			bindDelta.hasOrigin, bindDelta.originX, bindDelta.originY = cb.HasOrigin, cb.OriginX, cb.OriginY
 			xf2d[4], xf2d[5] = tx, ty
 			if cb.HasOrigin && (sScale != nil || sScaleY != nil || sRot != nil || cb.HasScale || cb.HasRot) {
 				xf2d[4] += cb.OriginX - (xf2d[0]*cb.OriginX + xf2d[2]*cb.OriginY)
@@ -1149,7 +1160,7 @@ func (b *ChannelBank) applyTransforms(meta *SceneMeta, work *scene.GPUScene, gri
 
 		if an != nil {
 			var animXFActive bool
-			evalNode, animXFActive = b.evalAnimTransformLocked(an, animIdx, evalNode)
+			evalNode, animXFActive = b.evalAnimTransformLocked(an, animIdx, evalNode, bindDelta)
 			if animXFActive {
 				isAnimating = true
 			}

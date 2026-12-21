@@ -393,8 +393,9 @@ type SceneMeta struct {
 	AnimNodes      []AnimNode
 	AccessNodes    []input.AccessNode
 	AccessGeos     []AccessGeo
-	LayerGeos      []LayerGeo
-	OverlayGeos    []OverlayGeo
+	LayerGeos       []LayerGeo
+	OverlayGeos     []OverlayGeo
+	CompositorClips []int32
 	AccessFocus    uint64
 	FocusedNode    uint64
 	FocusedGen     uint32
@@ -413,6 +414,6 @@ func (m *SceneMeta) Reset() {
 	m.FocusedNode, m.FocusedGen, m.FocusVisible = 0, 0, false
 	m.TransformNodes, m.Hits, m.DropTargets = m.TransformNodes[:0], m.Hits[:0], m.DropTargets[:0]
 	m.ChannelBinds, m.AnimNodes, m.AccessNodes, m.AccessGeos = m.ChannelBinds[:0], m.AnimNodes[:0], m.AccessNodes[:0], m.AccessGeos[:0]
-	m.LayerGeos, m.OverlayGeos, m.DriverOverlays = m.LayerGeos[:0], m.OverlayGeos[:0], m.DriverOverlays[:0]
+	m.LayerGeos, m.OverlayGeos, m.CompositorClips, m.DriverOverlays = m.LayerGeos[:0], m.OverlayGeos[:0], m.CompositorClips[:0], m.DriverOverlays[:0]
 	m.Viewports, m.DevItemToNode = m.Viewports[:0], m.DevItemToNode[:0]
 }

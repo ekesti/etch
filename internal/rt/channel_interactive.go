@@ -606,7 +606,7 @@ func (b *ChannelBank) applyInteractiveLeases(meta *SceneMeta, work *scene.GPUSce
 						allApplied = false
 					}
 					w := float32(min(max(il.spring.Value(), 0), 1))
-					col = mix4(col, cb.ToColor, w)
+					col = scene.OklabPremulLerp(col, cb.ToColor, w)
 					anyContrib = true
 				}
 			}
@@ -694,7 +694,7 @@ func (b *ChannelBank) applyInteractiveLeases(meta *SceneMeta, work *scene.GPUSce
 						allApplied = false
 					}
 					w := float32(min(max(il.spring.Value(), 0), 1))
-					col = mix4(col, cb.ToColor, w)
+					col = scene.OklabPremulLerp(col, cb.ToColor, w)
 					anyContrib = true
 				}
 			}

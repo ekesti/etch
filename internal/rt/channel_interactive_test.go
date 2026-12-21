@@ -384,3 +384,155 @@ func TestInteractiveTransformScalePriorityAndMinimalDamage(t *testing.T) {
 		t.Fatalf("expected identity scale 1.0 after settle, got %v", work.Transforms[xfSlot].H[0][0])
 	}
 }
+
+func TestInteractiveColorUsesOklab(t *testing.T) {
+	bank := NewChannelBank()
+	blue := [4]float32{0, 0, 1, 1}
+	yellow := [4]float32{1, 1, 0, 1}
+	r := geom.RectF{X: 10, Y: 10, W: 80, H: 40}
+	work, meta := testBuildScene(1, 400, 200, 1, [4]float32{0, 0, 0, 1}, true, func(enc *Encoder) {
+		it := enc.FillRectBorderFlags(r, [4]float32{}, blue, 2, blue, 0, scene.KindRect, 0, 0)
+		enc.BindChannel(ChannelBind{
+			TargetKind: TargetParamColor, EventMask: EventHover, ItemSlot: it.Slot,
+			NodeID: 31, NodeGen: 1, FromColor: blue, ToColor: yellow, Bounds: r,
+			SpringStiffness: 200, SpringDamping: 26, SpringMass: 1,
+		})
+		enc.BindChannel(ChannelBind{
+			TargetKind: TargetBorderColor, EventMask: EventHover, ItemSlot: it.Slot,
+			NodeID: 31, NodeGen: 1, FromColor: blue, ToColor: yellow, Bounds: r,
+			SpringStiffness: 200, SpringDamping: 26, SpringMass: 1,
+		})
+	})
+	bank.InstallMeta(meta, work)
+	bank.SetInteractiveStateMeta(meta, InteractiveState{HoveredChain: []uint64{31}, HoveredGen: 1})
+	bank.StepAll(48*time.Millisecond, false)
+	bank.applyMetaToScene(meta, work, nil, true)
+
+	// Retrieve spring weight from the active hover lease and compare against OklabPremulLerp.
+	w := float32(bank.interactiveLeases[0].spring.Value())
+	if w <= 0.1 || w >= 0.9 {
+		t.Fatalf("unexpected mid-flight interactive weight %v", w)
+	}
+	want := scene.OklabPremulLerp(blue, yellow, w)
+	gotBg := work.Items[0].Color0
+	gotBorder := [3]float32{work.Items[0].Param[1], work.Items[0].Param[2], work.Items[0].Param[3]}
+	for c := range 4 {
+		if math.Abs(float64(gotBg[c]-want[c])) > 1e-3 {
+			t.Fatalf("interactive Bg ch %d = %v, want Oklab %v (w=%v)", c, gotBg[c], want[c], w)
+		}
+	}
+	for c := range 3 {
+		if math.Abs(float64(gotBorder[c]-want[c])) > 1e-3 {
+			t.Fatalf("interactive Border ch %d = %v, want Oklab %v (w=%v)", c, gotBorder[c], want[c], w)
+		}
+	}
+}
+
+func TestBindInteractiveTransformSuppressHoverAndOutSpring(t *testing.T) {
+	bank := NewChannelBank()
+	r := geom.RectF{X: 20, Y: 20, W: 100, H: 40}
+	var xfSupp, xfOut uint16
+	work, meta := testBuildScene(1, 400, 200, 1, [4]float32{0, 0, 0, 1}, true, func(enc *Encoder) {
+		xfSupp = enc.PushLocalTransform2D(scene.IdentityTransform(), false)
+		_ = enc.FillRect(r, [4]float32{}, [4]float32{1, 1, 1, 1}, 0, scene.KindRect, 0)
+		enc.BindInteractiveTransform(xfSupp, 91, 1, EventHover, 10, 0, 1.1, 1.1, true, false, 0, 0, r, motion.SpringSpec{Instant: true}, InteractiveTransformOpts{SuppressHover: true})
+		enc.BindInteractiveTransform(xfSupp, 91, 1, EventPress, 0, 0, 0.95, 0.95, true, false, 0, 0, r, motion.SpringSpec{Instant: true})
+		enc.PopTransform()
+
+		xfOut = enc.PushLocalTransform2D(scene.IdentityTransform(), false)
+		_ = enc.FillRect(r, [4]float32{}, [4]float32{1, 1, 1, 1}, 0, scene.KindRect, 0)
+		enc.BindInteractiveTransform(
+			xfOut, 92, 1, EventHover, 0, 0, 1.1, 1.1, true, false, 0, 0, r,
+			motion.SpringSpec{Stiffness: 200, Damping: 26, Mass: 1},
+			InteractiveTransformOpts{HasOutSpring: true, OutSpring: motion.SpringSpec{Instant: true}},
+		)
+		enc.PopTransform()
+	})
+	bank.InstallMeta(meta, work)
+
+	// Node 91: Hover is suppressed, so scale remains 1.0; Press still scales to 0.95.
+	bank.SetInteractiveStateMeta(meta, InteractiveState{HoveredChain: []uint64{91}, HoveredGen: 1})
+	bank.StepAll(16*time.Millisecond, false)
+	bank.applyMetaToScene(meta, work, nil, true)
+	if math.Abs(float64(work.Transforms[xfSupp].H[0][0]-1.0)) > 1e-4 {
+		t.Fatalf("SuppressHover failed on BindInteractiveTransform: got scale=%v, want 1.0", work.Transforms[xfSupp].H[0][0])
+	}
+	bank.SetInteractiveStateMeta(meta, InteractiveState{HoveredChain: []uint64{91}, HoveredGen: 1, PressedNode: 91, PressedGen: 1})
+	bank.StepAll(16*time.Millisecond, false)
+	bank.applyMetaToScene(meta, work, nil, true)
+	if math.Abs(float64(work.Transforms[xfSupp].H[0][0]-0.95)) > 1e-4 {
+		t.Fatalf("Press transform failed with SuppressHover: got scale=%v, want 0.95", work.Transforms[xfSupp].H[0][0])
+	}
+
+	// Node 92: Hover enters via spring (not instant), then HoverOut snaps instantly via OutSpring{Instant: true}.
+	bank.SetInteractiveStateMeta(meta, InteractiveState{HoveredChain: []uint64{92}, HoveredGen: 1})
+	bank.StepAll(16*time.Millisecond, false)
+	bank.applyMetaToScene(meta, work, nil, true)
+	if got := work.Transforms[xfOut].H[0][0]; got <= 1.0 || got >= 1.099 {
+		t.Fatalf("expected spring hover-in intermediate scale in (1.0, 1.1), got %v", got)
+	}
+	bank.SetInteractiveStateMeta(meta, InteractiveState{})
+	bank.StepAll(0, false)
+	bank.applyMetaToScene(meta, work, nil, true)
+	if got := work.Transforms[xfOut].H[0][0]; math.Abs(float64(got-1.0)) > 1e-4 {
+		t.Fatalf("expected instant HoverOut snap back to 1.0, got %v", got)
+	}
+}
+
+func TestSurfaceFocusPreserveRestoreAcrossWindowBlur(t *testing.T) {
+	surf := NewSurface(nil, 400, 200, 1)
+	defer surf.Destroy()
+
+	baseBorder := [4]float32{0.2, 0.2, 0.2, 1}
+	focusBorder := [4]float32{0.1, 0.5, 1.0, 1}
+	r := geom.RectF{X: 20, Y: 20, W: 100, H: 40}
+	testCommitSurface(surf, 1, 1, 400, 200, 1, [4]float32{0, 0, 0, 1}, true, func(enc *Encoder) {
+		it := enc.FillRectBorderFlags(r, [4]float32{}, [4]float32{0.1, 0.1, 0.1, 1}, 2, baseBorder, 0, scene.KindRect, 0, 0)
+		enc.BindChannel(ChannelBind{
+			TargetKind: TargetBorderColor, EventMask: EventFocusVisible, ItemSlot: it.Slot,
+			NodeID: 55, NodeGen: 3, FromColor: baseBorder, ToColor: focusBorder, Bounds: r,
+		})
+	})
+
+	now := 16 * time.Millisecond
+	surf.SetFocusState(55, 3, true)
+	_, _ = surf.StepFrame(16*time.Millisecond, now)
+	if id, gen, vis := surf.FocusState(); id != 55 || gen != 3 || !vis {
+		t.Fatalf("initial FocusState = (%d, %d, %v), want (55, 3, true)", id, gen, vis)
+	}
+
+	// Window blur hides L1 focus visuals and clears active focus-visible leases.
+	now += 16 * time.Millisecond
+	surf.HandleEvent(input.SurfaceEvent{Kind: input.SurfaceBlur}, now)
+	_, _ = surf.StepFrame(16*time.Millisecond, now)
+	if id, _, vis := surf.FocusState(); id != 0 || vis {
+		t.Fatalf("after SurfaceBlur FocusState = (%d, %v), want (0, false)", id, vis)
+	}
+	if surf.ChannelBank().ActiveInteractiveLeaseCount() != 0 {
+		t.Fatalf("expected 0 active leases while blurred, got %d", surf.ChannelBank().ActiveInteractiveLeaseCount())
+	}
+
+	// Window refocus restores L1 focusedNode, focusedGen, focusVisible, Router.Focused, and :focus-visible lease!
+	now += 16 * time.Millisecond
+	surf.HandleEvent(input.SurfaceEvent{Kind: input.SurfaceFocus}, now)
+	_, _ = surf.StepFrame(16*time.Millisecond, now)
+	if id, gen, vis := surf.FocusState(); id != 55 || gen != 3 || !vis {
+		t.Fatalf("after SurfaceFocus FocusState = (%d, %d, %v), want (55, 3, true)", id, gen, vis)
+	}
+	if surf.Router().Focused() != 55 {
+		t.Fatalf("after SurfaceFocus Router.Focused = %d, want 55", surf.Router().Focused())
+	}
+	if got := surf.WorkScene().Items[0].Param[3]; math.Abs(float64(got-focusBorder[2])) > 1e-3 {
+		t.Fatalf("after SurfaceFocus expected focusBorder restored, got Param=%v", surf.WorkScene().Items[0].Param)
+	}
+
+	// Explicit SetFocusState while blurred overrides saved blur focus.
+	now += 16 * time.Millisecond
+	surf.HandleEvent(input.SurfaceEvent{Kind: input.SurfaceBlur}, now)
+	surf.SetFocusState(0, 0, false)
+	now += 16 * time.Millisecond
+	surf.HandleEvent(input.SurfaceEvent{Kind: input.SurfaceFocus}, now)
+	if id, _, vis := surf.FocusState(); id != 0 || vis {
+		t.Fatalf("explicit clear while blurred should not restore old focus, got (%d, %v)", id, vis)
+	}
+}

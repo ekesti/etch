@@ -173,6 +173,7 @@ type SceneTxn struct {
 
 	// Frame-level OS promotion layers when HasOSLayers is true.
 	CompositorLayers []scene.CompositorLayer
+	CompositorClips  []int32
 	OverlayLayers    []scene.OverlayLayer
 	OverlayGeos      []OverlayGeo
 	DriverOverlays   []scene.DriverOverlayLayer
@@ -206,6 +207,7 @@ func (t *SceneTxn) Reset() {
 		CurveIndices:     t.CurveIndices[:0],
 		CurveSegs:        t.CurveSegs[:0],
 		CompositorLayers: t.CompositorLayers[:0],
+		CompositorClips:  t.CompositorClips[:0],
 		OverlayLayers:    t.OverlayLayers[:0],
 		OverlayGeos:      t.OverlayGeos[:0],
 		DriverOverlays:   t.DriverOverlays[:0],
@@ -351,8 +353,9 @@ type SceneStore struct {
 	curveTableEpoch   uint64
 	curveCompactEpoch uint64
 	hasCurveTable     bool
-	compositorLayers  []scene.CompositorLayer
-	overlayLayers     []scene.OverlayLayer
+	compositorLayers []scene.CompositorLayer
+	compositorClips  []int32
+	overlayLayers    []scene.OverlayLayer
 	overlayGeos       []OverlayGeo
 	driverOverlays    []scene.DriverOverlayLayer
 	layoutW           float32
@@ -575,15 +578,18 @@ func (st *SceneStore) ApplyTxn(txn *SceneTxn, work *scene.GPUScene, meta *SceneM
 	osLayersChanged := false
 	if txn.HasOSLayers {
 		osLayersChanged = !slices.Equal(st.compositorLayers, txn.CompositorLayers) ||
+			!slices.Equal(st.compositorClips, txn.CompositorClips) ||
 			!slices.Equal(st.overlayLayers, txn.OverlayLayers) ||
 			!driverOverlaysEqual(st.driverOverlays, txn.DriverOverlays)
 		st.compositorLayers, txn.CompositorLayers = txn.CompositorLayers, st.compositorLayers[:0]
+		st.compositorClips, txn.CompositorClips = txn.CompositorClips, st.compositorClips[:0]
 		st.overlayLayers, txn.OverlayLayers = txn.OverlayLayers, st.overlayLayers[:0]
 		st.overlayGeos, txn.OverlayGeos = txn.OverlayGeos, st.overlayGeos[:0]
 		st.driverOverlays, txn.DriverOverlays = txn.DriverOverlays, st.driverOverlays[:0]
 	} else if txn.FullReplace {
 		osLayersChanged = len(st.compositorLayers) > 0 || len(st.overlayLayers) > 0 || len(st.driverOverlays) > 0
 		st.compositorLayers = st.compositorLayers[:0]
+		st.compositorClips = st.compositorClips[:0]
 		st.overlayLayers = st.overlayLayers[:0]
 		st.overlayGeos = st.overlayGeos[:0]
 		st.driverOverlays = st.driverOverlays[:0]
@@ -1044,6 +1050,7 @@ func (st *SceneStore) sharedXFNodeAt(i int) TransformNode {
 
 func (st *SceneStore) syncOSLayers(work *scene.GPUScene, meta *SceneMeta) {
 	work.CompositorLayers = append(work.CompositorLayers[:0], st.compositorLayers...)
+	meta.CompositorClips = append(meta.CompositorClips[:0], st.compositorClips...)
 	work.OverlayLayers = append(work.OverlayLayers[:0], st.overlayLayers...)
 	meta.OverlayGeos = append(meta.OverlayGeos[:0], st.overlayGeos...)
 	meta.DriverOverlays = append(meta.DriverOverlays[:0], st.driverOverlays...)

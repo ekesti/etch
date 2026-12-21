@@ -68,6 +68,10 @@ type Surface struct {
 	focusedNode                                         uint64
 	focusedGen                                          uint32
 	focusVisible                                        bool
+	blurSavedFocusNode                                  uint64
+	blurSavedFocusGen                                   uint32
+	blurSavedFocusVisible                               bool
+	hasBlurSavedFocus                                   bool
 	wakeFn                                              atomic.Pointer[func()]
 	wakeDrawableFn, postWakeFn, postFrameNowFn          func()
 	onDetachHook, onAttachHook, onChangedHook           func()
@@ -186,6 +190,7 @@ func (s *Surface) SetFocusState(nodeID uint64, nodeGen uint32, focusVisible bool
 		focusVisible = false
 	}
 	s.focusedNode, s.focusedGen, s.focusVisible = nodeID, nodeGen, focusVisible
+	s.hasBlurSavedFocus, s.blurSavedFocusNode, s.blurSavedFocusGen, s.blurSavedFocusVisible = false, 0, 0, false
 	s.router.SetFocused(nodeID, nodeGen)
 	if s.curMeta != nil && s.syncInteractiveState() {
 		s.dirtyRender = true
@@ -532,6 +537,7 @@ func (s *Surface) CommitScene(txn *SceneTxn) CommitResult {
 		s.focusedNode = txn.FocusedNode
 		s.focusedGen = txn.FocusedGen
 		s.focusVisible = txn.FocusVisible && txn.FocusedNode != 0
+		s.hasBlurSavedFocus, s.blurSavedFocusNode, s.blurSavedFocusGen, s.blurSavedFocusVisible = false, 0, 0, false
 		s.router.SetFocused(s.focusedNode, s.focusedGen)
 	}
 	if res.StructuralBindsDiff && s.curMeta != nil {
@@ -782,6 +788,12 @@ func (s *Surface) HandleEvent(ev input.SurfaceEvent, now time.Duration) input.Ev
 		focused := ev.Kind == input.SurfaceFocus
 		if !focused {
 			s.lastPtrValid = false
+			if !s.hasBlurSavedFocus && s.focusedNode != 0 {
+				s.blurSavedFocusNode = s.focusedNode
+				s.blurSavedFocusGen = s.focusedGen
+				s.blurSavedFocusVisible = s.focusVisible
+				s.hasBlurSavedFocus = true
+			}
 		}
 		s.setResidencyFocused(focused, now)
 		res := s.router.Handle(ev, s.hitIdx, s.workScene.Transforms, s.workScene.Clips, s.DIPViewport())
@@ -797,6 +809,24 @@ func (s *Surface) HandleEvent(ev input.SurfaceEvent, now time.Duration) input.Ev
 			}
 			if res.CursorChanged {
 				s.SetCursor(res.Cursor)
+			}
+		} else if s.hasBlurSavedFocus {
+			savedNode, savedGen, savedVis := s.blurSavedFocusNode, s.blurSavedFocusGen, s.blurSavedFocusVisible
+			s.hasBlurSavedFocus, s.blurSavedFocusNode, s.blurSavedFocusGen, s.blurSavedFocusVisible = false, 0, 0, false
+			if savedNode != 0 && s.focusedNode == 0 {
+				s.focusedNode, s.focusedGen, s.focusVisible = savedNode, savedGen, savedVis
+				s.router.SetFocused(savedNode, savedGen)
+				res.FocusChanged = true
+				if s.curMeta != nil && s.syncInteractiveState() {
+					s.dirtyRender = true
+					s.wake()
+				}
+			} else if savedNode != 0 && s.focusedNode == savedNode && savedVis && !s.focusVisible {
+				s.focusVisible = true
+				if s.curMeta != nil && s.syncInteractiveState() {
+					s.dirtyRender = true
+					s.wake()
+				}
 			}
 		}
 		s.pushEvent(Event{Kind: EventKindInput, Input: ev, RouterRes: res})
@@ -1379,7 +1409,11 @@ func (s *Surface) syncPlatformAndViewports(now time.Duration, scrollOrMotion boo
 	s.syncSurfaceBackground()
 	if c.SyncCompositor != nil {
 		if len(s.workScene.CompositorLayers) > 0 {
-			s.compScratch = s.projectCompositorLayers(s.compScratch[:0], s.workScene.CompositorLayers)
+			var clipIdxs []int32
+			if s.curMeta != nil {
+				clipIdxs = s.curMeta.CompositorClips
+			}
+			s.compScratch = s.projectCompositorLayers(s.compScratch[:0], s.workScene.CompositorLayers, clipIdxs)
 			c.SyncCompositor(s.compScratch)
 			s.hadCompSync = true
 		} else if s.hadCompSync {
@@ -1431,10 +1465,41 @@ func (s *Surface) projectRectXF(xfIdx uint16, r geom.RectF) geom.RectF {
 	}
 	return r
 }
-func (s *Surface) projectCompositorLayers(dst []scene.CompositorLayer, src []scene.CompositorLayer) []scene.CompositorLayer {
-	for _, cl := range src {
+func (s *Surface) projectClipChain(clipIdx int32) (geom.RectF, bool) {
+	if clipIdx < 0 || int(clipIdx) >= len(s.workScene.Clips) {
+		return geom.RectF{}, false
+	}
+	var out geom.RectF
+	has := false
+	for ci, steps := clipIdx, 0; ci >= 0 && int(ci) < len(s.workScene.Clips) && steps < 64; steps++ {
+		cn := s.workScene.Clips[ci]
+		cr := geom.RectF{X: float64(cn.Rect[0]), Y: float64(cn.Rect[1]), W: float64(cn.Rect[2]), H: float64(cn.Rect[3])}
+		pr := s.projectRectXF(uint16(cn.XFIdx), cr)
+		if !has {
+			out, has = pr, true
+		} else {
+			x0, y0 := max(out.X, pr.X), max(out.Y, pr.Y)
+			x1, y1 := min(out.X+out.W, pr.X+pr.W), min(out.Y+out.H, pr.Y+pr.H)
+			out = geom.RectF{X: x0, Y: y0, W: max(x1-x0, 0), H: max(y1-y0, 0)}
+		}
+		if cn.ParentIdx == ci {
+			break
+		}
+		ci = cn.ParentIdx
+	}
+	return out, has
+}
+func (s *Surface) projectCompositorLayers(dst []scene.CompositorLayer, src []scene.CompositorLayer, clipIdxs []int32) []scene.CompositorLayer {
+	for i, cl := range src {
 		cl.Rect = s.projectRectXF(cl.XFIdx, cl.Rect)
-		if cl.Flags&scene.CompositorFlagClipped != 0 {
+		clipIdx := int32(scene.ClipNone)
+		if i < len(clipIdxs) {
+			clipIdx = clipIdxs[i]
+		}
+		if worldClip, ok := s.projectClipChain(clipIdx); ok {
+			cl.Flags |= scene.CompositorFlagClipped
+			cl.Clip = worldClip
+		} else if cl.Flags&scene.CompositorFlagClipped != 0 {
 			cl.Clip = s.projectRectXF(cl.XFIdx, cl.Clip)
 		}
 		dst = append(dst, cl)

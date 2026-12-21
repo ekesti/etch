@@ -22,18 +22,9 @@ const (
 	animPropPosY
 	animPropSizeW
 	animPropSizeH
-	animPropBgR
-	animPropBgG
-	animPropBgB
-	animPropBgA
-	animPropFgR
-	animPropFgG
-	animPropFgB
-	animPropFgA
-	animPropBorderR
-	animPropBorderG
-	animPropBorderB
-	animPropBorderA
+	animPropBg
+	animPropFg
+	animPropBorder
 	animPropOpacity
 	animPropRadius
 	animPropTX
@@ -82,8 +73,19 @@ type propLease struct {
 	useTransition bool
 	hasApplied    bool
 	target        float32
+	fromColor     [4]float32
+	toColor       [4]float32
 	spring        motion.SpringState
 	trans         motion.TransitionState
+}
+
+type bindTransformDelta struct {
+	hasBind              bool
+	dx, dy               float32
+	hasSX, hasSY, hasRot bool
+	sx, sy, rot          float32
+	hasOrigin            bool
+	originX, originY     float32
 }
 
 func (pl *propLease) active() bool {
@@ -312,6 +314,97 @@ func (b *ChannelBank) diffValuePropLocked(key uint64, nodeIdx int, prop animProp
 	}
 }
 
+func animColorsClose(a, b [4]float32, eps float32) bool {
+	return math.Abs(float64(a[0]-b[0])) <= float64(eps) &&
+		math.Abs(float64(a[1]-b[1])) <= float64(eps) &&
+		math.Abs(float64(a[2]-b[2])) <= float64(eps) &&
+		math.Abs(float64(a[3]-b[3])) <= float64(eps)
+}
+
+func (b *ChannelBank) diffColorPropLocked(key uint64, nodeIdx int, prop animProp, prevCol, currCol [4]float32, an *AnimNode) {
+	if pl := b.findPropLeaseLocked(key, prop); pl != nil {
+		pl.nodeIdx = nodeIdx
+		pl.hasApplied = false
+		targetCol, otherCol := pl.toColor, pl.fromColor
+		if pl.target == 0 {
+			targetCol, otherCol = pl.fromColor, pl.toColor
+		}
+		if animColorsClose(currCol, targetCol, 1e-4) {
+			return
+		}
+		// Reversing toward the opposite endpoint preserves spring velocity and proportional reverse timing.
+		if animColorsClose(currCol, otherCol, 1e-4) {
+			newTarget := float32(1)
+			if pl.target != 0 {
+				newTarget = 0
+			}
+			if an.UseTransition {
+				spec := animTransitionSpec(an)
+				if !pl.useTransition {
+					pl.trans = motion.NewTransitionState(pl.value())
+					pl.useTransition = true
+				}
+				pl.trans.SetTarget(newTarget, spec)
+				pl.target = newTarget
+				return
+			}
+			spec := animSpringSpec(an, false)
+			if pl.useTransition {
+				pl.spring = motion.NewSpringState(float64(pl.value()), spec)
+				pl.useTransition = false
+			}
+			pl.spring.SetTarget(float64(newTarget), spec)
+			pl.target = newTarget
+			return
+		}
+		// Retargeting to a third color starts seamlessly from the current perceptual Oklab color.
+		curCol := scene.OklabPremulLerp(pl.fromColor, pl.toColor, min(max(pl.value(), 0), 1))
+		pl.fromColor, pl.toColor, pl.target = curCol, currCol, 1
+		if an.UseTransition {
+			spec := animTransitionSpec(an)
+			pl.trans = motion.NewTransitionState(0)
+			pl.trans.SetTarget(1, spec)
+			pl.useTransition = true
+			return
+		}
+		spec := animSpringSpec(an, false)
+		pl.spring = motion.NewSpringState(0, spec)
+		pl.spring.SetTarget(1, spec)
+		pl.useTransition = false
+		return
+	}
+	if animColorsClose(prevCol, currCol, 1e-4) {
+		return
+	}
+	if an.UseTransition {
+		spec := animTransitionSpec(an)
+		if spec.Instant || spec.Duration <= 0 {
+			return
+		}
+		tr := motion.NewTransitionState(0)
+		tr.SetTarget(1, spec)
+		if tr.Active() {
+			b.animLeases = append(b.animLeases, propLease{
+				key: key, nodeIdx: nodeIdx, prop: prop, useTransition: true,
+				target: 1, fromColor: prevCol, toColor: currCol, trans: tr,
+			})
+		}
+		return
+	}
+	spec := animSpringSpec(an, false)
+	if spec.Instant {
+		return
+	}
+	sp := motion.NewSpringState(0, spec)
+	sp.SetTarget(1, spec)
+	if sp.Active() {
+		b.animLeases = append(b.animLeases, propLease{
+			key: key, nodeIdx: nodeIdx, prop: prop,
+			target: 1, fromColor: prevCol, toColor: currCol, spring: sp,
+		})
+	}
+}
+
 func (b *ChannelBank) recordAnimNodeLocked(an *AnimNode, nodeIdx int, resized bool) {
 	if an.Key == 0 || an.Flags == 0 {
 		return
@@ -360,19 +453,13 @@ func (b *ChannelBank) recordAnimNodeLocked(an *AnimNode, nodeIdx int, resized bo
 		}
 	}
 	if an.Flags&AnimFlagBg != 0 && an.HasBgItem {
-		for c := range 4 {
-			b.diffValuePropLocked(an.Key, nodeIdx, animPropBgR+animProp(c), prev.bg[c], an.Bg[c], 1e-4, false, an)
-		}
+		b.diffColorPropLocked(an.Key, nodeIdx, animPropBg, prev.bg, an.Bg, an)
 	}
 	if an.Flags&AnimFlagFg != 0 && (an.FgItemCount > 0 || an.FgParamCount > 0) {
-		for c := range 4 {
-			b.diffValuePropLocked(an.Key, nodeIdx, animPropFgR+animProp(c), prev.fg[c], an.Fg[c], 1e-4, false, an)
-		}
+		b.diffColorPropLocked(an.Key, nodeIdx, animPropFg, prev.fg, an.Fg, an)
 	}
 	if an.Flags&AnimFlagBorder != 0 && an.HasBorderItem {
-		for c := range 4 {
-			b.diffValuePropLocked(an.Key, nodeIdx, animPropBorderR+animProp(c), prev.border[c], an.Border[c], 1e-4, false, an)
-		}
+		b.diffColorPropLocked(an.Key, nodeIdx, animPropBorder, prev.border, an.Border, an)
 	}
 	if an.Flags&AnimFlagOpacity != 0 && an.HasLayerOp {
 		b.diffValuePropLocked(an.Key, nodeIdx, animPropOpacity, prev.opacity, an.Opacity, 1e-4, false, an)
@@ -475,16 +562,18 @@ func animXFStableKey(key uint64) uint64 {
 	return key ^ (uint64(0xA5) << 56)
 }
 
-func (b *ChannelBank) evalAnimTransformLocked(an *AnimNode, nodeIdx int, evalNode TransformNode) (TransformNode, bool) {
+func (b *ChannelBank) evalAnimTransformLocked(an *AnimNode, nodeIdx int, evalNode TransformNode, bindDelta bindTransformDelta) (TransformNode, bool) {
 	if evalNode.Is3D {
 		return evalNode, false
 	}
 	tx, ty := an.TX, an.TY
-	sx, sy := animResolvedScale(an)
+	targetSX, targetSY := animResolvedScale(an)
+	sx, sy := targetSX, targetSY
 	rot := an.Rot
 	var flipDX, flipDY float32
 	hasLocalXF := false
 	hasFlipPos := false
+	hasAnimSX, hasAnimSY, hasAnimRot := false, false, false
 	animating := false
 
 	for i := range b.animLeases {
@@ -512,25 +601,57 @@ func (b *ChannelBank) evalAnimTransformLocked(an *AnimNode, nodeIdx int, evalNod
 			hasLocalXF = true
 		case animPropSX:
 			sx = v
+			hasAnimSX = true
 			hasLocalXF = true
 		case animPropSY:
 			sy = v
+			hasAnimSY = true
 			hasLocalXF = true
 		case animPropRot:
 			rot = v
+			hasAnimRot = true
 			hasLocalXF = true
 		}
 	}
 	if hasLocalXF {
+		if bindDelta.hasBind {
+			tx += bindDelta.dx
+			ty += bindDelta.dy
+			if bindDelta.hasSX {
+				if hasAnimSX && targetSX != 0 {
+					sx = bindDelta.sx * (sx / targetSX)
+				} else {
+					sx = bindDelta.sx
+				}
+			}
+			if bindDelta.hasSY {
+				if hasAnimSY && targetSY != 0 {
+					sy = bindDelta.sy * (sy / targetSY)
+				} else {
+					sy = bindDelta.sy
+				}
+			}
+			if bindDelta.hasRot {
+				if hasAnimRot {
+					rot = bindDelta.rot + (rot - an.Rot)
+				} else {
+					rot = bindDelta.rot
+				}
+			}
+		}
 		c, sn := float32(1), float32(0)
 		if rot != 0 {
 			c = float32(math.Cos(float64(rot)))
 			sn = float32(math.Sin(float64(rot)))
 		}
 		xf2d := scene.Transform2D{c * sx, sn * sx, -sn * sy, c * sy, tx, ty}
-		if an.HasOrigin && (sx != 1 || sy != 1 || rot != 0) {
-			xf2d[4] += an.OriginX - (xf2d[0]*an.OriginX + xf2d[2]*an.OriginY)
-			xf2d[5] += an.OriginY - (xf2d[1]*an.OriginX + xf2d[3]*an.OriginY)
+		hasOrigin, ox, oy := an.HasOrigin, an.OriginX, an.OriginY
+		if !hasOrigin && bindDelta.hasOrigin {
+			hasOrigin, ox, oy = true, bindDelta.originX, bindDelta.originY
+		}
+		if hasOrigin && (sx != 1 || sy != 1 || rot != 0) {
+			xf2d[4] += ox - (xf2d[0]*ox + xf2d[2]*oy)
+			xf2d[5] += oy - (xf2d[1]*ox + xf2d[3]*oy)
 		}
 		if sx != 1 || sy != 1 || rot != 0 {
 			evalNode.SnapPixels = false
@@ -590,12 +711,12 @@ func (b *ChannelBank) applyAnimPropsLocked(meta *SceneMeta, work *scene.GPUScene
 				dw, hasSize = v, true
 			case animPropSizeH:
 				dh, hasSize = v, true
-			case animPropBgR, animPropBgG, animPropBgB, animPropBgA:
-				bg[pl.prop-animPropBgR], hasBg = min(max(v, 0), 1), true
-			case animPropFgR, animPropFgG, animPropFgB, animPropFgA:
-				fg[pl.prop-animPropFgR], hasFg = min(max(v, 0), 1), true
-			case animPropBorderR, animPropBorderG, animPropBorderB, animPropBorderA:
-				border[pl.prop-animPropBorderR], hasBorder = min(max(v, 0), 1), true
+			case animPropBg:
+				bg, hasBg = scene.OklabPremulLerp(pl.fromColor, pl.toColor, min(max(v, 0), 1)), true
+			case animPropFg:
+				fg, hasFg = scene.OklabPremulLerp(pl.fromColor, pl.toColor, min(max(v, 0), 1)), true
+			case animPropBorder:
+				border, hasBorder = scene.OklabPremulLerp(pl.fromColor, pl.toColor, min(max(v, 0), 1)), true
 			case animPropOpacity:
 				opacity, hasOpacity = min(max(v, 0), 1), true
 			case animPropRadius:

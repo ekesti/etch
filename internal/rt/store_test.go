@@ -741,3 +741,62 @@ func TestStoreInPlaceSceneFlagsPreservedAcrossPartialMaterialize(t *testing.T) {
 		t.Fatalf("frame 7: same-txn prefix remove + tail materialize failed to clear flags: got %#x", work.SceneFlags)
 	}
 }
+
+func TestCompositorLayerClipProjectsThroughClipTransformNotNodeTransform(t *testing.T) {
+	mr := &mockRenderer{bufferAge: 1}
+	surf := NewSurface(mr, 800, 600, 1)
+	defer surf.Destroy()
+	var gotComp []scene.CompositorLayer
+	surf.AttachConn(&content.Conn{
+		Surface: &mockDriverSurface{},
+		SyncCompositor: func(l []scene.CompositorLayer) bool {
+			gotComp = append(gotComp[:0], l...)
+			return true
+		},
+	})
+
+	enc := NewEncoder()
+	txn := surf.BeginScene()
+	txn.Gen = 1
+	txn.LayoutWidth, txn.LayoutHeight, txn.Scale = 800, 600, 1
+	txn.FullReplace, txn.FullDamage = true, true
+	enc.BeginScene(txn, true)
+	// Outer scroll container clip at (10, 20, 200, 150) in root/outer transform (xf=0).
+	enc.PushClipRect([4]float32{10, 20, 200, 150}, [4]float32{}, 0)
+	// Child MaterialNativeGlass node with its own transform (translate +40, +30).
+	nodeXF := enc.PushLocalTransform2D(scene.Transform2D{1, 0, 0, 1, 40, 30}, false)
+	enc.AddCompositorLayer(scene.CompositorLayer{
+		ID:       7,
+		Kind:     scene.CompositorVibrancy,
+		Material: scene.CompositorMaterialGlassRegular,
+		Opacity:  1,
+		Rect:     geom.RectF{X: 20, Y: 30, W: 100, H: 40},
+		// Deliberately leave CompositorFlagClipped unset (matching ui/emit_node.go when node hasXF).
+	})
+	enc.FillRect(geom.RectF{X: 20, Y: 30, W: 100, H: 40}, [4]float32{}, [4]float32{1, 1, 1, 1}, 0, scene.KindRect, scene.BucketUnified)
+	enc.CommitSegment(1, 0, 0, false, false, nil)
+	enc.PopTransform()
+	enc.PopClip()
+	enc.EndScene()
+	txn.Order = []OrderEntry{{ID: 1, BaseXF: nodeXF, BaseClip: 0}}
+	surf.CommitScene(txn)
+
+	if rendered, err := surf.StepFrame(8*time.Millisecond, 8*time.Millisecond); err != nil || !rendered {
+		t.Fatalf("StepFrame failed: rendered=%v err=%v", rendered, err)
+	}
+	if len(gotComp) != 1 {
+		t.Fatalf("got %d compositor layers, want 1", len(gotComp))
+	}
+	cl := gotComp[0]
+	// Rect must project through nodeXF (+40, +30) -> (60, 60, 100, 40).
+	if cl.Rect != (geom.RectF{X: 60, Y: 60, W: 100, H: 40}) {
+		t.Fatalf("compositor Rect = %+v, want {60, 60, 100, 40}", cl.Rect)
+	}
+	// Clip must stay in outer clip transform (10, 20, 200, 150), NOT shifted by nodeXF!
+	if cl.Flags&scene.CompositorFlagClipped == 0 {
+		t.Fatal("expected CompositorFlagClipped set from active GPU clip chain")
+	}
+	if cl.Clip != (geom.RectF{X: 10, Y: 20, W: 200, H: 150}) {
+		t.Fatalf("compositor Clip = %+v, want {10, 20, 200, 150} (unshifted by node transform)", cl.Clip)
+	}
+}

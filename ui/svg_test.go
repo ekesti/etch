@@ -938,16 +938,17 @@ func TestSVGMultiColorAndDuotoneDynamicL1Bindings(t *testing.T) {
 		_, _ = v.stepFrame(16*time.Millisecond, now)
 		buildsAfterCommit := builds
 
-		// Mid-flight sample.
+		// Mid-flight sample (Oklab red->blue blend passes through perceptual purple,
+		// so green is non-zero but remains strictly below both red and blue).
 		now += 40 * time.Millisecond
 		_, _ = v.stepFrame(40*time.Millisecond, now)
 		pr, pg, pb, pa := samplePixelRGBA(sr, 48, 4, 12)
-		if pr < 20 || pb < 20 || pg > 5 || pa < 250 {
-			t.Fatalf("mid-flight primary = (%d,%d,%d,%d), want red->blue blend", pr, pg, pb, pa)
+		if pr < 20 || pb < 20 || pg >= pr || pg >= pb || pa < 250 {
+			t.Fatalf("mid-flight primary = (%d,%d,%d,%d), want Oklab red->blue blend", pr, pg, pb, pa)
 		}
 		dr, dg, db, da := samplePixelRGBA(sr, 48, 12, 12)
-		if da < 56 || da > 72 || dg > 5 || dr < 5 || db < 5 {
-			t.Fatalf("mid-flight duotone = (%d,%d,%d,%d), want ~25%% alpha red->blue blend", dr, dg, db, da)
+		if da < 56 || da > 72 || dr < 5 || db < 5 || dg >= dr || dg >= db {
+			t.Fatalf("mid-flight duotone = (%d,%d,%d,%d), want ~25%% alpha Oklab red->blue blend", dr, dg, db, da)
 		}
 		assertBand(t, sr, 48, 20, 0, 255, 0, 255, 2, "mid-flight explicit green preserved")
 

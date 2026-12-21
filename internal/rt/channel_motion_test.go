@@ -34,12 +34,14 @@ func TestChannelBankAsymmetricHoverAndPressSuppression(t *testing.T) {
 	bank.InstallMeta(meta, work)
 	testSetHoverTarget(bank, meta, 10, 1)
 
-	// Crisp HoverIn advances rapidly in 6 frames (~50ms).
+	// Crisp HoverIn advances rapidly in 6 frames (~50ms); measure progress in Oklab L matching perceptual color mixing.
 	for range 6 {
 		bank.StepAll(8*time.Millisecond, false)
 		bank.applyMetaToScene(meta, work, nil, true)
 	}
-	enterProg := (work.Items[0].Color0[0] - base[0]) / (hover[0] - base[0])
+	oklabL := func(c [4]float32) float32 { return scene.SRGBToOklab(c[0], c[1], c[2], c[3])[0] }
+	baseL, hoverL := oklabL(base), oklabL(hover)
+	enterProg := (oklabL(work.Items[0].Color0) - baseL) / (hoverL - baseL)
 	if enterProg < 0.40 {
 		t.Fatalf("expected fast HoverIn progress >= 0.40 after 48ms, got %.3f", enterProg)
 	}

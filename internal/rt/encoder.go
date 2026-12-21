@@ -878,12 +878,21 @@ func (e *Encoder) AddAnimNode(node AnimNode) {
 	e.seg.AnimNodes = append(e.seg.AnimNodes, node)
 }
 
+// InteractiveTransformOpts configures optional hover suppression and exit spring
+// parameters for BindInteractiveTransform.
+type InteractiveTransformOpts struct {
+	SuppressHover bool
+	HasOutSpring  bool
+	OutSpring     motion.SpringSpec
+}
+
 // BindInteractiveTransform declares a zero-idle-cost interactive Scale/Translate lease
 // (EventHover, EventPress, or EventFocusVisible) targeting xfSlot around optional origin (ox, oy).
 func (e *Encoder) BindInteractiveTransform(
 	xfSlot uint16, nodeID uint64, nodeGen uint32, mask EventMask,
 	tx, ty, sx, sy float32, hasScale, hasOrigin bool, ox, oy float32,
 	bounds geom.RectF, spring motion.SpringSpec,
+	opts ...InteractiveTransformOpts,
 ) {
 	if !e.active() || nodeID == 0 || xfSlot == 0 || mask == EventDirect {
 		return
@@ -891,21 +900,23 @@ func (e *Encoder) BindInteractiveTransform(
 	if hasScale && sy == 0 && sx != 0 {
 		sy = sx
 	}
-	var stiff, damp, mass, sEps, vEps float32
-	if !spring.Instant && spring.Stiffness > 0 {
-		stiff = float32(spring.Stiffness)
-		damp = float32(spring.Damping)
+	packSpring := func(sp motion.SpringSpec) (stiff, damp, mass, sEps, vEps float32) {
+		if sp.Instant || sp.Stiffness <= 0 {
+			return 0, 0, 0, 0, 0
+		}
+		stiff = float32(sp.Stiffness)
+		damp = float32(sp.Damping)
 		if damp <= 0 {
 			damp = 34
 		}
-		mass = float32(spring.Mass)
+		mass = float32(sp.Mass)
 		if mass <= 0 {
 			mass = 1
 		}
-		sEps = float32(spring.SettleEps)
-		vEps = float32(spring.VelocityEps)
+		return stiff, damp, mass, float32(sp.SettleEps), float32(sp.VelocityEps)
 	}
-	e.BindChannel(ChannelBind{
+	stiff, damp, mass, sEps, vEps := packSpring(spring)
+	cb := ChannelBind{
 		TargetKind:        TargetTransform2D,
 		EventMask:         mask,
 		HasScale:          hasScale,
@@ -924,7 +935,17 @@ func (e *Encoder) BindInteractiveTransform(
 		SpringSettleEps:   sEps,
 		SpringVelocityEps: vEps,
 		Bounds:            bounds,
-	})
+	}
+	if len(opts) > 0 {
+		o := opts[0]
+		cb.SuppressHover = mask == EventHover && o.SuppressHover
+		if o.HasOutSpring {
+			cb.HasOutSpring = true
+			cb.OutSpringStiffness, cb.OutSpringDamping, cb.OutSpringMass, cb.OutSpringSettleEps, cb.OutSpringVelEps = packSpring(o.OutSpring)
+			cb.OutSpringInstant = o.OutSpring.Instant || cb.OutSpringStiffness <= 0
+		}
+	}
+	e.BindChannel(cb)
 }
 
 // AddAnchor records a layout-resolved anchor descriptor for OS flyout/overlay placement.
@@ -972,6 +993,7 @@ func (e *Encoder) AddCompositorLayer(layer scene.CompositorLayer) {
 	}
 	e.txn.HasOSLayers = true
 	e.txn.CompositorLayers = append(e.txn.CompositorLayers, layer)
+	e.txn.CompositorClips = append(e.txn.CompositorClips, e.curClip)
 }
 
 // AddOverlayLayer appends a floating OS overlay candidate bound to the active transform.
