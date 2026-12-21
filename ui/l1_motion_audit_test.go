@@ -357,3 +357,97 @@ func TestTweenSpecUpdateWhileActiveAndOvershootBounds(t *testing.T) {
 		t.Fatalf("expected active Tween to pick up updated from=0.8, got val=%v ok=%v", val, ok)
 	}
 }
+
+func TestPresenceVisualComposesWithChildBindAndStaysBoundedForBitmapGlyphs(t *testing.T) {
+	t.Parallel()
+	sr := software.NewRenderer(128, 128, 1)
+	defer sr.Destroy()
+
+	open := NewState(true)
+	childOpTarget := NewState[float32](0.5)
+	childTXTarget := NewState[float32](20)
+	childSXTarget := NewState[float32](0.8)
+	var childID NodeID
+
+	v := newHeadlessView(sr, 128, 128, 1, func(c *Ctx) {
+		chOp := Spring(c, childOpTarget.Get(c), SpringSpec{Instant: true})
+		chTX := Spring(c, childTXTarget.Get(c), SpringSpec{Instant: true})
+		chSX := Spring(c, childSXTarget.Get(c), SpringSpec{Instant: true})
+		Presence(c, open.Get(c), PresenceSpec{
+			Enter: SpringSnappy(),
+			Exit:  SpringSnappy(),
+			From:  PresenceVisual{}.Opacity(0).Scale(0.85).TranslateX(10).Rotate(0.5),
+		}, func(c *Ctx, _ PresenceState) {
+			childID = Box(c).Size(Px(60), Px(30)).
+				Bind().Opacity(chOp).TranslateX(chTX).ScaleX(chSX).Node().
+				Bg(Hex(0x3B82F6)).id
+		})
+	}, RootOpts{DisableTasks: true})
+	defer v.Detach()
+
+	now := time.Duration(0)
+	_, _ = v.stepFrame(0, now)
+	tr := v.transforms[childID]
+	if tr == nil {
+		t.Fatal("expected transform state on Presence child")
+	}
+	// Downscale reveal (0.85..1.0) must be bounded so bitmap glyphs are used instead of Slug fallback!
+	if v.scaleFloatExceedsUnit(tr.chSY) {
+		t.Fatalf("expected Presence downscale ScaleY to stay bounded for bitmap glyphs")
+	}
+
+	// Step enter to settle: child's own Bind() values (Opacity=0.5, TranslateX=20, ScaleX=0.8) MUST be preserved!
+	for range 120 {
+		now += 16 * time.Millisecond
+		_, _ = v.stepFrame(16*time.Millisecond, now)
+	}
+	bank := v.surf.ChannelBank()
+	opVal, ok := bank.Value(tr.chOpacity.ch)
+	if !ok || opVal < 0.48 || opVal > 0.52 {
+		t.Fatalf("composed Opacity after enter settle = %v (ok=%v), want ~0.5", opVal, ok)
+	}
+	txVal, ok := bank.Value(tr.chX.ch)
+	if !ok || txVal < 19.5 || txVal > 20.5 {
+		t.Fatalf("composed TranslateX after enter settle = %v (ok=%v), want ~20", txVal, ok)
+	}
+	sxVal, ok := bank.Value(tr.chSX.ch)
+	if !ok || sxVal < 0.78 || sxVal > 0.82 {
+		t.Fatalf("composed ScaleX after enter settle = %v (ok=%v), want ~0.8", sxVal, ok)
+	}
+}
+
+func TestAnimateAndInteractiveSkipUnchangedEmitDirty(t *testing.T) {
+	t.Parallel()
+	sr := software.NewRenderer(128, 128, 1)
+	defer sr.Destroy()
+
+	tick := NewState(0)
+	var animID, interID NodeID
+
+	v := newHeadlessView(sr, 128, 128, 1, func(c *Ctx) {
+		_ = tick.Get(c)
+		animID = Box(c).Size(Px(40), Px(40)).Bg(Hex(0x112233)).
+			Animate(Anim{Props: AnimPos, Spring: SpringSnappy()}).id
+		interID = Box(c).Size(Px(40), Px(40)).Bg(Hex(0x445566)).
+			Interactive(Interactive{Hover: Visual{}.Bg(Hex(0x778899)), Spring: SpringSnappy()}).id
+	}, RootOpts{DisableTasks: true})
+	defer v.Detach()
+
+	now := 16 * time.Millisecond
+	_, _ = v.stepFrame(16*time.Millisecond, now)
+
+	// Verify Anim{Props: AnimPos} does NOT silently include AnimVisual flags.
+	if spec, ok := v.anims[animID]; !ok || spec.flags != rt.AnimFlagPos {
+		t.Fatalf("Anim{Props: AnimPos} flags = %v (ok=%v), want AnimFlagPos only", spec.flags, ok)
+	}
+
+	// Rebuild with identical Animate & Interactive specs: neither node should be dirtied for emit!
+	tick.Set(1)
+	v.buildDirty()
+	if v.hdr(animID).Dirty&nodeDirtySubtreeEmit != 0 {
+		t.Fatal("unchanged Animate() unconditionally marked nodeDirtySubtreeEmit")
+	}
+	if v.hdr(interID).Dirty&nodeDirtySubtreeEmit != 0 {
+		t.Fatal("unchanged Interactive() unconditionally marked nodeDirtySubtreeEmit")
+	}
+}

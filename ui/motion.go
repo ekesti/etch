@@ -153,6 +153,53 @@ func transitionSpecChanged(a, b TransitionSpec) bool {
 		(a.Curve == nil) != (b.Curve == nil)
 }
 
+func animChannelBounds(spec rt.AnimSpec, lo, hi float32, oneSidedUp, oneSidedDown bool) (float32, float32, bool) {
+	bounded := true
+	switch spec.Kind {
+	case rt.ChanSpring:
+		if spec.Spring.Instant {
+			return lo, hi, true
+		}
+		k := spec.Spring.Stiffness
+		d := spec.Spring.Damping
+		m := spec.Spring.Mass
+		if k <= 0 {
+			k = 300
+			if d <= 0 {
+				d = 34
+			}
+		}
+		if m <= 0.001 {
+			m = 1
+		}
+		if d <= 0 || spec.Spring.InitialVelocity != 0 {
+			bounded = false
+		} else if crit := 2 * math.Sqrt(k*m); d < crit {
+			zeta := d / crit
+			overshoot := math.Exp(-math.Pi*zeta/math.Sqrt(1-zeta*zeta)) + 0.01
+			pad := float32(overshoot) * (hi - lo)
+			if !oneSidedUp {
+				lo -= pad
+			}
+			if !oneSidedDown {
+				hi += pad
+			}
+		}
+	case rt.ChanTransition:
+		if spec.Transition.Instant {
+			return lo, hi, true
+		}
+		if spec.Transition.Curve != nil {
+			bounded = false
+		} else if bz := spec.Transition.Bezier; bz != ([4]float32{}) && (bz[1] < 0 || bz[1] > 1 || bz[3] < 0 || bz[3] > 1) {
+			minY, maxY := cubicBezierYBounds(bz[1], bz[3])
+			span := hi - lo
+			lo, hi = lo+minY*span, hi+(maxY-1)*span
+		}
+	}
+	return lo, hi, bounded
+}
+
 func animateMotionFloat(c *Ctx, kind rt.ChannelKind, initial, target float32, instant bool, spec rt.AnimSpec) Channel {
 	if c == nil || c.v == nil || c.v.surf == nil {
 		return Channel{val: target}
@@ -183,38 +230,7 @@ func animateMotionFloat(c *Ctx, kind rt.ChannelKind, initial, target float32, in
 	} else {
 		sl.minBound, sl.maxBound = min(sl.minBound, sl.curVal, target), max(sl.maxBound, sl.curVal, target)
 	}
-	lo, hi := sl.minBound, sl.maxBound
-	bounded := true
-	if kind == rt.ChanSpring {
-		k := spec.Spring.Stiffness
-		d := spec.Spring.Damping
-		m := spec.Spring.Mass
-		if k <= 0 {
-			k = 300
-			if d <= 0 {
-				d = 34
-			}
-		}
-		if m <= 0.001 {
-			m = 1
-		}
-		if d <= 0 || spec.Spring.InitialVelocity != 0 {
-			bounded = false
-		} else if crit := 2 * math.Sqrt(k*m); d < crit {
-			zeta := d / crit
-			overshoot := math.Exp(-math.Pi*zeta/math.Sqrt(1-zeta*zeta)) + 0.01
-			pad := float32(overshoot) * (hi - lo)
-			lo, hi = lo-pad, hi+pad
-		}
-	} else if kind == rt.ChanTransition {
-		if spec.Transition.Curve != nil {
-			bounded = false
-		} else if bz := spec.Transition.Bezier; bz != ([4]float32{}) && (bz[1] < 0 || bz[1] > 1 || bz[3] < 0 || bz[3] > 1) {
-			minY, maxY := cubicBezierYBounds(bz[1], bz[3])
-			span := hi - lo
-			lo, hi = lo+minY*span, hi+(maxY-1)*span
-		}
-	}
+	lo, hi, bounded := animChannelBounds(spec, sl.minBound, sl.maxBound, false, false)
 	return Channel{
 		val:    sl.curVal,
 		handle: c.allocFloatExpr(floatExpr{kind: floatExprChannel, bounded: bounded, hasTarget: true, ch: sl.ch, val: sl.curVal, target: target, lo: lo, hi: hi}),
@@ -684,6 +700,12 @@ func Recip(c *Ctx, f Channel) Channel {
 }
 func (f Channel) Add(c *Ctx, d float32) Channel {
 	return makeExprFloat(c, rt.ExprAdd, f, Channel{}, Channel{}, f.val, d, f.val+d)
+}
+func mulChannels(c *Ctx, a, b Channel) Channel {
+	return makeExprFloat(c, rt.ExprMul, a, b, Channel{}, a.val, b.val, a.val*b.val)
+}
+func addChannels(c *Ctx, a, b Channel) Channel {
+	return makeExprFloat(c, rt.ExprAdd, a, b, Channel{}, a.val, b.val, a.val+b.val)
 }
 func (f Channel) Remap(c *Ctx, inMin, inMax, outMin, outMax float32) Channel {
 	if inMax == inMin {

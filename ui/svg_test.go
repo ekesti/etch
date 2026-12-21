@@ -335,18 +335,19 @@ func TestSVGInteractiveFgAndAnimate(t *testing.T) {
 		}
 	})
 
-	t.Run("ParentHoverChannelViaEnvFgMixZeroRebuild", func(t *testing.T) {
+	t.Run("ParentChannelViaEnvFgMixZeroRebuild", func(t *testing.T) {
 		sr := software.NewRenderer(64, 64, 1)
 		surf := rt.NewSurface(sr, 64, 64, 1)
 		builds := 0
 		baseBlue := Hex(0x0000FF)
 		hoverGreen := Hex(0x00FF00)
+		var chID rt.ChannelID
 
 		v := newView(surf, func(c *Ctx) {
 			builds++
-			btn := Box(c).Size(Px(40), Px(40))
-			hv := btn.HoverChannel(SpringSpec{Instant: true})
-			btn.Body(func() {
+			hv := Spring(c, 0, SpringSpec{Instant: true})
+			chID = hv.ch
+			Box(c).Size(Px(40), Px(40)).Body(func() {
 				Provide(c, EnvFg(), Mix(c, baseBlue, hoverGreen, hv), func() {
 					SVG(c, monoDoc, SVGOpts{Width: 32, Height: 32})
 				})
@@ -363,16 +364,16 @@ func TestSVGInteractiveFgAndAnimate(t *testing.T) {
 			t.Fatalf("initial button SVG pixel = (%d,%d,%d), want blue", r, g, b)
 		}
 
-		// Hover the parent button outside the 32x32 icon (at 36, 36) -> icon turns green with 0 L2 rebuilds!
-		surf.HandleEvent(input.SurfaceEvent{Kind: input.PointerMove, X: 36, Y: 36}, now+8*time.Millisecond)
+		// Drive the L1 channel directly -> icon turns green with 0 L2 rebuilds!
+		surf.SetChannel(chID, 1)
 		now += 16 * time.Millisecond
 		_, _ = v.stepFrame(16*time.Millisecond, now)
 		r, g, b, _ = samplePixelRGBA(sr, 64, 16, 16)
 		if g < 220 || b > 40 || r > 40 {
-			t.Fatalf("parent-hovered SVG pixel = (%d,%d,%d), want green", r, g, b)
+			t.Fatalf("driven SVG pixel = (%d,%d,%d), want green", r, g, b)
 		}
 		if builds != initialBuilds {
-			t.Fatalf("expected 0 L2 rebuilds on parent HoverChannel->EnvFg(Mix), got %d -> %d", initialBuilds, builds)
+			t.Fatalf("expected 0 L2 rebuilds on parent Channel->EnvFg(Mix), got %d -> %d", initialBuilds, builds)
 		}
 	})
 
@@ -445,10 +446,11 @@ func TestSVGInteractiveFgAndAnimate(t *testing.T) {
 	t.Run("TintExprPrecedenceOverFg", func(t *testing.T) {
 		sr := software.NewRenderer(64, 64, 1)
 		surf := rt.NewSurface(sr, 64, 64, 1)
+		var chID rt.ChannelID
 		v := newView(surf, func(c *Ctx) {
-			btn := Box(c).Size(Px(40), Px(40))
-			hv := btn.HoverChannel(SpringSpec{Instant: true})
-			btn.Body(func() {
+			hv := Spring(c, 0, SpringSpec{Instant: true})
+			chID = hv.ch
+			Box(c).Size(Px(40), Px(40)).Body(func() {
 				// Dynamic opts.Tint takes precedence over .Fg() and EnvFg().
 				SVG(c, monoDoc, SVGOpts{
 					Width:  32,
@@ -465,7 +467,7 @@ func TestSVGInteractiveFgAndAnimate(t *testing.T) {
 		if r < 240 || g > 10 || b > 10 {
 			t.Fatalf("initial dynamic Tint pixel = (%d,%d,%d), want red", r, g, b)
 		}
-		surf.HandleEvent(input.SurfaceEvent{Kind: input.PointerMove, X: 16, Y: 16}, now+8*time.Millisecond)
+		surf.SetChannel(chID, 1)
 		_, _ = v.stepFrame(16*time.Millisecond, now+16*time.Millisecond)
 		r, g, b, _ = samplePixelRGBA(sr, 64, 16, 16)
 		if r < 220 || g < 220 || b > 40 {
@@ -661,17 +663,18 @@ func TestSVGNonOriginScaledPartialDamage(t *testing.T) {
 		}
 	})
 
-	// 3. Downscaled non-origin SVG at (200, 100) under dynamic ColorExpr (HoverChannel -> EnvFg(Mix)).
+	// 3. Downscaled non-origin SVG at (200, 100) under dynamic ColorExpr (Channel -> EnvFg(Mix)).
 	t.Run("DownscaledNonOriginColorExpr", func(t *testing.T) {
 		sr := software.NewRenderer(256, 160, 1)
 		surf := rt.NewSurface(sr, 256, 160, 1)
 		builds := 0
+		var chID rt.ChannelID
 		v := newView(surf, func(c *Ctx) {
 			builds++
 			Box(c).Size(Px(256), Px(160)).Body(func() {
-				btn := Box(c).Pos(196, 96).Size(Px(24), Px(24)).PadAll(4)
-				hv := btn.HoverChannel(SpringSpec{Instant: true})
-				btn.Body(func() {
+				hv := Spring(c, 0, SpringSpec{Instant: true})
+				chID = hv.ch
+				Box(c).Pos(196, 96).Size(Px(24), Px(24)).PadAll(4).Body(func() {
 					Provide(c, EnvFg(), Mix(c, baseBlue, hoverRed, hv), func() {
 						SVG(c, iconDoc, SVGOpts{Width: 16, Height: 16, StrokeWidth: 2.0})
 					})
@@ -688,15 +691,15 @@ func TestSVGNonOriginScaledPartialDamage(t *testing.T) {
 			t.Fatalf("initial ColorExpr SVG pixels: blue=%d total=%d", blue0, total0)
 		}
 
-		surf.HandleEvent(input.SurfaceEvent{Kind: input.PointerMove, X: 208, Y: 108}, now+8*time.Millisecond)
+		surf.SetChannel(chID, 1)
 		now += 16 * time.Millisecond
 		_, _ = v.stepFrame(16*time.Millisecond, now)
 		blue1, red1, total1 := countColorPixels(sr)
 		if total1 != total0 || red1 != total1 || blue1 != 0 {
-			t.Fatalf("hovered ColorExpr SVG pixels: blue=%d red=%d total=%d (want 0 blue, %d red)", blue1, red1, total1, total0)
+			t.Fatalf("driven ColorExpr SVG pixels: blue=%d red=%d total=%d (want 0 blue, %d red)", blue1, red1, total1, total0)
 		}
 		if builds != initialBuilds {
-			t.Fatalf("expected 0 L2 rebuilds on ColorExpr hover, got %d -> %d", initialBuilds, builds)
+			t.Fatalf("expected 0 L2 rebuilds on ColorExpr update, got %d -> %d", initialBuilds, builds)
 		}
 	})
 
@@ -847,11 +850,12 @@ func TestSVGMultiColorAndDuotoneDynamicL1Bindings(t *testing.T) {
 				sr := software.NewRenderer(48, 32, 1)
 				surf := rt.NewSurface(sr, 48, 32, 1)
 				builds := 0
+				var chID rt.ChannelID
 				v := newView(surf, func(c *Ctx) {
 					builds++
-					btn := Box(c).Size(Px(32), Px(32))
-					hv := btn.HoverChannel(SpringSpec{Instant: true})
-					btn.Body(func() {
+					hv := Spring(c, 0, SpringSpec{Instant: true})
+					chID = hv.ch
+					Box(c).Size(Px(32), Px(32)).Body(func() {
 						Provide(c, EnvFg(), Mix(c, red, blue, hv), func() {
 							SVG(c, doc, SVGOpts{Width: 24, Height: 24})
 						})
@@ -867,7 +871,7 @@ func TestSVGMultiColorAndDuotoneDynamicL1Bindings(t *testing.T) {
 				assertBand(t, sr, 48, 12, 64, 0, 0, 64, 4, "base duotone")
 				assertBand(t, sr, 48, 20, 0, 255, 0, 255, 4, "base explicit green")
 
-				surf.HandleEvent(input.SurfaceEvent{Kind: input.PointerMove, X: 28, Y: 12}, now+8*time.Millisecond)
+				surf.SetChannel(chID, 1)
 				now += 16 * time.Millisecond
 				_, _ = v.stepFrame(16*time.Millisecond, now)
 
@@ -972,11 +976,12 @@ func TestSVGMultiColorAndDuotoneDynamicL1Bindings(t *testing.T) {
 		sr := software.NewRenderer(48, 32, 1)
 		surf := rt.NewSurface(sr, 48, 32, 1)
 		builds := 0
+		var chID rt.ChannelID
 		v := newView(surf, func(c *Ctx) {
 			builds++
-			btn := Box(c).Size(Px(32), Px(32))
-			hv := btn.HoverChannel(SpringSpec{Instant: true})
-			btn.Body(func() {
+			hv := Spring(c, 0, SpringSpec{Instant: true})
+			chID = hv.ch
+			Box(c).Size(Px(32), Px(32)).Body(func() {
 				SVG(c, pathOpacityDoc, SVGOpts{
 					Width:  24,
 					Height: 24,
@@ -994,7 +999,7 @@ func TestSVGMultiColorAndDuotoneDynamicL1Bindings(t *testing.T) {
 		assertBand(t, sr, 48, 12, 64, 0, 0, 64, 4, "base tint band 1 (25% opacity)")
 		assertBand(t, sr, 48, 20, 255, 0, 0, 255, 4, "base tint overrides explicit band 2")
 
-		surf.HandleEvent(input.SurfaceEvent{Kind: input.PointerMove, X: 28, Y: 12}, now+8*time.Millisecond)
+		surf.SetChannel(chID, 1)
 		now += 16 * time.Millisecond
 		_, _ = v.stepFrame(16*time.Millisecond, now)
 
@@ -1056,10 +1061,11 @@ func TestSVGMultiColorAndDuotoneDynamicL1Bindings(t *testing.T) {
 
 		sr := software.NewRenderer(48, 32, 1)
 		surf := rt.NewSurface(sr, 48, 32, 1)
+		var chID rt.ChannelID
 		v := newView(surf, func(c *Ctx) {
-			btn := Box(c).Size(Px(32), Px(32))
-			hv := btn.HoverChannel(SpringSpec{Instant: true})
-			btn.Body(func() {
+			hv := Spring(c, 0, SpringSpec{Instant: true})
+			chID = hv.ch
+			Box(c).Size(Px(32), Px(32)).Body(func() {
 				Provide(c, EnvFg(), Mix(c, red, blue, hv), func() {
 					SVG(c, multiPathDoc, SVGOpts{Width: 24, Height: 24})
 				})
@@ -1083,7 +1089,7 @@ func TestSVGMultiColorAndDuotoneDynamicL1Bindings(t *testing.T) {
 			t.Fatalf("expected 2 deduplicated ParamEntry binds for 5 currentColor paths (2 opacity buckets), got %d", paramBinds)
 		}
 
-		surf.HandleEvent(input.SurfaceEvent{Kind: input.PointerMove, X: 28, Y: 12}, now+8*time.Millisecond)
+		surf.SetChannel(chID, 1)
 		now += 16 * time.Millisecond
 		_, _ = v.stepFrame(16*time.Millisecond, now)
 		assertBand(t, sr, 48, 4, 0, 0, 255, 255, 4, "multi-path primary")
@@ -1108,11 +1114,12 @@ func TestSVGMultiColorAndDuotoneDynamicL1Bindings(t *testing.T) {
 			sr := software.NewRenderer(48, 32, 1)
 			surf := rt.NewSurface(sr, 48, 32, 1)
 			builds := 0
+			var chID rt.ChannelID
 			v := newView(surf, func(c *Ctx) {
 				builds++
-				btn := Box(c).Size(Px(32), Px(32))
-				hv := btn.HoverChannel(SpringSpec{Instant: true})
-				btn.Body(func() {
+				hv := Spring(c, 0, SpringSpec{Instant: true})
+				chID = hv.ch
+				Box(c).Size(Px(32), Px(32)).Body(func() {
 					Provide(c, EnvFg(), Mix(c, blue.WithAlpha(0), blue, hv), func() {
 						SVG(c, doc, SVGOpts{Width: 24, Height: 24})
 					})
@@ -1129,16 +1136,16 @@ func TestSVGMultiColorAndDuotoneDynamicL1Bindings(t *testing.T) {
 			assertBand(t, sr, 48, 15, 0, 0, 0, 0, 0, "base zero-opacity")
 			assertBand(t, sr, 48, 21, 0, 255, 0, 255, 4, "base explicit green")
 
-			surf.HandleEvent(input.SurfaceEvent{Kind: input.PointerMove, X: 28, Y: 12}, now+8*time.Millisecond)
+			surf.SetChannel(chID, 1)
 			now += 16 * time.Millisecond
 			_, _ = v.stepFrame(16*time.Millisecond, now)
 
-			assertBand(t, sr, 48, 3, 0, 0, 255, 255, 4, "hovered primary")
-			assertBand(t, sr, 48, 9, 0, 0, 64, 64, 4, "hovered duotone")
-			assertBand(t, sr, 48, 15, 0, 0, 0, 0, 0, "hovered zero-opacity remains invisible")
-			assertBand(t, sr, 48, 21, 0, 255, 0, 255, 4, "hovered explicit green preserved")
+			assertBand(t, sr, 48, 3, 0, 0, 255, 255, 4, "driven primary")
+			assertBand(t, sr, 48, 9, 0, 0, 64, 64, 4, "driven duotone")
+			assertBand(t, sr, 48, 15, 0, 0, 0, 0, 0, "driven zero-opacity remains invisible")
+			assertBand(t, sr, 48, 21, 0, 255, 0, 255, 4, "driven explicit green preserved")
 			if builds != initialBuilds {
-				t.Fatalf("expected 0 L2 rebuilds on transparent EnvFg(Mix) hover, got %d -> %d", initialBuilds, builds)
+				t.Fatalf("expected 0 L2 rebuilds on transparent EnvFg(Mix) update, got %d -> %d", initialBuilds, builds)
 			}
 		})
 
@@ -1146,11 +1153,12 @@ func TestSVGMultiColorAndDuotoneDynamicL1Bindings(t *testing.T) {
 			sr := software.NewRenderer(48, 32, 1)
 			surf := rt.NewSurface(sr, 48, 32, 1)
 			builds := 0
+			var chID rt.ChannelID
 			v := newView(surf, func(c *Ctx) {
 				builds++
-				btn := Box(c).Size(Px(32), Px(32))
-				hv := btn.HoverChannel(SpringSpec{Instant: true})
-				btn.Body(func() {
+				hv := Spring(c, 0, SpringSpec{Instant: true})
+				chID = hv.ch
+				Box(c).Size(Px(32), Px(32)).Body(func() {
 					SVG(c, doc, SVGOpts{Width: 24, Height: 24, Tint: Mix(c, blue.WithAlpha(0), blue, hv)})
 				})
 			}, RootOpts{DisableTasks: true})
@@ -1165,7 +1173,7 @@ func TestSVGMultiColorAndDuotoneDynamicL1Bindings(t *testing.T) {
 			assertBand(t, sr, 48, 15, 0, 0, 0, 0, 0, "base transparent tint zero-opacity")
 			assertBand(t, sr, 48, 21, 0, 0, 0, 0, 0, "base transparent tint explicit")
 
-			surf.HandleEvent(input.SurfaceEvent{Kind: input.PointerMove, X: 28, Y: 12}, now+8*time.Millisecond)
+			surf.SetChannel(chID, 1)
 			now += 16 * time.Millisecond
 			_, _ = v.stepFrame(16*time.Millisecond, now)
 
@@ -1224,9 +1232,8 @@ func TestSVGMultiColorAndDuotoneDynamicL1Bindings(t *testing.T) {
 			sr := software.NewRenderer(48, 32, 1)
 			surf := rt.NewSurface(sr, 48, 32, 1)
 			v := newView(surf, func(c *Ctx) {
-				btn := Box(c).Size(Px(32), Px(32))
-				hv := btn.HoverChannel(SpringSpec{Instant: true})
-				btn.Body(func() {
+				hv := Spring(c, 0, SpringSpec{Instant: true})
+				Box(c).Size(Px(32), Px(32)).Body(func() {
 					Provide(c, EnvFg(), Mix(c, blue.WithAlpha(0), blue, hv), func() {
 						SVG(c, gradDoc, SVGOpts{Width: 24, Height: 24})
 					})

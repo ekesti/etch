@@ -158,8 +158,7 @@ func TestAnimatePositionSizeAndClip(t *testing.T) {
 					Radius(10).
 					Clip(ClipRounded).
 					Animate(Anim{
-						Layout: true,
-						Size:   true,
+						Props:  AnimPos | AnimSize,
 						Spring: SpringSpec{Stiffness: 240, Damping: 26, Mass: 1},
 					})
 			})
@@ -223,7 +222,7 @@ func TestAnimateIdleWakeZeroDtRequestsFollowUpFrame(t *testing.T) {
 		Box(c).Size(Px(400), Px(120)).Body(func() {
 			Key(c, "pill", func() {
 				Box(c).Absolute().Pos(posX.Get(c), 20).Size(Px(80), Px(32)).Bg(Hex(0x333333)).
-					Animate(Anim{Layout: true, Spring: SpringSpec{Stiffness: 240, Damping: 26, Mass: 1}})
+					Animate(Anim{Props: AnimPos, Spring: SpringSpec{Stiffness: 240, Damping: 26, Mass: 1}})
 			})
 		})
 	}, RootOpts{DisableTasks: true})

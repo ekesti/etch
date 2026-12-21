@@ -7,7 +7,6 @@ import (
 
 	"ekesti.dev/etch/internal/gpu/software"
 	"ekesti.dev/etch/internal/rt"
-	"ekesti.dev/etch/internal/os/input"
 )
 
 type testDisposer struct{ fn func() }
@@ -150,62 +149,6 @@ func TestPresenceInstantExit(t *testing.T) {
 	_, _ = v.stepFrame(16*time.Millisecond, 32*time.Millisecond)
 	if mounted.Load() {
 		t.Fatal("expected instant exit unmount without waiting for settle")
-	}
-}
-
-func TestHoverFloatL1ZeroRebuilds(t *testing.T) {
-	sr := software.NewRenderer(200, 120, 1)
-	defer sr.Destroy()
-
-	var (
-		buildCount atomic.Int32
-		leafCh     rt.ChannelID
-	)
-
-	v := newHeadlessView(sr, 200, 120, 1, func(c *Ctx) {
-		buildCount.Add(1)
-		Row(c).Size(Px(200), Px(120)).Body(func() {
-			Box(c).Size(Px(80), Px(60))
-
-			card := Box(c).Size(Px(80), Px(60)).Bg(RGBA(0, 0, 1, 1))
-			hf := card.HoverChannel(SpringSpec{Stiffness: 500, Damping: 35, Mass: 1})
-			if ch, _, ok := vresolveFloatForTest(c, hf); ok {
-				leafCh = ch
-			}
-			card.Bind().Opacity(Lerp(c, 0.25, 1, hf))
-		})
-	}, RootOpts{})
-	defer v.Detach()
-
-	now := 16 * time.Millisecond
-	_, _ = v.stepFrame(16*time.Millisecond, now)
-	if buildCount.Load() != 1 || !leafCh.Valid() {
-		t.Fatalf("unexpected setup builds=%d leafCh=%v", buildCount.Load(), leafCh)
-	}
-
-	// Move pointer onto standalone HoverFloat card (100, 20).
-	v.dispatchEvent(input.SurfaceEvent{Kind: input.PointerMove, X: 100, Y: 20})
-	for range 30 {
-		now += 16 * time.Millisecond
-		_, _ = v.stepFrame(16*time.Millisecond, now)
-	}
-	if buildCount.Load() != 1 {
-		t.Fatalf("HoverFloat transition caused L2 rebuilds! builds=%d, want 1", buildCount.Load())
-	}
-	lv, okL := v.surf.ChannelBank().Value(leafCh)
-	if !okL || lv < 0.95 {
-		t.Fatalf("expected leaf->1 (%v, ok=%v)", lv, okL)
-	}
-
-	// Idle after settling: StepFrame renders nothing and produces 0 wakeups.
-	for range 40 {
-		now += 16 * time.Millisecond
-		_, _ = v.stepFrame(16*time.Millisecond, now)
-	}
-	now += 16 * time.Millisecond
-	rendered, _ := v.stepFrame(16*time.Millisecond, now)
-	if rendered {
-		t.Fatal("expected idle frame skip after hover settled")
 	}
 }
 

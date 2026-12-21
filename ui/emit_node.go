@@ -446,6 +446,9 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 		}
 	}
 
+	if in == nil || !in.hasInteractive {
+		delete(v.lastInteractive, id)
+	}
 	if !noHit && in != nil && in.hasInteractive {
 		hasInterBg := in.interactive.Hover.mask&styleBg != 0 || in.interactive.Press.mask&styleBg != 0 || in.interactive.Focus.mask&styleBg != 0
 		if hasInterBg && !vis.HasBrush && rect.W > 0 && rect.H > 0 {
@@ -826,25 +829,6 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 	if !noHit && hdr.SparseMask&sparseDropTarget != 0 {
 		if dt, ok := v.dropTargets[id]; ok {
 			v.enc.AddDropTarget(uint64(id), hdr.Gen, dt.AcceptFormats)
-		}
-	}
-	if !noHit && hdr.SparseMask&sparseHoverChannel != 0 {
-		if hc, ok := v.hoverChannels[id]; ok && hc.ch.Valid() {
-			var stiff, damp, mass float32
-			if !hc.spec.Instant {
-				stiff = float32(hc.spec.Stiffness)
-				damp = float32(hc.spec.Damping)
-				mass = float32(hc.spec.Mass)
-				if stiff <= 0 {
-					stiff, damp, mass = 380, 32, 1
-				}
-			}
-			v.enc.BindChannel(rt.ChannelBind{
-				TargetKind: rt.TargetHoverChannel, NodeID: uint64(id), NodeGen: hdr.Gen, Channel: hc.ch,
-				SpringStiffness: stiff, SpringDamping: damp, SpringMass: mass,
-				SpringSettleEps: float32(hc.spec.SettleEps), SpringVelocityEps: float32(hc.spec.VelocityEps),
-				Bounds: rect,
-			})
 		}
 	}
 

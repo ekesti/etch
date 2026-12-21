@@ -129,7 +129,7 @@ func renderCtlActivityRow(c *ui.Ctx, st *Store, ev CtlActivityEvent, isNewest, i
 		Duration: 150 * time.Millisecond,
 		Bezier:   [4]float32{0.22, 1, 0.36, 1},
 	})
-	detailSpec.From = ui.Visual{}.Opacity(0).TranslateY(-4)
+	detailSpec.From = ui.PresenceVisual{}.Opacity(0).TranslateY(-4)
 
 	rowCol := ui.Col(c).
 		W(ui.Fill).
@@ -139,7 +139,7 @@ func renderCtlActivityRow(c *ui.Ctx, st *Store, ev CtlActivityEvent, isNewest, i
 		Clip(ui.ClipRounded).
 		TransformOrigin(0.5, 0.0).
 		Animate(ui.Anim{
-			Layout: true,
+			Props:  ui.AnimPos,
 			Spring: ui.SpringSnappy(),
 		}).
 		Access(ui.Access{

@@ -266,7 +266,7 @@ func TestPresenceSpecFromDeclarativeOpacityScaleTranslate(t *testing.T) {
 		Presence(c, open.Get(c), PresenceSpec{
 			Enter: SpringSpec{Stiffness: 260, Damping: 26, Mass: 1},
 			Exit:  SpringSpec{Stiffness: 260, Damping: 26, Mass: 1},
-			From:  Visual{}.Opacity(0).Scale(0.85).TranslateY(16),
+			From:  PresenceVisual{}.Opacity(0).Scale(0.85).TranslateY(16),
 		}, func(c *Ctx, _ PresenceState) {
 			Box(c).Size(Px(100), Px(40)).Bg(Hex(0x3B82F6))
 		})
@@ -329,7 +329,7 @@ func TestPresenceSpecFromDeclarativeOpacityScaleTranslate(t *testing.T) {
 }
 
 func TestHandleAnimateShrinkSizeAndConditionalOpacityLayer(t *testing.T) {
-	// 1. Shrinking 156 -> 76 with Animate(Anim{Size: true}) must NOT push an unnecessary
+	// 1. Shrinking 156 -> 76 with Animate(Anim{Props: AnimSize}) must NOT push an unnecessary
 	//    LayerOpPush and must animate width smoothly down from 156 toward 76.
 	wide := NewState(true)
 	surf := rt.NewSurface(nil, 300, 120, 1)
@@ -340,7 +340,7 @@ func TestHandleAnimateShrinkSizeAndConditionalOpacityLayer(t *testing.T) {
 		}
 		Key(c, "dock", func() {
 			Box(c).Size(Px(w), Px(40)).Bg(Hex(0x222222)).Radius(12).Clip(ClipRounded).
-				Animate(Anim{Size: true, Spring: SpringSpec{Stiffness: 240, Damping: 26, Mass: 1}})
+				Animate(Anim{Props: AnimSize, Spring: SpringSpec{Stiffness: 240, Damping: 26, Mass: 1}})
 		})
 	}, RootOpts{DisableTasks: true})
 	defer v.Detach()
@@ -417,7 +417,7 @@ func TestHandleAnimateShrinkSizeAndConditionalOpacityLayer(t *testing.T) {
 }
 
 func TestHandleAnimateSizeWithChildScopes(t *testing.T) {
-	// Regression test: an Animate(Anim{Size: true}) container with nested Scope children
+	// Regression test: an Animate(Anim{Props: AnimSize}) container with nested Scope children
 	// must NOT split its pre-children BgItem/ClipSlot and post-children AddAnimNode across
 	// separate retained segments (which breaks slot rebasing on grow and shrink).
 	wide := NewState(false)
@@ -430,7 +430,7 @@ func TestHandleAnimateSizeWithChildScopes(t *testing.T) {
 		}
 		Key(c, "dock-with-scopes", func() {
 			Row(c).Size(Px(w), Px(40)).Bg(Hex(0x222222)).Radius(12).Clip(ClipRounded).
-				Animate(Anim{Size: true, Spring: SpringSpec{Stiffness: 240, Damping: 26, Mass: 1}}).
+				Animate(Anim{Props: AnimSize, Spring: SpringSpec{Stiffness: 240, Damping: 26, Mass: 1}}).
 				Body(func() {
 					Scope(c, func(sc *Ctx) {
 						Box(sc).Size(Px(24), Px(24)).Bg(Hex(0x4F46E5))

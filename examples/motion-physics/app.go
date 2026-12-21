@@ -391,7 +391,7 @@ func Root(c *ui.Ctx, m *Model) {
 								pSpec := ui.PresenceSpec{
 									Enter: spec,
 									Exit:  motion.SpringSpec{Stiffness: 420, Damping: 36, Mass: 1, Instant: reduced},
-									From:  ui.Visual{}.Opacity(0).TranslateY(24).Scale(0.88),
+									From:  ui.PresenceVisual{}.Opacity(0).TranslateY(24).Scale(0.88),
 								}
 								ui.Presence(c, cardVisible, pSpec, func(c *ui.Ctx, ps ui.PresenceState) {
 									stateText := "Mounted"

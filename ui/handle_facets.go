@@ -238,12 +238,16 @@ func (h Node) Transform3D(m [16]float32) Node {
 
 // NodeBindings is a zero-allocation value wrapper returned by Node.Bind()
 // for binding continuous L1 Channel values directly to GPU-animated node properties.
+// Call Node() to return to fluent Node chaining.
 type NodeBindings struct {
 	h Node
 }
 
 // Bind returns a zero-allocation channel-binding wrapper for h.
 func (h Node) Bind() NodeBindings { return NodeBindings{h: h} }
+
+// Node returns the underlying Node so fluent chaining can continue after Bind().
+func (b NodeBindings) Node() Node { return b.h }
 
 func (b NodeBindings) Opacity(alpha Channel) NodeBindings {
 	b.h = b.h.Opacity(alpha.val)
@@ -322,11 +326,17 @@ func (b NodeBindings) Rotate(rad Channel) NodeBindings {
 	return b
 }
 
+// Width binds a visual-only L1 Channel to this node's background, border, and
+// clip rect width. It does not alter layout, child sizing, shadows, images,
+// SVGs, or hit-test bounds (which remain at the layout rect).
 func (b NodeBindings) Width(w Channel) NodeBindings {
 	b.h = b.h.setXF(func(t *transformNodeState) { t.chW = w })
 	return b
 }
 
+// Height binds a visual-only L1 Channel to this node's background, border, and
+// clip rect height. It does not alter layout, child sizing, shadows, images,
+// SVGs, or hit-test bounds (which remain at the layout rect).
 func (b NodeBindings) Height(hF Channel) NodeBindings {
 	b.h = b.h.setXF(func(t *transformNodeState) { t.chH = hF })
 	return b

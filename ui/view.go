@@ -145,6 +145,7 @@ type Root struct {
 	colorExprMap                                                                                                                   map[colorExprKey]uint32
 	colorExprFree                                                                                                                  []uint32
 	colorExprNextSweep                                                                                                             int
+	lastInteractive                                                                                                                map[NodeID]lastInteractiveEntry
 	timerHeap                                                                                                                      []*scheduledTimerSlot
 	osTimer                                                                                                                        *time.Timer
 	drivenChans                                                                                                                    []drivenChanEntry
@@ -915,6 +916,7 @@ func (v *Root) Detach() {
 	clear(v.colorExprMap)
 	v.colorExprFree = nil
 	v.colorExprNextSweep = 0
+	clear(v.lastInteractive)
 }
 
 func (v *Root) onHostChanged() {

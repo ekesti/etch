@@ -2,6 +2,67 @@ package ui
 
 import "ekesti.dev/etch/internal/rt"
 
+// PresenceVisual is a compact, pointer-free value bundle of L1 enter-from / exit-to
+// visual properties driven by ui.Presence (Opacity, Scale, ScaleX, ScaleY,
+// Translate, TranslateX, TranslateY, Rotate). Build fluently from ui.PresenceVisual{}.
+type PresenceVisual struct {
+	mask           uint16
+	opacity        float32
+	scaleX, scaleY float32
+	tx, ty         float32
+	rot            float32
+}
+
+const (
+	presenceOpacity uint16 = 1 << iota
+	presenceScaleX
+	presenceScaleY
+	presenceTranslateX
+	presenceTranslateY
+	presenceRotate
+)
+
+func (p PresenceVisual) Opacity(a float32) PresenceVisual {
+	p.mask |= presenceOpacity
+	p.opacity = a
+	return p
+}
+func (p PresenceVisual) Scale(s float32) PresenceVisual {
+	p.mask |= presenceScaleX | presenceScaleY
+	p.scaleX, p.scaleY = s, s
+	return p
+}
+func (p PresenceVisual) ScaleX(sx float32) PresenceVisual {
+	p.mask |= presenceScaleX
+	p.scaleX = sx
+	return p
+}
+func (p PresenceVisual) ScaleY(sy float32) PresenceVisual {
+	p.mask |= presenceScaleY
+	p.scaleY = sy
+	return p
+}
+func (p PresenceVisual) Translate(dx, dy float32) PresenceVisual {
+	p.mask |= presenceTranslateX | presenceTranslateY
+	p.tx, p.ty = dx, dy
+	return p
+}
+func (p PresenceVisual) TranslateX(dx float32) PresenceVisual {
+	p.mask |= presenceTranslateX
+	p.tx = dx
+	return p
+}
+func (p PresenceVisual) TranslateY(dy float32) PresenceVisual {
+	p.mask |= presenceTranslateY
+	p.ty = dy
+	return p
+}
+func (p PresenceVisual) Rotate(rad float32) PresenceVisual {
+	p.mask |= presenceRotate
+	p.rot = rad
+	return p
+}
+
 // PresenceSpec configures enter and exit springs (or tween transitions when
 // EnterTransition/ExitTransition are non-nil) and optional declarative From styles
 // for ui.Presence.
@@ -10,7 +71,7 @@ type PresenceSpec struct {
 	Exit             SpringSpec
 	EnterTransition  *TransitionSpec
 	ExitTransition   *TransitionSpec
-	From             Visual // declarative enter-from / exit-to (Opacity, Scale, Translate)
+	From             PresenceVisual // declarative enter-from / exit-to (Opacity, Scale, Translate, Rotate)
 	KeepMounted      bool
 	SkipInitialEnter bool
 }
@@ -186,7 +247,7 @@ func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceSta
 	return scopeWithNodeKey(c, 0, dirty, func(c *Ctx) {
 		v := c.v
 		scopeNode := c.curParent
-		hasFrom := spec.From.mask&(styleOpacity|styleScale|styleTranslateX|styleTranslateY) != 0
+		hasFrom := spec.From.mask != 0
 
 		snapInitialEnter := !mem.hasRendered && visible && spec.SkipInitialEnter
 		initVal := float32(0)
@@ -293,12 +354,17 @@ func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceSta
 			return
 		}
 		presTarget := float32(1)
+		activeAnim := enterAnim
+		oneSidedUp, oneSidedDown := true, false
 		if mem.exiting {
 			presTarget = 0
+			activeAnim = exitAnim
+			oneSidedUp, oneSidedDown = false, true
 		}
+		lo, hi, bounded := animChannelBounds(activeAnim, 0, 1, oneSidedUp, oneSidedDown)
 		prog := Channel{
 			val:    mem.curVal,
-			handle: c.allocFloatExpr(floatExpr{kind: floatExprChannel, ch: mem.ch, val: mem.curVal, hasTarget: true, target: presTarget}),
+			handle: c.allocFloatExpr(floatExpr{kind: floatExprChannel, bounded: bounded, hasTarget: true, ch: mem.ch, val: mem.curVal, target: presTarget, lo: lo, hi: hi}),
 			ch:     mem.ch,
 		}
 		entering := visible && !enterInstant && mem.curVal < 1
@@ -309,7 +375,9 @@ func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceSta
 	})
 }
 
-func applyPresenceFrom(c *Ctx, parentID NodeID, from Visual, prog Channel) {
+func channelBound(ch Channel) bool { return ch.ch != 0 || ch.handle != 0 }
+
+func applyPresenceFrom(c *Ctx, parentID NodeID, from PresenceVisual, prog Channel) {
 	if c == nil || c.v == nil || parentID == 0 {
 		return
 	}
@@ -327,19 +395,31 @@ func applyPresenceFrom(c *Ctx, parentID NodeID, from Visual, prog Channel) {
 			tr = v.transforms[ch]
 		}
 		b := h.Bind()
-		if from.mask&styleOpacity != 0 {
+		if from.mask&presenceOpacity != 0 {
 			fromOp := clamp01(from.opacity)
-			targetOp := float32(1)
-			if vis.HasOpacity {
-				targetOp = vis.Opacity
-			}
-			if fromOp == 0 && targetOp == 1 {
-				b = b.Opacity(prog)
+			if tr != nil && channelBound(tr.chOpacity) {
+				presFactor := prog
+				if fromOp != 0 {
+					presFactor = Lerp(c, fromOp, 1, prog)
+				}
+				b = b.Opacity(mulChannels(c, tr.chOpacity, presFactor))
 			} else {
-				b = b.Opacity(Lerp(c, fromOp, targetOp, prog))
+				targetOp := float32(1)
+				if vis.HasOpacity {
+					targetOp = vis.Opacity
+				}
+				if fromOp == 0 && targetOp == 1 {
+					b = b.Opacity(prog)
+				} else {
+					b = b.Opacity(Lerp(c, fromOp, targetOp, prog))
+				}
 			}
 		}
-		if from.mask&styleScale != 0 {
+		wantSX := from.mask&presenceScaleX != 0
+		wantSY := from.mask&presenceScaleY != 0
+		hasChildSX := tr != nil && channelBound(tr.chSX)
+		hasChildSY := tr != nil && channelBound(tr.chSY)
+		if wantSX && wantSY && !hasChildSX && !hasChildSY {
 			targetSX, targetSY := float32(1), float32(1)
 			if tr != nil && tr.hasScale {
 				targetSX, targetSY = tr.sx, tr.sy
@@ -350,20 +430,62 @@ func applyPresenceFrom(c *Ctx, parentID NodeID, from Visual, prog Channel) {
 				b = b.ScaleX(Lerp(c, from.scaleX, targetSX, prog)).
 					ScaleY(Lerp(c, from.scaleY, targetSY, prog))
 			}
-		}
-		if from.mask&styleTranslateX != 0 {
-			targetTX := float32(0)
-			if tr != nil {
-				targetTX = tr.tx
+		} else {
+			if wantSX {
+				if hasChildSX {
+					b = b.ScaleX(mulChannels(c, tr.chSX, Lerp(c, from.scaleX, 1, prog)))
+				} else {
+					targetSX := float32(1)
+					if tr != nil && tr.hasScale {
+						targetSX = tr.sx
+					}
+					b = b.ScaleX(Lerp(c, from.scaleX, targetSX, prog))
+				}
 			}
-			b = b.TranslateX(Lerp(c, from.tx, targetTX, prog))
-		}
-		if from.mask&styleTranslateY != 0 {
-			targetTY := float32(0)
-			if tr != nil {
-				targetTY = tr.ty
+			if wantSY {
+				if hasChildSY {
+					b = b.ScaleY(mulChannels(c, tr.chSY, Lerp(c, from.scaleY, 1, prog)))
+				} else {
+					targetSY := float32(1)
+					if tr != nil && tr.hasScale {
+						targetSY = tr.sy
+					}
+					b = b.ScaleY(Lerp(c, from.scaleY, targetSY, prog))
+				}
 			}
-			b = b.TranslateY(Lerp(c, from.ty, targetTY, prog))
+		}
+		if from.mask&presenceTranslateX != 0 {
+			if tr != nil && channelBound(tr.chX) {
+				b = b.TranslateX(addChannels(c, tr.chX, Lerp(c, from.tx, 0, prog)))
+			} else {
+				targetTX := float32(0)
+				if tr != nil {
+					targetTX = tr.tx
+				}
+				b = b.TranslateX(Lerp(c, from.tx, targetTX, prog))
+			}
+		}
+		if from.mask&presenceTranslateY != 0 {
+			if tr != nil && channelBound(tr.chY) {
+				b = b.TranslateY(addChannels(c, tr.chY, Lerp(c, from.ty, 0, prog)))
+			} else {
+				targetTY := float32(0)
+				if tr != nil {
+					targetTY = tr.ty
+				}
+				b = b.TranslateY(Lerp(c, from.ty, targetTY, prog))
+			}
+		}
+		if from.mask&presenceRotate != 0 {
+			if tr != nil && channelBound(tr.chRot) {
+				b = b.Rotate(addChannels(c, tr.chRot, Lerp(c, from.rot, 0, prog)))
+			} else {
+				targetRot := float32(0)
+				if tr != nil && tr.hasRot {
+					targetRot = tr.rot
+				}
+				b = b.Rotate(Lerp(c, from.rot, targetRot, prog))
+			}
 		}
 	}
 }

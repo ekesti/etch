@@ -42,20 +42,18 @@ const (
 // Anim configures SwiftUI-style implicit L1 property animation on a Handle.
 // On commit, L1 diffs previous vs current committed properties selected by Props
 // (defaulting to AnimVisual: Bg, Fg, Border, Opacity, Radius, Translate, Scale,
-// Rotate) plus optional FLIP Layout/Size changes, leasing zero-pointer GPU springs
-// or transitions with 0 idle channels.
+// Rotate), leasing zero-pointer GPU springs or transitions with 0 idle channels.
+// Include AnimPos and/or AnimSize in Props to enable 2D FLIP layout transitions.
 type Anim struct {
 	Spring     SpringSpec
 	Transition *TransitionSpec
 	Key        uint64   // optional explicit identity; defaults to node's NodeKey
 	Props      AnimProp // properties to animate; zero defaults to AnimVisual
-	Layout     bool     // animate position (FLIP)
-	Size       bool     // animate size (FLIP)
 }
 
 // Animate enables implicit L1 property animation on h for the properties selected
-// by a.Props (defaulting to AnimVisual when zero) and, when a.Layout or a.Size is
-// set, 2D FLIP layout transitions.
+// by a.Props (defaulting to AnimVisual when zero). Include AnimPos and/or AnimSize
+// in a.Props for 2D FLIP layout transitions.
 func (h Node) Animate(a Anim) Node {
 	if h.id == 0 || h.c == nil || h.c.v == nil {
 		return h
@@ -72,12 +70,6 @@ func (h Node) Animate(a Anim) Node {
 	if flags == 0 {
 		flags = rt.AnimFlagsVisual
 	}
-	if a.Layout {
-		flags |= rt.AnimFlagPos
-	}
-	if a.Size {
-		flags |= rt.AnimFlagSize
-	}
 	spec := animNodeSpec{
 		key:    key,
 		flags:  flags,
@@ -92,10 +84,43 @@ func (h Node) Animate(a Anim) Node {
 	} else if a.Spring.Instant {
 		spec.flags |= rt.AnimFlagInstant
 	}
+	prev, had := v.anims[h.id]
 	setNodeSparse(v, h.id, sparseAnim, &v.anims, spec)
 	v.vis(h.id).HasAnim = true
-	v.markNodeDirty(h.id, nodeDirtySubtreeEmit)
+	if !v.inScopeBuild || v.hdr(h.id).Flags&nodeFlagReusedBuild == 0 || !had || prev != spec {
+		v.markNodeDirty(h.id, nodeDirtySubtreeEmit)
+	}
 	return h
+}
+
+type lastInteractiveEntry struct {
+	gen  uint32
+	spec Interactive
+}
+
+func visualEqual(a, b Visual) bool {
+	return a.mask == b.mask &&
+		a.bg == b.bg &&
+		a.fg == b.fg &&
+		a.opacity == b.opacity &&
+		a.scaleX == b.scaleX &&
+		a.scaleY == b.scaleY &&
+		a.tx == b.tx &&
+		a.ty == b.ty &&
+		a.border.Width == b.border.Width &&
+		a.border.Color == b.border.Color &&
+		a.border.Position == b.border.Position &&
+		a.border.Sides == b.border.Sides &&
+		a.outSpring == b.outSpring &&
+		a.hasOutSpring == b.hasOutSpring
+}
+
+func interactiveEqual(a, b Interactive) bool {
+	return a.Spring == b.Spring &&
+		a.Source == b.Source &&
+		visualEqual(a.Hover, b.Hover) &&
+		visualEqual(a.Press, b.Press) &&
+		visualEqual(a.Focus, b.Focus)
 }
 
 // Interactive configures zero-idle-cost L1 transient interactive leasing
@@ -107,7 +132,18 @@ func (h Node) Interactive(spec Interactive) Node {
 	v := h.c.v
 	in := v.ensureInteract(h.id)
 	in.interactive, in.hasInteractive = spec, true
-	v.hdr(h.id).HitFlags |= 1 // hit.FlagHoverable
-	v.markNodeDirty(h.id, nodeDirtySubtreeEmit)
+	hdr := v.hdr(h.id)
+	hdr.HitFlags |= 1 // hit.FlagHoverable
+	prev, had := v.lastInteractive[h.id]
+	changed := !had || prev.gen != hdr.Gen || !interactiveEqual(prev.spec, spec)
+	if changed {
+		if v.lastInteractive == nil {
+			v.lastInteractive = make(map[NodeID]lastInteractiveEntry, 8)
+		}
+		v.lastInteractive[h.id] = lastInteractiveEntry{gen: hdr.Gen, spec: spec}
+	}
+	if !v.inScopeBuild || hdr.Flags&nodeFlagReusedBuild == 0 || changed {
+		v.markNodeDirty(h.id, nodeDirtySubtreeEmit)
+	}
 	return h
 }

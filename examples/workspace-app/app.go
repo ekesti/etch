@@ -700,7 +700,7 @@ func renderEditorArea(c *ui.Ctx, m *Model, p wsPalette, tr wsStrings, h ui.Node)
 							ui.Presence(pc, showPreview, ui.PresenceSpec{
 								Enter: ui.SpringGentle(),
 								Exit:  ui.SpringGentle(),
-								From:  ui.Visual{}.Opacity(0),
+								From:  ui.PresenceVisual{}.Opacity(0),
 							}, func(pvc *ui.Ctx, _ ui.PresenceState) {
 								ui.Col(pvc).W(ui.Flex(1)).H(ui.Fill).Bg(p.surface).Radius(8).PadAll(12).Gap(6).
 									Border(ui.Border{Width: 1, Color: p.border}).

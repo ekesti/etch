@@ -233,7 +233,7 @@ func renderShell(c *ui.Ctx, st *Store) {
 				Duration: 140 * time.Millisecond,
 				Bezier:   [4]float32{0.22, 1, 0.36, 1},
 			})
-			bannerSpec.From = ui.Visual{}.Opacity(0).TranslateY(12)
+			bannerSpec.From = ui.PresenceVisual{}.Opacity(0).TranslateY(12)
 			hasJumpBanner := jumpFocus.SourceLabel != "" && jumpFocus.TargetKey != "" && jumpFocus.BackTab != ""
 			var scrubMsg string
 			if scrubActive {

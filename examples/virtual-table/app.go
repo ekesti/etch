@@ -728,7 +728,7 @@ func Root(c *ui.Ctx, m *Model) {
 			ui.Presence(c, drawerOpen, ui.PresenceSpec{
 				Enter: ui.SpringSnappy(),
 				Exit:  ui.SpringSnappy(),
-				From:  ui.Visual{}.Opacity(0),
+				From:  ui.PresenceVisual{}.Opacity(0),
 			}, func(dc *ui.Ctx, _ ui.PresenceState) {
 				row, hasRow := m.ActiveRow()
 				ui.Col(dc).W(ui.Px(260)).H(ui.Fill).Bg(p.surface).Radius(8).PadAll(14).Gap(8).

@@ -33,7 +33,7 @@ func TestTabsHorizontalAutomaticSkipDisabledARIAAndZeroParentRebuild(t *testing.
 						h.Ref(tabRefs[st.Index]).Size(ui.Px(90), ui.Px(32)).Body(func() {
 							ui.Text(c, item, text.Style{Size: 13})
 							if st.Selected {
-								ui.Box(c).Animate(ui.Anim{Key: 1, Layout: true}).Size(ui.Px(20), ui.Px(2))
+								ui.Box(c).Animate(ui.Anim{Key: 1, Props: ui.AnimPos}).Size(ui.Px(20), ui.Px(2))
 							}
 						})
 					})
