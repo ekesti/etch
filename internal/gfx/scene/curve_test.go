@@ -106,23 +106,27 @@ func TestCurveTableBandsLengyelSortAndEps(t *testing.T) {
 		}
 	}
 
-	// Verify SlugBandBBoxEps = 1e-3 padding captures boundary segment within 0.5*eps across bands.
+	// Verify SlugBandBBoxEps = 1e-3 padding captures boundary segment within 0.5*eps across bands,
+	// while axis-aligned segments parallel to the ray direction are pruned from that band set.
 	idEps, _, okEps := tbl.Intern(202, false, func(b *CurveBuilder) {
 		// Unit bbox [0, 1] x [0, 1] -> 4 bands with step = 0.25, pad = max(0.25*1e-3, 1e-3) = 1e-3.
 		b.MoveTo(0, 0)
-		b.LineTo(1, 0)
-		b.MoveTo(0, 0.25+0.5*SlugBandBBoxEps) // just outside band 0 top, inside band 0 + eps
-		b.LineTo(1, 0.25+0.5*SlugBandBBoxEps)
-		b.MoveTo(0, 1)
+		b.LineTo(0, 0.24)
+		b.MoveTo(0.5, 0.25+0.5*SlugBandBBoxEps) // just outside band 0 top, inside band 0 + eps
+		b.LineTo(0.5, 0.5)
+		b.MoveTo(1, 0.5)
 		b.LineTo(1, 1)
+		// Purely horizontal segment inside band 0: never intersects horizontal winding rays.
+		b.MoveTo(0, 0.1)
+		b.LineTo(1, 0.1)
 	})
 	if !okEps {
 		t.Fatal("Intern unit eps shape failed")
 	}
 	shEps := tbl.Shapes()[idEps]
 	band0 := tbl.Bands()[shEps.HBandStart]
-	if band0.Count < 2 {
-		t.Fatalf("expected SlugBandBBoxEps padding to include boundary segment in HBand[0], got count=%d", band0.Count)
+	if band0.Count != 2 {
+		t.Fatalf("expected SlugBandBBoxEps padding to include 2 non-horizontal segments in HBand[0] (pruning horizontal), got count=%d", band0.Count)
 	}
 }
 

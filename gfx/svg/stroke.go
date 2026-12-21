@@ -350,6 +350,98 @@ func applyDashing(subs []flatSubpath, dashes []float64, offset float64) []flatSu
 	return out
 }
 
+type segInfo struct {
+	a, b   vec2
+	dir    vec2
+	norm   vec2 // outward-left in Y-down: (dir.y, -dir.x)
+	length float64
+}
+
+func offsetCorner(p, n0, n1 vec2, hw float64) (off vec2, miterT float64, ok bool) {
+	sum := n0.add(n1)
+	denom := sum.dot(n0)
+	if denom < 1e-6 {
+		return vec2{}, 0, false
+	}
+	off = sum.mul(hw / denom)
+	miterT = hw * math.Abs(n0.cross(n1)) / denom
+	return off, miterT, true
+}
+
+func canJoinSmooth(s0, s1 segInfo, hw, smoothCos float64) (off vec2, ok bool) {
+	if s0.norm.dot(s1.norm) < smoothCos {
+		return vec2{}, false
+	}
+	off, miterT, valid := offsetCorner(s0.b, s0.norm, s1.norm, hw)
+	if !valid || miterT >= 0.45*min(s0.length, s1.length) {
+		return vec2{}, false
+	}
+	return off, true
+}
+
+func tryEmitClosedConvexRing(pb *PathBuilder, segs []segInfo, hw, smoothCos float64) bool {
+	n := len(segs)
+	if n < 3 {
+		return false
+	}
+	left := make([]vec2, n)
+	right := make([]vec2, n)
+	sign := 0
+	for i := range n {
+		prev := segs[(i+n-1)%n]
+		cur := segs[i]
+		if c := prev.dir.cross(cur.dir); math.Abs(c) > 1e-6 {
+			s := 1
+			if c < 0 {
+				s = -1
+			}
+			if sign == 0 {
+				sign = s
+			} else if sign != s {
+				return false
+			}
+		}
+		off, ok := canJoinSmooth(prev, cur, hw, smoothCos)
+		if !ok {
+			return false
+		}
+		left[i] = cur.a.add(off)
+		right[i] = cur.a.sub(off)
+	}
+	// Verify neither offset contour inverted (e.g. tiny circle r <= hw or thin pill).
+	for i := range n {
+		nxt := (i + 1) % n
+		if left[nxt].sub(left[i]).dot(segs[i].dir) <= 1e-6 ||
+			right[nxt].sub(right[i]).dot(segs[i].dir) <= 1e-6 {
+			return false
+		}
+	}
+	pb.MoveTo(float32(left[0].x), float32(left[0].y))
+	for i := 1; i < n; i++ {
+		pb.LineTo(float32(left[i].x), float32(left[i].y))
+	}
+	pb.Close()
+
+	pb.MoveTo(float32(right[n-1].x), float32(right[n-1].y))
+	for i := n - 2; i >= 0; i-- {
+		pb.LineTo(float32(right[i].x), float32(right[i].y))
+	}
+	pb.Close()
+	return true
+}
+
+func emitEndCapIntoPath(pb *PathBuilder, p, outDir, sideNorm vec2, hw float64, capStyle LineCap) {
+	switch capStyle {
+	case CapSquare:
+		lEnd := p.add(sideNorm.mul(hw)).add(outDir.mul(hw))
+		rEnd := p.sub(sideNorm.mul(hw)).add(outDir.mul(hw))
+		pb.LineTo(float32(lEnd.x), float32(lEnd.y))
+		pb.LineTo(float32(rEnd.x), float32(rEnd.y))
+	case CapRound:
+		appendArcQuads(pb, p, sideNorm, sideNorm.mul(-1), hw)
+	}
+}
+
 func expandSubpath(pb *PathBuilder, sub flatSubpath, hw, miterLimit float64, capStyle LineCap, joinStyle LineJoin) {
 	if len(sub.pts) == 0 {
 		return
@@ -365,11 +457,6 @@ func expandSubpath(pb *PathBuilder, sub flatSubpath, hw, miterLimit float64, cap
 		segCount = n
 	}
 
-	type segInfo struct {
-		a, b vec2
-		dir  vec2
-		norm vec2 // outward-left in Y-down: (dir.y, -dir.x)
-	}
 	segs := make([]segInfo, 0, segCount)
 	for i := range segCount {
 		a := sub.pts[i]
@@ -381,39 +468,91 @@ func expandSubpath(pb *PathBuilder, sub flatSubpath, hw, miterLimit float64, cap
 		}
 		dir := d.mul(1.0 / l)
 		norm := vec2{dir.y, -dir.x}
-		segs = append(segs, segInfo{a: a, b: b, dir: dir, norm: norm})
+		segs = append(segs, segInfo{a: a, b: b, dir: dir, norm: norm, length: l})
 	}
 	if len(segs) == 0 {
 		emitDegenerateCap(pb, sub.pts[0], hw, capStyle)
 		return
 	}
 
-	// Emit one clockwise quad per straight segment.
-	for _, sg := range segs {
-		l0 := sg.a.add(sg.norm.mul(hw))
-		l1 := sg.b.add(sg.norm.mul(hw))
-		r1 := sg.b.sub(sg.norm.mul(hw))
-		r0 := sg.a.sub(sg.norm.mul(hw))
-		emitQuadCCWNormalized(pb, l0, l1, r1, r0)
+	// Keep radial approximation error under ~2% of half-width (~0.02px on 24px icons)
+	// while merging flattened curve runs into continuous ribbons instead of per-segment quads.
+	smoothCos := 0.90 // <= 25.8 deg for Round/Miter
+	if joinStyle == JoinBevel {
+		smoothCos = 0.985 // <= 9.9 deg so real bevels stay visibly beveled
 	}
 
-	// Emit joins at interior corners (and closing corner when closed).
-	joinCount := len(segs) - 1
+	if sub.closed && tryEmitClosedConvexRing(pb, segs, hw, smoothCos) {
+		return
+	}
+
+	// For closed subpaths with at least one sharp corner, rotate so chain 0 starts at a sharp corner.
 	if sub.closed && len(segs) > 1 {
-		joinCount = len(segs)
-	}
-	for i := range joinCount {
-		s0 := segs[i]
-		s1 := segs[(i+1)%len(segs)]
-		emitJoin(pb, s0.b, s0.dir, s1.dir, s0.norm, s1.norm, hw, miterLimit, joinStyle)
+		for i := range segs {
+			prev := segs[(i+len(segs)-1)%len(segs)]
+			if _, ok := canJoinSmooth(prev, segs[i], hw, smoothCos); !ok {
+				if i > 0 {
+					rot := make([]segInfo, len(segs))
+					copy(rot, segs[i:])
+					copy(rot[len(segs)-i:], segs[:i])
+					segs = rot
+				}
+				break
+			}
+		}
 	}
 
-	// Emit caps at start and end of open subpaths.
-	if !sub.closed {
-		first := segs[0]
-		last := segs[len(segs)-1]
-		emitCap(pb, first.a, first.dir.mul(-1), first.norm.mul(-1), hw, capStyle)
-		emitCap(pb, last.b, last.dir, last.norm, hw, capStyle)
+	// Emit maximal smooth-bend chains as single continuous positive-winding ribbons,
+	// and emit corner joins only at actual sharp corners between chains.
+	var leftPts, rightPts []vec2
+	for start := 0; start < len(segs); {
+		end := start + 1
+		leftPts = append(leftPts[:0], segs[start].a.add(segs[start].norm.mul(hw)))
+		rightPts = append(rightPts[:0], segs[start].a.sub(segs[start].norm.mul(hw)))
+		for end < len(segs) {
+			off, ok := canJoinSmooth(segs[end-1], segs[end], hw, smoothCos)
+			if !ok {
+				break
+			}
+			leftPts = append(leftPts, segs[end].a.add(off))
+			rightPts = append(rightPts, segs[end].a.sub(off))
+			end++
+		}
+		last := segs[end-1]
+		leftPts = append(leftPts, last.b.add(last.norm.mul(hw)))
+		rightPts = append(rightPts, last.b.sub(last.norm.mul(hw)))
+
+		pb.MoveTo(float32(leftPts[0].x), float32(leftPts[0].y))
+		for i := 1; i < len(leftPts); i++ {
+			pb.LineTo(float32(leftPts[i].x), float32(leftPts[i].y))
+		}
+		if !sub.closed && end == len(segs) {
+			emitEndCapIntoPath(pb, last.b, last.dir, last.norm, hw, capStyle)
+			if capStyle != CapRound {
+				pb.LineTo(float32(rightPts[len(rightPts)-1].x), float32(rightPts[len(rightPts)-1].y))
+			}
+		} else {
+			pb.LineTo(float32(rightPts[len(rightPts)-1].x), float32(rightPts[len(rightPts)-1].y))
+		}
+		for i := len(rightPts) - 2; i >= 0; i-- {
+			pb.LineTo(float32(rightPts[i].x), float32(rightPts[i].y))
+		}
+		if !sub.closed && start == 0 {
+			first := segs[0]
+			emitEndCapIntoPath(pb, first.a, first.dir.mul(-1), first.norm.mul(-1), hw, capStyle)
+		}
+		pb.Close()
+
+		if end < len(segs) {
+			s0 := segs[end-1]
+			s1 := segs[end]
+			emitJoin(pb, s0.b, s0.dir, s1.dir, s0.norm, s1.norm, hw, miterLimit, joinStyle)
+		} else if sub.closed && len(segs) > 1 {
+			s0 := segs[len(segs)-1]
+			s1 := segs[0]
+			emitJoin(pb, s0.b, s0.dir, s1.dir, s0.norm, s1.norm, hw, miterLimit, joinStyle)
+		}
+		start = end
 	}
 }
 
@@ -423,33 +562,6 @@ func emitDegenerateCap(pb *PathBuilder, p vec2, hw float64, capStyle LineCap) {
 		pb.Rect(float32(p.x-hw), float32(p.y-hw), float32(2*hw), float32(2*hw))
 	case CapRound:
 		pb.Circle(float32(p.x), float32(p.y), float32(hw))
-	}
-}
-
-func emitCap(pb *PathBuilder, p, outDir, sideNorm vec2, hw float64, capStyle LineCap) {
-	switch capStyle {
-	case CapButt:
-		return
-	case CapSquare:
-		p0 := p.add(sideNorm.mul(hw))
-		p1 := p0.add(outDir.mul(hw))
-		p3 := p.sub(sideNorm.mul(hw))
-		p2 := p3.add(outDir.mul(hw))
-		emitQuadCCWNormalized(pb, p0, p1, p2, p3)
-	case CapRound:
-		const k = 0.5522847498
-		a := p.add(sideNorm.mul(hw))
-		m := p.add(outDir.mul(hw))
-		b := p.sub(sideNorm.mul(hw))
-		c1 := a.add(outDir.mul(hw * k))
-		c2 := m.add(sideNorm.mul(hw * k))
-		c3 := m.sub(sideNorm.mul(hw * k))
-		c4 := b.add(outDir.mul(hw * k))
-		pb.MoveTo(float32(p.x), float32(p.y))
-		pb.LineTo(float32(a.x), float32(a.y))
-		pb.CubicTo(float32(c1.x), float32(c1.y), float32(c2.x), float32(c2.y), float32(m.x), float32(m.y))
-		pb.CubicTo(float32(c3.x), float32(c3.y), float32(c4.x), float32(c4.y), float32(b.x), float32(b.y))
-		pb.Close()
 	}
 }
 
@@ -481,7 +593,7 @@ func emitJoin(pb *PathBuilder, pivot, u0, u1, n0, n1 vec2, hw, miterLimit float6
 		}
 		pb.MoveTo(float32(pivot.x), float32(pivot.y))
 		pb.LineTo(float32(p1.x), float32(p1.y))
-		appendArcCubics(pb, pivot, nA, nB, hw, true)
+		appendArcQuads(pb, pivot, nA, nB, hw)
 		pb.Close()
 	case JoinMiter:
 		sinHalf := math.Sqrt(max(0, 0.5*(1.0+u0.dot(u1))))
@@ -500,48 +612,40 @@ func emitJoin(pb *PathBuilder, pivot, u0, u1, n0, n1 vec2, hw, miterLimit float6
 	}
 }
 
-func appendArcCubics(pb *PathBuilder, center, nA, nB vec2, r float64, cw bool) {
+// appendArcQuads sweeps a clockwise circular arc (in Y-down) from unit normal nA to nB
+// at radius r using exact tangent-intersection quadratic Beziers (<= 45 deg per segment,
+// <0.31% radial error), avoiding CubicTo subdivision in CurveBuilder.
+func appendArcQuads(pb *PathBuilder, center, nA, nB vec2, r float64) {
 	a0 := math.Atan2(nA.y, nA.x)
 	a1 := math.Atan2(nB.y, nB.x)
 	da := a1 - a0
-	if cw {
-		for da < 0 {
-			da += 2 * math.Pi
-		}
-		for da > 2*math.Pi {
-			da -= 2 * math.Pi
-		}
-	} else {
-		for da > 0 {
-			da -= 2 * math.Pi
-		}
-		for da < -2*math.Pi {
-			da += 2 * math.Pi
-		}
+	for da < 0 {
+		da += 2 * math.Pi
 	}
-	if math.Abs(da) < 1e-4 {
+	for da > 2*math.Pi {
+		da -= 2 * math.Pi
+	}
+	if da < 1e-4 {
 		pEnd := center.add(nB.mul(r))
 		pb.LineTo(float32(pEnd.x), float32(pEnd.y))
 		return
 	}
-	segs := int(math.Ceil(math.Abs(da) / (math.Pi * 0.5)))
-	if segs < 1 {
-		segs = 1
-	}
+	segs := max(int(math.Ceil(da/(math.Pi*0.25))), 1)
 	step := da / float64(segs)
-	alpha := (4.0 / 3.0) * math.Tan(step*0.25)
+	ctrlR := r / math.Cos(step*0.5)
 	for i := range segs {
-		t1 := a0 + float64(i)*step
-		t2 := t1 + step
-		s1, c1 := math.Sincos(t1)
-		s2, c2 := math.Sincos(t2)
-		cp1 := vec2{center.x + r*(c1-alpha*s1), center.y + r*(s1+alpha*c1)}
-		cp2 := vec2{center.x + r*(c2+alpha*s2), center.y + r*(s2-alpha*c2)}
-		end := center.add(nB.mul(r))
-		if i < segs-1 {
+		tMid := a0 + (float64(i)+0.5)*step
+		sm, cm := math.Sincos(tMid)
+		cp := vec2{center.x + ctrlR*cm, center.y + ctrlR*sm}
+		var end vec2
+		if i == segs-1 {
+			end = center.add(nB.mul(r))
+		} else {
+			t2 := a0 + float64(i+1)*step
+			s2, c2 := math.Sincos(t2)
 			end = vec2{center.x + r*c2, center.y + r*s2}
 		}
-		pb.CubicTo(float32(cp1.x), float32(cp1.y), float32(cp2.x), float32(cp2.y), float32(end.x), float32(end.y))
+		pb.QuadTo(float32(cp.x), float32(cp.y), float32(end.x), float32(end.y))
 	}
 }
 

@@ -95,4 +95,16 @@ func TestExpandStrokeCapsJoinsAndDashes(t *testing.T) {
 	if got := svg.ExpandStroke(dot, svg.StrokeStyle{Width: 4, Cap: svg.CapButt}); got != nil {
 		t.Fatalf("expected nil for degenerate CapButt subpath, got %d cmds", len(got))
 	}
+
+	// Smooth curved circle should expand into two compact continuous offset loops
+	// (outer + inner) instead of per-segment quads + per-vertex pie-wedge joins.
+	circle := svg.CirclePath(12, 12, 8)
+	expCircle := svg.ExpandStroke(circle, svg.StrokeStyle{Width: 2, Cap: svg.CapRound, Join: svg.JoinRound})
+	if len(expCircle) == 0 || len(expCircle) > 80 {
+		t.Fatalf("expected compact continuous circle expansion (<=80 cmds), got %d cmds", len(expCircle))
+	}
+	cb := svg.PathBounds(expCircle)
+	if math.Abs(cb.X-3) > 0.25 || math.Abs(cb.W-18) > 0.5 || math.Abs(cb.Y-3) > 0.25 || math.Abs(cb.H-18) > 0.5 {
+		t.Fatalf("unexpected expanded circle bounds: %+v", cb)
+	}
 }

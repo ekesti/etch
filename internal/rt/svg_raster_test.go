@@ -173,6 +173,43 @@ func TestEmitSVGStrokeCacheZeroAllocs(t *testing.T) {
 	}
 }
 
+func TestRasterizeSVGExpandedStrokeEdgeCases(t *testing.T) {
+	t.Parallel()
+	col := [4]float32{1, 1, 1, 1}
+	st := svg.StrokeStyle{Width: 2, MiterLimit: 4, Cap: svg.CapRound, Join: svg.JoinRound}
+
+	// 1. Normal circle (r=8 > hw=1): ring filled, center hollow.
+	ringDoc := svg.NewDoc(24, 24, svg.StrokeOp(svg.WrapPath(svg.CirclePath(12, 12, 8)), st, svg.CurrentColorPaint()))
+	ringImg := rt.RasterizeSVG(ringDoc, 48, 2, svg.DrawOptions{CurrentColor: col})
+	if px := ringImg.NRGBAAt(24, 24); px.A != 0 {
+		t.Fatalf("normal circle center = %+v, want hollow transparent", px)
+	}
+	if px := ringImg.NRGBAAt(40, 24); px.A < 240 {
+		t.Fatalf("normal circle ring (40,24) = %+v, want opaque stroke", px)
+	}
+
+	// 2. Tiny circle (r=0.5 < hw=1): inner offset must NOT invert and punch a hole at center.
+	tinyDoc := svg.NewDoc(24, 24, svg.StrokeOp(svg.WrapPath(svg.CirclePath(12, 12, 0.5)), st, svg.CurrentColorPaint()))
+	tinyImg := rt.RasterizeSVG(tinyDoc, 48, 2, svg.DrawOptions{CurrentColor: col})
+	if px := tinyImg.NRGBAAt(24, 24); px.A < 240 {
+		t.Fatalf("tiny circle (r<hw) center = %+v, want solid opaque (no inverted inner hole)", px)
+	}
+
+	// 3. Thin closed pill (16x1 with stroke-width=2): interior must stay solid with no hole.
+	thinDoc := svg.NewDoc(24, 24, svg.StrokeOp(svg.WrapPath(svg.RectPath(4, 11.5, 16, 1, 0, 0)), st, svg.CurrentColorPaint()))
+	thinImg := rt.RasterizeSVG(thinDoc, 48, 2, svg.DrawOptions{CurrentColor: col})
+	if px := thinImg.NRGBAAt(24, 24); px.A < 240 {
+		t.Fatalf("thin closed rect (h<strokeWidth) center = %+v, want solid opaque", px)
+	}
+
+	// 4. Self-intersecting X / figure-8 stroke: crossing must stay solid under NonZero fill.
+	crossDoc := svg.NewDoc(24, 24, svg.StrokeOp(svg.WrapPath(svg.MustParsePath("M 4 4 L 20 20 L 20 4 L 4 20 Z")), st, svg.CurrentColorPaint()))
+	crossImg := rt.RasterizeSVG(crossDoc, 48, 2, svg.DrawOptions{CurrentColor: col})
+	if px := crossImg.NRGBAAt(24, 24); px.A < 240 {
+		t.Fatalf("self-intersecting crossing center = %+v, want solid opaque", px)
+	}
+}
+
 func BenchmarkEmitSVGStrokedCached(b *testing.B) {
 	doc := makeStrokedClockDoc()
 	var store rt.SceneStore

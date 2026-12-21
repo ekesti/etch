@@ -558,6 +558,10 @@ func (t *CurveTable) Intern(callerKey uint64, autoClose bool, build func(*CurveB
 		bMin -= pad
 		bMax += pad
 		for i := range segs {
+			s := segs[i]
+			if s.P0[1] == s.P1[1] && s.P1[1] == s.P2[1] {
+				continue
+			}
 			r := t.segYRange[i]
 			if r[1] >= bMin && r[0] <= bMax {
 				t.indices = append(t.indices, segStart+uint32(i))
@@ -602,6 +606,10 @@ func (t *CurveTable) Intern(callerKey uint64, autoClose bool, build func(*CurveB
 		bMin -= pad
 		bMax += pad
 		for i := range segs {
+			s := segs[i]
+			if s.P0[0] == s.P1[0] && s.P1[0] == s.P2[0] {
+				continue
+			}
 			r := t.segXRange[i]
 			if r[1] >= bMin && r[0] <= bMax {
 				t.indices = append(t.indices, segStart+uint32(i))
