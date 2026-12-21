@@ -6,13 +6,16 @@
   "scripts": {
     "dev": "prophecy dev",
     "build": "prophecy build",
+    "preview": "prophecy preview",
     "check": "prophecy check --strict"
   },
   "devDependencies": {
-    "@ekesti/prophecy": "^0.1.16",
+    "@ekesti/prophecy": "^0.2.2",
+    "@ppcp/benchmark": "^0.1.1",
     "@sveltejs/adapter-vercel": "^7.0.5"
   },
-  "engines": {
-    "bun": ">=1.4.2"
+  "overrides": {
+    "lineform": "file:../../../Ekesti/lineform/packages/lineform",
+    "@lineform/svelte": "file:../../../Ekesti/lineform/packages/svelte"
   }
 }
