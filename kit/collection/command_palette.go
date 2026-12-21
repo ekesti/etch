@@ -1,10 +1,12 @@
-package overlay
+package collection
 
 import (
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
+	"ekesti.dev/etch/gfx/text"
+	"ekesti.dev/etch/kit/edit"
+	"ekesti.dev/etch/kit/overlay"
 	"ekesti.dev/etch/sys/input"
 	"ekesti.dev/etch/ui"
 )
@@ -28,13 +30,13 @@ type CommandItemState struct {
 	Count    int
 }
 
-// CommandPaletteInputParts passes the pre-wired RoleComboBox input handle and
-// live query helpers to CommandPaletteOpts.RenderInput.
+// CommandPaletteInputParts passes the live edit.TextInput render state (with
+// RoleComboBox accessibility already attached to Handle) and query helpers to
+// CommandPaletteOpts.RenderInput.
 type CommandPaletteInputParts struct {
-	Handle      ui.Node
-	Query       string
-	Placeholder string
-	SetQuery    func(string)
+	edit.TextInputRenderState
+	Query    string
+	SetQuery func(string)
 }
 
 // CommandPaletteParts passes the modal dialog backdrop/panel handles and slot
@@ -42,7 +44,7 @@ type CommandPaletteInputParts struct {
 type CommandPaletteParts struct {
 	Backdrop    ui.Node
 	Panel       ui.Node
-	State       OverlayState
+	State       overlay.OverlayState
 	Query       string
 	Close       func()
 	RenderInput func()
@@ -54,6 +56,13 @@ type CommandPaletteOpts struct {
 	Label               string
 	Description         string
 	Placeholder         string
+	Style               text.Style
+	TextColor           ui.Color
+	PlaceholderColor    ui.Color
+	CaretColor          ui.Color
+	SelectionColor      ui.Color
+	ReadClipboard       func() string
+	WriteClipboard      func(string)
 	TestID              string
 	ZOrder              int32
 	NoDismissOnOutside  bool
@@ -169,19 +178,12 @@ func stepEnabledCommand(items []CommandItem, cur, delta int) int {
 	return -1
 }
 
-func hasControlRune(s string) bool {
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
-			return true
-		}
-	}
-	return false
-}
-
-// CommandPalette renders a headless modal command palette built on Dialog's
-// modal backdrop, focus trap, Escape/outside dismissal, and focus restoration.
-// It exposes RoleDialog, RoleComboBox, RoleList, and RoleListItem accessibility
-// semantics, built-in case-insensitive label/keyword filtering, grouping, and
+// CommandPalette renders a headless modal command palette built on
+// overlay.Dialog (modal backdrop, focus trap, Escape/outside dismissal, focus
+// restoration) and edit.TextInput (full IME/CJK, caret, selection, and
+// clipboard support). It exposes RoleDialog, RoleComboBox, RoleList, and
+// RoleListItem accessibility semantics, built-in case-insensitive
+// label/keyword filtering, grouping, stable command-ID row keying, and
 // keyboard navigation (ArrowUp/ArrowDown/Home/End/plain Enter/Escape).
 func CommandPalette(
 	c *ui.Ctx,
@@ -219,7 +221,7 @@ func CommandPalette(
 			}
 		}
 
-		dlgOpts := DialogOpts{
+		dlgOpts := overlay.DialogOpts{
 			Label:              o.Label,
 			Description:        o.Description,
 			TestID:             o.TestID,
@@ -246,7 +248,7 @@ func CommandPalette(
 			},
 		}
 
-		renderDialogWith(c, open, false, 0, func(c *ui.Ctx, d DialogParts, dismiss func(ui.DismissReason)) {
+		overlay.Dialog(c, open, func(c *ui.Ctx, d overlay.DialogParts) {
 			justOpened := isOpen && !slot.wasOpen
 			if isOpen {
 				slot.wasOpen = true
@@ -303,7 +305,7 @@ func CommandPalette(
 					o.OnSelect(it)
 				}
 				if !o.KeepOpenOnSelect {
-					dismiss(ui.DismissSelection)
+					d.Dismiss(ui.DismissSelection)
 				}
 			}
 
@@ -337,25 +339,44 @@ func CommandPalette(
 						selectIdx(slot.resolvedActive)
 						ev.StopPropagation()
 					}
-				case input.KeyBackspace:
-					if ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) != 0 {
-						return
-					}
-					cur := qState.Peek()
-					if cur != "" {
-						_, size := utf8.DecodeLastRuneInString(cur)
-						setQuery(cur[:len(cur)-size])
-					}
-					ev.StopPropagation()
 				}
 			}
 
-			onTextInput := func(ev *ui.InputEvent) {
-				if ev == nil || ev.Text == "" || hasControlRune(ev.Text) {
-					return
+			buildInputAccess := func(st edit.TextInputRenderState) ui.Access {
+				inputLabel := o.Label
+				if inputLabel == "" {
+					inputLabel = o.Placeholder
 				}
-				setQuery(qState.Peek() + ev.Text)
-				ev.StopPropagation()
+				return ui.Access{
+					Role:         input.RoleComboBox,
+					Label:        inputLabel,
+					Value:        st.Text,
+					Placeholder:  o.Placeholder,
+					States:       input.AccessFocusable | input.AccessExpanded,
+					HasPopup:     input.PopupListBox,
+					AutoComplete: input.AutoCompleteList,
+					Controls:     []*ui.Ref{&slot.listRef},
+					SelStart:     st.RuneSelection[0],
+					SelEnd:       st.RuneSelection[1],
+					Actions:      input.ActionSetValue,
+					OnAction: func(kind input.AccessActionKind, ev input.AccessActionEvent) bool {
+						switch kind {
+						case input.AccessSetValue:
+							st.Buffer.SetText(ev.Text)
+							c.SyncTextInput()
+							return true
+						case input.AccessInsertText:
+							st.Buffer.ReplaceText(nil, ev.Text)
+							c.SyncTextInput()
+							return true
+						case input.AccessSelectText:
+							st.Buffer.SetSelectionRunes(ev.From, ev.To)
+							c.SyncTextInput()
+							return true
+						}
+						return false
+					},
+				}
 			}
 
 			renderInput := func() {
@@ -363,39 +384,41 @@ func CommandPalette(
 				if inputLabel == "" {
 					inputLabel = o.Placeholder
 				}
-				inputH := ui.Box(c).
-					Ref(&slot.inputRef).
-					Focusable().
-					Access(ui.Access{
-						Role:         input.RoleComboBox,
-						Label:        inputLabel,
-						Value:        q,
-						Placeholder:  o.Placeholder,
-						States:       input.AccessFocusable | input.AccessExpanded,
-						HasPopup:     input.PopupListBox,
-						AutoComplete: input.AutoCompleteList,
-						Controls:     []*ui.Ref{&slot.listRef},
-						Actions:      input.ActionSetValue,
-						OnAction: func(kind input.AccessActionKind, ev input.AccessActionEvent) bool {
-							if kind == input.AccessSetValue {
-								setQuery(ev.Text)
-								return true
-							}
-							return false
-						},
-					}).
-					Input(ui.Input{
-						OnKeyDown:   onInputKey,
-						OnTextInput: onTextInput,
-					})
-				if o.RenderInput != nil {
-					o.RenderInput(c, CommandPaletteInputParts{
-						Handle:      inputH,
-						Query:       q,
-						Placeholder: o.Placeholder,
-						SetQuery:    setQuery,
-					})
+				tiOpts := edit.TextInputOpts{
+					Placeholder:      o.Placeholder,
+					Style:            o.Style,
+					TextColor:        o.TextColor,
+					PlaceholderColor: o.PlaceholderColor,
+					CaretColor:       o.CaretColor,
+					SelectionColor:   o.SelectionColor,
+					Label:            inputLabel,
+					ReadClipboard:    o.ReadClipboard,
+					WriteClipboard:   o.WriteClipboard,
+					OnChange: func(next string) {
+						slot.activeValid = false
+						slot.activeQuery = next
+						if o.OnQueryChange != nil {
+							o.OnQueryChange(next)
+						}
+					},
+					OnKeyDown: onInputKey,
 				}
+				if o.RenderInput != nil {
+					tiOpts.Render = func(c *ui.Ctx, st edit.TextInputRenderState) {
+						st.Handle.Access(buildInputAccess(st))
+						o.RenderInput(c, CommandPaletteInputParts{
+							TextInputRenderState: st,
+							Query:                st.Text,
+							SetQuery:             setQuery,
+						})
+					}
+				} else {
+					tiOpts.RenderText = func(c *ui.Ctx, st edit.TextInputRenderState) ui.Node {
+						st.Handle.Access(buildInputAccess(st))
+						return ui.Node{}
+					}
+				}
+				edit.TextInput(c, qState, tiOpts).Ref(&slot.inputRef)
 			}
 
 			renderListBody := func() {
@@ -410,14 +433,13 @@ func CommandPalette(
 				}
 				lastGroup := ""
 				hasGroup := false
-				groupSeq := 0
 				total := len(ordered)
+				var seenIDs map[string]int
 				for i, it := range ordered {
 					if it.Group != "" && (!hasGroup || it.Group != lastGroup) {
 						hasGroup = true
 						lastGroup = it.Group
-						groupSeq++
-						gKey := fmt.Sprintf("grp-%d-%s", groupSeq, it.Group)
+						gKey := "grp-" + it.Group
 						gName := it.Group
 						ui.Key(c, gKey, func() {
 							gh := ui.Box(c).Access(ui.Access{
@@ -438,7 +460,18 @@ func CommandPalette(
 					} else if isActive {
 						states |= input.AccessSelected
 					}
-					itemKey := fmt.Sprintf("cmd-%d-%s", idx, item.ID)
+					baseKey := item.ID
+					if baseKey == "" {
+						baseKey = "label:" + item.Label
+					}
+					itemKey := "cmd-" + baseKey
+					if seenIDs == nil {
+						seenIDs = make(map[string]int, total)
+					}
+					if count := seenIDs[baseKey]; count > 0 {
+						itemKey = fmt.Sprintf("cmd-%s#%d", baseKey, count)
+					}
+					seenIDs[baseKey]++
 					ui.Key(c, itemKey, func() {
 						ih := ui.Box(c).
 							Access(ui.Access{

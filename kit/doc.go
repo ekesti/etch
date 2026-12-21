@@ -10,11 +10,11 @@
 //     CheckboxGroup, RadioGroup, Slider, RangeSlider, Progress, Meter,
 //     Disclosure, Accordion, FormField, ColorPicker, Calendar, and DatePicker.
 //   - kit/nav: Tabs, Toolbar, Breadcrumb, and Segmented.
-//   - kit/collection: Listbox, Select, Combobox, Table (and interactive Grid),
-//     TreeView, Sortable, and TagInput.
+//   - kit/collection: Listbox, Select, Combobox, CommandPalette, Table (and
+//     interactive Grid), TreeView, Sortable, and TagInput.
 //   - kit/edit: gfx/text-backed TextBuffer (UTF-16/IME, undo/redo, word boundaries),
 //     TextInput, TextArea, and NumberInput.
 //   - kit/overlay: Popover, Tooltip, TooltipGroup, HoverCard, Menu, ContextMenu,
-//     MenuBar, Dialog, AlertDialog, Sheet, CommandPalette, and Toast/Toaster.
+//     MenuBar, Dialog, AlertDialog, Sheet, and Toast/Toaster.
 //   - kit/pane: SplitPane, Sidebar, PanelGroup, and ScrollArea.
 package kit

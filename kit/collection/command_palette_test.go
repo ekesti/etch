@@ -1,16 +1,29 @@
-package overlay_test
+package collection_test
 
 import (
+	"runtime"
 	"slices"
 	"testing"
 	"time"
 
 	"ekesti.dev/etch/gfx/text"
-	"ekesti.dev/etch/kit/overlay"
+	"ekesti.dev/etch/kit/collection"
 	"ekesti.dev/etch/sys/input"
 	"ekesti.dev/etch/ui"
 	"ekesti.dev/etch/ui/uitest"
 )
+
+func primaryModCP() input.Modifiers {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "ios" {
+		return input.ModSuper
+	}
+	return input.ModCtrl
+}
+
+func isFocusedCP(tv *uitest.TestRoot, key ui.NodeKey) bool {
+	k, ok := tv.Root().FocusedKey()
+	return ok && k == key
+}
 
 func TestCommandPaletteFilterGroupsEmptyAndARIA(t *testing.T) {
 	t.Parallel()
@@ -20,7 +33,7 @@ func TestCommandPaletteFilterGroupsEmptyAndARIA(t *testing.T) {
 	var emptyShown bool
 	var emptyQuery string
 
-	items := []overlay.CommandItem{
+	items := []collection.CommandItem{
 		{ID: "save", Label: "Save File", Group: "File", Keywords: []string{"write", "disk"}, Shortcut: "Cmd+S"},
 		{ID: "copy", Label: "Copy", Group: "Edit", Keywords: []string{"clipboard"}},
 		{ID: "open", Label: "Open File", Group: "File", Keywords: []string{"load"}},
@@ -30,10 +43,10 @@ func TestCommandPaletteFilterGroupsEmptyAndARIA(t *testing.T) {
 		ui.Box(c).Size(ui.Fill, ui.Fill).Body(func() {
 			renderedGroups = nil
 			emptyShown = false
-			overlay.CommandPalette(c, open, query, items, overlay.CommandPaletteOpts{
+			collection.CommandPalette(c, open, query, items, collection.CommandPaletteOpts{
 				Label:       "Commands",
 				Placeholder: "Type a command...",
-				RenderInput: func(c *ui.Ctx, p overlay.CommandPaletteInputParts) {
+				RenderInput: func(c *ui.Ctx, p collection.CommandPaletteInputParts) {
 					p.Handle.Size(ui.Px(240), ui.Px(28)).TestID("cp-input").Body(func() {
 						ui.Text(c, p.Query, text.Style{Size: 13})
 					})
@@ -44,7 +57,7 @@ func TestCommandPaletteFilterGroupsEmptyAndARIA(t *testing.T) {
 						ui.Text(c, group, text.Style{Size: 11})
 					})
 				},
-				RenderItem: func(c *ui.Ctx, h ui.Node, item overlay.CommandItem, _ overlay.CommandItemState) {
+				RenderItem: func(c *ui.Ctx, h ui.Node, item collection.CommandItem, _ collection.CommandItemState) {
 					h.Size(ui.Px(240), ui.Px(24)).TestID("cmd-" + item.ID).Body(func() {
 						ui.Text(c, item.Label, text.Style{Size: 13})
 					})
@@ -134,7 +147,7 @@ func TestCommandPaletteKeyboardNavigationDisabledAndFocusRestore(t *testing.T) {
 	var shortcutFired int
 	var activeID string
 
-	items := []overlay.CommandItem{
+	items := []collection.CommandItem{
 		{ID: "first", Label: "First", Disabled: true, OnSelect: func() { picked = append(picked, "first") }},
 		{ID: "second", Label: "Second", OnSelect: func() { picked = append(picked, "second") }},
 		{ID: "third", Label: "Third", Disabled: true, OnSelect: func() { picked = append(picked, "third") }},
@@ -150,9 +163,9 @@ func TestCommandPaletteKeyboardNavigationDisabledAndFocusRestore(t *testing.T) {
 			trigKey = ui.Box(c).Pos(10, 10).Size(ui.Px(80), ui.Px(28)).Focusable().
 				TestID("cp-trigger").Key()
 
-			overlay.CommandPalette(c, open, query, items, overlay.CommandPaletteOpts{
+			collection.CommandPalette(c, open, query, items, collection.CommandPaletteOpts{
 				Label: "Palette",
-				RenderItem: func(c *ui.Ctx, h ui.Node, item overlay.CommandItem, st overlay.CommandItemState) {
+				RenderItem: func(c *ui.Ctx, h ui.Node, item collection.CommandItem, st collection.CommandItemState) {
 					if st.Active {
 						activeID = item.ID
 					}
@@ -220,7 +233,7 @@ func TestCommandPaletteKeyboardNavigationDisabledAndFocusRestore(t *testing.T) {
 	if !slices.Equal(picked, []string{"fourth"}) || open.Peek() {
 		t.Fatalf("plain Enter: picked=%v open=%v, want [fourth] false", picked, open.Peek())
 	}
-	if !isFocused(tv, trigKey) {
+	if !isFocusedCP(tv, trigKey) {
 		t.Fatal("expected focus restored to trigger after CommandPalette selection close")
 	}
 
@@ -232,8 +245,95 @@ func TestCommandPaletteKeyboardNavigationDisabledAndFocusRestore(t *testing.T) {
 	if open.Peek() {
 		t.Fatal("expected Escape to close CommandPalette")
 	}
-	if !isFocused(tv, trigKey) {
+	if !isFocusedCP(tv, trigKey) {
 		t.Fatal("expected focus restored to trigger after Escape close")
 	}
+	tv.AssertNoDevWarnings(t)
+}
+
+func TestCommandPaletteRealTextInputIMESelectionClipboardAndStableKeys(t *testing.T) {
+	t.Parallel()
+	open := ui.NewState(true)
+	query := ui.NewState("")
+	clip := "open"
+	rowMounts := make(map[string]int)
+
+	items := []collection.CommandItem{
+		{ID: "save", Label: "Save File", Group: "File"},
+		{ID: "open", Label: "Open File", Group: "File"},
+		{ID: "nihongo", Label: "日本語コマンド", Group: "Locale"},
+	}
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Box(c).Size(ui.Fill, ui.Fill).Body(func() {
+			collection.CommandPalette(c, open, query, items, collection.CommandPaletteOpts{
+				Label:          "Commands",
+				Placeholder:    "Search...",
+				Style:          text.Style{Size: 13},
+				ReadClipboard:  func() string { return clip },
+				WriteClipboard: func(s string) { clip = s },
+				RenderItem: func(c *ui.Ctx, h ui.Node, item collection.CommandItem, _ collection.CommandItemState) {
+					ui.Use(c, func(mounted *bool) {
+						*mounted = true
+						rowMounts[item.ID]++
+					})
+					h.Size(ui.Px(220), ui.Px(24)).TestID("stable-" + item.ID).Body(func() {
+						ui.Text(c, item.Label, text.Style{Size: 13})
+					})
+				},
+			})
+		})
+	}, uitest.TestRootOpts{Width: 360, Height: 260, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.Settle(10)
+
+	// Real TextInput client must be active on focus (supporting IME/CJK, caret, selection, clipboard).
+	ti := tv.Harness().TextInputState()
+	if ti.Client == nil {
+		t.Fatal("expected real TextInputClient to be active when CommandPalette opens")
+	}
+
+	// Paste from clipboard ("open") -> filters list so "open" moves from index 1 -> index 0
+	// without unmounting/remounting the "open" row!
+	if rowMounts["open"] != 1 {
+		t.Fatalf("initial rowMounts[open] = %d, want 1", rowMounts["open"])
+	}
+	tv.SendEvent(uitest.Event{Kind: uitest.KeyPressed, Key: input.KeyV, Mods: primaryModCP()})
+	tv.Settle(10)
+	if query.Peek() != "open" {
+		t.Fatalf("after paste query = %q, want %q", query.Peek(), "open")
+	}
+	if rowMounts["open"] != 1 {
+		t.Fatalf("filtering shifted index and remounted row 'open': mounts = %d, want 1", rowMounts["open"])
+	}
+
+	// Caret navigation + mid-string edit: Left twice ("op|en"), insert "X" -> "opXen".
+	tv.SendEvent(uitest.Event{Kind: uitest.KeyPressed, Key: input.KeyLeft})
+	tv.SendEvent(uitest.Event{Kind: uitest.KeyPressed, Key: input.KeyLeft})
+	tv.SendEvent(uitest.Event{Kind: uitest.TextInput, Text: "X"})
+	tv.Settle(10)
+	if query.Peek() != "opXen" {
+		t.Fatalf("after mid-string edit query = %q, want %q", query.Peek(), "opXen")
+	}
+
+	// Select-all + copy updates clipboard; IME marked composition + commit filters CJK command.
+	tv.SendEvent(uitest.Event{Kind: uitest.KeyPressed, Key: input.KeyA, Mods: primaryModCP()})
+	tv.SendEvent(uitest.Event{Kind: uitest.KeyPressed, Key: input.KeyC, Mods: primaryModCP()})
+	tv.StepFrame(16 * time.Millisecond)
+	if clip != "opXen" {
+		t.Fatalf("after copy clipboard = %q, want %q", clip, "opXen")
+	}
+
+	ti.Client.SetMarkedText(nil, "にほん", input.TextRange{Start: 3, End: 3})
+	tv.StepFrame(16 * time.Millisecond)
+	ti.Client.ReplaceText(nil, "日本")
+	tv.Settle(10)
+	if query.Peek() != "日本" {
+		t.Fatalf("after IME commit query = %q, want %q", query.Peek(), "日本")
+	}
+	tv.MustFindByTestID(t, "stable-nihongo")
 	tv.AssertNoDevWarnings(t)
 }

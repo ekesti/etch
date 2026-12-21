@@ -48,6 +48,7 @@ type DialogParts struct {
 	Panel           ui.Node
 	State           OverlayState
 	Close           func()
+	Dismiss         func(ui.DismissReason)
 	SetInitialFocus func(*ui.Ref)
 }
 
@@ -297,6 +298,7 @@ func renderDialogWith(
 					Panel:    panel,
 					State:    st,
 					Close:    func() { dismissWith(ui.DismissProgrammatic) },
+					Dismiss:  dismissWith,
 					SetInitialFocus: func(r *ui.Ref) {
 						if r != nil {
 							initFocus = r
