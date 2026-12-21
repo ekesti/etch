@@ -101,8 +101,11 @@ func (h Node) updateTextStyle(fn func(*TextStyle)) Node {
 			s := tx.style
 			fn(&s)
 			if tx.style != s {
-				tx.style, tx.layout, tx.dirty = s, nil, true
-				h.c.v.markNodeDirty(h.id, nodeDirtyLayout)
+				tx.style = s
+				if !tx.reusedPending {
+					tx.layout, tx.dirty = nil, true
+					h.c.v.markNodeDirty(h.id, nodeDirtyLayout)
+				}
 			}
 		}
 	}

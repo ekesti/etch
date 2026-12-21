@@ -2,7 +2,10 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"reflect"
+	"sync"
+	"unsafe"
 )
 
 // Key scopes all child nodes, ui.Use/ui.UseState slots, animations,
@@ -70,6 +73,120 @@ func fnvMixStr(h uint64, s string) uint64 {
 	return h
 }
 
+type keyHashEntry struct {
+	fn func(h uint64, p unsafe.Pointer) uint64
+}
+
+var keyHashCache sync.Map // map[reflect.Type]keyHashEntry
+
+func keyHashFunc[K comparable]() func(h uint64, p unsafe.Pointer) uint64 {
+	t := reflect.TypeFor[K]()
+	if t == nil {
+		return nil
+	}
+	if cached, ok := keyHashCache.Load(t); ok {
+		return cached.(keyHashEntry).fn
+	}
+	fn := buildKeyHashFunc(t)
+	keyHashCache.Store(t, keyHashEntry{fn: fn})
+	return fn
+}
+
+func buildKeyHashFunc(t reflect.Type) func(h uint64, p unsafe.Pointer) uint64 {
+	var fields []forEqField
+	if !appendForEqFields(t, 0, &fields) {
+		return nil
+	}
+	typeSig := fnvMixStr(fnvMixStr(fnvMixByte(fnvOffset64, 15), t.PkgPath()), t.Name())
+	if len(fields) == 0 {
+		return func(h uint64, _ unsafe.Pointer) uint64 {
+			return fnvMixU64(h, typeSig)
+		}
+	}
+	if len(fields) == 1 && fields[0].off == 0 {
+		f := fields[0]
+		switch f.kind {
+		case forEqBytes:
+			switch f.size {
+			case 1:
+				return func(h uint64, p unsafe.Pointer) uint64 {
+					return fnvMixByte(fnvMixU64(h, typeSig), *(*byte)(p))
+				}
+			case 2:
+				return func(h uint64, p unsafe.Pointer) uint64 {
+					return fnvMixU32(fnvMixU64(h, typeSig), uint32(*(*uint16)(p)))
+				}
+			case 4:
+				return func(h uint64, p unsafe.Pointer) uint64 {
+					return fnvMixU32(fnvMixU64(h, typeSig), *(*uint32)(p))
+				}
+			case 8:
+				return func(h uint64, p unsafe.Pointer) uint64 {
+					return fnvMixU64(fnvMixU64(h, typeSig), *(*uint64)(p))
+				}
+			}
+		case forEqString:
+			return func(h uint64, p unsafe.Pointer) uint64 {
+				return fnvMixStr(fnvMixU64(h, typeSig), *(*string)(p))
+			}
+		}
+	}
+	return func(h uint64, p unsafe.Pointer) uint64 {
+		h = fnvMixU64(h, typeSig)
+		for _, f := range fields {
+			fp := unsafe.Add(p, f.off)
+			switch f.kind {
+			case forEqBytes:
+				switch f.size {
+				case 1:
+					h = fnvMixByte(h, *(*byte)(fp))
+				case 2:
+					h = fnvMixU32(h, uint32(*(*uint16)(fp)))
+				case 4:
+					h = fnvMixU32(h, *(*uint32)(fp))
+				case 8:
+					h = fnvMixU64(h, *(*uint64)(fp))
+				default:
+					for _, b := range unsafe.Slice((*byte)(fp), f.size) {
+						h = fnvMixByte(h, b)
+					}
+				}
+			case forEqString:
+				s := *(*string)(fp)
+				h = fnvMixStr(fnvMixU32(h, uint32(len(s))), s)
+			case forEqFloat32:
+				h = fnvMixF32(h, *(*float32)(fp))
+			case forEqFloat64:
+				fv := *(*float64)(fp)
+				if fv == 0 {
+					h = fnvMixU64(h, 0)
+				} else {
+					h = fnvMixU64(h, math.Float64bits(fv))
+				}
+			case forEqComplex64:
+				cv := *(*complex64)(fp)
+				h = fnvMixF32(fnvMixF32(h, real(cv)), imag(cv))
+			case forEqComplex128:
+				cv := *(*complex128)(fp)
+				r, im := real(cv), imag(cv)
+				if r == 0 {
+					h = fnvMixU64(h, 0)
+				} else {
+					h = fnvMixU64(h, math.Float64bits(r))
+				}
+				if im == 0 {
+					h = fnvMixU64(h, 0)
+				} else {
+					h = fnvMixU64(h, math.Float64bits(im))
+				}
+			case forEqAny:
+				h = mixAnyHash(h, *(*any)(fp))
+			}
+		}
+		return h
+	}
+}
+
 func mixAnyHash(h uint64, key any) uint64 {
 	rt := reflect.TypeOf(key)
 	if rt != nil {
@@ -123,8 +240,16 @@ func mixComparableHash[K comparable](base uint64, key K) uint64 {
 	case *NodeKey:
 		return fnvMixU64(fnvMixByte(base, 4), uint64(*p))
 	default:
-		return mixAnyHash(base, key)
+		return mixComparableHashSlow(base, key)
 	}
+}
+
+//go:noinline
+func mixComparableHashSlow[K comparable](base uint64, key K) uint64 {
+	if hf := keyHashFunc[K](); hf != nil {
+		return hf(base, unsafe.Pointer(&key))
+	}
+	return mixAnyHash(base, key)
 }
 
 func maskNodeKey(h uint64, keyed bool) NodeKey {

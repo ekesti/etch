@@ -140,6 +140,18 @@ func (v *Root) hashSparseVisuals(id NodeID, mask uint32) uint64 {
 	return h
 }
 
+func hashGrid(g gridTracksState) uint64 {
+	h := fnvMixU32(fnvMixU32(fnvOffset64, uint32(len(g.cols))), uint32(len(g.rows)))
+	for _, t := range g.cols {
+		h = fnvMixF32(fnvMixF32(fnvMixByte(h, byte(t.Kind)), t.Min), t.Max)
+	}
+	for _, t := range g.rows {
+		h = fnvMixF32(fnvMixF32(fnvMixByte(h, byte(t.Kind)), t.Min), t.Max)
+	}
+	h = fnvMixF32(fnvMixF32(fnvMixByte(h, byte(g.autoCol.Kind)), g.autoCol.Min), g.autoCol.Max)
+	return fnvMixF32(fnvMixF32(fnvMixByte(h, byte(g.autoRow.Kind)), g.autoRow.Min), g.autoRow.Max)
+}
+
 func hashTextMeta(tx *textNodeState) uint64 {
 	h := fnvOffset64
 	o := tx.opts
@@ -216,8 +228,10 @@ type reusedVisCheck struct {
 	hadSVG           bool
 	hadDraw          bool
 	hadText          bool
+	textStyle        TextStyle
 	sparseVisHash    uint64
 	sparseBorderHash uint64
+	sparseGridHash   uint64
 	textMetaHash     uint64
 }
 
@@ -402,7 +416,7 @@ func (v *Root) popParent(c *Ctx) {
 		if rc.hadText {
 			if tx := v.nodeText(rc.id); tx != nil {
 				tx.reusedPending = false
-				if hashTextMeta(tx) != rc.textMetaHash {
+				if tx.style != rc.textStyle || hashTextMeta(tx) != rc.textMetaHash {
 					tx.layout = nil
 					tx.dirty = true
 					v.markNodeDirty(rc.id, nodeDirtyLayout|nodeDirtySubtreeEmit)
@@ -421,7 +435,9 @@ func (v *Root) popParent(c *Ctx) {
 		curInteract := rn.InteractIdx != 0
 		borderChanged := curVis.HasBorder != rc.vis.HasBorder ||
 			(curSparse&sparseBorder != 0 && rc.prevSparse&sparseBorder != 0 && hashBorder(v.borders[rc.id]) != rc.sparseBorderHash)
-		if *curSty != rc.sty || rn.Dir != rc.dir || curLayoutFlags != rc.layoutFlags || borderChanged {
+		gridChanged := (curSparse&sparseGrid != 0) != (rc.prevSparse&sparseGrid != 0) ||
+			(curSparse&sparseGrid != 0 && hashGrid(v.grids[rc.id]) != rc.sparseGridHash)
+		if *curSty != rc.sty || rn.Dir != rc.dir || curLayoutFlags != rc.layoutFlags || borderChanged || gridChanged {
 			v.markNodeDirty(rc.id, nodeDirtyLayout)
 		}
 		sparseVisChanged := (curSparse^rc.prevSparse)&sparseVisualCheckMask != 0 ||
@@ -538,7 +554,8 @@ func (v *Root) reconcileChild(parent NodeID, key NodeKey, kind nodeKind) (NodeID
 			}
 			hadText := tx != nil
 			if v.hasEmittedOnce || prevSparse != 0 || n.InteractIdx != 0 || prevFlags&nodeFlagAnchor != 0 || hadText {
-				var visHash, brdHash, txHash uint64
+				var visHash, brdHash, gridHash, txHash uint64
+				var txStyle TextStyle
 				if v.hasEmittedOnce {
 					if prevSparse&sparseVisualCheckMask != 0 {
 						visHash = v.hashSparseVisuals(id, prevSparse)
@@ -546,9 +563,13 @@ func (v *Root) reconcileChild(parent NodeID, key NodeKey, kind nodeKind) (NodeID
 					if prevSparse&sparseBorder != 0 {
 						brdHash = hashBorder(v.borders[id])
 					}
+					if prevSparse&sparseGrid != 0 {
+						gridHash = hashGrid(v.grids[id])
+					}
 				}
 				if hadText {
 					txHash = hashTextMeta(tx)
+					txStyle = tx.style
 				}
 				c.reusedChecks = append(c.reusedChecks, reusedVisCheck{
 					id:               id,
@@ -569,8 +590,10 @@ func (v *Root) reconcileChild(parent NodeID, key NodeKey, kind nodeKind) (NodeID
 					hadSVG:           hadSVG,
 					hadDraw:          hadDraw,
 					hadText:          hadText,
+					textStyle:        txStyle,
 					sparseVisHash:    visHash,
 					sparseBorderHash: brdHash,
+					sparseGridHash:   gridHash,
 					textMetaHash:     txHash,
 				})
 			}

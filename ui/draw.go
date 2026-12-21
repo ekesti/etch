@@ -44,7 +44,7 @@ func (v *Root) setDrawCallback(id NodeID, over bool, fn func(*Canvas, geom.RectF
 			v.hdr(id).SparseMask &^= sparseDraw
 			delete(v.draws, id)
 		}
-		v.markNodeDirty(id, nodeDirtySubtreeEmit)
+		v.markNodeDirty(id, nodeDirtyEmitSelf)
 		return
 	}
 	ds = v.ensureDrawState(id)
@@ -53,7 +53,7 @@ func (v *Root) setDrawCallback(id NodeID, over bool, fn func(*Canvas, geom.RectF
 	} else {
 		ds.fn = fn
 	}
-	v.markNodeDirty(id, nodeDirtySubtreeEmit)
+	v.markNodeDirty(id, nodeDirtyEmitSelf)
 }
 
 // Draw attaches a custom GPU drawing callback rendered before h's children.

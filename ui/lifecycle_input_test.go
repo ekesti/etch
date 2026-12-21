@@ -240,6 +240,7 @@ func TestOutcomePassthroughAndEnvChanged(t *testing.T) {
 	builds := 0
 	v := newView(rt.NewSurface(nil, 300, 200, 1), func(c *Ctx) {
 		builds++
+		_ = c.Env()
 		Box(c).Fill().Input(Input{
 			OnPointerLookUp: func(ev *InputEvent) {
 				if allowLookUp {

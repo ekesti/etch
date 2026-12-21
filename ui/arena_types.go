@@ -40,7 +40,6 @@ const (
 	nodeFlagExplicitKey
 	nodeFlagCollapsed
 	nodeFlagFloat
-	nodeFlagRelayoutBound
 	nodeFlagPortal
 	nodeFlagAnchor
 	nodeFlagFocusTrap
@@ -66,7 +65,6 @@ const (
 	nodeDirtyLayout
 	nodeDirtySubtreeLayout
 	nodeDirtySubtreeEmit
-	nodeDirtyBoundary
 	nodeDirtyPendingChildren
 	nodeDirtyEmitSelf
 )
@@ -125,9 +123,8 @@ type nodeHeader struct {
 	HitFlags    uint16 // hit.NodeFlags
 }
 
-func (n *nodeHeader) isAlive() bool            { return n.Flags&nodeFlagAlive != 0 }
-func (n *nodeHeader) isRelayoutBoundary() bool { return n.Flags&nodeFlagRelayoutBound != 0 }
-func (n *nodeHeader) layoutKind() nodeKind     { return n.Kind }
+func (n *nodeHeader) isAlive() bool        { return n.Flags&nodeFlagAlive != 0 }
+func (n *nodeHeader) layoutKind() nodeKind { return n.Kind }
 
 // Table 2: layoutStyle holds dense layout constraints & grid placement (0 Go pointers).
 type layoutStyle struct {
@@ -137,7 +134,6 @@ type layoutStyle struct {
 	Aspect         float32
 	Pad            Edge
 	PadLogicalMask uint8 // bit 0: PadStart, bit 1: PadEnd
-	Margin         Edge
 	GapRow, GapCol float32
 	Shrink         float32
 	HasShrink      bool
@@ -362,7 +358,9 @@ type scopeSlot struct {
 	readsActiveDrag bool
 	readsDir        bool
 	inheritedDir    Dir
-	inEnvScopes     bool
+	envScopeIdx     int32 // 1-based index into Root.envScopes (0 = absent)
+	vpScopeIdx      int32 // 1-based index into Root.viewportScopes (0 = absent)
+	scaleScopeIdx   int32 // 1-based index into Root.scaleScopes (0 = absent)
 	readsEnvMask    uint32
 	depth           uint16
 	node            NodeID

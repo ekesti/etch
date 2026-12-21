@@ -101,7 +101,18 @@ func buildTextNode(c *Ctx, s string, src *text.Source, style TextStyle) Node {
 	if src != nil {
 		srcVer = src.Version()
 	}
-	if !reused || tx.style != style || tx.src != src || (src == nil && tx.str != s) || (src != nil && tx.srcVer != srcVer) {
+	if tx.reusedPending {
+		tx.style = style
+		if tx.src != src || (src == nil && tx.str != s) || (src != nil && tx.srcVer != srcVer) {
+			tx.src, tx.dirty = src, true
+			if src == nil {
+				tx.str, tx.doc, tx.srcVer = s, nil, 0
+			} else {
+				tx.str = ""
+			}
+			v.markNodeDirty(h.id, nodeDirtyLayout)
+		}
+	} else if !reused || tx.style != style || tx.src != src || (src == nil && tx.str != s) || (src != nil && tx.srcVer != srcVer) {
 		tx.src, tx.style, tx.dirty = src, style, true
 		if src == nil {
 			tx.str, tx.doc, tx.srcVer = s, nil, 0
@@ -284,7 +295,7 @@ func (h Node) setGrid(fn func(*gridTracksState)) Node {
 		g := v.grids[h.id]
 		fn(&g)
 		setNodeSparse(v, h.id, sparseGrid, &v.grids, g)
-		v.markNodeDirty(h.id, nodeDirtyLayout)
+		v.markLayoutFacetDirty(h.id)
 	}
 	return h
 }
@@ -449,17 +460,29 @@ func (h Node) anchorTo(target *Ref, opts ...AnchorOpts) Node {
 			o = opts[0]
 		}
 		v := h.c.v
-		setNodeSparse(v, h.id, sparseAnchor, &v.anchors, anchorNodeState{target: target, opts: o})
+		next := anchorNodeState{target: target, opts: o}
+		prev, hadPrev := v.anchors[h.id]
+		setNodeSparse(v, h.id, sparseAnchor, &v.anchors, next)
 		v.hdr(h.id).Flags |= nodeFlagAnchor | nodeFlagFloat
-		v.markNodeDirty(h.id, nodeDirtyLayout)
+		if !hadPrev || prev != next {
+			v.markNodeDirty(h.id, nodeDirtyLayout)
+		} else {
+			v.markLayoutFacetDirty(h.id)
+		}
 	}
 	return h
 }
 func (h Node) customLayout(l CustomLayout) Node {
 	if h.ok() && l != nil {
-		setNodeSparse(h.c.v, h.id, sparseCustom, &h.c.v.customs, l)
-		h.c.v.sty(h.id).HasCustom = true
-		h.c.v.markNodeDirty(h.id, nodeDirtyLayout)
+		v := h.c.v
+		prev, hadPrev := v.customs[h.id]
+		setNodeSparse(v, h.id, sparseCustom, &v.customs, l)
+		v.sty(h.id).HasCustom = true
+		if !hadPrev || !safeDynamicContextEqual(prev, l) {
+			v.markNodeDirty(h.id, nodeDirtyLayout)
+		} else {
+			v.markLayoutFacetDirty(h.id)
+		}
 	}
 	return h
 }
@@ -495,8 +518,14 @@ func (h Node) Scroll(opts ...ScrollOpts) Node {
 }
 func (h Node) Sticky(opts StickyOpts) Node {
 	if h.ok() {
-		setNodeSparse(h.c.v, h.id, sparseSticky, &h.c.v.stickies, opts)
-		h.c.v.markNodeDirty(h.id, nodeDirtySubtreeEmit)
+		v := h.c.v
+		prev, hadPrev := v.stickies[h.id]
+		setNodeSparse(v, h.id, sparseSticky, &v.stickies, opts)
+		if !hadPrev || prev != opts {
+			v.markNodeDirty(h.id, nodeDirtySubtreeEmit)
+		} else {
+			v.markVisualFacetDirty(h.id)
+		}
 	}
 	return h
 }

@@ -89,7 +89,7 @@ type Root struct {
 	orderEmitDirty, nonLeafEmitDirty, deferClipActive, hasLastFit, hadInputSinceBuild, curBuildHadInputOrResize                    bool
 	scopes                                                                                                                         []scopeSlot
 	freeScopes, asyncDirtyScopes, dirtyScopes, rebuiltScopes, scopeRunBuf, viewportScopes, scaleScopes, envScopes, nextFrameScopes []scopeID
-	freeNodes, dirtyBoundaries, onLayoutNodes, customChildScratch, onLayoutScratch, hoverChain, pressedChain                       []NodeID
+	freeNodes, onLayoutNodes, customChildScratch, onLayoutScratch, hoverChain, pressedChain                                        []NodeID
 	shortcutCaptureNodes, focusTrapNodes, layoutHoverNodes, dropTargetNodes, dirtySegNodes                                         []NodeID
 	liveNodes, liveScopes, layoutScratchHint, shortcutCapCount, layoutHoverCount, pointerZoomCount, eventDepth, activeTaskCount    int
 	dirtyMu, timersMu, nextFrameMu, drivenMu, taskMu, postMu, shaderAssetsMu                                                       sync.Mutex
@@ -607,7 +607,7 @@ func (v *Root) rebuildFrame() {
 	if didBuild {
 		v.buildDirty()
 	}
-	didLayout := didBuild || v.needsLayout.Load() || v.viewportResized || len(v.dirtyBoundaries) > 0 || len(v.rebuiltScopes) > 0
+	didLayout := didBuild || v.needsLayout.Load() || v.viewportResized || len(v.rebuiltScopes) > 0
 	if didLayout {
 		v.layoutPass()
 		v.reportFitContentSize()
@@ -934,11 +934,23 @@ func (v *Root) onEnvChanged(env input.Env, mask input.EnvMask) {
 	if mask&input.EnvUIFont != 0 {
 		v.syncUIFont(env.UIFont, true)
 	}
-	if v.builtOnce.Load() && mask != 0 {
-		v.hadInputSinceBuild = true
-		v.markScopeDirtyFlag(1)
-		v.notifyEnvScopes(mask)
+	if !v.builtOnce.Load() || mask == 0 {
+		return
+	}
+	v.hadInputSinceBuild = true
+	if v.notifyEnvScopes(mask) {
 		v.markBuildDirty()
+	}
+	if mask&input.EnvPreferences != 0 && v.textScale() != v.lastTextScale {
+		v.markLayoutDirty()
+	}
+	if mask&input.EnvRightToLeft != 0 {
+		v.markNodeDirty(v.rootNode, nodeDirtyLayout)
+		v.markLayoutDirty()
+	}
+	if mask&input.EnvAccessibility != 0 {
+		v.orderEmitDirty = true
+		v.markEmitDirty()
 	}
 }
 

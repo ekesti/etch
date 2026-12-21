@@ -117,8 +117,16 @@ func stateValueEqual[T any](a, b *T) bool {
 	case *scopeID:
 		return *ap == *any(b).(*scopeID)
 	default:
-		return safeDynamicContextEqual(any(*a), any(*b))
+		return stateValueEqualSlow(a, *b)
 	}
+}
+
+//go:noinline
+func stateValueEqualSlow[T any](a *T, b T) bool {
+	if eq := forItemEqFunc[T](); eq != nil {
+		return eq(unsafe.Pointer(a), unsafe.Pointer(&b))
+	}
+	return safeDynamicContextEqual(any(*a), any(b))
 }
 
 // Touch bumps s's generation and wakes subscribed scopes after external

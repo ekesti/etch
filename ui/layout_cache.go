@@ -36,18 +36,13 @@ func (v *Root) layoutAll() {
 	}
 
 	if !vpChanged && !tsChanged && v.hdr(v.rootNode).Dirty&nodeDirtyAnyLayout == 0 &&
-		len(v.dirtyBoundaries) == 0 && len(v.rebuiltScopes) == 0 {
+		len(v.rebuiltScopes) == 0 {
 		v.finishLayoutPass(w, h)
 		return
 	}
 
 	if !vpChanged && !tsChanged && !v.nonScopeLayoutDirty && v.hdr(v.rootNode).Dirty&(nodeDirtyBuild|nodeDirtyLayout) == 0 {
-		if len(v.rebuiltScopes) > 0 && v.tryScopeLocalRelayout(w, h) &&
-			(len(v.dirtyBoundaries) == 0 || (v.hdr(v.rootNode).Dirty&nodeDirtyAnyLayout == 0 && v.tryDirtyBoundariesRelayout(w, h))) {
-			v.finishLayoutPass(w, h)
-			return
-		}
-		if v.hdr(v.rootNode).Dirty&nodeDirtyAnyLayout == 0 && len(v.dirtyBoundaries) > 0 && v.tryDirtyBoundariesRelayout(w, h) {
+		if len(v.rebuiltScopes) > 0 && v.tryScopeLocalRelayout(w, h) {
 			v.finishLayoutPass(w, h)
 			return
 		}
@@ -57,8 +52,6 @@ func (v *Root) layoutAll() {
 		v.lastTextScale = ts
 		v.invalidateTextCaches()
 	}
-	v.propagateDirtyBoundariesUp()
-	v.clearDirtyBoundaries()
 	if vpChanged {
 		v.lastResizeVP = geom.RectF{W: float64(w), H: float64(h)}
 		v.viewportResized = true
@@ -121,30 +114,6 @@ func (v *Root) invalidateTextCaches() {
 		if id := NodeID(i); v.hdr(id).TextIdx != 0 {
 			v.textSlot(v.hdr(id).TextIdx).dirty = true
 			v.markNodeDirty(id, nodeDirtyLayout)
-		}
-	}
-}
-
-func (v *Root) clearDirtyBoundaries() {
-	for _, bid := range v.dirtyBoundaries {
-		if int(bid) < v.nodeLen() {
-			v.hdr(bid).Dirty &^= nodeDirtyBoundary
-		}
-	}
-	v.dirtyBoundaries = v.dirtyBoundaries[:0]
-}
-
-func (v *Root) propagateDirtyBoundariesUp() {
-	for _, bid := range v.dirtyBoundaries {
-		if bid == 0 || int(bid) >= v.nodeLen() || !v.hdr(bid).isAlive() || v.hdr(bid).Dirty&nodeDirtyAnyLayout == 0 {
-			continue
-		}
-		for p := v.hdr(bid).Parent; p != 0 && int(p) < v.nodeLen(); p = v.hdr(p).Parent {
-			ph := v.hdr(p)
-			if !ph.isAlive() || ph.Dirty&nodeDirtySubtreeLayout != 0 {
-				break
-			}
-			ph.Dirty |= nodeDirtySubtreeLayout
 		}
 	}
 }
@@ -313,8 +282,17 @@ func (v *Root) relayoutLocalSubtree(bid NodeID, vpW, vpH float32, allowFixed boo
 	var fw, fh, rtl bool
 	if c.arrFlags&memoValid != 0 {
 		availW, availH, fw, fh, rtl = c.arrAvailW, c.arrAvailH, c.arrFlags&memoForceW != 0, c.arrFlags&memoForceH != 0, c.arrFlags&memoRTL != 0
-		if !v.hdr(bid).isRelayoutBoundary() && v.isTransparentEmptyScope(bid) && (oldRect[2] > 0 || oldRect[3] > 0) {
+		if v.isTransparentEmptyScope(bid) && (oldRect[2] > 0 || oldRect[3] > 0) {
 			return false
+		}
+		if v.hdr(bid).Kind == nodeScope {
+			effW, effH := v.effectiveAxis(bid, 0), v.effectiveAxis(bid, 1)
+			if fw && effW.Kind() != SizeFill && !(effW.Kind() == SizeFixed && effW.Value() == availW) {
+				return false
+			}
+			if fh && effH.Kind() != SizeFill && !(effH.Kind() == SizeFixed && effH.Value() == availH) {
+				return false
+			}
 		}
 	} else if allowFixed && st.W.Kind() == SizeFixed && st.H.Kind() == SizeFixed && st.Aspect == 0 &&
 		(st.W.Value() == 0 || oldRect[2] > 0) && (st.H.Value() == 0 || oldRect[3] > 0) {
@@ -362,16 +340,13 @@ func (v *Root) clearCleanSubtreeLayoutUp(id NodeID) {
 	}
 }
 
-func (v *Root) tryLocalRelayoutNodes(nodes []NodeID, vpW, vpH float32, allowFixed, clearUp, clearBoundary bool) bool {
+func (v *Root) tryLocalRelayoutNodes(nodes []NodeID, vpW, vpH float32, allowFixed, clearUp bool) bool {
 	v.sortNodesByDepth(nodes)
 	for _, id := range nodes {
 		if id == 0 || int(id) >= v.nodeLen() {
 			continue
 		}
 		h := v.hdr(id)
-		if clearBoundary {
-			h.Dirty &^= nodeDirtyBoundary
-		}
 		if !h.isAlive() || h.Dirty&nodeDirtyAnyLayout == 0 {
 			continue
 		}
@@ -399,7 +374,7 @@ func (v *Root) tryScopeLocalRelayout(vpW, vpH float32) bool {
 		if v.hdr(sid).Dirty&nodeDirtyAnyLayout == 0 {
 			continue
 		}
-		if v.cache(sid).flags&memoValid == 0 {
+		if v.cache(sid).arrFlags&memoValid == 0 {
 			return false
 		}
 		nodes = append(nodes, sid)
@@ -407,15 +382,7 @@ func (v *Root) tryScopeLocalRelayout(vpW, vpH float32) bool {
 	if len(nodes) == 0 {
 		return true
 	}
-	return v.tryLocalRelayoutNodes(nodes, vpW, vpH, false, true, false)
-}
-
-func (v *Root) tryDirtyBoundariesRelayout(vpW, vpH float32) bool {
-	if !v.tryLocalRelayoutNodes(v.dirtyBoundaries, vpW, vpH, true, false, true) {
-		return false
-	}
-	v.dirtyBoundaries = v.dirtyBoundaries[:0]
-	return true
+	return v.tryLocalRelayoutNodes(nodes, vpW, vpH, false, true)
 }
 
 func (v *Root) storeMeasureCache(id NodeID, availW, availH, outW, outH, baseline float32, flags uint8) {

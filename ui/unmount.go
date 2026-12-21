@@ -1,7 +1,5 @@
 package ui
 
-import "slices"
-
 func (v *Root) freeSubtree(id NodeID) {
 	if id == 0 || int(id) >= v.nodeLen() || !v.hdr(id).isAlive() {
 		return
@@ -258,16 +256,33 @@ func (v *Root) freeScope(scID scopeID) {
 	if len(ss.forBoxFree) > 0 {
 		clear(ss.forBoxFree)
 	}
-	if ss.inEnvScopes {
-		if idx := slices.Index(v.envScopes, scID); idx >= 0 {
-			last := len(v.envScopes) - 1
-			v.envScopes[idx] = v.envScopes[last]
-			v.envScopes = v.envScopes[:last]
-		}
-	}
+	removeScopeFromList(v.scopes, &v.envScopes, func(s *scopeSlot) *int32 { return &s.envScopeIdx }, scID)
+	removeScopeFromList(v.scopes, &v.viewportScopes, func(s *scopeSlot) *int32 { return &s.vpScopeIdx }, scID)
+	removeScopeFromList(v.scopes, &v.scaleScopes, func(s *scopeSlot) *int32 { return &s.scaleScopeIdx }, scID)
 	*ss = scopeSlot{}
 	if scID != 1 {
 		v.freeScopes = append(v.freeScopes, scID)
 	}
 	v.liveScopes--
+}
+
+func removeScopeFromList(scopes []scopeSlot, list *[]scopeID, idxOf func(*scopeSlot) *int32, scID scopeID) {
+	pIdx := idxOf(&scopes[scID])
+	if *pIdx == 0 {
+		return
+	}
+	idx := int(*pIdx - 1)
+	*pIdx = 0
+	s := *list
+	if idx >= 0 && idx < len(s) && s[idx] == scID {
+		last := len(s) - 1
+		if idx != last {
+			moved := s[last]
+			s[idx] = moved
+			if int(moved) < len(scopes) {
+				*idxOf(&scopes[moved]) = int32(idx + 1)
+			}
+		}
+		*list = s[:last]
+	}
 }

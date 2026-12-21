@@ -2,7 +2,6 @@ package ui
 
 import (
 	"cmp"
-	"slices"
 	"time"
 
 	"ekesti.dev/etch/gfx/geom"
@@ -112,9 +111,11 @@ func (c *Ctx) Viewport() geom.RectF {
 		return geom.RectF{}
 	}
 	if c.curScope != 0 && int(c.curScope) < len(c.v.scopes) {
-		c.v.scopes[c.curScope].readsViewport = true
-		if !slices.Contains(c.v.viewportScopes, c.curScope) {
+		ss := &c.v.scopes[c.curScope]
+		ss.readsViewport = true
+		if ss.vpScopeIdx == 0 {
 			c.v.viewportScopes = append(c.v.viewportScopes, c.curScope)
+			ss.vpScopeIdx = int32(len(c.v.viewportScopes))
 		}
 	}
 	return c.v.surf.DIPViewport()
@@ -125,9 +126,11 @@ func (c *Ctx) Scale() float32 {
 		return 1
 	}
 	if c.curScope != 0 && int(c.curScope) < len(c.v.scopes) {
-		c.v.scopes[c.curScope].readsScale = true
-		if !slices.Contains(c.v.scaleScopes, c.curScope) {
+		ss := &c.v.scopes[c.curScope]
+		ss.readsScale = true
+		if ss.scaleScopeIdx == 0 {
 			c.v.scaleScopes = append(c.v.scaleScopes, c.curScope)
+			ss.scaleScopeIdx = int32(len(c.v.scaleScopes))
 		}
 	}
 	return cmp.Or(max(c.v.surf.Scale(), 0), 1)
@@ -138,34 +141,38 @@ func (c *Ctx) subscribeAllEnv() {
 }
 
 func (c *Ctx) subscribeEnvMask(mask osinput.EnvMask) {
-	if c == nil || c.v == nil || c.curScope < 2 || int(c.curScope) >= len(c.v.scopes) || mask == 0 {
+	if c == nil || c.v == nil || c.curScope == 0 || int(c.curScope) >= len(c.v.scopes) || mask == 0 {
 		return
 	}
 	ss := &c.v.scopes[c.curScope]
 	ss.readsEnvMask |= uint32(mask)
-	if !ss.inEnvScopes {
-		ss.inEnvScopes = true
+	if ss.envScopeIdx == 0 {
 		c.v.envScopes = append(c.v.envScopes, c.curScope)
+		ss.envScopeIdx = int32(len(c.v.envScopes))
 	}
 }
 
-func (v *Root) notifyEnvScopes(mask osinput.EnvMask) {
+func (v *Root) notifyEnvScopes(mask osinput.EnvMask) bool {
 	if v == nil || mask == 0 || len(v.envScopes) == 0 {
-		return
+		return false
 	}
 	m := uint32(mask)
+	dirty := false
 	kept := v.envScopes[:0]
 	for _, sc := range v.envScopes {
 		if int(sc) < len(v.scopes) && v.scopes[sc].alive && v.scopes[sc].readsEnvMask != 0 {
 			if v.scopes[sc].readsEnvMask&m != 0 {
 				v.markScopeDirtyFlag(sc)
+				dirty = true
 			}
 			kept = append(kept, sc)
+			v.scopes[sc].envScopeIdx = int32(len(kept))
 		} else if int(sc) < len(v.scopes) {
-			v.scopes[sc].inEnvScopes = false
+			v.scopes[sc].envScopeIdx = 0
 		}
 	}
 	v.envScopes = kept
+	return dirty
 }
 
 func (c *Ctx) TextScale() float32 {
@@ -212,12 +219,15 @@ func (v *Root) dirChangedForScope(ss *scopeSlot) bool {
 	return ss.readsDir && v.effectiveDir(ss.node) != ss.inheritedDir
 }
 
-func (v *Root) filterDirtyScopes(ids []scopeID, pred func(*scopeSlot) bool) []scopeID {
+func (v *Root) filterDirtyScopes(ids []scopeID, pred func(*scopeSlot) bool, idxOf func(*scopeSlot) *int32) []scopeID {
 	kept := ids[:0]
 	for _, sc := range ids {
 		if int(sc) < len(v.scopes) && v.scopes[sc].alive && pred(&v.scopes[sc]) {
 			v.markScopeDirtyFlag(sc)
 			kept = append(kept, sc)
+			*idxOf(&v.scopes[sc]) = int32(len(kept))
+		} else if int(sc) < len(v.scopes) {
+			*idxOf(&v.scopes[sc]) = 0
 		}
 	}
 	return kept
@@ -229,7 +239,9 @@ func (v *Root) notifyViewportAndScaleScopes() {
 	}
 	if vp := v.surf.DIPViewport(); vp != v.lastResizeVP {
 		v.lastResizeVP, v.viewportResized = vp, true
-		v.viewportScopes = v.filterDirtyScopes(v.viewportScopes, func(s *scopeSlot) bool { return s.readsViewport })
+		v.viewportScopes = v.filterDirtyScopes(v.viewportScopes,
+			func(s *scopeSlot) bool { return s.readsViewport },
+			func(s *scopeSlot) *int32 { return &s.vpScopeIdx })
 		v.markLayoutDirty()
 		if len(v.dirtyScopes) > 0 {
 			v.markBuildDirty()
@@ -237,7 +249,9 @@ func (v *Root) notifyViewportAndScaleScopes() {
 	}
 	if sc := v.surf.Scale(); sc != v.lastResizeScale {
 		v.lastResizeScale = sc
-		v.scaleScopes = v.filterDirtyScopes(v.scaleScopes, func(s *scopeSlot) bool { return s.readsScale })
+		v.scaleScopes = v.filterDirtyScopes(v.scaleScopes,
+			func(s *scopeSlot) bool { return s.readsScale },
+			func(s *scopeSlot) *int32 { return &s.scaleScopeIdx })
 		v.notifyEnvScopes(osinput.EnvScale)
 		v.markLayoutDirty()
 		if len(v.dirtyScopes) > 0 {

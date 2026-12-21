@@ -161,18 +161,8 @@ func (v *Root) markNodeDirty(id NodeID, bits uint8) {
 			break
 		}
 		pn.Dirty |= prop
-		if prop&nodeDirtySubtreeLayout != 0 && pn.isRelayoutBoundary() {
-			if pn.Dirty&nodeDirtyBoundary == 0 {
-				pn.Dirty |= nodeDirtyBoundary
-				v.dirtyBoundaries = append(v.dirtyBoundaries, p)
-			}
-			prop &^= nodeDirtySubtreeLayout
-			if prop == 0 {
-				break
-			}
-		}
 	}
-	if !v.inScopeBuild && bits&nodeDirtyLayout != 0 && !v.hdr(id).isRelayoutBoundary() && (id == v.rootNode || prop&nodeDirtySubtreeLayout != 0) {
+	if !v.inScopeBuild && bits&nodeDirtyLayout != 0 && (id == v.rootNode || prop&nodeDirtySubtreeLayout != 0) {
 		v.nonScopeLayoutDirty = true
 	}
 }
