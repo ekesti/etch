@@ -276,17 +276,17 @@ title = "Critical UI invariants"
 | :--- | :--- | :--- |
 | `New` | `func(root func(*Ctx), opts ...RootOpts) *Root` | Creates a retained L2 root; mount via `r.Content()`. |
 | `Scope` / `Memo` / `Key` / `For` / `ForN` | reactive scope and list builders | Isolate `State` subscriptions, prop-keyed O(1) memoization, lexical identity, and unified auto-virtualized lists. |
-| `Use` / `Task` / `Ctx.WakeAfter` | lifecycle hooks | Zero-value `*T` retention (LIFO `Dispose`/`Close`), canceled goroutines and non-positional deadlines. |
+| `Use` / `Task` / `UseAsync` / `Ctx.WakeAfter` | lifecycle hooks | Zero-value `*T` retention (LIFO `Dispose`/`Close`), canceled goroutines, declarative async resources, and non-positional deadlines. |
 | `State[T]` / `NewState` / `UseState` | zero-value embeddable reactive cell | `Get(c)` is build-pass only; `Peek`/`Set`/`Touch` are goroutine-safe. |
 | `Ref` | zero-value embeddable node reference | Attach via `h.Ref(&r)` or `ui.Use[ui.Ref](c)`; goroutine-safe commands + O(1) targeted focus queries (`IsFocused(c)`). |
-| `NewEnvKey` / `Provide` | environment cascade | Descendant value (or `*State[T]`) injection + `EnvFg()`, `EnvDisabled()`, `EnvTextStyle()`, `WithTextStyle`. |
+| `NewEnvKey` / `Provide` | environment cascade | Descendant value (or `*State[T]`) injection + `EnvFg()`, `EnvDisabled()`, `EnvTextStyle()`, `WithFg`, `WithDisabled`, `WithTextStyle`. |
 | `Box` / `Row` / `Col` / `Wrap` / `Grid` / `ZStack` / `Spacer` / `Custom` | `func(*Ctx) Node` | Core Flex, 2D Grid, layered stack, and custom layout containers. |
 | `Node.Portal` / `Presence` | specialized overlays and transitions | Elevated overlay layer (`PortalOpts.AnchorRef`) and animated enter/exit host (`PresenceSpec.From`). |
 | `Text` / `TextSource` / `RichText` | text constructors | Static/scoped, incremental doc (`*text.Source`), and multi-span interactive text. |
 | `Image` / `Texture` / `SVG` / `Shader` / `Node.Draw` | media and custom draw | Uploaded raster, external GPU texture, SVG, WGSL shader, retained `*Canvas`. |
 | `Size` / `Track` | `Px`/`Pct`/`Flex`/`Auto`/`Hug`/`Fill` | Layout dimensions and Grid track sizing. |
 | `OnWindowShortcut` | `func(*Ctx, input.Key, input.Modifiers, func(), ...ShortcutOpts)` | Scope-bound shortcut; suppressed in text inputs unless `AllowInTextInput`. |
-| `Node.Animate` / `Node.Interactive` / `Node.Bind` | L1 GPU motion and interactive leases | Implicit visual + FLIP animation (`Anim`), Hover/Press/Focus leases (`Interactive`), and continuous `Channel` channel bindings. |
+| `Node.Animate` / `Node.Interactive` / `Node.Bind` / `Node.Cache` | L1 GPU motion, interactive leases & L0 layer caching | Implicit visual + FLIP animation (`Anim`), Hover/Press/Focus leases (`Interactive`), continuous `Channel` bindings (incl. `ShadowOpacity`), and opt-in L0 static offscreen layer caching (`CacheLayer`/`CacheScaled`). |
 | `Spring` / `Transition` / `Tween` / `Channel.Observe` | motion channel drivers & L1→L2 bridge | L1 `ChannelBank` `Channel` tracks (zero rebuilds) plus opt-in `Channel.Observe(c)` scope subscription for layout/text/Draw leaves. |
 | `ScrollState` | zero-value embeddable scroll controller | Embed directly or retain via `ui.Use[ui.ScrollState](c)` for `Node.Scroll`. |
 | `Root.Dev()` | `func() DevRoot` | Live node snapshots, picking, `FocusKey`, parity audits, and diagnostics. |
@@ -479,6 +479,9 @@ func For[T any, K comparable](c *Ctx, items []T, keyFn func(T) K, render func(*C
 func ForN(c *Ctx, count int, render func(*Ctx, int), opts ...ForOpts)
 func Use[T any](c *Ctx, init ...func(*T)) *T // zero-alloc when init omitted; auto-binds Ref; LIFO Dispose()/Close()
 func Task[K comparable](c *Ctx, key K, fn func(ctx context.Context))
+type AsyncOpts struct { Debounce time.Duration; KeepPreviousData bool }
+type AsyncResult[T any] struct { Data T; Err error; Loading, Ready bool; Reload func() }
+func UseAsync[K comparable, T any](c *Ctx, key K, fn func(ctx context.Context) (T, error), opts ...AsyncOpts) AsyncResult[T]
 
 // *Ref (zero-value embeddable; inline via ui.Use[ui.Ref](c) or struct field):
 type Ref struct { /* unexported */ }
@@ -504,6 +507,8 @@ func Provide[T any](c *Ctx, key EnvKey[T], val T, body func())
 func EnvDisabled() EnvKey[bool]
 func EnvFg() EnvKey[Color]
 func EnvTextStyle() EnvKey[TextStyle]
+func WithFg(c *Ctx, col Color, body func())           // shorthand for Provide(c, EnvFg(), col, body)
+func WithDisabled(c *Ctx, disabled bool, body func()) // shorthand for Provide(c, EnvDisabled(), disabled, body)
 func WithTextStyle(c *Ctx, style TextStyle, body func()) // merges non-zero fields over inherited EnvTextStyle
 
 type TitleBar struct{ Height, Left, Right, Bottom int }
@@ -597,7 +602,7 @@ func Transparent() Color // explicit zero-alpha clear; zero Color{} = unset/inhe
 func RGBA(r, g, b, a float32) Color; func PremulRGBA(r, g, b, a float32) Color
 func Hex(rgb uint32) Color; func HexA(rgba uint32) Color; func ParseHex(s string) (Color, bool)
 func DisplayP3(r, g, b, a float32) Color; func Oklch(l, c, h, a float32) Color
-func Mix(c *Ctx, a, b Color, t Channel, spaceOpt ...MixSpace) Color // L1 color bind for Bg, Fg, and Border.Color
+func Mix(c *Ctx, a, b Color, t Channel, spaceOpt ...MixSpace) Color // L1 color bind for Bg, Fg, Border.Color, and Shadow.Color
 // Color methods: IsZero() bool; Space() ColorSpace; RGBA() (r, g, b, a float32); Premul() [4]float32;
 // Mix(other Color, t float32, space ...MixSpace) Color; WithAlpha(float32) Color; ScaleAlpha(float32) Color
 
@@ -621,6 +626,7 @@ func Stroke(width float32, col Color) Border; func StrokeSides(top, right, botto
 
 type CornerStyle uint8 // CornerAuto (inherits RootOpts.CornerStyle, default CornerContinuous), CornerContinuous, CornerCircular, CornerBevel
 type ClipMode uint8    // ClipNone, ClipRect, ClipRounded
+type CacheMode uint8   // CacheNone, CacheLayer, CacheScaled (opt-in L0 static offscreen bitmap caching)
 type MaskMode uint8    // MaskNone, MaskAlpha, MaskLuminance, MaskInvertedAlpha
 type BlendMode uint8   // BlendNormal, BlendMultiply, BlendScreen, BlendOverlay, BlendDarken, BlendLighten,
                        // BlendColorDodge, BlendColorBurn, BlendHardLight, BlendSoftLight, BlendDifference,
@@ -655,7 +661,7 @@ type Interactive struct { Hover, Press, Focus Visual; Spring SpringSpec; Source 
 // Node Styling, Transform & Compositing methods (return Node):
 // Background & Borders: Bg(Color), BgBrush(Brush), Fg(Color), Border(Border), Radius(float32),
 //   Corners(tl, tr, br, bl float32), CornerStyle(CornerStyle), Shadow(...Shadow)
-// Layers & Effects: Opacity(float32), Clip(ClipMode), Isolate(BlendMode),
+// Layers & Effects: Opacity(float32), Clip(ClipMode), Isolate(BlendMode), Cache(...CacheMode),
 //   Filters(...Filter), BackdropFilters(...Filter), Material(Material)
 // Transforms & Interactive: Translate(x, y float32), TranslateX(float32), TranslateY(float32),
 //   Scale(float32), ScaleXY(sx, sy float32), Rotate(rad float32), TransformOrigin(ox, oy float32),
@@ -858,8 +864,8 @@ type Flyout struct { /* unexported */ } // Show(focus bool); Focus(); Close(); I
 
 type NodeBindings struct { /* unexported; zero-alloc value wrapper returned by Node.Bind() */ }
 // NodeBindings methods: Opacity(Channel), Radius(Channel), BorderWidth(Channel), BorderOpacity(Channel),
-//   TranslateX(Channel), TranslateY(Channel), Scale(Channel), ScaleX(Channel), ScaleY(Channel), Rotate(Channel),
-//   Width(Channel), Height(Channel), Node() Node
+//   ShadowOpacity(Channel), TranslateX(Channel), TranslateY(Channel), Scale(Channel), ScaleX(Channel), ScaleY(Channel),
+//   Rotate(Channel), Width(Channel), Height(Channel), Node() Node
 
 // Node Motion, Scroll & Pan methods:
 // Animate(Anim), Interactive(Interactive), Bind() NodeBindings, Scroll(...ScrollOpts), OnPan(PanOpts)

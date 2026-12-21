@@ -1,7 +1,7 @@
 +++
 title = "Panes (kit/pane)"
 nav_title = "Panes"
-description = "Headless ScrollArea with customizable scrollbars and resizable SplitPane containers in ekesti.dev/etch/kit/pane."
+description = "Headless ScrollArea, SplitPane, Sidebar, and PanelGroup containers in ekesti.dev/etch/kit/pane."
 +++
 
 # Panes (`kit/pane`)
@@ -252,3 +252,8 @@ pane.SplitPane(c, ratio,
 	},
 ).Fill()
 ```
+
+## `pane.Sidebar` and `pane.PanelGroup`
+
+- **`pane.Sidebar(c, renderSidebar, renderContent, renderHandle, opts...)`** — Collapsible leading or trailing sidebar (`NewSidebarState` / `UseSidebarState`) with optional `Resizable: true` handle, keyboard stepping, `CollapsedWidth`, and `SidebarAPI.ToggleButton(c)`. Both the sidebar and main content panes are isolated via `ui.Memo` so dragging the resize handle never rebuilds either pane subtree.
+- **`pane.PanelGroup(c, state, specs, opts...)`** — Multi-pane resizable container (`NewPanelGroupState` / `UsePanelGroupState`) driven by normalized `ui.Flex` shares from frame 0 (no initial 2-frame layout bounce) with `ui.Memo`-isolated pane bodies so handle drags do not rebuild heavy pane subtrees unless a pane collapses or its parent rebuilds. See [Kit API Reference](../../reference/kit-api.md#kitpane) for full `SidebarOpts`, `PanelSpec`, and `PanelGroupOpts` signatures.

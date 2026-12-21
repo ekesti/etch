@@ -8,7 +8,8 @@
 //     dismiss reasons, and shared hover-delay groups.
 //   - kit/control: Button, ToggleButton, Link, Checkbox, Toggle, Switch,
 //     CheckboxGroup, RadioGroup, Slider, RangeSlider, Progress, Meter,
-//     Disclosure, Accordion, FormField, ColorPicker, Calendar, and DatePicker.
+//     Disclosure, Accordion, ObservedText, FormField, ColorPicker, Calendar,
+//     and DatePicker.
 //   - kit/nav: Tabs, Toolbar, Breadcrumb, and Segmented.
 //   - kit/collection: Listbox, Select, Combobox, CommandPalette, Table (and
 //     interactive Grid), TreeView, Sortable, and TagInput.

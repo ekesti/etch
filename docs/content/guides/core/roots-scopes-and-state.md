@@ -248,7 +248,7 @@ model.NotesRev.Touch()
 type = "important"
 title = "Slot-stability rule for positional hooks"
 +++
-Positional `ui.Use`, `ui.UseState`, and `ui.Task` slots are keyed by `(enclosing ui.Key path, ordinal)`. Prefer embedding multiple states/refs into **one** `ui.Use[widgetState](c)` struct at the top of a component, and wrap conditional hook-bearing branches in `ui.Key(c, "branch-name", func() { ... })`. (By contrast, `c.WakeAfter` is non-positional and safe inside any conditional branch.)
+Positional `ui.Use`, `ui.UseState`, `ui.Task`, and `ui.UseAsync` slots are keyed by `(enclosing ui.Key path, ordinal)`. Prefer embedding multiple states/refs into **one** `ui.Use[widgetState](c)` struct at the top of a component, and wrap conditional hook-bearing branches in `ui.Key(c, "branch-name", func() { ... })`. (By contrast, `c.WakeAfter` is non-positional and safe inside any conditional branch.)
 ::
 
 ## Lexical Identity and Unified Virtualized Lists (`Key`, `For`, `ForN`)
@@ -333,7 +333,7 @@ var ThemeEnv = ui.NewEnvKey(Theme{
 
 - **`ui.Provide[T](c, key, val, body)`** — Pushes `val` for `key`. When a parent rebuilds with a changed `val`, Etch automatically invalidates any clean descendant `Memo`/`For` scope that read `key`.
 - **High-fanout reactive environment:** To skip intermediate `Memo` scopes completely when a global value changes, provide a `*ui.State[Theme]` via `ui.Provide(c, ThemeStateEnv, model.Theme, body)` and let leaf components call `ThemeStateEnv.Get(c).Get(c)`!
-- **Built-in cascading keys:** `ui.EnvFg()` (`EnvKey[Color]`), `ui.EnvDisabled()` (`EnvKey[bool]`), `ui.EnvTextStyle()` (`EnvKey[TextStyle]`), and `ui.WithTextStyle(c, style, body)` (which merges non-zero fields over the inherited `EnvTextStyle`).
+- **Built-in cascading keys & helpers:** `ui.EnvFg()` / `ui.WithFg(c, col, body)`, `ui.EnvDisabled()` / `ui.WithDisabled(c, disabled, body)`, and `ui.EnvTextStyle()` / `ui.WithTextStyle(c, style, body)` (which merges non-zero fields over the inherited `EnvTextStyle`).
 
 ```go [provide_example.go]
 // Top of app — push comparable Theme derived from c.Env().Dark:
@@ -427,8 +427,41 @@ func UserProfile(c *ui.Ctx, userID string) {
 ```
 
 For testing and graceful shutdown, `*ui.Root` exposes:
-- `r.ActiveTasks() int` — Count of currently running `ui.Task` goroutines.
+- `r.ActiveTasks() int` — Count of currently running `ui.Task` / `ui.UseAsync` goroutines.
 - `r.WaitTasks(ctx context.Context) error` — Blocks until all running tasks exit or `ctx` expires.
+
+### Declarative Async Resources (`ui.UseAsync`)
+
+For request/response fetches keyed by a comparable input (search queries, selected item details, paginated lists), **`ui.UseAsync[K comparable, T any](c, key, fn, opts...)`** packages `ui.Task` + an atomic `Data`/`Err`/`Loading`/`Ready` snapshot + stale-response sequence guards + optional `Debounce` and `KeepPreviousData` + goroutine-safe `Reload()` in one call:
+
+```go [search_results.go]
+func SearchResults(c *ui.Ctx, query string) {
+	res := ui.UseAsync(c, query, func(ctx context.Context) ([]SearchHit, error) {
+		return api.Search(ctx, query)
+	}, ui.AsyncOpts{
+		Debounce:         200 * time.Millisecond,
+		KeepPreviousData: true,
+	})
+
+	if res.Err != nil {
+		ui.Row(c).Gap(8).Body(func() {
+			ui.Text(c, res.Err.Error()).Fg(ui.Hex(0xEF4444))
+			ui.Box(c).OnClick(func(*ui.InputEvent) { res.Reload() }).Body(func() {
+				ui.Text(c, "Retry")
+			})
+		})
+	}
+	if res.Loading && !res.Ready {
+		ui.Text(c, "Searching...")
+		return
+	}
+	ui.For(c, res.Data, func(h SearchHit) string { return h.ID }, func(c *ui.Ctx, h SearchHit) {
+		ui.Text(c, h.Title)
+	})
+}
+```
+
+Passing `fn == nil` cancels any in-flight request for that slot without spawning a goroutine (ideal for gating empty queries), and `Root.ActiveTasks()` / `Root.WaitTasks(ctx)` track `UseAsync` identically to `ui.Task`.
 
 ### Action-Triggered Async Work (Save / Refresh)
 

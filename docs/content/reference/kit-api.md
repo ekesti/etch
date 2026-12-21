@@ -34,7 +34,8 @@ Buttons, links, toggles, checkboxes, radios, sliders, progress/meter gauges, dis
 | `RadioGroup` | `func[T any](*ui.Ctx, *ui.State[T], []T, render, ...RadioGroupOpts[T]) ui.Node` | `RoleRadioGroup` with `RovingController` Arrow/:kbd[Home]/:kbd[End]. |
 | `Slider` / `RangeSlider` | single / dual-thumb slider | Drag capture, keyboard stepping, `MinGap`, independent thumb a11y. |
 | `Progress` / `Meter` / `ClassifyMeter` | `RoleProgress` / `RoleMeter` | Determinate/indeterminate progress and HTML `<meter>` optimum rules. |
-| `Disclosure` / `Accordion` | expandable sections | `ChannelBank` enter/exit transitions; `Multiple`/`Collapsible`/`KeepMounted`. |
+| `Disclosure` / `Accordion` | expandable sections | `ChannelBank` enter/exit transitions; `Fold` clip-height reveal; `Multiple`/`Collapsible`/`KeepMounted`. |
+| `ObservedText` | `func(*ui.Ctx, ui.Channel, func(float32) string, ...ObservedTextOpts) ui.Node` | Isolated 1-node `ui.Scope` formatting live `ui.Channel` text (`ch.Observe(c)`) without rebuilding parent scopes. |
 | `FormField` | `func(*ui.Ctx, func(*ui.Ctx, FormFieldParts), ...FormFieldOpts) ui.Node` | Links `Label`, `Control`, `Description`, and `Error` with alerts. |
 | `ColorPicker` / `HSVToRGB` / `RGBToHSV` / `FormatHexRGBA` | HSV/Alpha color picker | `SVPlane`, `HueBar`, optional `AlphaBar`, premultiplied color helpers. |
 | `Calendar` / `DatePicker` | `func(*ui.Ctx, ...Opts) ui.Node` | Single-date and inclusive `DateRange` month grid + anchored portal picker. |
@@ -102,6 +103,7 @@ func Meter(c *ui.Ctx, value float64, opts ...MeterOpts) ui.Node
 func ClassifyMeter(val float64, opts MeterOpts) MeterStatus
 func Disclosure(c *ui.Ctx, open *ui.State[bool], renderTrigger func(*ui.Ctx, ui.Node, bool), renderContent func(*ui.Ctx, ui.Node, DisclosureState), opts ...DisclosureOpts) ui.Node
 func Accordion[T any](c *ui.Ctx, openItems *ui.State[[]T], items []T, renderItem func(*ui.Ctx, T, AccordionItemParts), opts ...AccordionOpts[T]) ui.Node
+func ObservedText(c *ui.Ctx, ch ui.Channel, format func(float32) string, opts ...ObservedTextOpts) ui.Node
 func FormField(c *ui.Ctx, render func(*ui.Ctx, FormFieldParts), opts ...FormFieldOpts) ui.Node
 func ColorPicker(c *ui.Ctx, color *ui.State[ui.Color], render func(*ui.Ctx, ColorPickerParts), opts ...ColorPickerOpts) ui.Node
 func HSVToRGB(h, s, v, a float32) ui.Color
@@ -184,12 +186,12 @@ type MeterOpts struct {
 	Label, ValueText, TestID, Description string
 }
 type DisclosureOpts struct {
-	Label, Description, TestID string; Disabled, KeepMounted bool
+	Label, Description, TestID string; Disabled, Fold, KeepMounted bool
 	Transition ui.TransitionSpec; OnOpenChange func(bool)
 }
 type DisclosureState struct { Open, Entering, Exiting bool; Progress ui.Channel }
 type AccordionOpts[T any] struct {
-	Multiple, Collapsible, NoLoop, Disabled, KeepMounted bool
+	Multiple, Collapsible, NoLoop, Disabled, Fold, KeepMounted bool
 	Orientation focus.Orientation; Label, Description, TestID string
 	ItemKey, ItemLabel, ItemTestID func(T) string; ItemDisabled func(T) bool
 	Transition ui.TransitionSpec; OnOpenChange func([]T)
@@ -197,6 +199,10 @@ type AccordionOpts[T any] struct {
 type AccordionItemParts struct {
 	Header ui.Node; Open, Focused, Disabled bool; Index, Count int
 	RenderContent func(c *ui.Ctx, body func(c *ui.Ctx, h ui.Node, st DisclosureState))
+}
+type ObservedTextOpts struct {
+	Style ui.TextStyle; Color ui.Color
+	Label, Description, TestID string; Role input.AccessRole; States input.AccessStates
 }
 type FormFieldOpts struct { Label, Description, Error, TestID string; Required, Disabled, Invalid, NoLiveError bool }
 type FormFieldParts struct {
@@ -800,8 +806,8 @@ Split views, multi-pane resizable `PanelGroup`, collapsible `Sidebar`, and clipp
 | Symbol | Signature | Notes |
 | :--- | :--- | :--- |
 | `SplitPane` | `func(*ui.Ctx, *ui.State[float32], first, second, sash, ...SplitPaneOpts) ui.Node` | Two-pane ARIA splitter. |
-| `PanelGroup` / `NewPanelGroupState` / `UsePanelGroupState` | multi-pane splitter | Normalized pane shares preserved across drags and collapses. |
-| `Sidebar` / `NewSidebarState` / `UseSidebarState` | collapsible sidebar | Leading/trailing sidebar with optional resize handle and `ToggleButton`. |
+| `PanelGroup` / `NewPanelGroupState` / `UsePanelGroupState` | multi-pane splitter | Normalized `ui.Flex` shares with `ui.Memo`-isolated pane bodies across drags and collapses. |
+| `Sidebar` / `NewSidebarState` / `UseSidebarState` | collapsible sidebar | Leading/trailing `ui.Memo`-isolated sidebar with optional resize handle and `ToggleButton`. |
 | `ScrollArea` | `func(*ui.Ctx, *ui.ScrollState, func(*ui.Ctx), ...ScrollAreaOpts) ui.Node` | GPU-scrollable container with headless or built-in overlay scrollbars. |
 
 ### Key Configuration Fields

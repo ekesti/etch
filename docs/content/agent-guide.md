@@ -21,12 +21,12 @@ import (
 	"ekesti.dev/etch/ui/uitest" // TestRoot, queries, input, virtual clock, MockFlyoutHost, goldens
 
 	// L3 headless accessible widgets (public APIs only)
-	"ekesti.dev/etch/kit/control"    // Button, Link, Checkbox, Switch, RadioGroup, Slider, FormField, ColorPicker
+	"ekesti.dev/etch/kit/control"    // Button, Link, Checkbox, Switch, RadioGroup, Slider, Disclosure, Accordion, ObservedText, FormField, ColorPicker
 	"ekesti.dev/etch/kit/edit"       // TextBuffer, TextInput, TextArea, NumberInput
 	"ekesti.dev/etch/kit/collection" // Listbox, Select, Combobox, CommandPalette, Table, TreeView, TagInput, Sortable
 	"ekesti.dev/etch/kit/nav"        // Tabs, Toolbar, Breadcrumb, Segmented
 	"ekesti.dev/etch/kit/overlay"    // Dialog, AlertDialog, Sheet, Popover, Tooltip, Menu, AttachMenu, ContextMenu, Toaster
-	"ekesti.dev/etch/kit/pane"       // SplitPane, ScrollArea
+	"ekesti.dev/etch/kit/pane"       // SplitPane, Sidebar, PanelGroup, ScrollArea
 	"ekesti.dev/etch/kit/focus"      // roving focus, selection models, typeahead, dismiss reasons
 
 	// Graphics, geometry, SVG & native text shaping
@@ -77,7 +77,7 @@ Do not invent React, Flutter, CSS, or Web API names.
 | `ui.OnUnmount(c, fn)` | `ui.Use[T](c, init...)` with `Dispose()` / `Close() error` | Runs deterministically in LIFO order on unmount or `Root.Detach()`. |
 | `ui.RGB(r, g, b)` | `ui.RGBA(r, g, b, 1)`, `ui.Hex(0xRRGGBB)`, `ui.HexA(0xRRGGBBAA)` | Floats are `0..1`. Also `ui.ParseHex`, `ui.DisplayP3`, `ui.Oklch`. |
 | `ui.Overlay(...)` | `h.Portal(ui.PortalOpts{...})`, `c.OpenFlyout(...)` | Prefer `kit/overlay` for accessible dialogs/menus/popovers. |
-| `ui.Motion(...)` | `h.Animate(ui.Anim{...})`, `h.Interactive(ui.Interactive{...})`, `ui.Presence`, `ui.Spring`/`Transition`/`Tween` + `h.Bind()` / `ui.Mix` / `ShaderOpts.UniformChannels` | Implicit L1 visual/FLIP animation (optional selective `Props` mask), transient Hover/Press/Focus leases, L1 border `ui.Mix`, L1 shader uniforms; confine `Channel.Observe(c)` to a tiny `ui.Scope` only for layout/text/Draw. |
+| `ui.Motion(...)` | `h.Animate(ui.Anim{...})`, `h.Interactive(ui.Interactive{...})`, `ui.Presence`, `ui.Spring`/`Transition`/`Tween` + `h.Bind()` / `ui.Mix` / `ShaderOpts.UniformChannels` | Implicit L1 visual/FLIP animation (optional selective `Props` mask), transient Hover/Press/Focus leases, L1 border/shadow `ui.Mix` & `Bind().ShadowOpacity`, L1 shader uniforms, and `h.Cache()` L0 static layer caching; use `control.ObservedText` or confine `Channel.Observe(c)` to a tiny `ui.Scope` only for layout/text/Draw. |
 | `ui.TextSelect(...)` | `h.Selectable(opts ...ui.SelectableOpts)` | Method on `ui.Node`. |
 | `etch.Flyout` type | `etch.NewFlyout(etch.FlyoutOptions{...}) (*etch.Window, error)` | L2 in-root equivalent: `c.OpenFlyout(...) *ui.Flyout`. |
 | `WindowProps.StateKey` | `etch.WindowOptions.StateKey` | Persists bounds/maximized state via `SetWindowStateStore`. |
@@ -85,7 +85,7 @@ Do not invent React, Flutter, CSS, or Web API names.
 | `input.KeyArrowDown`/`Up`/`Left`/`Right` | `input.KeyDown`, `input.KeyUp`, `input.KeyLeft`, `input.KeyRight` | Also `input.KeyEnter`, `input.KeyEscape`. |
 | `*.etch.mat` | `*.etch.wgsl` | Compiled ahead-of-time via `go tool etch shaders`. |
 | `etch init` | `go mod init` + `go get ekesti.dev/etch` + `go get -tool ekesti.dev/etch/cmd/etch` | 13 CLI commands: `dev`, `ctl`, `trace`, `build`, `keygen`, `shaders`, `icon`, `sign`, `notarize`, `package`, `i18n`, `version`, `completion`. |
-| `ui.Dispatch(fn)` / `ui.Post(fn)` | `(*ui.State[T]).Set`/`Touch`, `(*ui.Ref).Focus`/`Blur`/`ScrollIntoView`/`RequestDraw`, `(*ui.Root).Post(fn)`, `etch.RunOnMain(fn)` | Or scoped async work via `ui.Task(c, key, fn)` and deadlines via `c.WakeAfter(delay)`. |
+| `ui.Dispatch(fn)` / `ui.Post(fn)` | `(*ui.State[T]).Set`/`Touch`, `(*ui.Ref).Focus`/`Blur`/`ScrollIntoView`/`RequestDraw`, `(*ui.Root).Post(fn)`, `etch.RunOnMain(fn)` | Or scoped async work via `ui.Task(c, key, fn)` / `ui.UseAsync(c, key, fn, opts...)` and deadlines via `c.WakeAfter(delay)`. |
 | `tv.DumpTree()` | `tv.Root().Dev().TreeSnapshot()` (`[]ui.DevNodeInfo`) | Also `tv.AccessTree()` for accessibility assertions. |
 | Linux X11 / `Xvfb` | Wayland (`WAYLAND_DISPLAY`) | Headless Linux CI must use `ui/uitest`. |
 | `ETCH_BACKEND` / `ETCH_SOFTWARE` | `uitest.BackendSoftware` | Or `go tool etch ctl screenshot --backend software`. |

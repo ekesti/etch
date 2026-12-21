@@ -134,6 +134,14 @@ gate.s -> full.w "no" style=dashed
 - **Layer/blur expansion:** Iteratively expands dirty rects to cover intersecting `LayerOp`s (`BlurRadius * 3` pad).
 - ****55% full-frame cutoff**:** Switches to full-frame render if merged damage reaches ≥ 55% of framebuffer area, `BufferAge == 0`, `BufferAge > 4`, resize occurred, or a non-`ExportOnly` export pass is active.
 
+## Opt-In L0 Static Layer Caching (`Node.Cache`)
+
+For complex static subtrees (rich cards with shadows, gradients, badges, and many child primitives) that move, fade, or scale smoothly on L1, call **`h.Cache()`** (`ui.CacheLayer`) or **`h.Cache(ui.CacheScaled)`**:
+
+- **How it works:** During materialization (`internal/rt/layer_cache.go`), Etch hashes the subtree's local-space items, clips, transforms, glyphs, images, and custom shader bindings (excluding the cached root's own outer translation and opacity). On a cache miss, the RDG hoists a single offscreen pre-pass to rasterize the subtree once; on subsequent L1 translate/fade frames (and scale frames under `CacheScaled`), all four backends (**Metal**, **Direct3D 12**, **Vulkan**, and **Software**) composite the cached texture as one quad with zero subtree re-rendering.
+- **Automatic invalidation & eviction:** Any change to child geometry, text, colors, animated interior channels, layout dimensions, or backing DPI scale updates the signature and re-rasterizes cleanly; stale textures are reclaimed automatically via LRU eviction (capped at `32 MiB`) and on `App.OnMemoryWarning`.
+- **When to use it:** Apply selectively to expensive moving/fading containers (cards, floating palettes, animated boards). Avoid caching tiny 1–3 node elements or subtrees whose interior animates every frame (which would miss every frame). Verify cache efficiency via `FrameStats.CachedLayerHits` and `FrameStats.CachedLayerMisses`.
+
 ## Visibility Culling and Incremental Uploads
 
 Etch picks `CullCPU` vs. `CullGPU` per frame (`internal/gfx/scene/cull.go`):
@@ -259,11 +267,11 @@ retry.e -> sw.w "retry failed" style=dashed color=red
 | `App.OnMemoryWarning` | `etch.App.OnMemoryWarning(fn func())` | Releases app caches on OS memory pressure; Etch concurrently notifies surfaces with `ResidencyLowMemory`. |
 | `ETCH_PROBE_ADDR` | Env var (`127.0.0.1:0`) | Unset by default (0 goroutines, 0 bytes). Enables loopback `etch ctl` probing in production builds. |
 
-Key `gpu.FrameStats` fields: `Draws`/`Instances`, `UploadedBytes`/`StagedCopies` (near `0` during L1 motion), `DamageRects`/`FullDamage`, `BlurPasses`/`CustomDraws`, `CompileNS`/`EncodeNS`/`PresentNS`.
+Key `gpu.FrameStats` fields: `Draws`/`Instances`, `UploadedBytes`/`StagedCopies` (near `0` during L1 motion), `DamageRects`/`FullDamage`, `BlurPasses`/`CustomDraws`, `CachedLayerHits`/`CachedLayerMisses`, `CompileNS`/`EncodeNS`/`PresentNS`.
 
 Rules to stay on the fast path:
 1. Wrap live regions in tight `ui.Scope`s (keep damage well under 55%).
 2. Drive motion at L1 (`Animate` with optional `Props` filter, `Interactive`, `Presence`, `Spring`/`Transition`/`Tween` + `Bind()` / `Mix` / `ShaderOpts.UniformChannels`), not `ui.State` timers or root `Channel.Observe(c)`.
-3. Redraw live canvases via `ref.RequestDraw()`.
+3. Redraw live canvases via `ref.RequestDraw()`, and add `.Cache()` / `.Cache(ui.CacheScaled)` on complex static cards that translate, fade, or scale in bulk.
 4. Keep `Isolate` nesting ≤ 4 (TBDR tile SRAM) and top-level IMR scratch area ≤ 2 MiB; prefer `PushOpacity` over `PushLayer`.
 5. Keep backdrop blur (`BackdropFilters(ui.FilterBlur(...))` / `ShaderOpts.BackdropBlur`) bounds tight; parse SVGs and upload images once; reuse package-level `WithSoftware` assets.

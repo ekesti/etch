@@ -390,12 +390,12 @@ title = "Default to L1 bindings; confine Channel.Observe(c) to tiny leaf scopes"
 +++
 Every `ui.Channel` (`ui.Spring`, `ui.Transition`, `ui.Tween`, `ui.Lerp`, `ScrollState.OffsetY`, `PresenceState.Progress`) evaluates inside L1 `ChannelBank` with **zero L2 rebuilds, zero Flexbox relayouts, and zero allocations** at 120–144 Hz. Always bind visuals directly in L1 via:
 
-- **`Node.Bind()`** (`Opacity`, `Radius`, `BorderWidth`, `BorderOpacity`, `TranslateX/Y`, `Scale/ScaleX/ScaleY`, `Rotate`, `Width`, `Height`)
-- **`ui.Mix`** on `.Bg(...)`, `.Fg(...)`, and `.Border(ui.Border{Color: ui.Mix(...)})` / `ui.Stroke(w, ui.Mix(...))`
+- **`Node.Bind()`** (`Opacity`, `Radius`, `BorderWidth`, `BorderOpacity`, `ShadowOpacity`, `TranslateX/Y`, `Scale/ScaleX/ScaleY`, `Rotate`, `Width`, `Height`)
+- **`ui.Mix`** on `.Bg(...)`, `.Fg(...)`, `.Border(ui.Border{Color: ui.Mix(...)})` / `ui.Stroke(w, ui.Mix(...))`, and `.Shadow(ui.Shadow{Color: ui.Mix(...)})`
 - **`ui.ShaderOpts.UniformChannels`** (`[3][4]ui.Channel`) for custom WGSL shader uniforms
 - **`Node.Animate`** (with selective `Props` mask) and **`Node.Interactive`**
 
-Reserve `ch.Observe(c)` for the rare cases that genuinely need Go values per frame — continuous layout reflow, animated formatted text (e.g. rolling numbers), or procedural `Canvas.Draw` — and wrap **only** that leaf in a tiny `ui.Scope`. Calling `ch.Observe(c)` in a large or root scope triggers the automatic `l2_anim_heavy_scope` DevWarning.
+Reserve `ch.Observe(c)` for the rare cases that genuinely need Go values per frame — continuous layout reflow, animated formatted text (for rolling counters / percentages, prefer [`control.ObservedText`](../kit/control.md#progress-meter-observedtext-disclosure-and-accordiont), which wraps a 1-node `ui.Scope` for you), or procedural `Canvas.Draw` — and wrap **only** that leaf in a tiny `ui.Scope`. Calling `ch.Observe(c)` in a large or root scope triggers the automatic `l2_anim_heavy_scope` DevWarning.
 ::
 
 ```go [observe_leaf.go]
@@ -420,11 +420,12 @@ All operations compile into L1 `ChanExpr` nodes evaluated topologically inside `
 | `f.Smoothstep` | `func(c *Ctx, edge0, edge1 float32) Channel` | Hermite smoothstep in `[0..1]` |
 | `f.Add` / `f.Mul` / `f.Div` | `Add(c, d)` / `Mul(c, k)` / `Div(c, d)` | Scalar arithmetic on a channel (`ui.Div`, `ui.Recip` for channel division) |
 | `f.Remap` | `func(c *Ctx, inMin, inMax, outMin, outMax float32) Channel` | Affine range remap |
-| `ui.Mix` | `func(c *Ctx, a, b Color, t Channel, spaceOpt ...MixSpace) Color` | Color interpolation (`ui.MixOklab` default, or `ui.MixSRGB`) for `.Bg(...)`, `.Fg(...)`, and `.Border(ui.Border{Color: ui.Mix(...)})` / `ui.Stroke(w, ui.Mix(...))` |
+| `ui.Mix` | `func(c *Ctx, a, b Color, t Channel, spaceOpt ...MixSpace) Color` | Color interpolation (`ui.MixOklab` default, or `ui.MixSRGB`) for `.Bg(...)`, `.Fg(...)`, `.Border(ui.Border{Color: ui.Mix(...)})` / `ui.Stroke(w, ui.Mix(...))`, and `.Shadow(ui.Shadow{Color: ui.Mix(...)})` |
 | `ShaderOpts.UniformChannels` | `[3][4]Channel` | Binds channels directly to GPU shader uniform float slots `0..11` in `ui.Shader` and `Canvas.DrawShader` |
 | `h.Bind().Opacity` | `func(alpha Channel) NodeBindings` | Layer opacity in `[0..1]` |
 | `h.Bind().Radius` | `func(r Channel) NodeBindings` | Corner radius in DIPs |
 | `h.Bind().BorderWidth` / `.BorderOpacity` | `func(w Channel)` / `func(alpha Channel)` | Animated border width and border opacity |
+| `h.Bind().ShadowOpacity` | `func(alpha Channel) NodeBindings` | Animated opacity scale `[0..1]` applied to all outer and inset shadows on `h` |
 | `h.Bind().TranslateX` / `.TranslateY` | `func(x Channel)` / `func(y Channel)` | Single-axis translation in DIPs |
 | `h.Bind().Scale` / `.ScaleX` / `.ScaleY` | `func(s Channel)` / `func(sx Channel)` / `func(sy Channel)` | Uniform or independent axis scale around `TransformOrigin` |
 | `h.Bind().Rotate` | `func(rad Channel) NodeBindings` | 2D rotation in radians around `TransformOrigin` |

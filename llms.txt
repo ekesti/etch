@@ -15,7 +15,7 @@ Load these two files first (~7.1k tokens total) before reading any task-specific
 | :--- | :--- |
 | New app, counter, or project layout | `docs/content/guides/getting-started/quickstart.md`, `docs/content/guides/getting-started/installation.md` |
 | Fix scroll, 0px box, stale UI, or `DevWarning` | `docs/content/guides/tooling-and-testing/troubleshooting.md` |
-| Reactive state, scopes, `ui.Task`, timers, `ui.Ref` | `docs/content/guides/core/roots-scopes-and-state.md`, `docs/content/guides/core/app-and-windows.md` |
+| Reactive state, scopes, `ui.Task`, `ui.UseAsync`, timers, `ui.Ref` | `docs/content/guides/core/roots-scopes-and-state.md`, `docs/content/guides/core/app-and-windows.md` |
 | Flex/Grid layout, `ui.For`, `ui.ForN`, sticky | `docs/content/guides/core/layout.md`, `docs/content/guides/motion/scroll-and-pan.md` |
 | Light/Dark theme switching, tokens, glass, chrome | `docs/content/guides/core/styling-and-chrome.md` |
 | Forms, buttons, sliders, text/number inputs | `docs/content/guides/kit/control.md`, `docs/content/guides/kit/edit.md`, `docs/content/reference/kit-api.md` |
@@ -44,7 +44,7 @@ Load these two files first (~7.1k tokens total) before reading any task-specific
 - [Core App & UI Hub](docs/content/guides/core/index.md): (56 lines, ~1.5k tok) Read when choosing between `etch` and `ui` core guides.
 - [Application Lifecycle and Windows](docs/content/guides/core/app-and-windows.md): (443 lines, ~8.3k tok) Read when configuring `etch.App`, `etch.WindowOptions`, `WindowState`, screens, main-thread dispatch (`root.Post` vs `win.Update`), teardown, or panic boundaries.
 - [Flyouts and Portals](docs/content/guides/core/flyouts-and-portals.md): (354 lines, ~5.9k tok) Read when building OS-backed flyout windows (`etch.NewFlyout`/`c.OpenFlyout`), in-window `Node.Portal` layers, anchoring (`PortalOpts.AnchorRef`), or modal focus traps.
-- [Roots, Scopes, and State](docs/content/guides/core/roots-scopes-and-state.md): (390 lines, ~6.4k tok) Read when designing `ui.Scope`/`ui.Memo[P]` isolation, zero-value embeddable `State[T]`/`Ref`/`ScrollState`, `ui.Use[T]`, `ui.For`/`ui.ForN`, `ui.Provide`/`EnvKey.Get`, targeted focus, `ui.Task`, `c.WakeAfter`, or checking the thread-safety matrix.
+- [Roots, Scopes, and State](docs/content/guides/core/roots-scopes-and-state.md): (390 lines, ~6.4k tok) Read when designing `ui.Scope`/`ui.Memo[P]` isolation, zero-value embeddable `State[T]`/`Ref`/`ScrollState`, `ui.Use[T]`, `ui.For`/`ui.ForN`, `ui.Provide`/`WithFg`/`WithDisabled`/`WithTextStyle`, targeted focus, `ui.Task`/`ui.UseAsync`, `c.WakeAfter`, or checking the thread-safety matrix.
 - [Layout](docs/content/guides/core/layout.md): (375 lines, ~5.8k tok) Read when using `Auto`/`Hug`/`Fill`/`Flex`/`Pct`, `Row`/`Col`/`Wrap`/`Grid`/`ZStack`, `ui.Custom`, `c.Viewport`/`Node.OnLayout` breakpoints, or choosing `ui.ForN` vs `ui.For`.
 - [Styling and Chrome](docs/content/guides/core/styling-and-chrome.md): (406 lines, ~5.8k tok) Read when styling colors (sRGB/P3/Oklch), gradients, squircles, borders, shadows, blur/materials, or implementing Light/Dark theme switching with custom design tokens.
 - [Input, Focus, IME, DnD & Accessibility](docs/content/guides/core/input-focus-and-dnd.md): (369 lines, ~5.5k tok) Read when handling pointer/keyboard input, shortcuts, focus scopes, IME `TextInputClient` UTF-16 rules, drag-and-drop, or `ui.Access`.
@@ -60,12 +60,12 @@ Load these two files first (~7.1k tokens total) before reading any task-specific
 ## Headless Kit (`kit/*`)
 
 - [Headless Kit Overview](docs/content/guides/kit/index.md): Read when adopting `kit/*` headless conventions (`*Parts` builders, `ItemKey`, `ui.Scope`, WAI-ARIA).
-- [Controls (`kit/control`)](docs/content/guides/kit/control.md): Read when building buttons, toggles, radio groups, sliders, accordions, form fields, or color pickers.
+- [Controls (`kit/control`)](docs/content/guides/kit/control.md): Read when building buttons, toggles, radio groups, sliders, disclosures/accordions (with `Fold`), `ObservedText`, form fields, or color pickers.
 - [Text Editing (`kit/edit`)](docs/content/guides/kit/edit.md): Read when building `TextBuffer`, `TextInput`, `TextArea`, `NumberInput`, or validated forms.
 - [Collections (`kit/collection`)](docs/content/guides/kit/collection.md): Read when building virtualized `Listbox`, `Select`, `Combobox`, `CommandPalette`, `Table`, `TreeView`, `TagInput`, or `Sortable`.
 - [Navigation (`kit/nav`)](docs/content/guides/kit/nav.md): Read when building `Tabs`, `Segmented`, `Breadcrumb`, `Toolbar`, or multi-view sidebar routing.
 - [Overlays and Focus (`kit/overlay`, `kit/focus`)](docs/content/guides/kit/overlays-and-focus.md): Read when building `Dialog`, `AlertDialog`, `Sheet`, `Popover`, `Tooltip`, `Menu`/`ContextMenu`/`MenuBar`, `Toaster`, or roving focus/selection models.
-- [Panes (`kit/pane`)](docs/content/guides/kit/pane.md): Read when building `pane.ScrollArea` or `pane.SplitPane`.
+- [Panes (`kit/pane`)](docs/content/guides/kit/pane.md): Read when building `pane.ScrollArea`, `pane.SplitPane`, `pane.Sidebar`, or `pane.PanelGroup`.
 
 ## Graphics, Shaders & GPU IO
 
@@ -73,7 +73,7 @@ Load these two files first (~7.1k tokens total) before reading any task-specific
 - [Canvas, Images & SVG](docs/content/guides/graphics-and-shaders/canvas-images-and-svg.md): (478 lines, ~6.3k tok) Read when drawing on retained `ui.Canvas`, loading `//go:embed` PNG/JPEG assets (`ui.Task` + `UploadImage` / `ui.Image`), or rendering `gfx/svg`.
 - [Custom Shaders & AOT WGSL](docs/content/guides/graphics-and-shaders/shaders-wgsl-aot.md): (534 lines, ~7.0k tok) Read when authoring `*.etch.wgsl` fragment shaders, typed `Params`, `gpu.ShaderAsset`, `WithSoftware`, or debugging silent GPU pipeline failures.
 - [External Textures & GPU IO](docs/content/guides/graphics-and-shaders/external-textures-gpu-io.md): (273 lines, ~4.0k tok) Read when compositing zero-copy external textures (`RegisterTexture`/`UpdateTexture`), NV12/I420 video frames, or native GPU handles/fences.
-- [GPU Backends & Performance](docs/content/guides/graphics-and-shaders/backends-and-performance.md): (311 lines, ~7.4k tok) Read when profiling 60/120/240 Hz frame budgets, tuning TBDR/IMR passes, handling `ErrDeviceLost` fallback, or checking atlas/memory residency limits.
+- [GPU Backends & Performance](docs/content/guides/graphics-and-shaders/backends-and-performance.md): (311 lines, ~7.4k tok) Read when profiling 60/120/240 Hz frame budgets, tuning TBDR/IMR passes, opting into L0 static layer caching (`Node.Cache`), handling `ErrDeviceLost` fallback, or checking atlas/memory residency limits.
 
 ## Platform, System Services & Localization
 

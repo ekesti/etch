@@ -188,15 +188,35 @@ Spoken AT label and continuous/commit callbacks (`RangeSlider` receives `(low, h
 
 Parts: `SliderParts{Root, Track(), Thumb(), Value, Fraction, Dragging, Disabled}` · `RangeSliderParts{Root, Track(), LowThumb(), HighThumb(), Low, High, LowFraction, HighFraction, DraggingLow, DraggingHigh, Disabled}`.
 
-## `Progress`, `Meter`, `Disclosure` and `Accordion[T]`
+## `Progress`, `Meter`, `ObservedText`, `Disclosure` and `Accordion[T]`
 
 | Symbol | Signature | Behavior |
 | --- | --- | --- |
 | `control.Progress` | `Progress(c, value float64, opts ...ProgressOpts) ui.Node` | `RoleProgress` (`0..100` default); `Indeterminate: true` sets `Now = Min - 1` |
 | `control.Meter` | `Meter(c, value float64, opts ...MeterOpts) ui.Node` | `RoleMeter` with `Low`/`High`/`Optimum` (`Has*` flags for explicit `0`) |
 | `control.ClassifyMeter` | `ClassifyMeter(val float64, opts MeterOpts) MeterStatus` | Classifies `MeterOptimum`, `MeterSuboptimum`, `MeterCritical` |
-| `control.Disclosure` | `Disclosure(c, open, renderHeader, renderPanel, opts ...DisclosureOpts)` | `RoleDisclosure` + `Controls` + [`ui.Presence`](../motion/presence-and-flip.md) (`Transition`, `KeepMounted`) |
-| `control.Accordion[T]` | `Accordion(c, items, renderItem, opts ...AccordionOpts[T])` | Roving `RoleDisclosure` sections; single-open unless `Multiple: true`, `Collapsible: true` allows closing last |
+| `control.ObservedText` | `ObservedText(c, ch ui.Channel, format func(float32) string, opts ...ObservedTextOpts) ui.Node` | Isolated 1-node `ui.Scope` subscribing via `ch.Observe(c)` to format live L1 channels (rolling counters, percentages, scroll readouts) with zero parent rebuilds and zero `l2_anim_heavy_scope` warnings; defaults to `"%.0f"` when `format == nil`, inheriting `ui.EnvTextStyle()` and `ui.EnvFg()` |
+| `control.Disclosure` | `Disclosure(c, open, renderHeader, renderPanel, opts ...DisclosureOpts)` | `RoleDisclosure` + `Controls` + [`ui.Presence`](../motion/presence-and-flip.md) (`Transition`, `Fold`, `KeepMounted`); `Fold: true` smoothly animates clipped layout height with a `ui.Memo`-isolated panel body (zero body rebuilds while folding) and snaps cleanly under `ReduceMotion` |
+| `control.Accordion[T]` | `Accordion(c, openItems, items, renderItem, opts ...AccordionOpts[T])` | Roving `RoleDisclosure` sections; single-open unless `Multiple: true`, `Collapsible: true` allows closing last, and `Fold: true` enables smooth clip-height folding |
+
+```go [observed_text_and_fold.go]
+// Rolling percentage bound to an L1 spring without rebuilding the surrounding view:
+prog := ui.Spring(c, pctTarget, ui.SpringSnappy())
+control.ObservedText(c, prog, func(v float32) string {
+	return fmt.Sprintf("%.0f%%", v*100)
+}, control.ObservedTextOpts{Style: ui.TextStyle{Size: 13, Weight: 600}})
+
+// Smooth clip-height fold disclosure (panel body is ui.Memo-isolated while folding):
+control.Disclosure(c, open,
+	func(c *ui.Ctx, h ui.Node, isOpen bool) {
+		h.PadXY(12, 8).Body(func() { ui.Text(c, "Advanced options") })
+	},
+	func(c *ui.Ctx, h ui.Node, st control.DisclosureState) {
+		h.PadAll(12).Body(func() { renderAdvancedForm(c) })
+	},
+	control.DisclosureOpts{Fold: true},
+)
+```
 
 ## `FormField`
 

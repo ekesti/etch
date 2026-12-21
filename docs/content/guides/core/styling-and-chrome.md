@@ -136,7 +136,7 @@ type Shadow struct {
 }
 ```
 
-A shadow renders whenever its color is visible (or reactive) and any of `Blur > 0`, `Spread != 0`, `OffsetX != 0`, or `OffsetY != 0` holds—so zero-blur `Spread`-only shadows work cleanly for crisp focus rings that don't shift layout!
+A shadow renders whenever its color is visible (or reactive) and any of `Blur > 0`, `Spread != 0`, `OffsetX != 0`, or `OffsetY != 0` holds—so zero-blur `Spread`-only shadows work cleanly for crisp focus rings that don't shift layout. Both outer and inset shadows support zero-rebuild L1 color animation via `ui.Shadow{Color: ui.Mix(c, a, b, t)}` and opacity scaling via `h.Bind().ShadowOpacity(ch)`.
 
 ```go [shadow_example.go]
 ui.Box(c).Radius(12).Bg(ui.Hex(0x1E293B)).Shadow(
@@ -160,6 +160,16 @@ ui.Box(c).Radius(12).Bg(ui.Hex(0x1E293B)).Shadow(
 - **Standard / Separable:** `BlendNormal`, `BlendMultiply`, `BlendScreen`, `BlendOverlay`, `BlendDarken`, `BlendLighten`, `BlendColorDodge`, `BlendColorBurn`, `BlendHardLight`, `BlendSoftLight`, `BlendDifference`, `BlendExclusion`.
 - **Non-separable HSL:** `BlendHue`, `BlendSaturation`, `BlendColor`, `BlendLuminosity`.
 - **Porter-Duff / Additive:** `BlendPlus`, `BlendPlusLighter`, `BlendSrcIn`, `BlendDstIn`, `BlendSrcOut`.
+
+### Static Layer Caching (`Node.Cache`)
+
+`.Cache(mode ...ui.CacheMode)` opts a visually rich static subtree (e.g. a card containing shadows, gradients, or dozens of child nodes that animates across the screen via L1 `Translate`, `Opacity`, or `Scale`) into **L0 offscreen bitmap caching**:
+
+- **`h.Cache()`** (or `h.Cache(ui.CacheLayer)`) — Rasterizes the subtree once into an offscreen GPU texture and composites it as a single quad across L1 translates and fades; re-rasterizes automatically whenever content, layout size, or scale changes.
+- **`h.Cache(ui.CacheScaled)`** — Retains the cached bitmap across smooth L1 scale animations without re-rasterizing every frame.
+- **`h.Cache(ui.CacheNone)`** — Disables static caching (default).
+
+See [GPU Backends and Performance](../graphics-and-shaders/backends-and-performance.md#opt-in-l0-static-layer-caching-nodecache) for invalidation rules and `CachedLayerHits` / `CachedLayerMisses` counters.
 
 ### Clipping (`Node.Clip`)
 
@@ -282,12 +292,12 @@ Built on top of `ui.EnvKey`, three built-in environment keys cascade defaults do
 
 | Environment Key / Helper | Value Type | Effect |
 | :--- | :--- | :--- |
-| `ui.Provide(c, ui.EnvDisabled(), true, body)` | `EnvKey[bool]` | Disables descendant interactive controls / kits without threading `disabled` through every call. |
-| `ui.Provide(c, ui.EnvFg(), color, body)` | `EnvKey[Color]` | Sets default foreground color for descendant `Text`, `TextSource`, `RichText`, and `SVG` (unless overridden by `.Fg(...)` or explicit `SVGOpts` color). |
+| `ui.WithDisabled(c, true, body)` (`ui.EnvDisabled()`) | `EnvKey[bool]` | Disables descendant interactive controls / kits without threading `disabled` through every call. |
+| `ui.WithFg(c, color, body)` (`ui.EnvFg()`) | `EnvKey[Color]` | Sets default foreground color for descendant `Text`, `TextSource`, `RichText`, and `SVG` (unless overridden by `.Fg(...)` or explicit `SVGOpts` color). |
 | `ui.WithTextStyle(c, style, body)` (`ui.EnvTextStyle()`) | `EnvKey[TextStyle]` | Merges non-zero `ui.TextStyle` fields (`Family`, `Size`, `Weight`, `Italic`, `LineHeight`, `LetterSpacing`, `Features`, `Lang`, `TabSize`) over the inherited `EnvTextStyle`. |
 
 ```go [cascade.go]
-ui.Provide(c, ui.EnvFg(), ui.Hex(0xE2E8F0), func() {
+ui.WithFg(c, ui.Hex(0xE2E8F0), func() {
 	ui.WithTextStyle(c, ui.TextStyle{Family: "Inter", Size: 14, LineHeight: 1.45}, func() {
 		// All Text nodes inside inherit Inter 14px #E2E8F0 unless overridden:
 		ui.Text(c, "Body paragraph")
