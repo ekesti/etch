@@ -532,6 +532,7 @@ func (v *Root) syncDropFormats() {
 			}
 		}
 	}
+	slices.Sort(fmts)
 	if !slices.Equal(v.lastDropFormats, fmts) {
 		v.lastDropFormats = append(v.lastDropFormats[:0], fmts...)
 		fmtsCopy := append([]transfer.Format(nil), v.lastDropFormats...)

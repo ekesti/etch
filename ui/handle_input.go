@@ -67,17 +67,31 @@ func chainInputEvent(a, b func(*InputEvent)) func(*InputEvent) {
 		}
 	}
 }
+func chainHoverEvent(a, b func(bool, *InputEvent)) func(bool, *InputEvent) {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	return func(entered bool, ev *InputEvent) {
+		a(entered, ev)
+		if ev == nil || !ev.stopProp {
+			b(entered, ev)
+		}
+	}
+}
 func mergeInput(a, b Input) Input {
 	out := Input{
-		OnCapture: chain1(a.OnCapture, b.OnCapture), OnPointerDown: chain1(a.OnPointerDown, b.OnPointerDown),
-		OnPointerMove: chain1(a.OnPointerMove, b.OnPointerMove), OnPointerUp: chain1(a.OnPointerUp, b.OnPointerUp),
-		OnPointerCancel: chain1(a.OnPointerCancel, b.OnPointerCancel), OnClick: chain1(a.OnClick, b.OnClick),
-		OnScroll: chain1(a.OnScroll, b.OnScroll), OnPointerZoom: chainInputEvent(a.OnPointerZoom, b.OnPointerZoom),
-		OnPointerLookUp: chain1(a.OnPointerLookUp, b.OnPointerLookUp),
-		OnKeyDown:       chain1(a.OnKeyDown, b.OnKeyDown), OnKeyUp: chain1(a.OnKeyUp, b.OnKeyUp),
-		OnTextInput: chain1(a.OnTextInput, b.OnTextInput), OnCommand: chain1(a.OnCommand, b.OnCommand),
-		OnCommandEnabled: chain1(a.OnCommandEnabled, b.OnCommandEnabled),
-		OnPointerHover:   chain2(a.OnPointerHover, b.OnPointerHover), OnLayoutHover: chain2(a.OnLayoutHover, b.OnLayoutHover),
+		OnCapture: chainInputEvent(a.OnCapture, b.OnCapture), OnPointerDown: chainInputEvent(a.OnPointerDown, b.OnPointerDown),
+		OnPointerMove: chainInputEvent(a.OnPointerMove, b.OnPointerMove), OnPointerUp: chainInputEvent(a.OnPointerUp, b.OnPointerUp),
+		OnPointerCancel: chainInputEvent(a.OnPointerCancel, b.OnPointerCancel), OnClick: chainInputEvent(a.OnClick, b.OnClick),
+		OnScroll: chainInputEvent(a.OnScroll, b.OnScroll), OnPointerZoom: chainInputEvent(a.OnPointerZoom, b.OnPointerZoom),
+		OnPointerLookUp: chainInputEvent(a.OnPointerLookUp, b.OnPointerLookUp),
+		OnKeyDown:       chainInputEvent(a.OnKeyDown, b.OnKeyDown), OnKeyUp: chainInputEvent(a.OnKeyUp, b.OnKeyUp),
+		OnTextInput: chainInputEvent(a.OnTextInput, b.OnTextInput), OnCommand: chainInputEvent(a.OnCommand, b.OnCommand),
+		OnCommandEnabled: chainInputEvent(a.OnCommandEnabled, b.OnCommandEnabled),
+		OnPointerHover:   chainHoverEvent(a.OnPointerHover, b.OnPointerHover), OnLayoutHover: chainHoverEvent(a.OnLayoutHover, b.OnLayoutHover),
 		HitSlop: a.HitSlop, Opaque: a.Opaque || b.Opaque, PassThrough: a.PassThrough || b.PassThrough, PreserveFocus: a.PreserveFocus || b.PreserveFocus, CustomHit: a.CustomHit,
 	}
 	if b.HitSlop != (Edge{}) {
@@ -153,7 +167,7 @@ func (h Node) Cursor(cur input.Cursor) Node {
 }
 
 func (h Node) OnClick(fn func(*InputEvent)) Node {
-	return h.setInteract(hit.FlagPressable, func(in *interactNodeState) { in.onClick = chain1(in.onClick, fn) })
+	return h.setInteract(hit.FlagPressable, func(in *interactNodeState) { in.onClick = chainInputEvent(in.onClick, fn) })
 }
 
 func (h Node) setHitFlag(f hit.NodeFlags) Node {
@@ -183,7 +197,7 @@ func (v *Root) syncShortcutDelta(id NodeID, in *interactNodeState, wasCap bool) 
 	}
 }
 func (h Node) OnPointerDown(fn func(*InputEvent)) Node {
-	return h.setInteract(hit.FlagPressable, func(in *interactNodeState) { in.onPointerDown = chain1(in.onPointerDown, fn) })
+	return h.setInteract(hit.FlagPressable, func(in *interactNodeState) { in.onPointerDown = chainInputEvent(in.onPointerDown, fn) })
 }
 func (h Node) OnPointerZoom(fn func(*InputEvent)) Node {
 	if !h.ok() || fn == nil {
@@ -202,14 +216,14 @@ func (h Node) OnHover(fn func(entered bool)) Node {
 	return h.setInteract(hit.FlagHoverable, func(in *interactNodeState) { in.onHover = chain1(in.onHover, fn) })
 }
 func (h Node) OnKeyDown(fn func(*InputEvent)) Node {
-	return h.setInteract(0, func(in *interactNodeState) { in.onKeyDown = chain1(in.onKeyDown, fn) })
+	return h.setInteract(0, func(in *interactNodeState) { in.onKeyDown = chainInputEvent(in.onKeyDown, fn) })
 }
 
 func (h Node) OnOutsidePress(fn func(*InputEvent)) Node {
 	if h.ok() && fn != nil {
 		v := h.c.v
 		if v.hdr(h.id).HitFlags&hitFlagOutsidePress != 0 {
-			fn = chain1(v.outsidePress[h.id], fn)
+			fn = chainInputEvent(v.outsidePress[h.id], fn)
 		}
 		setSparse(&v.outsidePress, h.id, fn)
 		v.hdr(h.id).HitFlags |= hitFlagOutsidePress

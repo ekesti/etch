@@ -102,15 +102,16 @@ func (h Node) OnPan(opts PanOpts) Node {
 			st.opts.OnClick(ev)
 		}
 	}
-	return h.OnPointerDown(func(ev *InputEvent) {
-		if !st.opts.Disabled && ev != nil && ev.Button == st.opts.Button {
-			ev.SetCapture()
-			st.down, st.dragging, st.velX, st.velY = true, false, 0, 0
-			st.startX, st.startY, st.lastX, st.lastY, st.lastTS = ev.WindowX, ev.WindowY, ev.WindowX, ev.WindowY, ev.Timestamp
-			ev.StopPropagation()
-		}
-	}).Input(Input{
+	return h.Input(Input{
 		Opaque: true,
+		OnPointerDown: func(ev *InputEvent) {
+			if !st.opts.Disabled && ev != nil && ev.Button == st.opts.Button {
+				ev.SetCapture()
+				st.down, st.dragging, st.velX, st.velY = true, false, 0, 0
+				st.startX, st.startY, st.lastX, st.lastY, st.lastTS = ev.WindowX, ev.WindowY, ev.WindowX, ev.WindowY, ev.Timestamp
+				ev.StopPropagation()
+			}
+		},
 		OnPointerHover: func(entered bool, _ *InputEvent) {
 			if !st.opts.Disabled && st.opts.OnHover != nil {
 				st.opts.OnHover(entered)

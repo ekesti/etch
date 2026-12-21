@@ -89,12 +89,13 @@ func TestFocusBlurAndSyncTextInput(t *testing.T) {
 		t.Fatalf("after blur: WindowFocused=%v dragCanceled=%v imeActive=%v", v.WindowFocused(), dragCanceled, v.surf.TextInputState().Active)
 	}
 
-	// SurfaceFocus restores WindowFocused, re-syncs IME, and fires OnFocus.
+	// SurfaceFocus restores WindowFocused, re-syncs IME and L1 focus, without firing an unpaired OnFocus.
 	if out := v.dispatchEvent(input.SurfaceEvent{Kind: input.SurfaceFocus}); out != input.OutcomeHandled {
 		t.Fatalf("SurfaceFocus outcome = %v, want OutcomeHandled", out)
 	}
-	if !v.WindowFocused() || !v.surf.TextInputState().Active || focusCount != prevFocus+1 {
-		t.Fatalf("after focus: WindowFocused=%v imeActive=%v focusCount=%d (prev %d)", v.WindowFocused(), v.surf.TextInputState().Active, focusCount, prevFocus)
+	if !v.WindowFocused() || !v.surf.TextInputState().Active || focusCount != prevFocus || v.surf.Router().Focused() != uint64(inputRef.nodeID()) {
+		t.Fatalf("after focus: WindowFocused=%v imeActive=%v focusCount=%d (prev %d) l1Focused=%d want=%d",
+			v.WindowFocused(), v.surf.TextInputState().Active, focusCount, prevFocus, v.surf.Router().Focused(), inputRef.nodeID())
 	}
 }
 
@@ -401,7 +402,7 @@ func TestChainableHandlersAndOnLayout(t *testing.T) {
 	v.dispatchEvent(input.SurfaceEvent{Kind: input.PointerUp, X: 20, Y: 20, Button: 0})
 	v.dispatchEvent(input.SurfaceEvent{Kind: input.KeyPressed, Key: input.KeyA})
 
-	want := []string{"H1", "H2", "I1:down", "I2:down", "D1", "D2", "C1", "C2", "I1:click", "I2:click", "K1", "K2"}
+	want := []string{"H1", "H2", "D1", "D2", "I1:down", "I2:down", "C1", "C2", "I1:click", "I2:click", "K1", "K2"}
 	if !slices.Equal(order, want) {
 		t.Fatalf("chained order = %v, want %v", order, want)
 	}

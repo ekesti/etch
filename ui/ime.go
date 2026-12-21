@@ -22,6 +22,20 @@ type viewTextInputClient struct {
 }
 
 func (c *viewTextInputClient) ReplaceText(r *input.TextRange, text string) {
+	if c.v != nil && !c.v.detached.Load() {
+		target := c.id
+		if target == 0 || !c.v.nodeAlive(target) {
+			target = c.v.defaultKeyTarget()
+		}
+		ev := osinput.SurfaceEvent{Kind: osinput.TextInput, Text: text}
+		if r != nil {
+			ev.Replace, ev.From, ev.To = true, r.Start, r.End
+		}
+		if _, prevented := c.v.dispatchInputPath(target, ev, false); prevented {
+			c.v.SyncTextInput()
+			return
+		}
+	}
 	c.TextInputClient.ReplaceText(r, text)
 	c.v.SyncTextInput()
 }

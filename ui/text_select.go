@@ -17,13 +17,7 @@ type SelectableOpts struct {
 }
 
 func chainInputCB(slot *func(*InputEvent), fn func(*InputEvent)) {
-	prev := *slot
-	*slot = func(ev *InputEvent) {
-		if prev != nil {
-			prev(ev)
-		}
-		fn(ev)
-	}
+	*slot = chainInputEvent(*slot, fn)
 }
 
 type selectableState struct {
@@ -54,7 +48,8 @@ func (h Node) Selectable(opts ...SelectableOpts) Node {
 	}
 	h = h.Cursor(input.CursorText).Focusable()
 	in := v.ensureInteract(h.id)
-	selState := Use[selectableState](h.c)
+	var selState *selectableState
+	Key(h.c, h.Key(), func() { selState = Use[selectableState](h.c) })
 	in.input.Opaque, in.hasInput = true, true
 	v.hdr(h.id).HitFlags |= uint16(hit.FlagOpaque)
 
@@ -69,7 +64,7 @@ func (h Node) Selectable(opts ...SelectableOpts) Node {
 		if ev.Button != 0 || !ok {
 			return
 		}
-		v.setFocusedNode(h.id, FocusOpts{}, false)
+		v.setFocusedNode(h.id, FocusOpts{PreventScroll: true}, false)
 		runes := []rune(textStringOf(v, textID))
 		if selState.dragging = ev.Clicks < 2; ev.Clicks >= 3 {
 			setNodeSelectionRange(v, textID, 0, len(runes))
@@ -91,7 +86,7 @@ func (h Node) Selectable(opts ...SelectableOpts) Node {
 	chainInputCB(&in.input.OnPointerUp, endDrag)
 	chainInputCB(&in.input.OnPointerCancel, endDrag)
 	chainInputCB(&in.input.OnKeyDown, func(ev *InputEvent) {
-		if ev == nil || ev.Handled() || ev.Mods&(input.ModCtrl|input.ModSuper) == 0 {
+		if ev == nil || ev.Handled() || ev.Mods&input.ModPrimary == 0 {
 			return
 		}
 		if ev.Key == input.KeyA {

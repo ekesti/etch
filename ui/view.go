@@ -790,6 +790,12 @@ func (v *Root) dispatchEvent(ev input.SurfaceEvent) input.EventOutcome {
 		}
 		return input.OutcomeHandled
 	}
+	if ev.Kind == input.DragRegionAt {
+		if v.isDragRegionAt(ev.X, ev.Y) {
+			return input.OutcomeHandled
+		}
+		return input.OutcomeIgnored
+	}
 	switch ev.Kind {
 	case input.PointerMove, input.PointerDown:
 		v.lastPointerX, v.lastPointerY, v.hasPointerPos = float32(ev.X), float32(ev.Y), true

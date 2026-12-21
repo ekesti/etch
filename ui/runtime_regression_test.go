@@ -231,9 +231,8 @@ func TestSameNodeStopPropagation(t *testing.T) {
 					OnKeyDown: func(*InputEvent) {
 						keyInner++
 					},
-					OnPointerDown: func(ev *InputEvent) {
+					OnPointerDown: func(*InputEvent) {
 						downInner++
-						ev.StopPropagation()
 					},
 					OnClick: func(*InputEvent) {
 						clickInner++
@@ -243,8 +242,9 @@ func TestSameNodeStopPropagation(t *testing.T) {
 					keyOuter++
 					ev.StopPropagation()
 				}).
-				OnPointerDown(func(*InputEvent) {
+				OnPointerDown(func(ev *InputEvent) {
 					downOuter++
+					ev.StopPropagation()
 				}).
 				OnClick(func(ev *InputEvent) {
 					clickOuter++
@@ -264,8 +264,8 @@ func TestSameNodeStopPropagation(t *testing.T) {
 	if keyOuter != 1 || keyInner != 0 {
 		t.Fatalf("KeyDown StopPropagation leaked: outer=%d inner=%d, want 1/0", keyOuter, keyInner)
 	}
-	if downInner != 1 || downOuter != 0 {
-		t.Fatalf("PointerDown StopPropagation leaked: inner=%d outer=%d, want 1/0", downInner, downOuter)
+	if downOuter != 1 || downInner != 0 {
+		t.Fatalf("PointerDown StopPropagation leaked: outer=%d inner=%d, want 1/0", downOuter, downInner)
 	}
 	if clickOuter != 1 || clickInner != 0 {
 		t.Fatalf("Click StopPropagation leaked: outer=%d inner=%d, want 1/0", clickOuter, clickInner)

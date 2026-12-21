@@ -146,7 +146,7 @@ func ContextMenu(
 			renderTarget(c, targetH)
 		}
 		targetH = targetH.
-			OnPointerDown(slot.onPointerDown).
+			Input(ui.Input{OnPointerDown: slot.onPointerDown}).
 			OnKeyDown(slot.onKeyDown)
 		out = targetH
 
@@ -196,7 +196,7 @@ func AttachContextMenu(
 			el = el.
 				Ref(slot.targetRef).
 				OnLayout(slot.onLayout).
-				OnPointerDown(slot.onPointerDown).
+				Input(ui.Input{OnPointerDown: slot.onPointerDown}).
 				OnKeyDown(slot.onKeyDown)
 
 			ui.Scope(c, func(c *ui.Ctx) {

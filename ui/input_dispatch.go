@@ -2,6 +2,8 @@ package ui
 
 import (
 	"cmp"
+	"slices"
+
 	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/rt"
 	"ekesti.dev/etch/internal/rt/hit"
@@ -35,7 +37,7 @@ func (v *Root) dispatchInputPathStopped(target, stopBefore NodeID, ev input.Surf
 	ie, slot := v.borrowInputEvent()
 	defer v.releaseInputEvent(slot)
 	v.fillInputEventBase(ie, ev, target)
-	needLocal := ev.Kind <= input.PointerLookUp || ev.Kind == input.PointerScroll
+	needLocal := (ev.Kind >= input.PointerMove && ev.Kind <= input.PointerZoom) || ev.Kind == input.PointerLookUp
 	setCur := func(nid NodeID) {
 		ie.currentID, ie.Current = nid, nodeKeySafe(v, nid)
 		if v.nodeAlive(nid) {
@@ -98,10 +100,10 @@ func (v *Root) invokeBubbleHandler(nid NodeID, kind input.SurfaceEventKind, isCl
 		if v.isNodeDisabled(nid) {
 			return false
 		}
+		f1 = in.onPointerDown
 		if in.hasInput {
-			f1 = in.input.OnPointerDown
+			f2 = in.input.OnPointerDown
 		}
-		f2 = in.onPointerDown
 	case kind == input.KeyPressed:
 		f1 = in.onKeyDown
 		if in.hasInput {
@@ -312,20 +314,14 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 		v.syncTextInput()
 		return input.OutcomeHandled
 	case input.SurfaceFocus:
-		wasFocused := v.windowFocused
 		v.windowFocused = true
 		if v.focusedNode != 0 && v.isNodeFocusable(v.focusedNode) {
-			v.syncTextInput()
-			if !wasFocused {
-				if in := v.nodeInteractIf(v.focusedNode); in != nil {
-					fid := v.focusedNode
-					for _, fn := range [2]func(bool){in.focusNode.OnFocus, in.onFocus} {
-						if fn != nil && v.focusedNode == fid {
-							fn(v.focusVisible)
-						}
-					}
-				}
+			if v.surf != nil {
+				v.surf.SetFocusState(uint64(v.focusedNode), v.hdr(v.focusedNode).Gen, v.focusVisible)
 			}
+			v.syncTextInput()
+		} else if v.surf != nil {
+			v.surf.SetFocusState(0, 0, false)
 		}
 		return input.OutcomeHandled
 	case input.PointerScroll:
@@ -409,6 +405,31 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 	return input.OutcomeIgnored
 }
 
+func (v *Root) isDragRegionAt(x, y float64) bool {
+	if v == nil || v.surf == nil || v.surf.Router() == nil || v.surf.HitIndex() == nil {
+		return false
+	}
+	v.syncPortalStack()
+	ws := v.surf.WorkScene()
+	var buf [16]hit.Region
+	hits := v.surf.Router().QueryHits(v.surf.HitIndex(), ws.Transforms, ws.Clips, v.surf.DIPViewport(), x, y, true, buf[:0])
+	if len(hits) == 0 {
+		return false
+	}
+	target := v.hitTargetNode(hits[0])
+	for cur := target; cur != 0 && v.nodeAlive(cur); cur = v.hdr(cur).Parent {
+		in := v.nodeInteractIf(cur)
+		if v.hdr(cur).HitFlags&uint16(hit.FlagDragWindow) != 0 {
+			return true
+		}
+		if _, ok := v.dragSources[cur]; ok || v.isNodeFocusable(cur) || (in != nil && (in.onClick != nil || in.onPointerDown != nil ||
+			(in.hasInput && (in.input.OnClick != nil || in.input.OnPointerDown != nil || in.input.OnPointerUp != nil)))) {
+			return false
+		}
+	}
+	return false
+}
+
 func (v *Root) tryWindowDragOnPointerDown(target NodeID, clicks int) bool {
 	if v == nil || v.surf == nil || target == 0 {
 		return false
@@ -468,6 +489,8 @@ func (v *Root) handlePointerUpEvent(ev input.SurfaceEvent, lh hit.RouterResult, 
 		if capID == 0 && downTarget != 0 && !v.isDescendantOrEqual(target, downTarget) {
 			v.dispatchPointerCancelChain(downTarget, target, ev)
 		}
+	} else if ev.Buttons == 0 {
+		v.setCapturedNode(0)
 	}
 	if _, upPrevented := v.dispatchInputPath(target, ev, false); !upPrevented && ev.Button == 0 && !ev.Canceled {
 		clickTarget := cmp.Or(explicitClick, v.resolveLiveNode(lh.ClickedNode, lh.ClickedGen))
@@ -521,6 +544,7 @@ func (v *Root) dispatchOutsidePress(target NodeID, ev input.SurfaceEvent) {
 	if len(list) == 0 {
 		return
 	}
+	slices.SortFunc(list, func(a, b item) int { return cmp.Compare(a.id, b.id) })
 	ie, slot := v.borrowInputEvent()
 	defer v.releaseInputEvent(slot)
 	v.fillInputEventBase(ie, ev, target)
@@ -530,6 +554,9 @@ func (v *Root) dispatchOutsidePress(target NodeID, ev input.SurfaceEvent) {
 			ie.currentID, ie.Current = it.id, nodeKeySafe(v, it.id)
 			ie.LocalX, ie.LocalY = v.nodeLocalCoords(it.id, ie.WindowX, ie.WindowY)
 			it.fn(ie)
+			if ie.stopProp {
+				break
+			}
 		}
 	}
 }
