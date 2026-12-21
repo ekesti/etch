@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"ekesti.dev/etch/gfx/text"
 	"ekesti.dev/etch/internal/gpu/software"
+	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/rt"
 	"ekesti.dev/etch/motion"
 )
@@ -449,5 +451,205 @@ func TestAnimateAndInteractiveSkipUnchangedEmitDirty(t *testing.T) {
 	}
 	if v.hdr(interID).Dirty&nodeDirtySubtreeEmit != 0 {
 		t.Fatal("unchanged Interactive() unconditionally marked nodeDirtySubtreeEmit")
+	}
+}
+
+func TestLeafOpDoesNotDropMixBgOrFightInteractiveBg(t *testing.T) {
+	t.Parallel()
+	// 1. Childless Box with Bg(Mix) + Bind().Opacity(ch) must keep BOTH the Mix color channel and opacity!
+	sr1 := software.NewRenderer(64, 64, 1)
+	defer sr1.Destroy()
+	surf1 := rt.NewSurface(sr1, 64, 64, 1)
+	var mixID, opID rt.ChannelID
+	v1 := newView(surf1, func(c *Ctx) {
+		mixCh := Spring(c, 0, SpringSpec{Instant: true})
+		opCh := Spring(c, 1, SpringSpec{Instant: true})
+		mixID, opID = mixCh.ch, opCh.ch
+		Box(c).Size(Px(40), Px(40)).Bg(Mix(c, Hex(0xFF0000), Hex(0x0000FF), mixCh)).Bind().Opacity(opCh)
+	}, RootOpts{DisableTasks: true})
+	defer v1.Detach()
+
+	now := time.Duration(0)
+	_, _ = v1.stepFrame(0, now)
+	r, _, b, _ := samplePixelRGBA(sr1, 64, 20, 20)
+	if r < 240 || b > 10 {
+		t.Fatalf("initial Mix+Opacity pixel = (%d, _, %d), want red", r, b)
+	}
+	// Drive Mix to 1 (blue) and Opacity to 0.5: must render semi-transparent blue, NOT dropped red!
+	surf1.SetChannel(mixID, 1)
+	surf1.SetChannel(opID, 0.5)
+	now += 16 * time.Millisecond
+	_, _ = v1.stepFrame(16*time.Millisecond, now)
+	r, _, b, a := samplePixelRGBA(sr1, 64, 20, 20)
+	if b < 110 || r > 15 || a < 110 || a > 145 {
+		t.Fatalf("driven Mix=1 + Opacity=0.5 pixel = (r=%d, b=%d, a=%d), want semi-transparent blue", r, b, a)
+	}
+
+	// 2. Childless Box with Interactive(Hover.Bg) + Bind().Opacity(ch): fading opCh -> 0 while hovered must fade to 0!
+	sr2 := software.NewRenderer(64, 64, 1)
+	defer sr2.Destroy()
+	surf2 := rt.NewSurface(sr2, 64, 64, 1)
+	var op2ID rt.ChannelID
+	v2 := newView(surf2, func(c *Ctx) {
+		opCh := Spring(c, 1, SpringSpec{Instant: true})
+		op2ID = opCh.ch
+		Box(c).Size(Px(40), Px(40)).Bg(Hex(0xFF0000)).
+			Interactive(Interactive{Hover: Visual{}.Bg(Hex(0x00FF00)), Spring: SpringSpec{Instant: true}}).
+			Bind().Opacity(opCh)
+	}, RootOpts{DisableTasks: true})
+	defer v2.Detach()
+
+	now = 0
+	_, _ = v2.stepFrame(0, now)
+	surf2.HandleEvent(input.SurfaceEvent{Kind: input.PointerMove, X: 20, Y: 20}, now+8*time.Millisecond)
+	now += 16 * time.Millisecond
+	_, _ = v2.stepFrame(16*time.Millisecond, now)
+	_, g, _, a := samplePixelRGBA(sr2, 64, 20, 20)
+	if g < 240 || a < 240 {
+		t.Fatalf("hovered Interactive.Bg pixel = (g=%d, a=%d), want opaque green", g, a)
+	}
+	surf2.SetChannel(op2ID, 0)
+	now += 16 * time.Millisecond
+	_, _ = v2.stepFrame(16*time.Millisecond, now)
+	_, g, _, a = samplePixelRGBA(sr2, 64, 20, 20)
+	if a > 5 || g > 5 {
+		t.Fatalf("hovered Interactive.Bg with opCh=0 stayed opaque: (g=%d, a=%d), want transparent", g, a)
+	}
+}
+
+func TestBoundOpacityComposesWithInteractiveOpacity(t *testing.T) {
+	t.Parallel()
+	sr := software.NewRenderer(64, 64, 1)
+	defer sr.Destroy()
+	surf := rt.NewSurface(sr, 64, 64, 1)
+	var opID rt.ChannelID
+
+	v := newView(surf, func(c *Ctx) {
+		opCh := Spring(c, 1, SpringSpec{Instant: true})
+		opID = opCh.ch
+		Box(c).Size(Px(40), Px(40)).Bg(Hex(0x00FF00)).
+			Interactive(Interactive{Hover: Visual{}.Opacity(0.5), Spring: SpringSpec{Instant: true}}).
+			Bind().Opacity(opCh)
+	}, RootOpts{DisableTasks: true})
+	defer v.Detach()
+
+	now := time.Duration(0)
+	_, _ = v.stepFrame(0, now)
+	_, g, _, a := samplePixelRGBA(sr, 64, 20, 20)
+	if g < 240 || a < 240 {
+		t.Fatalf("unhovered pixel = (g=%d, a=%d), want opaque green", g, a)
+	}
+
+	// Hovering while Bind().Opacity(1) is active must dim opacity to 0.5!
+	surf.HandleEvent(input.SurfaceEvent{Kind: input.PointerMove, X: 20, Y: 20}, now+8*time.Millisecond)
+	now += 16 * time.Millisecond
+	_, _ = v.stepFrame(16*time.Millisecond, now)
+	_, g, _, a = samplePixelRGBA(sr, 64, 20, 20)
+	if a < 110 || a > 145 || g < 110 || g > 145 {
+		t.Fatalf("hovered composed opacity pixel = (g=%d, a=%d), want ~128", g, a)
+	}
+
+	// Setting opCh=0.5 while hovered (0.5) must multiply to ~0.25!
+	surf.SetChannel(opID, 0.5)
+	now += 16 * time.Millisecond
+	_, _ = v.stepFrame(16*time.Millisecond, now)
+	_, _, _, a = samplePixelRGBA(sr, 64, 20, 20)
+	if a < 50 || a > 80 {
+		t.Fatalf("composed 0.5*0.5 opacity alpha = %d, want ~64", a)
+	}
+}
+
+func TestCustomHitAndNegativeZOrderHitEmitAndInteractiveTransformOpts(t *testing.T) {
+	t.Parallel()
+	sr := software.NewRenderer(128, 128, 1)
+	defer sr.Destroy()
+	surf := rt.NewSurface(sr, 128, 128, 1)
+
+	var bgClicks, fgClicks, customClicks atomic.Int32
+	v := newView(surf, func(c *Ctx) {
+		ZStack(c).Size(Px(128), Px(128)).Body(func() {
+			// Negative ZOrder backdrop declared AFTER normal foreground must still hit BEHIND it!
+			Box(c).Size(Px(50), Px(50)).OnClick(func(*InputEvent) { fgClicks.Add(1) })
+			Box(c).Size(Px(50), Px(50)).ZOrder(-1).OnClick(func(*InputEvent) { bgClicks.Add(1) })
+
+			// CustomHit node at (60, 0, 50x50): only accepts local x >= 25!
+			Box(c).Pos(60, 0).Size(Px(50), Px(50)).OnClick(func(*InputEvent) { bgClicks.Add(10) })
+			Box(c).Pos(60, 0).Size(Px(50), Px(50)).Input(Input{
+				CustomHit: func(lx, ly float32) bool { return lx >= 25 },
+				OnClick:   func(*InputEvent) { customClicks.Add(1) },
+			})
+
+			// Interactive transform with HoverOut and SuppressHover must forward options to ChannelBind!
+			Box(c).Pos(0, 60).Size(Px(40), Px(40)).Interactive(Interactive{
+				Hover:  Visual{}.Scale(1.1).HoverOut(SpringGentle()).SuppressHover(true),
+				Spring: SpringSnappy(),
+			})
+		})
+	}, RootOpts{DisableTasks: true})
+	defer v.Detach()
+
+	now := 16 * time.Millisecond
+	_, _ = v.stepFrame(16*time.Millisecond, now)
+
+	// Click at (25, 25): must hit ZOrder(0) foreground, NOT ZOrder(-1) backdrop!
+	v.dispatchEvent(input.SurfaceEvent{Kind: input.PointerDown, X: 25, Y: 25, Button: 0, Buttons: 1, Timestamp: now})
+	v.dispatchEvent(input.SurfaceEvent{Kind: input.PointerUp, X: 25, Y: 25, Button: 0, Timestamp: now + time.Millisecond})
+	if fgClicks.Load() != 1 || bgClicks.Load() != 0 {
+		t.Fatalf("negative ZOrder click = (fg=%d, bg=%d), want (1, 0)", fgClicks.Load(), bgClicks.Load())
+	}
+
+	// Click CustomHit at (70, 25) -> local x = 10 < 25 -> rejected, falls through to underlying node!
+	v.dispatchEvent(input.SurfaceEvent{Kind: input.PointerDown, X: 70, Y: 25, Button: 0, Buttons: 1, Timestamp: now + 2*time.Millisecond})
+	v.dispatchEvent(input.SurfaceEvent{Kind: input.PointerUp, X: 70, Y: 25, Button: 0, Timestamp: now + 3*time.Millisecond})
+	if customClicks.Load() != 0 || bgClicks.Load() != 10 {
+		t.Fatalf("CustomHit reject click = (custom=%d, bg=%d), want (0, 10)", customClicks.Load(), bgClicks.Load())
+	}
+
+	// Click CustomHit at (95, 25) -> local x = 35 >= 25 -> accepted!
+	v.dispatchEvent(input.SurfaceEvent{Kind: input.PointerDown, X: 95, Y: 25, Button: 0, Buttons: 1, Timestamp: now + 4*time.Millisecond})
+	v.dispatchEvent(input.SurfaceEvent{Kind: input.PointerUp, X: 95, Y: 25, Button: 0, Timestamp: now + 5*time.Millisecond})
+	if customClicks.Load() != 1 {
+		t.Fatalf("CustomHit accept click = %d, want 1", customClicks.Load())
+	}
+
+	// Verify BindInteractiveTransform forwarded SuppressHover and HasOutSpring.
+	foundXFOpts := false
+	for _, cb := range surf.ActiveMeta().ChannelBinds {
+		if cb.TargetKind == rt.TargetTransform2D && cb.EventMask == rt.EventHover {
+			if cb.SuppressHover && cb.HasOutSpring {
+				foundXFOpts = true
+				break
+			}
+		}
+	}
+	if !foundXFOpts {
+		t.Fatal("expected BindInteractiveTransform to forward SuppressHover and HasOutSpring")
+	}
+}
+
+func TestPaddedSubpixelDocLayoutInPlaceEmitSucceeds(t *testing.T) {
+	t.Parallel()
+	sr := software.NewRenderer(200, 120, 1)
+	defer sr.Destroy()
+
+	src := text.NewSource("Hello world\nSecond paragraph\nThird paragraph")
+	var docNodeID NodeID
+	v := newHeadlessView(sr, 200, 120, 1.5, func(c *Ctx) {
+		docNodeID = TextSource(c, src, text.Style{Size: 14}).
+			Pos(3.3, 4.7).
+			Size(Px(160), Px(80)).
+			PadAll(8).
+			Fg(Hex(0xFFFFFF)).id
+	}, RootOpts{DisableTasks: true})
+	defer v.Detach()
+
+	now := 16 * time.Millisecond
+	_, _ = v.stepFrame(16*time.Millisecond, now)
+
+	// Mark doc node dirty after a source edit: padded + subpixel DocLayout must qualify for inPlaceOnly!
+	src.Edit(6, 5, "edited")
+	v.markNodeDirty(docNodeID, nodeDirtyEmitSelf)
+	if !v.canEmitRetainedSeedsInPlace(1.5, v.surf.AccessibilityOn(), v.devEmitItemNodesActive()) {
+		t.Fatal("padded/subpixel DocLayout failed canEmitRetainedSeedsInPlace")
 	}
 }

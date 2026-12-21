@@ -2,10 +2,10 @@
 // and O(dirty) seed-rooted in-place updates (emitDirtyRetainedSeeds).
 //
 // Under direct-to-store SyncL2 emission, there is ONE segment encoder model:
-//   - Every retained segment (scope leaf, pure text leaf, doc paragraph band, draw leaf)
+//   - Every retained segment (scope leaf, doc paragraph band, draw leaf)
 //     encodes straight into a SceneStore-owned payload via rt.Encoder.CommitSegment.
 //   - Both root walks and dirty-seed updates call the exact same leaf emitters
-//     (emitScopeLeafSegment, emitTextLeafSegment, emitDocBandSegment, emitDrawLeafSegment)
+//     (emitScopeLeafSegment, emitDocBandSegment, emitDrawLeafSegment)
 //     using the real global transform/clip slots in SceneStore (no standalone remapping).
 //   - If an in-place seed update breaks leaf invariants (e.g. pushes a new transform/clip
 //     or triggers an atlas repack), emitSnapshot seamlessly retries as an ordered root walk.
@@ -91,10 +91,6 @@ func (v *Root) isPureRetainedLeafBase(id NodeID, st *layoutStyle, vis *visualFac
 		v.images[id] == nil && v.svgs[id] == nil
 }
 
-func (v *Root) isPureRetainedTextLeaf(id NodeID, st *layoutStyle, vis *visualFacet, hdr *nodeHeader, tx *textNodeState) bool {
-	return false
-}
-
 func (v *Root) isPureRetainedDrawLeaf(id NodeID, st *layoutStyle, vis *visualFacet, hdr *nodeHeader, ds *drawNodeState) bool {
 	if ds == nil || (ds.fn == nil && ds.overFn == nil) || hdr.Kind != nodeBox {
 		return false
@@ -169,32 +165,6 @@ func (v *Root) emitDrawLeafSegment(txn *rt.SceneTxn, id NodeID, hdr *nodeHeader,
 	}
 	v.commitLeafRetainedSeg(&ds.seg, box.AbsX, box.AbsY, emitDamage, devOn, true)
 	ds.segRect = box.Rect
-	return true
-}
-
-func (v *Root) emitTextLeafSegment(txn *rt.SceneTxn, id NodeID, box *layoutBox, st *layoutStyle, vis *visualFacet, tx *textNodeState, col [4]float32, hasClip bool, clip geom.RectF, inDynScale, emitDamage, devOn bool) bool {
-	v.enc.BeginLeafSegment()
-	var insets Edge
-	if st.Pad != (Edge{}) || vis.HasBorder {
-		insets = v.nodeContentInsets(id, v.effectiveDir(id) == DirRTL)
-	}
-	ox, oy := box.AbsX+insets.Left, box.AbsY+insets.Top
-	contentW := max(box.Rect[2]-insets.Left-insets.Right, 0)
-	if tx.str != "" {
-		if tx.layout == nil && v.textSys != nil {
-			tx.layout = v.textSys.LayoutFrom(nil, v.textParamsForRTL(tx, contentW, v.effectiveDir(id) == DirRTL))
-		}
-		_ = v.emitShapedTextLayout(tx.layout, ox, oy, col, hasClip, clip, inDynScale)
-	}
-	if devOn {
-		v.enc.TagDevItemRange(0, uint64(id))
-	}
-	if !v.enc.LeafStacksBalanced() {
-		v.enc.EndLeafSegmentFallback(!txn.HasSharedXFs)
-		return false
-	}
-	v.commitLeafRetainedSeg(&tx.seg, box.AbsX, box.AbsY, emitDamage, devOn, true)
-	tx.segCol, tx.segLayout, tx.segW = col, tx.layout, box.Rect[2]
 	return true
 }
 
@@ -399,26 +369,22 @@ func (v *Root) canEmitRetainedSeedsInPlace(scale float32, accessOn, devOn bool) 
 			}
 		case nodeText:
 			tx := v.nodeText(id)
-			if tx == nil || tx.seg.ctx.scale != scale || tx.seg.devOn != devOn || tx.seg.ctx.clipXFInvalid() {
+			if tx == nil || tx.doc == nil || len(tx.docBands) == 0 || tx.seg.ctx.scale != scale || tx.seg.devOn != devOn || tx.seg.ctx.clipXFInvalid() {
 				return false
 			}
 			col := resolveFgRGBA(vis)
-			if tx.doc != nil && len(tx.docBands) > 0 {
-				if box.AbsX != tx.seg.absX || box.AbsY != tx.seg.absY || col != tx.segCol {
-					return false
-				}
-				_, _, firstBand, lastBand, ok := v.docVisibleBands(tx)
-				if !ok {
-					return false
-				}
-				for b := firstBand; b <= lastBand; b++ {
-					if tx.docBands[b].devOn != devOn {
-						return false
-					}
-				}
-			} else if accessOn || !v.isPureRetainedTextLeaf(id, st, vis, hdr, tx) ||
-				!tx.seg.active() || box.AbsX != tx.seg.absX || box.AbsY != tx.seg.absY || col != tx.segCol {
+			ox, oy, _ := v.textContentOrigin(id, box, st, vis, scale)
+			if ox != tx.seg.absX || oy != tx.seg.absY || col != tx.segCol {
 				return false
+			}
+			_, _, firstBand, lastBand, ok := v.docVisibleBands(tx)
+			if !ok {
+				return false
+			}
+			for b := firstBand; b <= lastBand; b++ {
+				if tx.docBands[b].devOn != devOn {
+					return false
+				}
 			}
 		case nodeBox:
 			ds := v.draws[id]
@@ -492,22 +458,21 @@ func (v *Root) emitDirtyRetainedSeeds(ws *emitWalkState) bool {
 			tx := v.nodeText(id)
 			col := resolveFgRGBA(vis)
 			applyCtx(&tx.seg.ctx)
-			if tx.doc != nil && len(tx.docBands) > 0 {
-				dl, totalP, firstBand, lastBand, _ := v.docVisibleBands(tx)
-				for b := firstBand; b <= lastBand; b++ {
-					pStart, pEnd := b*docBandSize, min((b+1)*docBandSize, totalP)
-					hash := docBandHash(dl, pStart, pEnd)
-					bc := &tx.docBands[b]
-					if hash == bc.bandHash {
-						continue
-					}
-					if !v.emitDocBandSegment(ws.txn, id, dl, bc, pStart, pEnd, hash, tx.seg.absX, tx.seg.absY, box.Rect[2], ws.scale, col, ws.repackEpoch, tx.seg.ctx.inDynamicScale, true, ws.devOn) {
-						invalidateProcessed(idx)
-						return false
-					}
+			if tx.doc == nil || len(tx.docBands) == 0 {
+				invalidateProcessed(idx)
+				return false
+			}
+			_, _, insets := v.textContentOrigin(id, box, st, vis, ws.scale)
+			contentW := max(box.Rect[2]-insets.Left-insets.Right, 0)
+			dl, totalP, firstBand, lastBand, _ := v.docVisibleBands(tx)
+			for b := firstBand; b <= lastBand; b++ {
+				pStart, pEnd := b*docBandSize, min((b+1)*docBandSize, totalP)
+				hash := docBandHash(dl, pStart, pEnd)
+				bc := &tx.docBands[b]
+				if hash == bc.bandHash {
+					continue
 				}
-			} else {
-				if !v.emitTextLeafSegment(ws.txn, id, box, st, vis, tx, col, tx.seg.ctx.hasClip, tx.seg.ctx.clip, tx.seg.ctx.inDynamicScale, true, ws.devOn) {
+				if !v.emitDocBandSegment(ws.txn, id, dl, bc, pStart, pEnd, hash, tx.seg.absX, tx.seg.absY, contentW, ws.scale, col, ws.repackEpoch, tx.seg.ctx.inDynamicScale, true, ws.devOn) {
 					invalidateProcessed(idx)
 					return false
 				}
@@ -612,28 +577,7 @@ func (v *Root) tryEmitRetainedLeaf(id NodeID, ws *emitWalkState, hdr *nodeHeader
 		v.childScopeCounter++
 
 	case nodeText:
-		tx := v.nodeText(id)
-		if !exiting && hdr.SparseMask&sparseSticky == 0 && v.enc.CurrentSpan() == 0 && ws.animSegDepth == 0 && !ws.accessOn && v.isPureRetainedTextLeaf(id, st, vis, hdr, tx) {
-			v.childScopeCounter++
-			scCtx := v.captureSegEmitCtx(ws.scale, hasClip, clip, ws.dynamicXFDepth > 0, ws.dynamicScaleDepth > 0, ws.inPassThrough)
-			col := resolveFgRGBA(vis)
-			clean := hdr.Dirty&(nodeDirtySubtreeEmit|nodeDirtyEmitSelf) == 0 && tx.segLayout == tx.layout && tx.segW == box.Rect[2]
-			if clean && tx.seg.ctxMatches(&scCtx, ws.devOn, hasClip, clip) && tx.seg.absX == box.AbsX && tx.seg.absY == box.AbsY && tx.segCol == col {
-				v.reuseRetainedSeg(&tx.seg, ws, &scCtx, hdr)
-				return true, false
-			}
-			v.prepareRetainedSegEmit(&tx.seg, ws)
-			emitDmg := !ws.txn.FullDamage && (!clean || tx.seg.absX != box.AbsX || tx.seg.absY != box.AbsY)
-			if v.emitTextLeafSegment(ws.txn, id, box, st, vis, tx, col, hasClip, clip, ws.dynamicScaleDepth > 0, emitDmg, ws.devOn) {
-				v.commitRetainedSegOrder(&tx.seg, ws, &scCtx, hdr)
-			} else {
-				tx.seg.retire(&ws.txn.Deletes)
-				hdr.Flags |= nodeFlagEmitted
-				hdr.Dirty &^= nodeDirtySubtreeEmit | nodeDirtyEmitSelf
-			}
-			return true, false
-		}
-		if tx != nil && tx.doc == nil && (tx.seg.valid || tx.seg.segID != 0) {
+		if tx := v.nodeText(id); tx != nil && tx.doc == nil && (tx.seg.valid || tx.seg.segID != 0) {
 			tx.seg.retire(&ws.txn.Deletes)
 		}
 

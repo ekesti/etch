@@ -13,23 +13,29 @@ import (
 	"ekesti.dev/etch/internal/rt"
 )
 
+func (v *Root) textContentOrigin(id NodeID, box *layoutBox, st *layoutStyle, vis *visualFacet, scale float32) (ox, oy float32, insets Edge) {
+	if st.Pad != (Edge{}) || vis.HasBorder {
+		insets = v.nodeContentInsets(id, v.effectiveDir(id) == DirRTL)
+	}
+	ox, oy = box.AbsX+insets.Left, box.AbsY+insets.Top
+	if scale > 0 {
+		ox = float32(math.Floor(float64(ox*scale)+0.5)) / scale
+		oy = float32(math.Floor(float64(oy*scale)+0.5)) / scale
+	}
+	return ox, oy, insets
+}
+
 func (v *Root) emitTextNode(id NodeID, ws *emitWalkState, box *layoutBox, st *layoutStyle, vis *visualFacet, hasClip bool, clip geom.RectF) (firstItem, endItem uint32, skipped bool) {
 	tx := v.nodeText(id)
 	if tx == nil {
 		return 0, 0, false
 	}
 	col := resolveFgRGBA(vis)
-	var insets Edge
-	if st.Pad != (Edge{}) || vis.HasBorder {
-		insets = v.nodeContentInsets(id, v.effectiveDir(id) == DirRTL)
-	}
-	ox, oy := box.AbsX+insets.Left, box.AbsY+insets.Top
+	var scale float32
 	if v.enc != nil {
-		if s := v.enc.Scale(); s > 0 {
-			ox = float32(math.Floor(float64(ox*s)+0.5)) / s
-			oy = float32(math.Floor(float64(oy*s)+0.5)) / s
-		}
+		scale = v.enc.Scale()
 	}
+	ox, oy, insets := v.textContentOrigin(id, box, st, vis, scale)
 	contentW := max(box.Rect[2]-insets.Left-insets.Right, 0)
 	if tx.src != nil && tx.doc == nil && v.textSys != nil && len(tx.spans) == 0 && effectiveMaxLines(tx.opts) == 0 {
 		v.ensureDocLayout(tx, contentW, v.effectiveDir(id) == DirRTL)
@@ -364,11 +370,15 @@ func (v *Root) emitRichTextLayout(tx *textNodeState, ox, oy float32, defaultCol 
 				if !hasRun {
 					runCol, runShade, hasRun = sc, textShadeForColor(sc), true
 				} else if sc != runCol {
-					if len(buf) > 0 {
-						v.enc.EmitGlyphRun(buf, ox, oy, runCol, 0, scene.BucketUnified)
-						buf = buf[:0]
+					if len(buf) > 0 || len(v.glyphCurveCmds) > 0 {
+						textbridge.Unlock(v.textSys)
+						if len(buf) > 0 {
+							v.enc.EmitGlyphRun(buf, ox, oy, runCol, 0, scene.BucketUnified)
+							buf = buf[:0]
+						}
+						v.flushGlyphCurveCmdsAt(ox, oy, runCol)
+						textbridge.Lock(v.textSys)
 					}
-					v.flushGlyphCurveCmdsAt(ox, oy, runCol)
 					runCol, runShade = sc, textShadeForColor(sc)
 				}
 				if vectorMode {

@@ -93,7 +93,12 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 	if hdr.Flags&nodeFlagDeferredLayout != 0 {
 		return true
 	}
-	effZ := max(hdr.ZOrder, minZ)
+	effZ := hdr.ZOrder
+	if effZ == 0 {
+		effZ = minZ
+	} else if minZ > 0 && effZ < minZ {
+		effZ = minZ
+	}
 	prevExiting := ws.inExiting
 	exiting := prevExiting || hdr.Flags&nodeFlagExiting != 0
 	prevPassThrough := ws.inPassThrough
@@ -304,7 +309,14 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 			}
 		}
 	}
-	leafOp := hasOpCh && !hasBorderColorMix && (tr == nil || tr.chBorderOp.handle == 0) && !vis.Isolate && vis.Blend == BlendNormal && hdr.FirstChild == 0 && (!vis.HasBorder || leafSolidBorder) && !vis.HasShadow && !vis.HasBrush && !hasMat &&
+	hasBgColorMix := false
+	if cb, ok := v.colorBinds[id]; ok && cb.bg.exprHandle() != 0 {
+		hasBgColorMix = true
+	}
+	hasInterBg := !noHit && in != nil && in.hasInteractive &&
+		(in.interactive.Hover.mask&styleBg != 0 || in.interactive.Press.mask&styleBg != 0 || in.interactive.Focus.mask&styleBg != 0)
+	interactiveBorder := primaryInteractiveBorder(in, noHit)
+	leafOp := hasOpCh && !hasBgColorMix && !hasInterBg && interactiveBorder == nil && !hasBorderColorMix && (tr == nil || tr.chBorderOp.handle == 0) && !vis.Isolate && vis.Blend == BlendNormal && hdr.FirstChild == 0 && (!vis.HasBorder || leafSolidBorder) && !vis.HasShadow && !vis.HasBrush && !hasMat &&
 		hdr.Kind != nodeText && v.draws[id] == nil && v.images[id] == nil && v.svgs[id] == nil &&
 		(vis.HasBg || leafSolidBorder) && effBlur <= 0 && !hasEffCF && !vis.HasExport && !backdropActive && !interactiveOpacity && !animOpacity
 	pushedExport := vis.HasExport
@@ -363,6 +375,7 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 			Kind: scene.LayerOpExport, ExportOnly: vis.ExportOnly, ExportID: vis.ExportID, Opacity: 1, Bounds: layerBounds,
 		})
 	}
+	pushedInterOpLayer := false
 	if pushedEffectLayer {
 		layerBounds, curXF := projectLayerBounds()
 		op := scene.LayerOp{
@@ -377,6 +390,18 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 			}
 			if hasOpCh && !leafOp {
 				v.enc.BindChannel(rt.ChannelBind{TargetKind: rt.TargetLayerOpacity, Channel: opCh, TargetSlot: uint32(opIdx), Bounds: layerBounds, NodeID: uint64(id)})
+				if interactiveOpacity {
+					v.enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpPush, Opacity: 1, Bounds: layerBounds})
+					if interOpIdx := v.enc.LastLayerOpIdx(); interOpIdx >= 0 {
+						pushedInterOpLayer = true
+						if curXF != 0 && rect.W > 0 && rect.H > 0 {
+							v.enc.AddLayerGeo(uint32(interOpIdx), curXF, rect)
+						}
+						v.bindInteractiveOpacity(id, hdr.Gen, uint32(interOpIdx), 1, layerBounds, in.interactive)
+					} else {
+						v.enc.PopLayer()
+					}
+				}
 			} else if interactiveOpacity {
 				v.bindInteractiveOpacity(id, hdr.Gen, uint32(opIdx), initOpacity, layerBounds, in.interactive)
 			}
@@ -422,7 +447,6 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 			}
 		}
 	}
-	interactiveBorder := primaryInteractiveBorder(in, noHit)
 	bgItem, borderItem := v.emitBoxSurface(id, hdr, vis, rect, leafOp, opVal, interactiveBorder, ws.devOn)
 	borderEndSlot := uint32(v.enc.ItemCount())
 	if bgItem.Gen != 0 && !vis.HasBrush && (vis.HasBg || vis.HasBorder) {
@@ -450,7 +474,6 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 		delete(v.lastInteractive, id)
 	}
 	if !noHit && in != nil && in.hasInteractive {
-		hasInterBg := in.interactive.Hover.mask&styleBg != 0 || in.interactive.Press.mask&styleBg != 0 || in.interactive.Focus.mask&styleBg != 0
 		if hasInterBg && !vis.HasBrush && rect.W > 0 && rect.H > 0 {
 			if bgItem.Gen == 0 {
 				bgItem = v.enc.FillRectBorderFlags(rect, vis.Radii, [4]float32{}, 0, [4]float32{}, 0, scene.KindRect, v.cornerStyleFlagsFor(hdr.CornerStyle, vis.Radii, false), scene.BucketUnified)
@@ -568,8 +591,12 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 		hitFlags |= hit.FlagScrollHandler
 	}
 	wantsHit := hitFlags&^hit.FlagPassThrough != 0 || in != nil
-	if hdr.ZOrder != 0 || minZ != 0 {
+	if effZ != 0 {
 		hitFlags |= hit.FlagExplicitZ
+	}
+	var customHit func(localX, localY float32) bool
+	if in != nil && in.hasInput {
+		customHit = in.input.CustomHit
 	}
 	var scrollChX, scrollChY rt.ChannelID
 	var scrollNode *scrollNodeState
@@ -581,6 +608,7 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 					NodeID: uint64(id), Gen: hdr.Gen, Bounds: rect, Radii: vis.Radii, HitSlop: box.HitSlop,
 					Cursor: hdr.Cursor, Flags: hitFlags | hit.FlagScrollable, ZOrder: effZ,
 					ScrollChX: uint32(scrollChX), ScrollChY: uint32(scrollChY), HasHandler: in != nil,
+					CustomHit: customHit,
 				})
 			}
 		}
@@ -589,6 +617,7 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 		v.enc.AddHit(hit.Region{
 			NodeID: uint64(id), Gen: hdr.Gen, Bounds: rect, Radii: vis.Radii, HitSlop: box.HitSlop,
 			Cursor: hdr.Cursor, Flags: hitFlags, ZOrder: effZ, HasHandler: hasHandler,
+			CustomHit: customHit,
 		})
 	}
 
@@ -950,6 +979,9 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 			animHasClip, animClipSlot, animClipBaseW, animClipBaseH, animClipRadInset,
 		)
 	}
+	if pushedInterOpLayer {
+		v.enc.PopLayer()
+	}
 	if pushedEffectLayer {
 		v.enc.PopLayer()
 	}
@@ -1241,7 +1273,11 @@ func (v *Root) bindInteractiveTransforms(id NodeID, gen uint32, xfSlot uint16, b
 		if st.mask&styleTranslateY != 0 {
 			ty = st.ty
 		}
-		v.enc.BindInteractiveTransform(xfSlot, uint64(id), gen, mask, tx, ty, sx, sy, hasScale, true, ox, oy, bounds, spec.Spring)
+		v.enc.BindInteractiveTransform(xfSlot, uint64(id), gen, mask, tx, ty, sx, sy, hasScale, true, ox, oy, bounds, spec.Spring, rt.InteractiveTransformOpts{
+			SuppressHover: mask == rt.EventHover && st.mask&styleSuppressHover != 0,
+			HasOutSpring:  st.hasOutSpring,
+			OutSpring:     st.outSpring,
+		})
 	}
 	emit(rt.EventHover, spec.Hover)
 	emit(rt.EventPress, spec.Press)
