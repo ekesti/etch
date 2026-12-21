@@ -1,9 +1,7 @@
 package ui
 
 import (
-	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/gfx/gpu"
-	"ekesti.dev/etch/internal/rt"
 	"ekesti.dev/etch/sys/input"
 )
 
@@ -18,6 +16,9 @@ type ShaderOpts struct {
 	Alt                                 string
 }
 
+// Shader creates a box backed by MaterialShader with zero per-build closure
+// allocations. Chaining Node.Radius, Node.Corners, or Node.CornerStyle works
+// identically to Box(c).Material(MaterialShader(...)).
 func Shader(c *Ctx, shader gpu.ShaderSource, opts ...ShaderOpts) Node {
 	var o ShaderOpts
 	if len(opts) > 0 {
@@ -32,24 +33,8 @@ func Shader(c *Ctx, shader gpu.ShaderSource, opts ...ShaderOpts) Node {
 	if o.Alt != "" {
 		h = h.Access(Access{Role: input.RoleImage, Label: o.Alt})
 	}
-	if h.id != 0 && c != nil && c.v != nil && shader != nil && shader.Valid() {
-		mat := c.v.resolveShaderSource(shader)
-		if mat.Valid() {
-			var resolved [12]rt.ChannelID
-			for r := range 3 {
-				for k := range 4 {
-					ch := o.UniformChannels[r][k]
-					if ch != (Channel{}) {
-						if id, _, ok := c.v.resolveLiveChannel(ch, c); ok {
-							resolved[r*4+k] = id
-						}
-					}
-				}
-			}
-			h = h.Draw(func(cv *Canvas, rect geom.RectF) {
-				cv.drawShaderResolved(rect, mat, o, resolved)
-			})
-		}
+	if shader != nil && shader.Valid() {
+		h = h.Material(MaterialShader(shader, o))
 	}
 	return h
 }

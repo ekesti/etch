@@ -156,29 +156,12 @@ func (c *Canvas) PunchHole(dst geom.RectF, radii [4]float32) {
 // DrawShader renders a custom shader (either an AOT-compiled gpu.ShaderAsset
 // or a registered gpu.MaterialHandle) into dst with optional ShaderOpts.
 func (c *Canvas) DrawShader(dst geom.RectF, shader gpu.ShaderSource, opts ...ShaderOpts) {
+	if c == nil || c.enc == nil || c.v == nil || shader == nil || !shader.Valid() || dst.W <= 0 || dst.H <= 0 || c.curOp <= 0 {
+		return
+	}
 	var o ShaderOpts
 	if len(opts) > 0 {
 		o = opts[0]
-	}
-	var resolved [12]rt.ChannelID
-	if c != nil && c.v != nil && c.v.surf != nil {
-		for r := range 3 {
-			for k := range 4 {
-				ch := o.UniformChannels[r][k]
-				if ch != (Channel{}) {
-					if id, _, ok := c.v.resolveLiveChannel(ch, &c.v.ctx); ok {
-						resolved[r*4+k] = id
-					}
-				}
-			}
-		}
-	}
-	c.drawShaderResolved(dst, shader, o, resolved)
-}
-
-func (c *Canvas) drawShaderResolved(dst geom.RectF, shader gpu.ShaderSource, o ShaderOpts, resolved [12]rt.ChannelID) {
-	if c == nil || c.enc == nil || shader == nil || !shader.Valid() || dst.W <= 0 || dst.H <= 0 || c.curOp <= 0 {
-		return
 	}
 	mat := c.v.resolveShaderSource(shader)
 	if !mat.Valid() {
@@ -188,85 +171,11 @@ func (c *Canvas) drawShaderResolved(dst geom.RectF, shader gpu.ShaderSource, o S
 	if !o.Tint.IsZero() {
 		tint = c.premulColor(o.Tint)
 	}
-	if tint[3] <= 0 {
-		return
-	}
-	uniforms := o.Uniforms
-	var bank *rt.ChannelBank
-	if c.v != nil && c.v.surf != nil {
-		bank = c.v.surf.ChannelBank()
-	}
-	for r := range 3 {
-		for k := range 4 {
-			slot := r*4 + k
-			if id := resolved[slot]; id.Valid() {
-				if bank != nil {
-					if v, ok := bank.Value(id); ok {
-						uniforms[r][k] = v
-					} else {
-						uniforms[r][k] = o.UniformChannels[r][k].val
-					}
-				} else {
-					uniforms[r][k] = o.UniformChannels[r][k].val
-				}
-			} else if ch := o.UniformChannels[r][k]; ch != (Channel{}) {
-				uniforms[r][k] = ch.val
-			}
-		}
-	}
-	pid := c.enc.AllocParam(scene.ParamEntry{Color: uniforms[1], Scalars: uniforms[2]})
-	matID := igpu.MaterialID(mat)
-	t0, t1, t2, t3 := igpu.TextureID(o.Tex0), igpu.TextureID(o.Tex1), igpu.TextureID(o.Tex2), igpu.TextureID(o.Tex3)
-	var bindID uint16
-	if t0 != 0 || t1 != 0 || t2 != 0 || t3 != 0 || o.BackdropBlur > 0 {
-		var cbFlags uint32
-		if o.BackdropBlur > 0 {
-			cbFlags |= scene.CustomBindBackdrop
-		}
-		bindID = c.enc.AllocCustomBinding(scene.CustomTexBinding{
-			Tex:          [4]uint16{t0, t1, t2, t3},
-			MatID:        matID,
-			BackdropBlur: o.BackdropBlur,
-			Flags:        cbFlags,
-		})
-	}
 	radii := o.Radii
 	if o.Radius > 0 {
 		radii = [4]float32{o.Radius, o.Radius, o.Radius, o.Radius}
 	}
-	extra0, flags := rt.PackRadii4(radii)
-	if o.FilterNearest {
-		flags |= scene.FlagFilterNearest
-	}
-	parXF := c.enc.CurrentTransform()
-	itemH := c.enc.EmitItem(scene.KindCustom, pid, 0, scene.PackXFFlags(parXF, flags),
-		[4]float32{float32(dst.X), float32(dst.Y), float32(dst.W), float32(dst.H)}, tint, uniforms[0],
-		extra0,
-		[4]float32{float32(dst.X), float32(dst.Y), float32(dst.X + dst.W), float32(dst.Y + dst.H)},
-		scene.PackCustomRef(matID, bindID))
-	if itemH.Gen != 0 {
-		for slot := range 12 {
-			chID := resolved[slot]
-			if !chID.Valid() {
-				continue
-			}
-			cb := rt.ChannelBind{
-				TargetKind:  rt.TargetShaderUniform,
-				Channel:     chID,
-				UniformSlot: uint8(slot),
-				ParentXF:    parXF,
-				Bounds:      dst,
-			}
-			if slot < 4 {
-				cb.ItemSlot = itemH.Slot
-			} else if pid != 0 {
-				cb.TargetSlot = uint32(pid)
-			} else {
-				continue
-			}
-			c.enc.BindChannel(cb)
-		}
-	}
+	c.v.emitShaderItem(c.enc, dst, mat, tint, radii, 0, max(o.BackdropBlur, 0), [4]gpu.TextureHandle{o.Tex0, o.Tex1, o.Tex2, o.Tex3}, o.FilterNearest, o.Uniforms, o.UniformChannels)
 }
 func (c *Canvas) premulColor(col Color) [4]float32 {
 	p := col.Premul()

@@ -12,8 +12,8 @@ import (
 )
 
 func TestMaterialGlassValueLayoutAndZeroAlloc(t *testing.T) {
-	if sz := unsafe.Sizeof(Material{}); sz != 88 {
-		t.Fatalf("unsafe.Sizeof(Material{}) = %d, want 88", sz)
+	if sz := unsafe.Sizeof(Material{}); sz != 268 {
+		t.Fatalf("unsafe.Sizeof(Material{}) = %d, want 268", sz)
 	}
 
 	reg := MaterialNativeGlass()

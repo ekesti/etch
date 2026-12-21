@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"ekesti.dev/etch/gfx/gpu"
 	"ekesti.dev/etch/gfx/text"
+	"ekesti.dev/etch/internal/gfx/scene"
 	"ekesti.dev/etch/internal/gpu/software"
 	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/rt"
@@ -651,5 +653,137 @@ func TestPaddedSubpixelDocLayoutInPlaceEmitSucceeds(t *testing.T) {
 	v.markNodeDirty(docNodeID, nodeDirtyEmitSelf)
 	if !v.canEmitRetainedSeedsInPlace(1.5, v.surf.AccessibilityOn(), v.devEmitItemNodesActive()) {
 		t.Fatal("padded/subpixel DocLayout failed canEmitRetainedSeedsInPlace")
+	}
+}
+
+func TestUnifiedZeroAllocMaterialShaderAndUiShaderSugar(t *testing.T) {
+	t.Parallel()
+	sr := software.NewRenderer(128, 128, 1)
+	defer sr.Destroy()
+
+	tick := NewState(0)
+	var mat gpu.MaterialHandle
+	var tex gpu.TextureHandle
+	var chID rt.ChannelID
+	var shaderNodeID, matNodeID NodeID
+
+	v := newHeadlessView(sr, 128, 128, 1, func(c *Ctx) {
+		_ = tick.Get(c)
+		if !mat.Valid() {
+			var err error
+			mat, err = c.Resources().RegisterMaterial(gpu.MaterialDesc{Name: "unified-shader-test"})
+			if err != nil {
+				t.Fatalf("RegisterMaterial: %v", err)
+			}
+		}
+		if !tex.Valid() {
+			var err error
+			tex, err = c.Resources().RegisterTexture(gpu.ExternalTextureDesc{
+				Kind:      gpu.ExternalHandleSoftwareBuffer,
+				Width:     1,
+				Height:    1,
+				Format:    gpu.TexFormatRGBA8Premul,
+				CPUPixels: []byte{255, 255, 255, 255},
+				CPUStride: 4,
+			})
+			if err != nil {
+				t.Fatalf("RegisterTexture: %v", err)
+			}
+		}
+		ch := Spring(c, 0.25, SpringSpec{Instant: true})
+		chID = ch.ch
+
+		// 1. ui.Shader must be backed by MaterialShader (0 Draw closures) and honor chained .Radius() and .CornerStyle()!
+		shaderNodeID = Shader(c, mat, ShaderOpts{
+			Width:           48,
+			Height:          48,
+			BackdropBlur:    6,
+			FilterNearest:   true,
+			Tex0:            tex,
+			UniformChannels: [3][4]Channel{0: {1: ch}},
+		}).Radius(14).CornerStyle(CornerContinuous).id
+
+		// 2. MaterialShader directly supports UniformChannels, Tex0..3, FilterNearest, BackdropBlur without touching BlurRadius!
+		ms := MaterialShader(mat, ShaderOpts{
+			BackdropBlur:    8,
+			FilterNearest:   true,
+			Tex0:            tex,
+			UniformChannels: [3][4]Channel{1: {2: ch}},
+		})
+		if ms.BlurRadius != 0 {
+			t.Fatalf("MaterialShader mutated BlurRadius=%v, want 0 (BackdropBlur=%v)", ms.BlurRadius, ms.BackdropBlur)
+		}
+		matNodeID = Box(c).Size(Px(48), Px(48)).Radius(10).CornerStyle(CornerBevel).Material(ms).id
+	}, RootOpts{DisableTasks: true})
+	defer v.Detach()
+
+	now := 16 * time.Millisecond
+	_, _ = v.stepFrame(16*time.Millisecond, now)
+
+	// Verify ui.Shader allocated ZERO Draw closures!
+	if v.draws[shaderNodeID] != nil {
+		t.Fatal("ui.Shader allocated a Draw closure instead of using MaterialShader")
+	}
+
+	ws := v.surf.WorkScene()
+	var customCount int
+	var sawSquircle, sawBevel, sawNearest, sawBackdrop bool
+	for _, it := range ws.Items {
+		k, _, _ := scene.UnpackItemKind(it.Kind)
+		if k != scene.KindCustom {
+			continue
+		}
+		customCount++
+		_, fl := scene.UnpackXFFlags(it.XFFlags)
+		if fl&scene.FlagFilterNearest != 0 {
+			sawNearest = true
+		}
+		if fl&scene.FlagSquircle != 0 {
+			sawSquircle = true
+		}
+		if fl&scene.FlagBevel != 0 {
+			sawBevel = true
+		}
+	}
+	for _, cb := range ws.CustomBindings {
+		if cb.Flags&scene.CustomBindBackdrop != 0 && cb.BackdropBlur > 0 && cb.Tex[0] != 0 {
+			sawBackdrop = true
+		}
+	}
+	if customCount != 2 || !sawSquircle || !sawBevel || !sawNearest || !sawBackdrop {
+		t.Fatalf("unified shader flags mismatch: count=%d squircle=%v bevel=%v nearest=%v backdrop=%v",
+			customCount, sawSquircle, sawBevel, sawNearest, sawBackdrop)
+	}
+
+	// Verify L1 UniformChannel updates drive BOTH ui.Shader and MaterialShader without rebuild!
+	v.surf.SetChannel(chID, 0.75)
+	now += 16 * time.Millisecond
+	_, _ = v.stepFrame(16*time.Millisecond, now)
+	ws = v.surf.WorkScene()
+	var sawU0, sawU1 bool
+	for _, it := range ws.Items {
+		k, pid, _ := scene.UnpackItemKind(it.Kind)
+		if k != scene.KindCustom {
+			continue
+		}
+		if it.Param[1] > 0.74 && it.Param[1] < 0.76 {
+			sawU0 = true
+		}
+		if pid > 0 && ws.Params[pid].Color[2] > 0.74 && ws.Params[pid].Color[2] < 0.76 {
+			sawU1 = true
+		}
+	}
+	if !sawU0 || !sawU1 {
+		t.Fatalf("expected UniformChannels to update both ui.Shader (sawU0=%v) and MaterialShader (sawU1=%v)", sawU0, sawU1)
+	}
+
+	// Unchanged rebuild must NOT mark shader/material nodes dirty for emit!
+	tick.Set(1)
+	v.buildDirty()
+	if v.hdr(shaderNodeID).Dirty&nodeDirtySubtreeEmit != 0 {
+		t.Fatal("unchanged ui.Shader marked nodeDirtySubtreeEmit")
+	}
+	if v.hdr(matNodeID).Dirty&nodeDirtySubtreeEmit != 0 {
+		t.Fatal("unchanged MaterialShader marked nodeDirtySubtreeEmit")
 	}
 }

@@ -316,11 +316,10 @@ func Root(c *ui.Ctx, m *Model) {
 					stageParams := params
 					stageParams.Aspect = stageW / max(stageH, 1)
 					ui.Shader(c, auroraShader, ui.ShaderOpts{
-						Radius:          16,
 						Uniforms:        stageParams.Uniforms(),
 						UniformChannels: uniformChannels,
 						Alt:             "Interactive aurora WGSL shader stage",
-					}).Fill()
+					}).Radius(16).Fill()
 					ui.Row(c).W(ui.Fill).PadAll(12).Justify(ui.AlignSpaceBetween).Cross(ui.AlignStart).Body(func() {
 						ui.Row(c).PadXY(10, 6).Radius(8).Bg(ui.HexA(0x090D1A99)).Body(func() {
 							ui.Text(c, fmt.Sprintf("%s  •  t=%.2fs  •  ptr=(%.2f, %.2f)",

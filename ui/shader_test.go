@@ -147,7 +147,7 @@ func TestShaderAssetAutoRegistrationAndDetach(t *testing.T) {
 				Uniforms: [3][4]float32{{0.5, 0, 0, 0}},
 			})
 			// 2. Direct ui.MaterialShader with ShaderAsset (middle 40px: green = 0.75).
-			Box(c).Size(Px(40), Px(64)).Material(MaterialShader(greenAsset, [3][4]float32{{0, 0.75, 0, 0}}))
+			Box(c).Size(Px(40), Px(64)).Material(MaterialShader(greenAsset, ShaderOpts{Uniforms: [3][4]float32{{0, 0.75, 0, 0}}}))
 			// 3. Direct Canvas.DrawShader with ShaderAsset (right 48px: red = 1.0).
 			Box(c).Size(Px(48), Px(64)).Draw(func(cv *Canvas, rect geom.RectF) {
 				cv.DrawShader(rect, zeroAsset)

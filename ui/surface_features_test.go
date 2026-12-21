@@ -20,7 +20,7 @@ var (
 	_ = [1]struct{}{}[unsafe.Sizeof(Channel{})-12]
 	_ = [1]struct{}{}[unsafe.Sizeof(Color{})-20]
 	_ = [1]struct{}{}[unsafe.Sizeof(Size(0))-8]
-	_ = [1]struct{}{}[unsafe.Sizeof(Material{})-88]
+	_ = [1]struct{}{}[unsafe.Sizeof(Material{})-268]
 )
 
 func TestWideColorZeroAlloc(t *testing.T) {
@@ -137,7 +137,7 @@ func TestMaterialSeam(t *testing.T) {
 			t.Fatalf("RegisterMaterial failed: %v", err)
 		}
 		u := [3][4]float32{{1, 2, 3, 4}, {5, 6, 7, 8}, {9, 10, 11, 12}}
-		Box(c).Size(Px(100), Px(50)).Material(MaterialShader(mat, u))
+		Box(c).Size(Px(100), Px(50)).Material(MaterialShader(mat, ShaderOpts{Uniforms: u}))
 	}, RootOpts{DisableTasks: true})
 	defer v3.Detach()
 	v3.stepFrame(16*time.Millisecond, 16*time.Millisecond)

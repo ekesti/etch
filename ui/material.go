@@ -1,8 +1,6 @@
 package ui
 
 import (
-	"unsafe"
-
 	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/gfx/gpu"
 	igpu "ekesti.dev/etch/internal/gfx/gpu"
@@ -34,8 +32,9 @@ const (
 )
 
 const (
-	materialFlagClear       uint8 = 1 << 0
-	materialFlagInteractive uint8 = 1 << 1
+	materialFlagClear         uint8 = 1 << 0
+	materialFlagInteractive   uint8 = 1 << 1
+	materialFlagFilterNearest uint8 = 1 << 2
 
 	defaultGlassRegularBlur float32 = 20
 	defaultGlassRegularSat  float32 = 1.25
@@ -43,19 +42,20 @@ const (
 	defaultGlassClearSat    float32 = 1.10
 )
 
-// Material is a pointer-free, interface-free surface material value (88 B aligned, 0 allocs).
+// Material is a pointer-free, interface-free surface material value (0 heap allocs).
 type Material struct {
-	Kind       MaterialKind
-	flags      uint8
-	assetSlot  uint16
-	Tint       Color
-	BlurRadius float32
-	Saturation float32
-	Shader     gpu.MaterialHandle
-	Uniforms   [3][4]float32
+	Kind            MaterialKind
+	flags           uint8
+	assetSlot       uint16
+	Tint            Color
+	BlurRadius      float32
+	Saturation      float32
+	BackdropBlur    float32
+	Shader          gpu.MaterialHandle
+	Tex             [4]gpu.TextureHandle
+	Uniforms        [3][4]float32
+	UniformChannels [3][4]Channel
 }
-
-var _ = [1]struct{}{}[unsafe.Sizeof(Material{})-88]
 
 func MaterialNativeGlass(tint ...Color) Material {
 	var t Color
@@ -128,15 +128,71 @@ func (m Material) WithTint(c Color) Material {
 	m.Tint = c
 	return m
 }
+
+// WithUniforms returns a copy of m with static shader uniforms set to u.
+func (m Material) WithUniforms(u [3][4]float32) Material {
+	m.Uniforms = u
+	return m
+}
+
+// WithUniformChannels returns a copy of m with L1 shader uniform channels set to ch.
+func (m Material) WithUniformChannels(ch [3][4]Channel) Material {
+	m.UniformChannels = ch
+	return m
+}
+
+// WithTextures returns a copy of m with shader textures Tex0..Tex3 set.
+func (m Material) WithTextures(t0, t1, t2, t3 gpu.TextureHandle) Material {
+	m.Tex = [4]gpu.TextureHandle{t0, t1, t2, t3}
+	return m
+}
+
+// WithBackdropBlur returns a copy of m with shader backdrop capture blur set to radius.
+func (m Material) WithBackdropBlur(radius float32) Material {
+	m.BackdropBlur = max(radius, 0)
+	return m
+}
+
+// FilterNearest reports whether shader texture sampling uses nearest-neighbor filtering.
+func (m Material) FilterNearest() bool {
+	return m.flags&materialFlagFilterNearest != 0
+}
+
+// WithFilterNearest returns a copy of m with nearest-neighbor texture sampling enabled or disabled.
+func (m Material) WithFilterNearest(nearest bool) Material {
+	if nearest {
+		m.flags |= materialFlagFilterNearest
+	} else {
+		m.flags &^= materialFlagFilterNearest
+	}
+	return m
+}
+
 func MaterialFrosted(blur float32, tint Color) Material {
 	return Material{Kind: MaterialKindFrosted, Tint: tint, BlurRadius: max(blur, 0)}
 }
-func MaterialShader(shader gpu.ShaderSource, uniforms ...[3][4]float32) Material {
-	var u [3][4]float32
-	if len(uniforms) > 0 {
-		u = uniforms[0]
+
+// MaterialShader constructs a zero-allocation shader Material supporting static
+// Uniforms, L1 UniformChannels, Tex0..Tex3, BackdropBlur, FilterNearest, Tint,
+// and the host node's Radius/Corners/CornerStyle.
+func MaterialShader(shader gpu.ShaderSource, opts ...ShaderOpts) Material {
+	var o ShaderOpts
+	if len(opts) > 0 {
+		o = opts[0]
 	}
-	m := Material{Kind: MaterialKindShader, Uniforms: u}
+	var flags uint8
+	if o.FilterNearest {
+		flags |= materialFlagFilterNearest
+	}
+	m := Material{
+		Kind:            MaterialKindShader,
+		flags:           flags,
+		Tint:            o.Tint,
+		BackdropBlur:    max(o.BackdropBlur, 0),
+		Tex:             [4]gpu.TextureHandle{o.Tex0, o.Tex1, o.Tex2, o.Tex3},
+		Uniforms:        o.Uniforms,
+		UniformChannels: o.UniformChannels,
+	}
 	if shader == nil || !shader.Valid() {
 		return m
 	}
@@ -167,8 +223,11 @@ func (h Node) Material(m Material) Node {
 			m.Shader = v.UseShader(asset)
 		}
 	}
+	prev, had := v.materials[h.id]
 	setNodeSparse(v, h.id, sparseMaterial, &v.materials, m)
-	v.markVisualFacetDirty(h.id)
+	if !v.inScopeBuild || v.hdr(h.id).Flags&nodeFlagReusedBuild == 0 || !had || prev != m {
+		v.markNodeDirty(h.id, nodeDirtySubtreeEmit)
+	}
 	return h
 }
 
@@ -265,6 +324,96 @@ func (v *Root) emitMaterialGlassLayer(id NodeID, vis *visualFacet, rect geom.Rec
 	})
 }
 
+func (v *Root) emitShaderItem(
+	enc *rt.Encoder,
+	rect geom.RectF,
+	shader gpu.MaterialHandle,
+	tint [4]float32,
+	radii [4]float32,
+	cornerFlags scene.ItemFlags,
+	backdropBlur float32,
+	tex [4]gpu.TextureHandle,
+	filterNearest bool,
+	uniforms [3][4]float32,
+	uniformChannels [3][4]Channel,
+) rt.ItemHandle {
+	if enc == nil || !shader.Valid() || rect.W <= 0 || rect.H <= 0 || tint[3] <= 0 {
+		return rt.ItemHandle{}
+	}
+	var resolved [12]rt.ChannelID
+	var bank *rt.ChannelBank
+	if v != nil && v.surf != nil {
+		bank = v.surf.ChannelBank()
+	}
+	for r := range 3 {
+		for k := range 4 {
+			ch := uniformChannels[r][k]
+			if ch == (Channel{}) {
+				continue
+			}
+			if v != nil && v.surf != nil {
+				if id, liveVal, ok := v.resolveLiveChannel(ch, &v.ctx); ok && id.Valid() {
+					resolved[r*4+k] = id
+					uniforms[r][k] = liveVal
+					continue
+				}
+			}
+			uniforms[r][k] = ch.val
+		}
+	}
+	_ = bank
+	pid := enc.AllocParam(scene.ParamEntry{Color: uniforms[1], Scalars: uniforms[2]})
+	matID := igpu.MaterialID(shader)
+	t0, t1, t2, t3 := igpu.TextureID(tex[0]), igpu.TextureID(tex[1]), igpu.TextureID(tex[2]), igpu.TextureID(tex[3])
+	var bindID uint16
+	if t0 != 0 || t1 != 0 || t2 != 0 || t3 != 0 || backdropBlur > 0 {
+		var cbFlags uint32
+		if backdropBlur > 0 {
+			cbFlags |= scene.CustomBindBackdrop
+		}
+		bindID = enc.AllocCustomBinding(scene.CustomTexBinding{
+			Tex:          [4]uint16{t0, t1, t2, t3},
+			MatID:        matID,
+			BackdropBlur: backdropBlur,
+			Flags:        cbFlags,
+		})
+	}
+	extra0, flags := rt.PackRadii4(radii)
+	flags |= cornerFlags
+	if filterNearest {
+		flags |= scene.FlagFilterNearest
+	}
+	parXF := enc.CurrentTransform()
+	itemH := enc.EmitItem(scene.KindCustom, pid, 0, scene.PackXFFlags(parXF, flags),
+		[4]float32{float32(rect.X), float32(rect.Y), float32(rect.W), float32(rect.H)}, tint, uniforms[0], extra0,
+		[4]float32{float32(rect.X), float32(rect.Y), float32(rect.X + rect.W), float32(rect.Y + rect.H)},
+		scene.PackCustomRef(matID, bindID))
+	if itemH.Gen != 0 {
+		for slot := range 12 {
+			chID := resolved[slot]
+			if !chID.Valid() {
+				continue
+			}
+			cb := rt.ChannelBind{
+				TargetKind:  rt.TargetShaderUniform,
+				Channel:     chID,
+				UniformSlot: uint8(slot),
+				ParentXF:    parXF,
+				Bounds:      rect,
+			}
+			if slot < 4 {
+				cb.ItemSlot = itemH.Slot
+			} else if pid != 0 {
+				cb.TargetSlot = uint32(pid)
+			} else {
+				continue
+			}
+			enc.BindChannel(cb)
+		}
+	}
+	return itemH
+}
+
 func (v *Root) emitMaterialShader(id NodeID, hdr *nodeHeader, vis *visualFacet, rect geom.RectF, m Material, devOn bool) {
 	if m.Kind != MaterialKindShader || rect.W <= 0 || rect.H <= 0 {
 		return
@@ -280,20 +429,10 @@ func (v *Root) emitMaterialShader(id NodeID, hdr *nodeHeader, vis *visualFacet, 
 	}
 	tint := [4]float32{1, 1, 1, 1}
 	if !m.Tint.IsZero() {
-		if tint = m.Tint.Premul(); tint[3] <= 0 {
-			return
-		}
+		tint = m.Tint.Premul()
 	}
-	matID := igpu.MaterialID(shader)
-	pid := v.enc.AllocParam(scene.ParamEntry{Color: m.Uniforms[1], Scalars: m.Uniforms[2]})
-	var bindID uint16
-	if m.BlurRadius > 0 {
-		bindID = v.enc.AllocCustomBinding(scene.CustomTexBinding{MatID: matID, BackdropBlur: m.BlurRadius, Flags: scene.CustomBindBackdrop})
-	}
-	extra0, flags := rt.PackRadii4(vis.Radii)
-	it := v.enc.EmitItem(scene.KindCustom, pid, 0, scene.PackXFFlags(v.enc.CurrentTransform(), flags|v.cornerStyleFlagsFor(hdr.CornerStyle, vis.Radii, false)),
-		[4]float32{float32(rect.X), float32(rect.Y), float32(rect.W), float32(rect.H)}, tint, m.Uniforms[0], extra0,
-		[4]float32{float32(rect.X), float32(rect.Y), float32(rect.X + rect.W), float32(rect.Y + rect.H)}, scene.PackCustomRef(matID, bindID))
+	cornerFlags := v.cornerStyleFlagsFor(hdr.CornerStyle, vis.Radii, false)
+	it := v.emitShaderItem(v.enc, rect, shader, tint, vis.Radii, cornerFlags, m.BackdropBlur, m.Tex, m.FilterNearest(), m.Uniforms, m.UniformChannels)
 	if devOn && it.Gen != 0 {
 		v.enc.TagDevItem(it.Slot, uint64(id))
 	}
