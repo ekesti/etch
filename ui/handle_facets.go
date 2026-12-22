@@ -264,7 +264,7 @@ func (h Node) Transform3D(m [16]float32) Node {
 
 // NodeBindings is a zero-allocation value wrapper returned by Node.Bind()
 // for binding continuous L1 Channel values directly to GPU-animated node properties.
-// Call Node() to return to fluent Node chaining.
+// Call Node() to return to fluent Node chaining, or Body(fn) to declare child nodes directly.
 type NodeBindings struct {
 	h Node
 }
@@ -274,6 +274,10 @@ func (h Node) Bind() NodeBindings { return NodeBindings{h: h} }
 
 // Node returns the underlying Node so fluent chaining can continue after Bind().
 func (b NodeBindings) Node() Node { return b.h }
+
+// Body declares child nodes for the bound container and returns the underlying Node.
+// It is equivalent to b.Node().Body(fn).
+func (b NodeBindings) Body(fn func()) Node { return b.h.Body(fn) }
 
 func (b NodeBindings) Opacity(alpha Channel) NodeBindings {
 	b.h = b.h.Opacity(alpha.val)
@@ -390,6 +394,18 @@ func (h Node) ZOrder(z int32) Node {
 		}
 		v.hitOrderDirty = true
 		v.markVisualFacetDirty(h.id)
+	}
+	return h
+}
+
+// Apply invokes each non-nil modifier function in fns left-to-right on h and
+// returns the resulting Node. Prefer package-level or non-capturing functions
+// inside hot lists/loops to avoid per-frame closure allocations.
+func (h Node) Apply(fns ...func(Node) Node) Node {
+	for _, fn := range fns {
+		if fn != nil {
+			h = fn(h)
+		}
 	}
 	return h
 }
