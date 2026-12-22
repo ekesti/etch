@@ -27,15 +27,15 @@ grid cols=3 col_gap=2.8 row_gap=1.2 align=stretch {
   gfx: box "gfx/{gpu,svg,text}" sub="only gfx/* & internal/gfx/*" col=3 row=3
 }
 
-l3::s -> l2::n style=signal
-l2::s -> core::n style=signal
-core::s -> leaf::n
-l2::e --> int::w "whitelisted" color=red
-l2::e -> gfx::w
-gfx::s -> leaf::e
-ex::e --> l3::w
-cmd::e --> core::w
-native::e -> core::w
+l3#s -> l2#n style=signal
+l2#s -> core#n style=signal
+core#s -> leaf#n
+l2#e --> int#w "whitelisted" color=red
+l2#e -> gfx#w
+gfx#s -> leaf#e
+ex#e --> l3#w
+cmd#e --> core#w
+native#e -> core#w
 ```
 
 ## Complete Public Package Index

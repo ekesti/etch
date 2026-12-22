@@ -98,7 +98,7 @@ row gap=3 align=stretch {
   }
 }
 
-dim rowbox::w .. rowbox::e "Justify · main axis (W includes border + pad)" offset=-1.6
+dim rowbox#w .. rowbox#e "Justify · main axis (W includes border + pad)" offset=-1.6
 ```
 
 ### Alignment and Spacing

@@ -137,14 +137,14 @@ row gap=2.4 align=center {
   done: chip "Ship" accent detail="Verified build, tests, and live probes pass"
 }
 
-edit::e -> s1::w style=signal
-s1::e -> s2::w style=signal
-s2::e -> s3::w style=signal
-s3::e -> done::w style=signal
+edit#e -> s1#w style=signal
+s1#e -> s2#w style=signal
+s2#e -> s3#w style=signal
+s3#e -> done#w style=signal
 
-s1::s --> edit::s "compile / codegen" curve=smooth
-s2::s --> edit::s "assert / race" color=red curve=smooth
-s3::s --> edit::s "layout / pixel / jank" curve=smooth
+s1#s --> edit#s "compile / codegen" curve=smooth
+s2#s --> edit#s "assert / race" color=red curve=smooth
+s3#s --> edit#s "layout / pixel / jank" curve=smooth
 ```
 
 ::::steps

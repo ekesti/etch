@@ -41,7 +41,7 @@ RDG, `Caps`, `DirtyGrid`, `AtlasSync`, `PagedAtlas`, and `SceneUploadTracker` ar
 - **2 MiB L2 scratch atlas:** Reusable `2048 × 2048` atlas capped at `DefaultIMRScratchBudgetBytes = 2 << 20` keeps transient layers hot in L2.
 - **Per-group overflow:** Layers exceeding 2 MiB, `2048 × 2048`, or nested inside another scratch layer use scissored per-group RTs (`UseScissoredPerGroup`).
 - **DirectComposition:** Frameless/transparent windows present via `IDCompositionDevice` with premultiplied alpha.
-- **Dirty-rect present:** Submits physical damage rects to `IDXGISwapChain1::Present1`.
+- **Dirty-rect present:** Submits physical damage rects to `IDXGISwapChain1#Present1`.
 - **Diagnostics:** `ETCH_D3D12_ROV=1` (experimental ROV, default off); `ETCH_D3D12_SCISSORED_PER_GROUP=1` (forces per-group RTs).
 ::
 ::tab{label="Vulkan 1.3" value="vulkan" badge="IMR / TBDR"}
@@ -123,8 +123,8 @@ row gap=2.6 align=center {
 }
 
 in -> gate style=signal
-gate::e -> part::w "yes" style=signal accent
-gate::s --> full::w "no"
+gate#e -> part#w "yes" style=signal accent
+gate#s --> full#w "no"
 ```
 
 - **4-rect disjoint grid:** Inflates dirty rects by 1 DIP, clamps to viewport, merges rects within `dirtyMergePadDIP = 16.0` DIPs into at most `maxDirtyRects = 4` disjoint rects (merging minimum-area-waste pair on overflow).
@@ -251,12 +251,12 @@ row gap=3.4 align=center {
 }
 
 init -> probe style=signal
-probe::s -> active::n "OK" style=signal accent
-active::s --> retry::n "ErrDeviceLost" use=err
-retry::w -> active::w "recreate OK" style=signal
-probe::e --> sw::w "init failed" use=err
-active::e --> sw::w "early error" use=err
-retry::e --> sw::w "retry failed" use=err
+probe#s -> active#n "OK" style=signal accent
+active#s --> retry#n "ErrDeviceLost" use=err
+retry#w -> active#w "recreate OK" style=signal
+probe#e --> sw#w "init failed" use=err
+active#e --> sw#w "early error" use=err
+retry#e --> sw#w "retry failed" use=err
 ```
 
 - **First-frame safety net:** Any non-skipped GPU error before `firstPresented` switches that surface permanently to Software.

@@ -51,9 +51,9 @@ row gap=3.4 align=center {
   }
 }
 
-safe_rec.plain::w --> ui_rec.frame::e "copy by value"
-safe_rec.retained::w -> ui_rec.queries::e "Set / Post" style=signal
-safe_rec.handles::w --> ui_rec.loop::e "marshal"
+safe_rec.plain#w --> ui_rec.frame#e "copy by value"
+safe_rec.retained#w -> ui_rec.queries#e "Set / Post" style=signal
+safe_rec.handles#w --> ui_rec.loop#e "marshal"
 ```
 
 | Category | Representative Types | Lifetime and Thread Rule |

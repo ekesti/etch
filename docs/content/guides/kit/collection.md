@@ -29,9 +29,9 @@ row gap=3.2 align=center {
   }
 }
 
-ctrl::w -> scroll.vis::e "focus" style=signal
+ctrl#w -> scroll.vis#e "focus" style=signal
 jump --> ctrl "restore"
-jump::w --> scroll.ov2::e "scroll into view"
+jump#w --> scroll.ov2#e "scroll into view"
 ```
 
 ## `collection.Listbox[T]`

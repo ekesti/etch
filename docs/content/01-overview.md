@@ -79,15 +79,15 @@ row gap=2.8 align=center {
   uitest: box "ui/uitest" sub="headless test" accent use=tool detail="Deterministic virtual-clock test harness over public APIs"
 }
 
-cli::e --> core.etch::w "runs" use=tool
-uitest::w -> core.ui::e "drives" style=signal accent use=tool
-core.kit::s -> [core.etch::n, core.ui::n]
-core.etch::s -> core.sys::n
-core.ui::s -> core.motion::n
-[core.sys::s, core.motion::s] -> core.gfx::n
-core.native::s --> core.gpu::n
+cli#e --> core.etch#w "runs" use=tool
+uitest#w -> core.ui#e "drives" style=signal accent use=tool
+core.kit#s -> [core.etch#n, core.ui#n]
+core.etch#s -> core.sys#n
+core.ui#s -> core.motion#n
+[core.sys#s, core.motion#s] -> core.gfx#n
+core.native#s --> core.gpu#n
 
-dim core::w .. core::e "no internal/* imports from app or kit/*" offset=1.6 accent
+dim core#w .. core#e "no internal/* imports from app or kit/*" offset=1.6 accent
 ```
 
 ## Feature-to-docs quick finder

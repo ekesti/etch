@@ -31,10 +31,10 @@ row gap=2.4 align=center {
   }
 }
 
-bg::e -> q::w "Post / RunOnMain" style=signal
-q::e -> main::w style=signal
-main::e -> os::w style=signal
-main::e -> ui::w style=signal accent
+bg#e -> q#w "Post / RunOnMain" style=signal
+q#e -> main#w style=signal
+main#e -> os#w style=signal
+main#e -> ui#w style=signal accent
 
 note q "State.Set wakes scopes directly" side=s
 ```
@@ -443,14 +443,14 @@ col gap=2.4 align=center {
 }
 
 q -> bq style=signal
-bq::e -> cl::w style=signal
-cl::e -> sv::w style=signal
-sv::e -> wq::w style=signal
-wq::e -> done style=signal accent
+bq#e -> cl#w style=signal
+cl#e -> sv#w style=signal
+sv#e -> wq#w style=signal
+wq#e -> done style=signal accent
 
-bq::s --> cancel::w "Prevent" use=veto
-cl::s --> cancel::n "Prevent" use=veto
-wq::s --> cancel::e "Prevent" use=veto
+bq#s --> cancel#w "Prevent" use=veto
+cl#s --> cancel#n "Prevent" use=veto
+wq#s --> cancel#e "Prevent" use=veto
 ```
 
 - **OS Session Shutdown (`e.SessionEnding == true`):** On Windows (`WM_ENDSESSION`) and macOS (`applicationWillTerminate:`), the OS is logging out or shutting down. Etch fires `OnBeforeQuit`, each window's `OnClose`, `OnWillQuit`, and `OnQuit` with `e.SessionEnding = true`. Calling `e.PreventDefault()` is **ignored**, and all cleanup must complete **synchronously** without opening dialogs or waiting on goroutines. On Linux, logout/shutdown delivers `SIGTERM`, which runs the normal cancelable quit flow.

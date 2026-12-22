@@ -23,9 +23,9 @@ row gap=2.2 align=center {
   }
 }
 
-app::e -> win::w style=signal
-win::e -> root::w style=signal
-root::e -> [core::w, look::w, io::w]
+app#e -> win#w style=signal
+win#e -> root#w style=signal
+root#e -> [core#w, look#w, io#w]
 ```
 
 1. **One main thread, thread-safe everywhere else** — `etch` locks `main()` to the OS main thread and marshals cross-goroutine calls and `ui.State.Set` automatically.

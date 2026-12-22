@@ -73,13 +73,13 @@ row gap=2.8 align=center {
   }
 }
 
-[src::e, etch::e] -> build::w
-build::e -> bin::w "cross-compile" style=signal
-bin::e -> [gpu.metal::w, gpu.d3d::w, gpu.vk::w] style=signal
-bin::e --> gpu.sw::w
+[src#e, etch#e] -> build#w
+build#e -> bin#w "cross-compile" style=signal
+bin#e -> [gpu.metal#w, gpu.d3d#w, gpu.vk#w] style=signal
+bin#e --> gpu.sw#w
 
 mark orbit bin r=5.6 accent
-dim bin::w .. bin::e "nothing else to ship" offset=2.2 accent
+dim bin#w .. bin#e "nothing else to ship" offset=2.2 accent
 ```
 
 ::::
@@ -151,13 +151,13 @@ grid cols=4 col_gap=3 row_gap=1.2 align=stretch {
   leaf: box "Pointer hover" sub="L1 GPU lease" col=4 row=5
 }
 
-root::e -- [side::w, tool::w, edit::w, stat::w]
-edit::e -- [count::w, rows::w]
-stat::e -- hover::w
+root#e -- [side#w, tool#w, edit#w, stat#w]
+edit#e -- [count#w, rows#w]
+stat#e -- hover#w
 
-env::w -> tool::e "re-runs the scopes that read it" style=signal
-set::w -> count::e "re-runs this scope" style=signal
-leaf::w --> hover::e "GPU spring, no rebuild"
+env#w -> tool#e "re-runs the scopes that read it" style=signal
+set#w -> count#e "re-runs this scope" style=signal
+leaf#w --> hover#e "GPU spring, no rebuild"
 
 @step "Dark mode toggled" focus=[env, tool] caption="An environment change re-runs only Toolbar; Sidebar, Editor, 10,000 rows, and Status bar stay cached."
 @step "count.Set(3)" focus=[set, count] caption="A state mutation re-runs only Counter; the 10,000-row keyed list beside it keeps its layout and GPU segments."
@@ -197,8 +197,8 @@ app.v1 -> host.proc "frames" style=signal
 app.v2 -> host.proc "frames" style=signal
 edit.val -> app.v1 "patched in place" style=signal
 edit.code -> build.go style=signal
-build.go::e -> app.v2::s "swap" style=signal
-app.v1::e --> app.v2::w "state"
+build.go#e -> app.v2#s "swap" style=signal
+app.v1#e --> app.v2#w "state"
 edit.theme -> app.v2 "no rebuild" style=signal
 
 @step "Value tweak (Tier 0)" focus=[edit.val, app.v1, host.proc] caption="Constant/padding tweaks patch directly into the running app with zero rebuild."

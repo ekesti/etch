@@ -110,9 +110,9 @@ row gap=2.8 align=center {
   }
 }
 
-handle::e -> dense::w "index" style=signal
-dense::e --> pooled::w "opt-in"
-dense::e --> sparse::w "SparseMask"
+handle#e -> dense#w "index" style=signal
+dense#e --> pooled#w "opt-in"
+dense#e --> sparse#w "SparseMask"
 ```
 
 ### Value Nodes and Fine-Grained Scopes
@@ -189,12 +189,12 @@ row gap=2.4 align=center {
   main: box "RDGPlan" sub="zero steady allocs" accent detail="Linear pass plan executed into backend command buffers"
 }
 
-scene::e -> caps::w style=signal
-caps::n -> tbdr::w "TBDR / UMA" style=signal accent
-caps::s -> imr::w "Desktop IMR"
-tbdr::e -> blur::w style=signal accent
-imr::e -> blur::w
-blur::e -> main::w style=signal
+scene#e -> caps#w style=signal
+caps#n -> tbdr#w "TBDR / UMA" style=signal accent
+caps#s -> imr#w "Desktop IMR"
+tbdr#e -> blur#w style=signal accent
+imr#e -> blur#w
+blur#e -> main#w style=signal
 
 @step "TBDR Memoryless (Apple Silicon)" focus=[scene, caps, tbdr, blur, main] caption="On UMA/TBDR GPUs, isolated layers up to depth 4 stay in on-chip Tile SRAM with zero DRAM Store/Load."
 @step "IMR L2 Scratch (D3D12 / Vulkan)" focus=[scene, caps, imr, blur, main] caption="On desktop IMRs, scratch passes coalesce and hoist ahead of MainRender inside a 2 MiB L2 atlas."

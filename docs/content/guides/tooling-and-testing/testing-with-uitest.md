@@ -30,7 +30,7 @@ rnd -> asr
 nop --> asr
 stp --> ev "Settle()"
 
-dim tv::w .. asr::e "zero OS windows · zero display server · t.Parallel() safe" offset=-1.6 accent
+dim tv#w .. asr#e "zero OS windows · zero display server · t.Parallel() safe" offset=-1.6 accent
 ```
 
 ::callout
