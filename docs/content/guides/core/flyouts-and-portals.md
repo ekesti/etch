@@ -45,33 +45,6 @@ note app "Base ui.Root surface" side=e
 
 The core boundary is the **window edge**:
 
-```lineform
-@title "OS Flyout vs In-Window Portal Boundary"
-
-col gap=1.5 align=center {
-  trig: box "Trigger Element" sub="inside parent window" fill=solid
-  row gap=2.2 align=stretch {
-    p: group "In-Window Portal" badge="SAME ui.Root" {
-      col gap=1.0 align=stretch {
-        p1: box "Viewport Clamped" sub="breaks scroll & clip"
-        p2: box "Single Layout Pass" sub="Presence · instant uitest" fill=dots
-      }
-    }
-    f: group "OS Flyout Window" badge="SEPARATE WINDOW" {
-      col gap=1.0 align=stretch {
-        f1: box "WorkArea Clamped" sub="escapes window edge" accent
-        f2: box "Child ui.Root" sub="Shared Text·GPU·Provide" fill=dots
-      }
-    }
-  }
-}
-
-trig#s -> p.p1#n "Node.Portal" style=signal
-trig#s -> f.f1#n "c.OpenFlyout" style=signal accent
-p.p1#s -> p.p2#n style=signal
-f.f1#s -> f.f2#n style=signal
-```
-
 - **Use an OS Flyout** for context menus, select dropdowns near window edges, hover cards escaping compact toolbars, and system tray popovers (`FlyoutOptions.Tray`).
 - **Use an In-Window Portal** for modal dialogs, sheets, drawers, command palettes, in-app toasts, and tooltips that fit inside the window and benefit from instant zero-latency L1 `ui.Presence` transitions.
 
@@ -96,30 +69,38 @@ Hidden OS windows do not receive display-link ticks, so `Window.Show()` / `ShowI
 
 Every placement runs a four-step fallback chain inside the display's `WorkArea`:
 
-```lineform
-@title "FitContent fitBeforeShow & 4-Step WorkArea Fallback"
+```lineform inspector
+@title "FitContent & 4-Step WorkArea Placement Fallback"
 
-col gap=1.6 align=center {
-  fit: group "FitContent Sizing" badge="FRAME 1" dir=lr gap=1.5 {
-    shw: box "Show / ShowInactive" sub="hidden flyout" fill=solid
-    fbs: box "fitBeforeShow" sub="max-content measure" accent
-    rsz: box "Resize if Δ > 0.25" sub="clamped Min/Max" fill=dots
-  }
-  place: group "4-Step WorkArea Placement" badge="FALLBACK" {
-    grid cols=2 col_gap=1.8 row_gap=1.1 {
-      s1: box "1. Place" sub="Side + Align + Gap" row=1 col=1
-      s2: box "2. Flip" sub="opposite side / end" row=1 col=2 accent
-      s3: box "3. Slide" sub="shift into WorkArea" row=2 col=2
-      s4: box "4. Shrink" sub="inner Scroll scrolls" row=2 col=1 fill=dots
+manual {
+  work: group "Display WorkArea (Safe Screen Bounds · fitAndPlaceFlyout)" border=solid color=blue padding=0.8 {
+    col gap=1.0 {
+      top_space: region "" size=[27.2, 5.4] border=none
+      parent: group "Parent Window" fill=dots color=cyan padding=0.7 {
+        row gap=0.8 {
+          pane_lbl: region "Parent UI Surface" sub="Moves/resizes re-place" size=[11.4, 6.2] color=cyan
+          pane_pad: region "" size=[13.6, 6.2] border=none
+        }
+      }
     }
   }
+  anchor: box "Anchor" sub="Trigger rect" at=[16.0, 12.6] size=[6.2, 2.6] fill=solid accent detail="Anchor bounds in screen DIPs; call flyout.SetAnchor(bounds) when CanSetAnchor() is true"
+  s1: region "1. Place (Overflow)" sub="Side: Bottom + Gap" at=[16.0, 16.4] size=[10.2, 2.8] border=dashed fill=hatch color=red detail="Initial placement below Anchor overflows Display WorkArea bottom edge"
+  s2: box "2. Flip (Top)" sub="Overhangs right edge!" at=[25.0, 8.6] size=[10.2, 2.8] border=dashed fill=dots color=yellow detail="Flips to opposite side (Top), clearing bottom edge while overhanging right WorkArea edge"
+  s3: box "3. Slide (Clamped)" sub="Shifted into WorkArea" at=[14.0, 8.6] size=[10.2, 2.8] fill=solid color=cyan accent detail="Slides along cross-axis to fit cleanly inside Display WorkArea (atomic on Invalidate+SetAnchor)"
+  s4: box "4. Shrink + Scroll" sub="WorkArea.H + ScrollArea" at=[1.8, 2.6] size=[11.2, 3.6] fill=dots color=green detail="fitBeforeShow clamps to MaxHeight/WorkArea.Height on frame 1; inner ScrollArea scrolls"
 }
 
-fit.shw#e -> fit.fbs#w -> fit.rsz#w style=signal
-fit.fbs#s -> place.s1#n "anchor rect" style=signal accent
-place.s1#e -> place.s2#w "overflow?" style=signal
-place.s2#s -> place.s3#n "still?" style=signal
-place.s3#w -> place.s4#e "too big?" style=signal
+dim work#n:0 .. work#n:1 "Display WorkArea Width (fitWorkArea)" offset=-1.4 color=blue
+dim work#n:0 .. work#s:0 "WorkArea H" offset=-1.4 color=blue
+mark target anchor#s:0.5 r=0.45 color=magenta
+note s1 "Overflows WorkArea bottom" side=e n=1
+note s4 "fitBeforeShow: frame-1 exact size" side=e n=2
+
+@step "1. Place (Overflows Bottom)" focus=[anchor, s1] caption="Initial Side + Align + Gap placement below the anchor overflows the Display WorkArea bottom edge."
+@step "2. Flip to Opposite Side" focus=[anchor, s2] caption="Step 2 flips to Side: Top above the anchor — clearing the bottom edge, though wide flyouts may overhang the right edge."
+@step "3. Slide into WorkArea" focus=[anchor, s3] caption="Step 3 slides along the cross-axis so the flyout sits cleanly inside WorkArea bounds (atomic on Invalidate + SetAnchor)."
+@step "4. Shrink & Inner Scroll" focus=[anchor, s4] caption="Step 4 clamps to Min*/Max* and WorkArea.Height via fitBeforeShow on frame 1 so inner scrollable content scrolls."
 ```
 
 When the parent window moves or resizes, Etch re-places open flyouts automatically. While scrolling or dragging an anchor element inside the parent—or reusing a live flyout for a sibling trigger—call `flyout.SetAnchor(bounds)` (or `win.SetAnchor(rect)`). When you call `flyout.Invalidate()` followed by `flyout.SetAnchor(bounds)` on a `FitContent` flyout, Etch flushes the pending invalidation, re-measures against the new anchor's `WorkArea`, and moves and resizes the window atomically in one placement step without a 1-frame size or flip jump. Check `flyout.CanSetAnchor()` when deciding whether in-place repositioning is available on the active backend.
@@ -222,35 +203,6 @@ Under [`go tool etch dev`](/guides/tooling-and-testing/live-mode-and-devtools) l
 ## In-Window Portals (`Node.Portal`)
 
 Calling `.Portal(opts)` pulls a node out of normal layout flow (`Absolute()`), makes it hit-test opaque, and inserts it into the root's z-ordered `portalStack` (auto-assigning `1000 + seq` when `ZOrder == 0`; `kit/overlay` reserves `10000` for `Toaster` and `20000` for `Tooltip`, and internal drag previews use `1000000`).
-
-```lineform
-@title "Portal Modal Stack, DismissOnOutside & AnchorRef Resolution"
-
-col gap=1.5 align=center {
-  row gap=2.0 align=stretch {
-    dis: group "Input Dismissal Walk" badge="TOP-DOWN" {
-      col gap=1.0 align=stretch {
-        ev: box "Primary Click / Esc" sub="Button == 0 only" fill=solid
-        walk: box "Walk portalStack" sub="highest ZOrder first" accent
-        fire: box "OnDismiss(Reason)" sub="stops at ModalScope" fill=dots
-      }
-    }
-    anc: group "AnchorRef Post-Layout" badge="SCROLL-AWARE" {
-      col gap=1.0 align=stretch {
-        ref: box "AnchorRef Bounds" sub="world origin + scroll" fill=solid
-        res: box "resolveAnchors" sub="RTL swap + NoFlip" accent
-        clm: box "Clamp [Margin]" sub="viewport bounds" fill=dots
-      }
-    }
-  }
-  trap: box "FocusTrap (Opt-In)" sub="Tab wrap + RestoreFocus · FocusWithin walks AnchorRef" fill=hatch
-}
-
-dis.ev#s -> dis.walk#n -> dis.fire#n style=signal
-anc.ref#s -> anc.res#n -> anc.clm#n style=signal
-dis.fire#s -> trap#n "Modal != FocusTrap" style=dashed
-anc.clm#s -> trap#n "logical parent" style=dashed
-```
 
 ### Critical Portal Semantics
 

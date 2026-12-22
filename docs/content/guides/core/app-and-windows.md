@@ -24,30 +24,46 @@ Linux is **Wayland-only** (`xdg-shell`, requires `WAYLAND_DISPLAY`). Pure X11 or
 
 `etch.init()` locks the main goroutine via `runtime.LockOSThread()`. Call `etch.App.Run()` once from `main()`; **every other `etch` call is goroutine-safe** and marshals transparently over the FIFO `mainLoop` queue:
 
-```lineform
-@title "Main-Thread Marshaling"
+```lineform inspector
+@title "Main-Thread Marshaling & Reactive UI Path"
+@port_labels
 
-row gap=2.4 align=center {
-  bg: box "Worker / ui.Task" sub="any goroutine" fill=solid
-  col gap=1.6 align=stretch {
-    os_g: group "OS Main-Thread Queue" badge="FIFO" dir=lr gap=1.5 align=center {
-      q: bus "mainLoop FIFO" sub="lock-safe queue" fill=dots
-      main: box "App.Run()" sub="OS main thread" fill=solid
-      os: box "Native Toolkit" sub="AppKit · Win32 · WL"
+row gap=1.6 align=center {
+  bg: box "Worker / ui.Task" sub="any goroutine" size=[7.6, 5.2] fill=solid ports=[
+    { id="os", side=e, label="marshal", along=0.28 },
+    { id="st", side=e, label="state", along=0.72 }
+  ] detail="Background goroutines and ui.Task workers; every etch API and State.Set is goroutine-safe"
+  col gap=1.8 align=stretch {
+    os_g: group "OS Main-Thread Queue (runtime.LockOSThread)" badge="FIFO" padding=0.8 {
+      row gap=1.3 align=center {
+        q: bus "mainLoop FIFO" size=[7.8, 2.2] fill=dots color=cyan detail="Lock-safe FIFO queue fed by PostOnMain, RunOnMain, and cross-goroutine Window methods"
+        main: box "App.Run()" sub="OS main thread" size=[7.0, 3.6] accent ports=[
+          { id="ui", side=s, label="post", along=0.5 }
+        ] detail="Drains mainLoop FIFO on the locked OS main thread"
+        os: box "Native OS" sub="AppKit · Win32 · WL" color=blue detail="Platform windowing, menus, dialogs, and display driver"
+      }
     }
-    ui_g: group "Reactive UI Path" badge="SCOPES" dir=lr gap=2.0 align=center {
-      st: box "State.Set / Update" sub="wakes scopes directly" fill=dots
-      ui: box "ui.Root" sub="scopes · layout · emit" accent
+    ui_g: group "Reactive UI Path (Zero Native Wake)" badge="SCOPES" padding=0.8 {
+      row gap=1.8 align=center {
+        st: box "State.Set / Update" sub="mutex + eq check" color=green fill=dots detail="Marks only subscribed ui.Scopes dirty without touching OS toolkit"
+        ui: box "ui.Root" sub="scopes · layout · emit" size=[8.4, 3.6] accent ports=[
+          { id="dirty", side=w, label="dirty", along=0.5 },
+          { id="post", side=n, label="Post", along=0.5 }
+        ] detail="Rebuilds only dirty scopes on next turn (or full root on win.Update)"
+      }
     }
   }
 }
 
-bg#e -> os_g.q#w "Post / RunOnMain" style=signal
-bg#e -> ui_g.st#w "reactive" style=signal accent
-os_g.q#e -> os_g.main#w style=signal
-os_g.main#e -> os_g.os#w style=signal
-os_g.main#s -> ui_g.ui#n "Root.Post / Update" style=signal
-ui_g.st#e -> ui_g.ui#w "dirty scope" style=signal accent
+bg.os -> os_g.q#w "RunOnMain" style=signal color=cyan
+os_g.q#e -> os_g.main#w style=signal color=cyan
+os_g.main#e -> os_g.os#w style=signal color=blue
+os_g.main.ui -> ui_g.ui.post "Root.Post" style=dashed color=blue
+bg.st -> ui_g.st#w "Set / Update" style=signal color=green
+ui_g.st#e -> ui_g.ui.dirty style=signal color=green accent
+
+@step "1. OS & Window Marshal" focus=[bg, os_g.q, os_g.main, os_g.os, ui_g.ui] wires=[bg.os->os_g.q, os_g.q->os_g.main, os_g.main->os_g.os, os_g.main.ui->ui_g.ui.post] caption="RunOnMain, PostOnMain, and Window setters enqueue into mainLoop FIFO for the OS-locked main thread."
+@step "2. Reactive State.Set" focus=[bg, ui_g.st, ui_g.ui] wires=[bg.st->ui_g.st, ui_g.st->ui_g.ui.dirty] caption="State.Set/Update and Ref commands wake only subscribed ui.Scopes without blocking on OS toolkit calls."
 ```
 
 ### Startup Ordering (`WhenReady` and `settleShow`)
@@ -60,36 +76,30 @@ Native windows and display queries require an initialized platform driver:
 
 Register initial window creation inside `etch.App.WhenReady` before calling `etch.App.Run()`. When `NewWindow` receives valid `Content` with `Hidden: false`, Etch defers showing the window until the next turn of the main loop (`settleShow`) so the caller receives `*etch.Window` before frame 1 executes—eliminating nil-pointer races if your root builder closure captures `win`. Setting `Hidden: true` still draws frame 1 off-screen and fires `OnReadyToShow` so you can call `win.Show()` with zero blank flash.
 
-```lineform
-@title "Startup Ordering & settleShow First-Frame Flow"
+```lineform inspector
+@title "Startup Ordering & settleShow First-Frame Protocol"
 
-row gap=2.2 align=center {
-  boot_col: group "Startup (Main Thread)" gap=1.2 {
-    boot: chip "etch.init()" sub="LockOSThread" fill=solid
-    reg: box "App.WhenReady" sub="register before Run"
-    run: box "App.Run()" sub="boots OS driver" accent
-  }
-  col gap=1.4 align=stretch {
-    vis_g: group "Hidden: false (Default)" badge="SETTLESHOW" dir=lr gap=1.4 align=center {
-      vis: box "NewWindow" sub="returns *Window"
-      settle: box "settleShow" sub="next main-loop turn" accent
-      f1: box "Frame 1 + Show" sub="win ptr already valid" fill=dots
-    }
-    hid_g: group "Hidden: true (Off-Screen)" badge="EXPLICIT" dir=lr gap=1.4 align=center {
-      hid: box "NewWindow" sub="renders off-screen"
-      rdy: box "OnReadyToShow" sub="first frame presented"
-      shw: box "win.Show()" sub="zero blank flash" fill=dots
-    }
+sequence gap=2.9 {
+  main: box "main()" color=blue detail="Goroutine locked via etch.init() runtime.LockOSThread()"
+  app: box "etch.App" accent detail="Boots native OS driver and runs mainLoop"
+  win: box "OS Window" color=cyan detail="Native AppKit / Win32 / Wayland surface"
+  root: box "ui.Root" color=green detail="Retained arena builder attached via root.Content()"
+
+  note app "etch.init() locks OS thread"
+  main -> app "WhenReady(cb) · App.Run()"
+  app -> main "invoke WhenReady cb" color=cyan
+  main -> app "NewWindow(opts, root.Content())"
+  alt "Hidden: false (default — settleShow)" {
+    app --> main "returns *Window (win ptr valid)" color=green
+    app -> app "PostOnMain(settleShow)" color=blue
+    app -> root "Build & render Frame 1" color=green
+    app -> win "Show native window" style=signal accent
+  } else "Hidden: true (off-screen pre-render)" {
+    app -> root "Build & render Frame 1 off-screen" color=cyan
+    app --> main "OnReadyToShow()" color=yellow
+    main -> win "win.Show() (zero blank flash)" color=green
   }
 }
-
-boot_col.boot#s -> boot_col.reg#n style=signal
-boot_col.reg#s -> boot_col.run#n style=signal
-boot_col.run#e -> [vis_g.vis#w, hid_g.hid#w] style=signal
-vis_g.vis#e -> vis_g.settle#w style=signal accent
-vis_g.settle#e -> vis_g.f1#w style=signal accent
-hid_g.hid#e -> hid_g.rdy#w style=signal
-hid_g.rdy#e -> hid_g.shw#w style=signal
 ```
 
 ```go [main.go]
@@ -137,68 +147,13 @@ Match runtime errors from `NewWindow`, `NewFlyout`, and window setters against `
 
 Etch tracks every open window and flyout in creation order (`etch.Windows()`, `etch.WindowByID(id)`, `etch.FocusedWindow()`). Setting `WindowOptions.Parent` creates a child window that stays ordered above its parent (including across macOS Spaces and full-screen transitions) and closes automatically when the parent closes. Adding `Modal: true` blocks input to `Parent` (presenting as a native macOS sheet unless `Parent` is a flyout, which stays open until the modal closes).
 
-During parent teardown, Etch destroys child windows first and defers checking `App.OnWindowAllClosed` until the entire hierarchy has finished closing, preventing spurious premature shutdowns:
-
-```lineform
-@title "Multi-Window Registry & Child Window Teardown"
-
-col gap=1.5 align=center {
-  reg: store "Window Registry" sub="Windows() · WindowByID · FocusedWindow" fill=dots
-  row gap=2.0 align=start {
-    tree: group "Parent Ownership" badge="CASCADE" {
-      col gap=1.0 align=stretch {
-        main: box "Parent Window" fill=solid
-        child: box "Child / Modal Sheet" sub="Parent: main"
-        fly: box "Child OS Flyout" sub="Parent: main"
-      }
-    }
-    gate: group "Deferred Close Gate" badge="SHUTDOWN" {
-      col gap=1.0 align=stretch {
-        cls: box "parent.Close()" sub="destroys children first"
-        chk: diamond "Open Count\n== 0?"
-        all: box "OnWindowAllClosed" sub="no listener -> Quit" accent
-      }
-    }
-  }
-}
-
-reg#s -> tree.main#n style=dashed
-tree.main#s -> tree.child#n -> tree.fly#n style=signal
-tree.main#e -> gate.cls#w "close" style=signal
-gate.cls#s -> gate.chk#n -> gate.all#n "yes" style=signal accent
-```
+During parent teardown, Etch destroys child windows first and defers checking `App.OnWindowAllClosed` until the entire hierarchy has finished closing, preventing spurious premature shutdowns.
 
 Regular windows (`NewWindow`) also support `Panel: true` for Spotlight/launcher overlays that float over all Spaces and full-screen apps without activating the app on macOS, `TitleBarStyle: TitleBarHidden` / `TitleBarHiddenInset` for custom title bars (inset your content using `c.Env().TitleBar`), and `Vibrancy` / `SetInputRegion`. See [App and Windows API Reference](/reference/core/app-and-windows) for every option, property, and event.
 
 ## Persisting Window State (`StateKey`)
 
 Setting `WindowOptions.StateKey` (for example, `StateKey: "main"`) remembers and restores normal bounds, `Maximized`, and `FullScreen` across launches and `go tool etch dev` reloads:
-
-```lineform
-@title "Persisting Window State (StateKey)"
-
-col gap=1.5 align=center {
-  cap: group "Capture Path" badge="DEBOUNCED" dir=lr gap=1.1 {
-    mv: box "OnMove / OnResize" sub="normal bounds only"
-    deb: box "300ms Debounce" sub="coalesces drag frames" fill=dots
-    st: store "WindowStateStore" sub="DIP + PixelX/Y/W/H" accent
-  }
-  rst: group "Restore Path" badge="NEXT LAUNCH" dir=lr gap=1.1 {
-    nw: box "NewWindow\n(StateKey)" sub="overrides opts"
-    chk: diamond "≥100×50 DIP\nin WorkArea?"
-    col gap=0.9 align=stretch {
-      clm: box "Clamp WorkArea" sub="restore bounds" fill=solid
-      ctr: box "Keep Size & Center" sub="primary display" fill=hatch
-    }
-  }
-}
-
-cap.mv#e -> cap.deb#w -> cap.st#w style=signal
-cap.st#s -> rst.nw#n "window-state.json" style=dashed
-rst.nw#e -> rst.chk#w style=signal
-rst.chk#e -> rst.clm#w "yes" style=signal accent
-rst.chk#s -> rst.ctr#w "no (unplugged)" style=dashed
-```
 
 1. **Storage:** Defaults to `window-state.json` under `sys/paths.UserData`. Call `etch.App.SetWindowStateStore(store)` before creating the first keyed window to plug in your own database or settings file.
 2. **Capture:** Bounds changes debounce by **300 ms** so intermediate drag-resize frames are not written. While maximized, fullscreen, or minimized, Etch preserves the window's last **normal** bounds.
@@ -212,32 +167,6 @@ When a window moves across monitors with different DPI scales or refresh rates, 
 
 Etch separates **active window appearance** (`c.Env().Active`) from **keyboard focus** (`c.Env().Focused` / `Window.IsFocused()`):
 
-```lineform
-@title "Active Appearance (Env.Active) vs Keyboard Focus (Env.Focused)"
-
-col gap=1.5 align=center {
-  row gap=2.0 align=stretch {
-    par: group "Parent Window" badge="MAIN" {
-      col gap=1.0 align=stretch {
-        p_act: box "Env.Active = true" sub="keeps accent & vibrancy" accent
-        p_foc: box "Env.Focused = false" sub="blurred by flyout"
-      }
-    }
-    fly: group "Child OS Flyout" badge="FOCUSABLE" {
-      col gap=1.0 align=stretch {
-        f_act: box "Env.Active = true" sub="active surface chrome" accent
-        f_foc: box "Env.Focused = true" sub="receives key input" fill=solid
-      }
-    }
-  }
-  coal: box "scheduleActive (Next Main-Loop Turn)" sub="coalesces transient blur — zero 1-frame dim flash" fill=dots
-}
-
-par.p_foc#e -> fly.f_foc#w "opens flyout" style=signal
-par.p_act#s -> coal#n style=dashed
-fly.f_act#s -> coal#n style=dashed
-```
-
 - **Why both exist:** Opening a focusable child flyout (menu or popover) moves keyboard focus to the flyout and blurs the parent, yet the parent should stay visually active instead of dimming to inactive gray.
 - **Zero flicker:** Focus transitions coalesce on the next main-loop turn (`scheduleActive`), suppressing one-frame inactive flashes during focus handoffs.
 - **Panels and frame 1:** `Panel: true` windows and tray-anchored flyouts always report `Active == true`, and newly shown windows start `Active == true` on frame 1 (unless shown via `ShowInactive()`).
@@ -245,7 +174,7 @@ fly.f_act#s -> coal#n style=dashed
 
 ## Main-Thread Dispatch Rules (`RunOnMain`, `Update`, `Invalidate`)
 
-Etch has **no `ui.Dispatch` function**. Pick the dispatch path by what you need to touch (see the full decision diagram and table in [App and Windows API Reference](/reference/core/app-and-windows)):
+Etch has **no `ui.Dispatch` function**. Pick the dispatch path by what you need to touch (see the full dispatch table in [App and Windows API Reference](/reference/core/app-and-windows)):
 
 - **Mutating reactive UI state (preferred):** Call `state.Set(v)`, `state.Update(fn)`, or `state.Touch()` directly from any goroutine—only subscribed [`ui.Scope`](/guides/core/roots-scopes-and-state)s rebuild. Likewise, `ref.Focus`, `Blur`, `ScrollIntoView`, and `RequestDraw` are directly goroutine-safe.
 - **UI-thread-only queries without rebuilding root:** Call `root.Post(fn)` to run `ref.Bounds()`, `ref.ContentBounds()`, or `root.SyncTextInput()` on the UI thread with **zero root rebuild** (only scopes subscribed to any `ui.State` mutated inside `fn` rebuild).
@@ -268,34 +197,29 @@ Regular windows are sized by the user or `WindowOptions`, whereas OS-backed flyo
 
 A graceful quit starts from `etch.App.Quit()`, `SIGINT`/`SIGTERM` (a **second** signal exits immediately), the OS application Quit menu, or closing the last window when no `OnWindowAllClosed` listener is registered:
 
-```lineform
-@title "Graceful Quit Sequence"
+```lineform inspector
+@title "Graceful Quit Sequence & Veto Protocol"
 
-@style veto {
-  style=dashed
-  color=red
+sequence gap=2.5 {
+  caller: box "Caller / OS" color=blue detail="App.Quit(), SIGINT/SIGTERM (2nd exits now), OS Quit, or last window close"
+  app: box "etch.App" accent detail="Main-thread prepareQuitWith / endSession coordinator"
+  win: box "*Window" color=cyan detail="Each open window in creation-order snapshot"
+  store: box "Store / ui.Root" color=green detail="WindowStateStore, Root.Detach(), and ClipboardFlush"
+
+  note caller "Skip prompts if e.Reloading || e.SessionEnding"
+  caller -> app "Quit() / SIGTERM / SessionEnd"
+  app -> caller "OnBeforeQuit(e)" color=yellow
+  app -> win "OnClose(e) -> destroy()" color=cyan
+  win -> store "Root.Detach() (LIFO + cancel tasks)" color=green
+  app -> store "saveWindowStates()" color=blue
+  app -> caller "OnWillQuit(e)" color=yellow
+  alt "Vetoed via PreventDefault() (!SessionEnding)" {
+    app --> caller "OnQuitCanceled (quitting=false)" style=dashed color=red
+  } else "Proceed or SessionEnding (ignores PreventDefault)" {
+    app -> store "ClipboardFlush() · Stop loop (3s)" color=green
+    app -> caller "OnQuit() (root.WaitTasks)" style=signal accent
+  }
 }
-
-grid cols=4 col_gap=1.6 row_gap=1.8 align=center {
-  q: chip "Quit /\nSIGTERM" fill=solid row=1 col=1
-  bq: diamond "OnBefore\nQuit?" row=1 col=2
-  cl: diamond "Window.\nOnClose?" row=1 col=3
-  sv: box "Save\nWindowState" sub="flushes store" row=1 col=4
-
-  cancel: box "OnQuitCanceled" sub="resets isQuitting (unless SessionEnding)" fill=hatch color=red row=2 col=2 col_span=2
-  wq: diamond "OnWill\nQuit?" row=2 col=4
-
-  done: chip "Stop · OnQuit" sub="3s loop grace" accent row=3 col=4
-}
-
-q#e -> bq#w style=signal
-bq#e -> cl#w style=signal
-cl#e -> sv#w style=signal
-sv#s -> wq#n style=signal
-wq#s -> done#n style=signal accent
-bq#s --> cancel#n "Prevent" use=veto
-cl#s --> cancel#n "Prevent" use=veto
-wq#w --> cancel#e "Prevent" use=veto
 ```
 
 - **OS Session Shutdown (`e.SessionEnding == true`):** On Windows (`WM_ENDSESSION`) and macOS (`applicationWillTerminate:`), `e.PreventDefault()` is **ignored** and the OS may terminate the process as soon as `OnQuit` returns—complete cleanup synchronously without dialogs. On Linux, logout/shutdown sends `SIGTERM`, running the normal cancelable quit flow.

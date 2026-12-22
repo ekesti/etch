@@ -16,43 +16,72 @@ actions = [
 ]
 +++
 
-```lineform
+```lineform inspector
 @title "Etch Architecture Layers"
 
+@style pub { color=cyan style=signal }
+@style core { style=signal accent }
+
 row gap=1.8 align=center {
-  app: box "Your app" sub="Composes any public\npackage directly" size=[9.5, 4.8] fill=solid detail="Composes any public package directly — etch, ui, kit/*, motion, gfx/*, sys/*, i18n, native/*"
+  app: box "Your app" sub="Composes any public\npackage directly" size=[9.8, 5.2] fill=solid ports=[
+    { id="kit", side=e, along=0.3 },
+    { id="ui", side=e, along=0.7 }
+  ] detail="Composes any public package directly — etch, ui, kit/*, motion, gfx/*, sys/*, i18n, native/*"
   stack: group "Imports Only Point Down (TestSemanticTierImportDAG)" padding=0.8 {
     col gap=1.1 align=stretch {
       row gap=1.4 align=stretch {
-        l3: box "L3 · Headless kit" sub="Accessible widgets · public APIs only (no etch)" fill=dots detail="Accessible unstyled widgets over public APIs only — zero internal/* or etch"
-        svc: box "Host services & native" sub="sys/{dialog,menu,shell} · native/{macos,windows}" detail="Whitelisted root etch importers; native/linux omits etch"
+        l3: box "L3 · Headless kit" sub="Accessible widgets · public APIs only (no etch)" fill=dots ports=[
+          { id="in", side=w, along=0.5 },
+          { id="out", side=s, along=0.5 }
+        ] detail="Accessible unstyled widgets over public APIs only — zero internal/* or etch"
+        svc: box "Host services & native" sub="sys/{dialog,menu,shell} · native/{macos,windows}" ports=[
+          { id="out", side=s, along=0.5 }
+        ] detail="Whitelisted root etch importers; native/linux omits etch"
       }
       row gap=1.4 align=stretch {
-        l2: box "L2 · Retained UI" sub="SoA arena · scopes · ui/layout*.go · segments" fill=grid color=blue detail="SoA arena, fine-grained scopes, ui/layout*.go, and retained segments"
-        host: box "Root · etch" sub="Windows · flyouts · main-thread host" color=cyan detail="Root etch windows and flyouts, sitting above L1 internal/rt"
+        l2: box "L2 · Retained UI" sub="SoA arena · scopes · ui/layout*.go · segments" fill=grid color=blue ports=[
+          { id="app", side=w, along=0.5 },
+          { id="kit", side=n, along=0.5 },
+          { id="host", side=e, along=0.5 },
+          { id="sys", side=s, along=0.5 }
+        ] detail="SoA arena, fine-grained scopes, ui/layout*.go, and retained segments"
+        host: box "Root · etch" sub="Windows · flyouts · main-thread host" color=cyan ports=[
+          { id="svc", side=n, along=0.5 },
+          { id="ui", side=w, along=0.5 },
+          { id="l1", side=s, along=0.5 }
+        ] detail="Root etch windows and flyouts, sitting above L1 internal/rt"
       }
       row gap=1.4 align=stretch {
         sys: box "sys/* · i18n" sub="Clipboard · input · theme · locale · watch" detail="Cross-platform zero-CGO services; sys/transfer is a 0-import leaf"
-        l1: box "L1 · Compositor" sub="ChannelBank · scroll · HitIndex · DirtyGrid" accent detail="ChannelBank motion, inertial scroll, HitIndex, DirtyGrid, and Residency"
+        l1: box "L1 · Compositor" sub="ChannelBank · scroll · HitIndex · DirtyGrid" accent ports=[
+          { id="in", side=n, along=0.5 },
+          { id="l0", side=s, along=0.5 }
+        ] detail="ChannelBank motion, inertial scroll, HitIndex, DirtyGrid, and Residency"
       }
       row gap=1.4 align=stretch {
-        sub: box "OS substrate (c0)" sub="Zero-CGO AppKit, Win32, and Wayland" fill=solid detail="Zero-CGO drivers (c0, purego, wlx) for AppKit, Win32, and Wayland"
-        l0: box "L0 · Graphics" sub="GPUScene · RDGCompiler · Metal / D3D12 / Vk / SW" fill=hatch detail="GPUScene, RDGCompiler, and Metal / D3D12 / Vulkan / Software backends"
+        sub: box "OS substrate (c0)" sub="Zero-CGO AppKit, Win32, and Wayland" fill=solid ports=[
+          { id="sys", side=n, along=0.5 },
+          { id="drv", side=e, along=0.5 }
+        ] detail="Zero-CGO drivers (c0, purego, wlx) for AppKit, Win32, and Wayland"
+        l0: box "L0 · Graphics" sub="GPUScene · RDGCompiler · Metal / D3D12 / Vk / SW" fill=hatch ports=[
+          { id="in", side=n, along=0.5 },
+          { id="drv", side=w, along=0.5 }
+        ] detail="GPUScene, RDGCompiler, and Metal / D3D12 / Vulkan / Software backends"
       }
     }
   }
 }
 
-app#e -> stack.l3#w style=signal
-app#e -> stack.l2#w
-stack.l3#s -> stack.l2#n "public only" style=signal accent
-stack.svc#s -> stack.host#n "etch hooks"
-stack.l2#e -> stack.host#w
-stack.l2#s -> stack.sys#n
-stack.host#s -> stack.l1#n style=signal
-stack.sys#s -> stack.sub#n
-stack.l1#s -> stack.l0#n style=signal accent
-stack.l0#w -> stack.sub#e "os/driver"
+app.kit -> stack.l3.in use=pub
+app.ui -> stack.l2.app
+stack.l3.out -> stack.l2.kit "public only" use=core
+stack.svc.out -> stack.host.svc "etch hooks"
+stack.l2.host -> stack.host.ui
+stack.l2.sys -> stack.sys#n
+stack.host.l1 -> stack.l1.in use=pub
+stack.sys#s -> stack.sub.sys
+stack.l1.l0 -> stack.l0.in use=core
+stack.l0.drv -> stack.sub.drv "os/driver"
 ```
 
 ::::
@@ -63,7 +92,7 @@ title = "Cross-compile with\nplain go build"
 lead = "Build for macOS, Windows, and Linux from any machine, with no C compiler. At startup the app picks the native GPU backend, or falls back to software."
 +++
 
-```lineform
+```lineform inspector
 @title "Zero-CGO Cross-Compilation and Backend Selection"
 
 row gap=4.2 align=center {
@@ -100,7 +129,7 @@ title = "Full refresh rate,\nzero idle draw"
 lead = "Springs, scrolling, hover, press, focus, and layout moves run at your screen's refresh rate in the compositor. Your Go code only runs when state changes, and an idle window draws nothing."
 +++
 
-```lineform
+```lineform inspector
 @title "120 Hz Frame Budget and Zero Idle Draw"
 
 lanes size=[51, 0] {
@@ -109,21 +138,21 @@ lanes size=[51, 0] {
   phase "idle" from=8 to=12
 
   input: lane "Input" {
-    click: bar "click" from=0.15 to=1.15
-    scroll: bar "scroll" from=4.15 to=5.2
+    click: bar "click" from=0.15 to=1.15 detail="User click escalates to L2 only when a state handler runs"
+    scroll: bar "scroll" from=4.15 to=5.2 detail="Wheel and trackpad scroll stay 100% inside L1"
   }
   go: lane "Go UI" {
-    rebuild: bar "rebuild" sub="1 dirty scope" from=0.95 to=2.65
-    asleep: region "Go UI asleep" from=5.3 to=7.85
+    rebuild: bar "rebuild" sub="1 dirty scope" from=0.95 to=2.65 detail="Only the single scope reading mutated State rebuilds"
+    asleep: region "Go UI asleep" from=5.3 to=7.85 detail="Zero Go UI code runs during scrolling and L1 springs"
   }
   comp: lane "L1 Comp" {
-    springs: bar "springs" sub="patch scene" from=2.15 to=3.55 accent
-    scrollStep: bar "scroll" sub="hit + step" from=5.15 to=6.95 accent
+    springs: bar "springs" sub="patch scene" from=2.15 to=3.55 accent detail="Steps ChannelBank springs and patches GPUScene pools in place"
+    scrollStep: bar "scroll" sub="hit + step" from=5.15 to=6.95 accent detail="HitIndex + ChannelBank advance momentum scroll at 120 Hz"
   }
   gpu: lane "L0 GPU" {
-    draw1: bar "draw" from=3.05 to=3.9 fill=solid
-    draw2: bar "draw" sub="dirty rect" from=6.55 to=7.9 fill=solid
-    trim: bar "residency trim" sub="after idle" from=9.0 to=11.8 fill=hatch
+    draw1: bar "draw" from=3.05 to=3.9 fill=solid detail="RDGCompiler renders damaged region and presents on VSync"
+    draw2: bar "draw" sub="dirty rect" from=6.55 to=7.9 fill=solid detail="DirtyGrid clips GPU work to scissored damage rects"
+    trim: bar "residency trim" sub="after idle" from=9.0 to=11.8 fill=hatch detail="Residency steps down transient scratch at 2.5s / 20s with 0 goroutines"
   }
 
   idle: region "settled: 0 frames/sec" from=8.2 to=11.95 lanes=[input, go, comp]
@@ -131,6 +160,10 @@ lanes size=[51, 0] {
 
 input.click -> go.rebuild -> comp.springs -> gpu.draw1 style=signal
 input.scroll -> comp.scrollStep -> gpu.draw2 style=signal
+
+@step "1. Click rebuilds 1 dirty scope" focus=[input.click, go.rebuild, comp.springs, gpu.draw1] wires=[input.click->go.rebuild, go.rebuild->comp.springs, comp.springs->gpu.draw1] caption="A state-changing click wakes only the single dirty Go scope, then L1 steps springs and L0 presents."
+@step "2. Scroll runs 100% in L1" focus=[input.scroll, go.asleep, comp.scrollStep, gpu.draw2] wires=[input.scroll->comp.scrollStep, comp.scrollStep->gpu.draw2] caption="Scrolling steps momentum and hit-testing entirely in L1 + L0 dirty rects while Go UI sleeps."
+@step "3. Idle: 0 fps + residency trim" focus=[idle, gpu.trim] caption="Once channels settle, Etch draws 0 frames/sec and trims transient GPU scratch after idle."
 ```
 
 ::::
