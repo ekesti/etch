@@ -1,114 +1,49 @@
 +++
 title = "Shell and Desktop Integration"
 nav_title = "Shell and Desktop"
-description = "Desktop shell services (sys/shell), standard OS paths (sys/paths), system theme and accessibility preferences (sys/theme), and native spell-checking (sys/spelling)."
+description = "Practical walkthroughs for capability probing, system tray, notifications, single-instance locking, URL schemes, OS keychain secrets, global hotkeys, paths, theme, spelling, file watching, HTTP proxy resolution, and self-updates."
 +++
 
 # Shell and Desktop Integration
 
-Desktop OS integration :badge[sys/*]{variant="info"} :badge[CGO_ENABLED=0]{variant="accent"} spans four packages (`sys/shell`, `sys/paths`, `sys/theme`, `sys/spelling`): tray/notifications/secrets/hotkeys/power/network, standard OS directories, theme and accessibility prefs, and macOS spell-checking.
+Seven portable :badge[sys/*]{variant="info"} :badge[CGO_ENABLED=0]{variant="accent"} packages handle desktop OS integration outside your window canvas: `sys/shell`, `sys/paths`, `sys/theme`, `sys/spelling`, `sys/watch`, `sys/proxy`, and `sys/updater`.
 
-## 1. Desktop Shell Services (`sys/shell`)
+For exhaustive API signatures, capability probe tables, all 14 `paths.Name` directories, `Availability` states, and option fields, see the [Shell & System Reference](/reference/platform/shell-and-system) and the [Platform Capability Probe Index](/reference/platform).
 
-### Capability Probing and Parity Matrix
+## 1. Capability-Probing Mindset (`sys/shell`)
 
-Probe runtime support—especially on Linux (**Wayland-only** with optional D-Bus/XDG portals) and unbundled macOS runs. All `shell.*Supported()` functions require an initialized [`etch.App`](../core/app-and-windows.md) (`WhenReady` or later).
+Desktop capabilities are not uniform—Linux Wayland compositors expose tray icons, global hotkeys, notifications, and secret stores through optional D-Bus/XDG portals, while macOS login items require a bundled `.app` on macOS 13+. Treat every optional shell service as **probe-first inside `etch.App.WhenReady`**:
 
-| Capability | Probe | macOS | Windows | Linux |
-| :--- | :--- | :--- | :--- | :--- |
-| System Tray (`NewTray`) | `TraySupported()` | Yes | Yes | Conditional: D-Bus StatusNotifierItem / AppIndicator |
-| Global Hotkeys (`GlobalShortcut`) | `GlobalShortcutsSupported()` | Yes | Yes | Conditional: `org.freedesktop.portal.GlobalShortcuts` |
-| OS Keychain (`Secrets`) | `SecretsSupported()` | Yes (Keychain) | Yes (Credential Manager) | Conditional: D-Bus Secret Service |
-| Launch at Login (`SetOpenAtLogin`) | `LoginItemSupported()` | Conditional: `.app` bundle + `SMAppService` (13+) | Yes | Yes (XDG autostart `.desktop`) |
-| Quick Look (`PreviewItem`) | `PreviewItemSupported()` | Yes (`QLPreviewPanel`) | No | No |
-| Move to Trash (`TrashItem`) | `TrashSupported()` | Yes | Yes | Yes |
-| Recent Docs (`AddRecentDocument`) | `RecentDocumentsSupported()` | Yes (`NSDocumentController` + JSON) | Yes (`SHAddToRecentDocs` + JSON) | Local JSON + `RoleOpenRecent` only |
-| Notifications (`NewNotification`) | `NotificationsSupported()` | Yes | Yes | Conditional: notification daemon |
-| URL Schemes (`RegisterURLScheme`) | `IsURLSchemeRegistered(s)` | Bundle `Info.plist` + Launch Services | Dynamic `Register`/`Unregister` | Dynamic `Register`/`Unregister` |
-| Single Instance / Power / Network / Open / Icons / Beep | *(always available)* | Yes | Yes | Yes |
+- Call `shell.*Supported()` and `shell.NewTray` inside `WhenReady` (calling them on the main thread before `etch.App.Run()` panics).
+- Hide or downgrade UI toggles when a probe returns `false` instead of surfacing dead controls.
+- Keep shell callbacks (`Tray.OnClick`, `Notification.OnClick`, `GlobalShortcut`, `Power.*`, `Network.OnChanged`, `OnSecondInstance`) non-blocking—they run on the **main thread**.
 
-### Shell Helpers
+### System Tray, Notifications, and Shell Helpers
 
-```go [shell_helpers.go]
-_ = shell.OpenExternal("https://example.com/docs")
-_ = shell.OpenPath("/Users/alex/report.pdf")
-_ = shell.ShowItemInFolder("/Users/alex/report.pdf")
-_ = shell.TrashItem(tempPath)
-trashDest, err := shell.TrashItemResult(oldFile)
+A system tray icon (`shell.NewTray`) can either open a native `sys/menu` or anchor a borderless OS flyout (`etch.FlyoutOptions{Tray: tray.Anchor()}`). On macOS, setting `IconIsTemplate: true` automatically adapts the icon to light/dark menu bars, and `MonospacedTitle: true` prevents horizontal jitter for numeric badges or timers.
 
-if shell.PreviewItemSupported() {
-	_ = shell.PreviewItem("/Users/alex/diagram.png")
-}
+::code-group
 
-filePNG, err := shell.FileIcon("/Users/alex/report.pdf", 32)
-typePNG, err := shell.TypeIcon(".md", 32) // leading dot trimmed
-
-apps, err := shell.InstalledApps()
-defaultBrowser, err := shell.DefaultApp("https://example.com")
-_ = shell.LaunchApp(defaultBrowser)
-shell.Beep()
-```
-
-### System Tray (`shell.NewTray`)
-
-Call `NewTray` inside `WhenReady` or later (panics on main thread before ready; blocks from background goroutines).
-
-::param-field{name="ID" type="string" default=""}
-Stable identifier for the tray item.
-::
-::param-field{name="Icon / IconIsTemplate" type="[]byte / bool" default="nil / false"}
-PNG icon bytes; `IconIsTemplate: true` tints for macOS light/dark menu bars.
-::
-::param-field{name="Title / MonospacedTitle" type="string / bool" default='"" / false'}
-macOS text beside icon; `MonospacedTitle` uses tabular numerals for counters/timers.
-::
-::param-field{name="ToolTip" type="string" default=""}
-Hover tooltip string.
-::
-::param-field{name="Menu" type="*menu.Menu" default="nil"}
-When `nil`, left-click fires `OnClick` (and enables activation).
-::
-
-```go [tray.go]
-if shell.TraySupported() {
-	tray, err := shell.NewTray(shell.TrayOptions{
-		ID: "com.example.notes.tray", Icon: trayIconPNG, IconIsTemplate: true,
-		Title: "3", MonospacedTitle: true, ToolTip: "Notes — 3 reminders", Menu: trayMenu,
-	})
-	if err != nil {
-		return err
+```go [tray_and_helpers.go]
+etch.App.WhenReady(func() {
+	if shell.TraySupported() {
+		tray, err := shell.NewTray(shell.TrayOptions{
+			ID: "com.example.notes.tray", Icon: trayIconPNG, IconIsTemplate: true,
+			Title: "3", MonospacedTitle: true, ToolTip: "Notes — 3 reminders",
+		})
+		if err == nil {
+			tray.OnClick(func() { toggleTrayFlyout(tray.Anchor()) })
+			tray.OnAppearanceChange(func() { updateTrayIconForBar(tray.Dark()) })
+		}
 	}
-	defer tray.Destroy()
 
-	offClick := tray.OnClick(func() { toggleQuickCaptureWindow() })
-	defer offClick()
-	_ = etch.FlyoutOptions{Tray: tray.Anchor()} // anchor OS flyout to tray icon
-	_ = tray.OnAppearanceChange(func() { updateTrayIconForBar(tray.Dark()) })
-}
+	_ = shell.OpenExternal("https://example.com/docs")
+	_ = shell.ShowItemInFolder(reportPath)
+	if shell.PreviewItemSupported() {
+		_ = shell.PreviewItem(diagramPath) // macOS Quick Look
+	}
+})
 ```
-
-| Symbol | Signature | Behavior |
-| :--- | :--- | :--- |
-| `Anchor` / `Bounds` | `Anchor() *etch.TrayAnchor`, `Bounds() etch.Rectangle` | Anchor handle for `etch.NewFlyout` and screen geometry. |
-| `SetIcon` / `SetTitle` / `SetToolTip` | `SetIcon([]byte, bool) error`, `SetTitle(string)`, `SetToolTip(string)` | Live visual updates. |
-| `SetMenu` / `Menu` / `PopUpMenu` | `SetMenu(*menu.Menu)`, `Menu() *menu.Menu`, `PopUpMenu()` | Manage or programmatically open attached menu. |
-| `Dark` / `OnAppearanceChange` | `Dark() bool`, `OnAppearanceChange(func()) func()` | Menu-bar/taskbar theme state and live updates. |
-| `OnClick` / `OnRightClick` / `Destroy` | `OnClick(func()) func()`, `OnRightClick(func()) func()`, `Destroy()` | Main-thread click hooks and teardown. |
-
-### Desktop Notifications (`shell.NewNotification`)
-
-::param-field{name="ID" type="string" default="auto"}
-Auto-generated as `"etch-<random>"` when empty.
-::
-::param-field{name="Title / Subtitle / Body" type="string" default=""}
-Primary notification text lines.
-::
-::param-field{name="Silent / Group" type="bool / string" default='false / ""'}
-Suppresses sound; groups related notifications.
-::
-::param-field{name="Image / Sender" type="[]byte / *NotificationSender" default="nil"}
-Optional attachment bytes or DM sender (`{ID, Name, Avatar}`).
-::
 
 ```go [notifications.go]
 if shell.NotificationsSupported() {
@@ -117,129 +52,103 @@ if shell.NotificationsSupported() {
 		Body: "All changes were merged cleanly.", Group: "sync", Image: previewPNG,
 		Sender: &shell.NotificationSender{ID: "user-42", Name: "Sam", Avatar: avatarPNG},
 	})
-	n.OnClick(func() { focusMainWindow() })
+	n.OnClick(func() { focusMainWindow() }) // or global etch.App.OnNotificationClick(func(id string))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := n.ShowContext(ctx); errors.Is(err, shell.ErrNotificationsDenied) {
-		// permission denied in OS settings
+		// user disabled notifications in OS settings
 	}
 }
 ```
 
-| Symbol | Signature | Behavior |
-| :--- | :--- | :--- |
-| `Show` / `ShowContext` | `Show() error`, `ShowContext(context.Context) error` | Presents notification; canceling `ctx` during prompt removes it if delivered later. |
-| `ID` / `Close` / `ClearNotifications` | `ID() string`, `Close()`, `shell.ClearNotifications()` | Inspect, dismiss one, or clear all app notifications. |
-| `OnClick` / `App.OnNotificationClick` | `OnClick(func()) func()`, `etch.App.OnNotificationClick(func(string))` | Per-instance or global (survives object drop / restart) click handler. |
+::
 
-### URL Schemes and Single-Instance Locking
+### Single-Instance Locking, Deep Links, and Login Items
 
-```go [deeplink.go]
-_ = shell.RegisterURLScheme("myapp")
-_ = shell.IsURLSchemeRegistered("myapp")
-etch.App.OnOpenURL(func(rawURL string) { openNoteFromDeepLink(rawURL) })
-_ = shell.UnregisterURLScheme("myapp") // Windows / Linux
+Call `etch.App.SetName(...)` and `shell.RequestSingleInstanceLock()` early in `main()`—before `etch.App.Run()`—so duplicate launches exit immediately after handing their command-line arguments and activation token over to the running primary process:
+
+```lineform
+@title "sys/shell Single-Instance Lock, Socket Handoff & Deep-Link Routing"
+
+col gap=1.5 align=center {
+  row gap=2.2 align=stretch {
+    p1: group "Primary Instance" badge="LOCK HOLDER" {
+      col gap=1.1 align=stretch {
+        lk: box "flock / LockFileEx" color=green sub="Acquires exclusive lock"
+        sock: box "Private Unix Socket" sub="0o600 · XDG_RUNTIME_DIR" accent
+      }
+    }
+    p2: group "Second Launch" badge="FORWARDER" border=dashed {
+      col gap=1.1 align=stretch {
+        retry: box "Lock Busy?" color=yellow sub="Backoff up to 30s if exiting"
+        fwd: box "Forward Payload" sub="Args · WD · ActivationToken"
+        exit: chip "Return false, Exit" fill=dots
+      }
+    }
+  }
+  main: box "Primary Main Thread (Activation Context)" color=cyan sub="OnSecondInstance -> App.OnOpenURL / OnOpenFile -> win.Focus()" detail="Forwards XDG_ACTIVATION_TOKEN / DESKTOP_STARTUP_ID so Wayland & Windows allow focus stealing"
+}
+
+p1.lk#s -> p1.sock#n "listen" style=signal color=green
+p2.retry#s -> p2.fwd#n "dial socket" style=signal
+p2.fwd#s -> p2.exit#n "ack=1" style=dashed
+p2.fwd#w -> p1.sock#e "JSON handoff" style=signal accent
+p1.sock#s -> main#n "PostMain + WithActivationToken" style=signal color=cyan
 ```
 
-On macOS, also declare `CFBundleURLTypes` in `Info.plist` via [`etch.json`](../../reference/cli.md) and `go tool etch build --bundle`.
-
-```go [single_instance.go]
+```go [single_instance_and_deeplink.go]
 func main() {
-	etch.App.SetName("MyNotes")
+	etch.App.SetName("MyNotes") // set before RequestSingleInstanceLock
 	primary, err := shell.RequestSingleInstanceLock()
 	if err != nil {
 		log.Fatal(err)
 	}
 	if !primary {
-		return // args forwarded to primary instance
+		return // args & activation token handed off to primary instance
 	}
+
 	shell.OnSecondInstance(func(args []string, workingDir string) {
-		mainWin.Focus() // runs in Wayland/Windows activation token context
+		mainWin.Focus() // runs inside Wayland/Windows activation token context
 		handleArgs(args, workingDir)
+	})
+	etch.App.OnOpenURL(func(rawURL string) { openNoteFromDeepLink(rawURL) })
+	etch.App.OnOpenFile(func(path string) { openDocument(path) }) // also triggered by menu.RoleOpenRecent
+
+	etch.App.WhenReady(func() {
+		_ = shell.RegisterURLScheme("myapp") // Windows/Linux; macOS also needs etch.json urlSchemes
+		if shell.WasOpenedAtLogin() {
+			startMinimizedToTray()
+		}
 	})
 	etch.App.Run()
 }
 ```
 
-Uses an exclusive non-blocking file lock (`flock` on Unix, `LockFileEx` on Windows) plus a per-user/per-app Unix socket (`$XDG_RUNTIME_DIR` or temp dir); retries up to 30s if a previous instance is exiting and forwards `XDG_ACTIVATION_TOKEN` / `DESKTOP_STARTUP_ID`.
+On macOS, custom URL schemes also require `CFBundleURLTypes` in `Info.plist`—configure `"urlSchemes": ["myapp"]` in `etch.json` and bundle with `go tool etch build --bundle` ([`etch` CLI Reference](/reference/tooling/cli)). For recent files, `shell.AddRecentDocument(path)` persists up to 10 entries in `recent-documents.json` and refreshes `menu.RoleOpenRecent` automatically.
 
-### Recent Documents and Launch at Login
+### Keychain Secrets, Power, Network, and Global Hotkeys
 
-```go [recent_and_login.go]
-_ = shell.AddRecentDocument("/Users/alex/notes/roadmap.md") // persists up to 10 in recent-documents.json
-recent := shell.RecentDocuments()                           // filters missing paths; refreshes RoleOpenRecent
-_ = shell.ClearRecentDocuments()
+- **`shell.Secrets`** stores small credentials in macOS Keychain, Windows Credential Manager, or Linux Secret Service. Values are strictly capped at **`shell.MaxSecretSize` (2,560 bytes)**—store an encryption key in `Secrets` and keep larger encrypted files in `paths.UserData`. When called on the main thread, `Secrets.{Get,Set,Delete}` offload blocking keyring I/O while pumping native events so OS unlock prompts never deadlock your UI.
+- **`shell.Power` and `shell.Network`** provide idempotent sleep/App-Nap assertions (`KeepAwake`, `KeepRunning`) and main-thread lifecycle hooks (`OnSuspend`, `OnResume`, `OnLockScreen`, `OnUnlockScreen`, `Network.OnChanged`).
+- **`shell.GlobalShortcut`** registers system-wide hotkeys after `App.Run()` using [Accelerator Syntax](/reference/platform/menus-dialogs-clipboard#accelerator-syntax). Always use `RegisterWith` with a human-readable `Description` and `OnKeys` callback so Wayland's XDG GlobalShortcuts portal can display the action and report user-rebound combos.
 
-if shell.LoginItemSupported() {
-	_ = shell.SetOpenAtLogin(true)
-	_ = shell.OpenAtLogin()
-}
-if shell.WasOpenedAtLogin() { // --etch-opened-at-login stripped at init
-	startMinimizedToTray()
-}
-```
-
-Clicking a `menu.RoleOpenRecent` entry triggers `etch.App.OnOpenFile(func(path string) { ... })`.
-
-### Power and Network Singletons
-
-```go [power_network.go]
-offSuspend := shell.Power.OnSuspend(func() { flushOpenFiles() })
-releaseAwake := shell.Power.KeepAwake("Exporting video", true) // display=true keeps screen on
-releaseRun := shell.Power.KeepRunning("Background indexing")   // prevents macOS App Nap
-defer func() { offSuspend(); releaseAwake(); releaseRun() }()
-
-status := shell.Network.Status() // NetworkStatus{Online, Metered}
-offNet := shell.Network.OnChanged(func(s shell.NetworkStatus) { setOfflineBanner(!s.Online) })
-defer offNet()
-```
-
-| Singleton | Methods | Behavior |
-| :--- | :--- | :--- |
-| `shell.Power` | `OnSuspend`, `OnResume`, `OnLockScreen`, `OnUnlockScreen` | Main-thread lifecycle hooks (each returns `off func()`). |
-| `shell.Power` | `KeepAwake(reason string, display bool) func()`, `KeepRunning(reason string) func()` | Idempotent sleep / App Nap assertions. |
-| `shell.Power` | `IsOnBattery() bool`, `IdleTime() time.Duration` | Power source and user idle duration. |
-| `shell.Network` | `Status() NetworkStatus`, `OnChanged(func(NetworkStatus)) func()` | Fires on main thread only when `Online` or `Metered` changes. |
-
-### OS Keychain Secrets (`shell.Secrets`)
-
-```go [secrets.go]
+```go [secrets_power_hotkeys.go]
 if shell.SecretsSupported() {
-	if err := shell.Secrets.Set("refresh-token", []byte(tok)); err != nil {
+	syncSecrets := shell.Secrets.Service("com.example.notes.sync")
+	if err := syncSecrets.Set("refresh-token", []byte(tok)); err != nil {
 		return err
 	}
-	raw, err := shell.Secrets.Get("refresh-token")
-	if errors.Is(err, shell.ErrSecretNotFound) { /* unset */ }
-	_ = shell.Secrets.Delete("refresh-token")
-
-	syncSecrets := shell.Secrets.Service("com.example.notes.sync")
-	_ = syncSecrets.Set("api-key", []byte(key))
+	raw, err := syncSecrets.Get("refresh-token")
+	if errors.Is(err, shell.ErrSecretNotFound) { /* prompt sign-in */ }
+	_ = raw
 }
-```
 
-::callout
-+++
-type = "important"
-title = "Limits and deadlock prevention"
-+++
-Values are capped at **`shell.MaxSecretSize` (2560 bytes)**; service and key names must be non-empty, `<= 256` bytes, with no NUL (`\x00`). On the main thread, `Get`/`Set`/`Delete` offload blocking keyring I/O while pumping events so unlock prompts never deadlock the UI.
-::
+releaseAwake := shell.Power.KeepAwake("Exporting video", true) // display=true keeps screen on
+releaseRun := shell.Power.KeepRunning("Background indexing")   // prevents macOS App Nap
+defer func() { releaseAwake(); releaseRun() }()
 
-### Global Hotkeys (`shell.GlobalShortcut`)
-
-Call after `etch.App.Run` initializes. Uses [accelerator syntax](./menus-dialogs-and-clipboard.md#accelerator-syntax).
-
-::param-field{name="Description" type="string" default=""}
-Human-readable label shown by XDG Desktop Portal dialogs on Wayland.
-::
-::param-field{name="OnKeys" type="func(keys string)" default="nil"}
-Reports the actual bound combo if the Wayland portal lets the user rebind it.
-::
-
-```go [global_shortcut.go]
 if shell.GlobalShortcutsSupported() {
-	_ = shell.GlobalShortcut.Register("CmdOrCtrl+Shift+Space", toggleQuickLauncher)
 	_ = shell.GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+N", shell.GlobalShortcutOptions{
 		Description: "Capture a quick note",
 		OnKeys:      updateShortcutHint,
@@ -247,145 +156,105 @@ if shell.GlobalShortcutsSupported() {
 }
 ```
 
-| Symbol | Signature | Behavior |
-| :--- | :--- | :--- |
-| `Register` / `RegisterWith` | `Register(acc string, fn func()) error`, `RegisterWith(acc, opts, fn) error` | Binds system-wide shortcut; `fn` runs on main thread. |
-| `IsRegistered` | `IsRegistered(acc string) bool` | Checks active binding state. |
-| `Unregister` / `UnregisterAll` | `Unregister(acc string)`, `UnregisterAll()` | Releases one or all shortcuts. |
+## 2. Standard Paths, Theme, and Spell-Checking (`sys/paths`, `sys/theme`, `sys/spelling`)
 
-## 2. Standard OS Paths (`sys/paths`)
+- **`sys/paths`** is safe before `App.Run()`. `paths.UserData`, `paths.Cache`, and `paths.Logs` auto-create (`0o755`) on first `Get`; `paths.Resources` points to `Contents/Resources` inside a macOS `.app`, beside the binary on Windows/Linux, or `./resources` under `go run`/`go test`. Override any path for portable mode or isolated tests via `paths.Set(paths.UserData, dir)` (`""` clears).
+- **`sys/theme`** exposes atomic appearance and accessibility reads (`IsDark`, `SystemIsDark`, `Preferences`, `SetSource`, `OnUpdated`) plus `WindowButtons()` for frameless custom titlebars (returns `Start=[Close,Min,Max]` on macOS, `End=[Min,Max,Close]` on Windows/Linux, and empty on tiling WMs). **Inside `ui.Root`, prefer `c.Env()`** over `sys/theme` so scopes subscribe and rebuild automatically.
+- **`sys/spelling`** binds macOS `NSSpellChecker` (spelling/grammar `Issue`s using **UTF-8 byte offsets**, suggestions, shared user dictionary, and main-thread inline `Predict`). On Windows and Linux, `spelling.Available()` returns `false` and all calls act as safe no-ops.
 
-Safe before `etch.App.Run`. Override with `paths.Set(name, dir)` (empty string clears).
-
-```go [paths.go]
-userDataDir, err := paths.Get(paths.UserData) // auto-created (0o755)
-paths.Set(paths.UserData, tempTestDir)        // portable mode / tests
-paths.Set(paths.UserData, "")                 // clear override
-```
-
-| Constant (`paths.Name`) | Auto-Created | macOS | Windows | Linux |
-| :--- | :--- | :--- | :--- | :--- |
-| `paths.Home` | No | `os.UserHomeDir()` | `os.UserHomeDir()` | `os.UserHomeDir()` |
-| `paths.AppData` | No | `~/Library/Application Support` | `%AppData%` | `$XDG_CONFIG_HOME` (`~/.config`) |
-| `paths.UserData` | **Yes** | `~/Library/Application Support/<App>` | `%AppData%\<App>` | `$XDG_CONFIG_HOME/<App>` |
-| `paths.Cache` | **Yes** | `~/Library/Caches/<App>` | `%LocalAppData%\<App>` | `$XDG_CACHE_HOME/<App>` |
-| `paths.Logs` | **Yes** | `~/Library/Logs/<App>` | `%AppData%\<App>\logs` | `$XDG_CONFIG_HOME/<App>/logs` |
-| `paths.Resources` | No | `<Bundle>.app/Contents/Resources` (or `./resources`) | Exe dir (or `./resources`) | Exe dir (or `./resources`) |
-| `paths.Temp` / `Exe` | No | `os.TempDir()` / `os.Executable()` | `os.TempDir()` / `os.Executable()` | `os.TempDir()` / `os.Executable()` |
-| `Desktop`, `Documents`, `Downloads`, `Music`, `Pictures`, `Videos` | No | `~/<Folder>` (`Movies` for Videos) | Known Folders (follows OneDrive) | `$XDG_*_DIR` / `user-dirs.dirs`, else `~/<Folder>` |
-
-## 3. Theme and Accessibility (`sys/theme`)
-
-Atomic, thread-safe reads; inside `ui.Root`, prefer `c.Env()` (which auto-updates and rebuilds).
-
-::param-field{name="Accent" type="color.NRGBA" default="system"}
-Desktop accent color.
-::
-::param-field{name="ReduceMotion" type="bool" default="false"}
-User prefers reduced animations.
-::
-::param-field{name="ReduceTransparency" type="bool" default="false"}
-User prefers opaque surfaces over glass/blur.
-::
-::param-field{name="HighContrast" type="bool" default="false"}
-Increased-contrast accessibility mode.
-::
-::param-field{name="TextScale" type="float64" default="1.0"}
-System font scaling multiplier.
-::
-
-```go [theme.go]
-isDark := theme.IsDark()
-prefs := theme.Preferences()
+```go [paths_theme_spelling.go]
+userData, _ := paths.Get(paths.UserData)
 theme.SetSource(theme.Dark) // theme.System | theme.Light | theme.Dark
-off := theme.OnUpdated(func() { log.Printf("dark=%v", theme.IsDark()) })
-defer off()
 
-layout := theme.WindowButtons() // macOS: Start=[Close,Min,Max]; Win/Linux: End=[Min,Max,Close]; tiling WM: empty
-if layout.Has(theme.WindowButtonMaximize) { /* render control */ }
-```
+btns := theme.WindowButtons()
+if !btns.Empty() && btns.Has(theme.WindowButtonMaximize) {
+	// render custom titlebar window controls on frameless Linux windows
+}
 
-## 4. Native Spell-Checking (`sys/spelling`)
-
-::callout
-+++
-type = "important"
-title = "macOS only"
-+++
-Implemented on **macOS only** (`NSSpellChecker`). On Windows and Linux, `spelling.Available()` returns `false` and all calls are safe no-ops (`Check`/`Guesses` return `nil`, `Correction` returns `""`, booleans return `false`, `Predict` calls `cb("")`).
-::
-
-`spelling.Available()` is safe pre-`Run` from any goroutine; all other calls require an initialized app and marshal onto the main thread.
-
-```go [spelling.go]
-if spelling.Available() {
-	text := "Ths is a simple exampel."
-	for _, iss := range spelling.Check(text, true) { // From/To are UTF-8 byte offsets
-		suggestions := spelling.Guesses(text, iss.From, iss.To)
-		autoFix := spelling.Correction(text, iss.From, iss.To)
-		log.Printf("%q (grammar=%v): %v (auto=%q)", text[iss.From:iss.To], iss.Grammar, suggestions, autoFix)
+if spelling.Available() { // safe pre-Run; macOS only
+	for _, iss := range spelling.Check(text, true) {
+		guesses := spelling.Guesses(text, iss.From, iss.To)
+		_ = guesses
 	}
-	if !spelling.HasLearnedWord("Etch") {
-		spelling.LearnWord("Etch")
-	}
-	if spelling.PredictsInline() {
-		spelling.Predict("Thank you for your ", len("Thank you for your "), func(suffix string) {
-			showGhostSuggestion(suffix) // main thread
-		})
-	}
-	_ = spelling.CorrectsAutomatically()
 }
 ```
 
-## 5. Recursive File Watcher (`sys/watch`)
+## 3. File Watching, HTTP Proxy, and Self-Updates (`sys/watch`, `sys/proxy`, `sys/updater`)
 
-`ekesti.dev/etch/sys/watch` provides zero-CGO recursive directory watching with zero idle wakeups across desktop platforms:
+All three packages are pure-Go (`CGO_ENABLED=0`), goroutine-safe, and pre-`Run` safe.
 
-- **macOS**: CoreServices `FSEvents` bound via `purego` on a dedicated serial `libdispatch` queue (one stream per watcher, no per-directory FDs).
-- **Windows**: Overlapped `ReadDirectoryChangesW` (`watchSubTree=true`) with `CancelIoEx` immediate cancellation.
-- **Linux**: Recursive `inotify` multiplexed with `epoll` and an `eventfd` wakeup descriptor, automatically watching newly created/moved-in subdirectories and returning `watch.ErrWatchLimit` on `ENOSPC`/`EMFILE`.
+```lineform
+@title "sys/watch Zero-CGO Backends & sys/proxy Precedence Chain"
 
-```go [watch.go]
-import (
-	"context"
-	"path/filepath"
-	"time"
+row gap=2.2 align=stretch {
+  w: group "sys/watch (Zero Idle Wakeups)" badge="RECURSIVE" {
+    col gap=1.1 align=stretch {
+      osw: box "Native OS Kernel Events" sub="FSEvents · ReadDirChangesW · inotify" fill=solid
+      flt: box "WithIgnore & WithLatency" sub="default 50ms · avoids inotify limits"
+      ch: box "Watcher.Events()" color=cyan sub="Op bitmask or OpOverflow -> rescan" accent
+    }
+  }
+  p: group "sys/proxy Resolution Chain" badge="PRECEDENCE" {
+    col gap=1.1 align=stretch {
+      no: box "1. NO_PROXY / no_proxy" color=green sub="Match -> direct (nil, nil)"
+      env: box "2. HTTP / HTTPS / ALL_PROXY" sub="If any set -> env only" accent
+      osp: box "3. Native OS Proxy" sub="CFNetwork · WinHTTP · gsettings/KDE" fill=dots
+    }
+  }
+}
 
-	"ekesti.dev/etch/sys/watch"
-)
+w.osw#s -> w.flt#n -> w.ch#n style=signal
+p.no#s -> p.env#n "miss" style=signal
+p.env#s -> p.osp#n "all unset" style=dashed
+```
 
-w, err := watch.Open(ctx, []string{projectDir},
+- **`sys/watch`:** Pass `WithIgnore` to skip large trees like `.git` or `node_modules`—on Linux this prevents allocating `inotify` descriptors and hitting `watch.ErrWatchLimit` (`ENOSPC`/`EMFILE`). Because `WithIgnore` executes on OS/background threads, keep it fast and thread-safe. Always check `ev.Overflow` and rescan `ev.Path` when kernel/buffer events drop.
+- **`sys/proxy`:** Drop `proxy.Transport()` straight into `&http.Client{Transport: proxy.Transport()}` to respect both CLI proxy env vars and corporate macOS/Windows/Linux desktop proxy settings (including Windows WPAD/PAC).
+- **`sys/updater`:** Configure `"updates"` in `etch.json` and sign releases with `go tool etch keygen` + `go tool etch build --release` ([`etch keygen` Reference](/reference/tooling/cli#etch-keygen)). At runtime, `updater.Default()` checks Ed25519 Envelope v2 manifests with ETag caching and anti-rollback `Sequence` protection, downloads VCDIFF `.delta` patches with HTTP `Range` resume (falling back to `.tar.zst`), stages new macOS `.app` bundles for post-exit swap on `etch.App.Relaunch` / `Quit`, and swaps Windows/Linux `.app-files` in place.
+
+::code-group
+
+```go [watch_and_proxy.go]
+w, err := watch.Open(ctx, []string{workspaceDir},
 	watch.WithLatency(50*time.Millisecond),
 	watch.WithIgnore(func(path string, isDir bool) bool {
 		return isDir && filepath.Base(path) == ".git"
 	}),
 )
-if err != nil {
-	return err
-}
-defer w.Close()
-
-for ev := range w.Events() {
-	if ev.Overflow {
-		rescan(ev.Path)
-		continue
+if err == nil {
+	defer w.Close()
+	for ev := range w.Events() {
+		if ev.Overflow {
+			rescan(ev.Path)
+			continue
+		}
+		handleChange(ev.Path, ev.Op)
 	}
-	handleChange(ev.Path, ev.Op)
+}
+
+httpClient := &http.Client{Transport: proxy.Transport()}
+```
+
+```go [updater.go]
+up := updater.Default()
+if err := up.TakeLastInstallError(); err != nil {
+	log.Printf("previous update failed: %v", err)
+}
+if up.Enabled() { // checks Availability() == updater.Available
+	if next, err := up.Check(ctx, updater.CheckOptions{}); err == nil && next != nil {
+		if err := next.Install(ctx, onProgress); err == nil {
+			etch.App.Relaunch() // macOS runs post-exit swapper automatically
+		}
+	}
 }
 ```
 
-## 6. System HTTP Proxy Resolver (`sys/proxy`)
+::
 
-`ekesti.dev/etch/sys/proxy` resolves HTTP, HTTPS, and SOCKS5 proxies without CGO. Process environment variables (`NO_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, case-insensitive) take precedence; when unset, it queries native OS settings (macOS `CFNetworkCopySystemProxySettings`, Windows WinHTTP IE/WPAD/PAC and static per-scheme proxy strings, Linux GNOME `gsettings` and KDE `kioslaverc`).
+## Common Pitfalls
 
-```go [proxy.go]
-import (
-	"net/http"
-
-	"ekesti.dev/etch/sys/proxy"
-)
-
-client := &http.Client{
-	Transport: proxy.Transport(), // clones http.DefaultTransport with Proxy: proxy.FromRequest
-}
-```
+- **Calling `shell.NewTray` or `shell.*Supported()` before `WhenReady`:** Panics on the main thread; move all tray/capability initialization into `etch.App.WhenReady(...)`.
+- **Storing tokens larger than 2,560 bytes in `shell.Secrets`:** Exceeding `shell.MaxSecretSize` returns an error; store a symmetric key in `Secrets` and encrypt larger data on disk.
+- **Ignoring `watch.Event.Overflow`:** Dropped bursts collapse into an overflow event rather than blocking OS notification threads; omitting a rescan leaves file trees stale.
+- **Reading `sys/theme.IsDark()` inside `ui.Root` builders:** Does not subscribe the scope; read `c.Env().Dark` so theme toggles and `etch ctl env dark` trigger live rebuilds.
+- **Calling `RequestSingleInstanceLock()` before `App.SetName()`:** Lock and socket names derive from app identity; set the app name first.

@@ -1,51 +1,44 @@
 +++
 title = "External Textures and GPU IO"
 nav_title = "External Textures"
-description = "Zero-copy inbound GPU textures (IOSurface, MTLTexture, DXGIShared, VkImage, DMABuf, SoftwareBuffer), RGBA/BGRA/NV12/I420 formats, fence-gated 3-frame retirement, and shader slots Tex0..Tex3."
+description = "Zero-copy inbound GPU textures (IOSurface, MTLTexture, DXGIShared, VkImage, DMABuf, SoftwareBuffer), fence-gated buffer recycling, per-backend handle topology, and display recipes."
 +++
 
 # External Textures and GPU IO
 
-Composite externally produced frames :badge[L0]{variant="important"} :badge[GPU IO]{variant="info"} — hardware video decode, camera capture, embedded 3D viewports, or CPU framebuffers — inside Etch widgets or WGSL shaders with **zero pixel copies** on native GPU handles and **fence-gated buffer recycling**.
+Composite externally produced frames :badge[L0]{variant="important"} :badge[GPU IO]{variant="info"} — hardware video decode, camera capture, embedded 3D viewports, or live CPU framebuffers — inside Etch widgets or custom WGSL shaders with **zero pixel copies** on native GPU handles and **fence-gated buffer recycling**.
 
-## Lifecycle API
+For the complete `gpu.ExternalTextureDesc` field reference, `TextureFormat` plane math (`RGBA8Premul`, `BGRA8Premul`, `NV12`, `I420`), `ui.TextureOpts`, and `RegisterTexture` / `UpdateTexture` / `DeleteTexture` signatures, see [External Textures and Backends Reference](/reference/graphics/external-textures-and-backends).
 
-Both `c.Resources()` (safe in builders and across frames) and `*ui.Root` expose the inbound external texture API:
+## Zero-Copy Import and Fence-Gated Retirement
 
-| Symbol | Signature | Behavior |
-| :--- | :--- | :--- |
-| `RegisterTexture` | `(desc gpu.ExternalTextureDesc) (gpu.TextureHandle, error)` | Allocates a slot (`uint16`, cap `65,535`) for the initial frame descriptor. |
-| `UpdateTexture` | `(h gpu.TextureHandle, desc gpu.ExternalTextureDesc) (gpu.TextureHandle, error)` | Swaps backing descriptor, bumps generation, and queues prior `OnRelease` in the retire ring. |
-| `DeleteTexture` | `(h gpu.TextureHandle) bool` | Removes slot if generation matches and queues active `OnRelease` in the retire ring. |
+External video and 3D producers recycle a small ring of surfaces (typically 2–4 buffers). Reusing a surface while the GPU is still sampling it causes tearing or corruption. Etch solves this with two guarantees on `c.Resources()` / `*ui.Root`:
 
-::callout{type="tip" title="Error safety"}
-If `RegisterTexture` or `UpdateTexture` fails (invalid size, undersized CPU planes, stale handle, detached root, or closed registry), Etch calls `desc.OnRelease()` before returning so producer buffers never leak.
-::
-
-### Zero-Copy Import and Fence-Gated Retirement Timeline
+1. **Generational handles (`gpu.TextureHandle`):** `RegisterTexture` allocates one of up to **65,535** `uint16` slots; each `UpdateTexture` atomically swaps the backing descriptor and increments its `uint32` generation so stale handles fail safely.
+2. **Fence-gated retirement (`OnRelease`):** When a frame is replaced or deleted, Etch holds the previous generation's `OnRelease` hook in a retire ring until the GPU signals completion on that submission's fence (or after `inFlightRetireFrames = 3` frames for fence-less CPU buffers). On registration or validation error, `desc.OnRelease()` runs immediately so producer buffers never leak.
 
 ```lineform
 @title "Zero-Copy Import & Fence-Gated Retirement Timeline"
 
-lanes {
+lanes size=[30, 0] {
   phase "Frame N (Import & Sample)" from=0 to=4.6 accent
   phase "Frame N+1 (Swap & Retire)" from=4.6 to=10.0
 
   prod: lane "Producer" {
     p1: bar "Update N" from=0 to=2.2 detail="Publishes native handle + sync fence"
     p2: bar "Update N+1" from=4.6 to=6.8 detail="Swaps descriptor without stalling GPU"
-    p3: bar "OnRelease N" from=8.0 to=10.0 accent detail="Recycles buffer N strictly after CompleteFence"
+    p3: bar "OnRelease N" from=7.8 to=10.0 accent detail="Recycles buffer N strictly after CompleteFence"
   }
-  reg: lane "TextureRegistry" {
-    r1: bar "gen + 1" from=1.6 to=3.4 detail="Slot bound with generation counter"
+  reg: lane "Registry" {
+    r1: bar "gen + 1" from=1.6 to=3.5 detail="Slot bound with generation counter"
     r2: bar "gen + 2" from=5.2 to=7.0 detail="Slot updated; stale handles fail safely"
   }
-  gpu: lane "GPU Backend" {
-    g1: bar "Wait fence & sample N" from=2.6 to=6.2 fill=solid detail="RetireOnFence(id, f) tracks in-flight use"
+  gpu: lane "GPU Queue" {
+    g1: bar "Wait & sample N" from=2.6 to=6.2 fill=solid detail="RetireOnFence(id, f) tracks in-flight use"
     g2: bar "CompleteFence" from=6.8 to=8.6 fill=solid detail="GPU finishes reading frame N"
   }
   ring: lane "Retire Ring" {
-    ret: region "Hold N until fence (or 3 frames)" from=5.0 to=8.2 detail="Buffer N stays live until GPU retires fence"
+    ret: region "Hold N (fence / 3f)" from=4.8 to=8.2 detail="Buffer N stays live until GPU retires fence"
   }
 }
 
@@ -55,7 +48,36 @@ gpu.g1 --> ring.ret
 gpu.g2 -> prod.p3 style=signal
 ```
 
-Each `gpu.TextureHandle` pairs a `uint16` slot ID (hard cap **65,535** per surface) with a `uint32` generation. Stale handles safely fail without touching newer frames. Fence-less CPU/software frames retire after `inFlightRetireFrames = 3` frames; surface `Close` flushes all remaining callbacks after GPU idle.
+## Per-Backend Zero-Copy Handle and Sync Topology
+
+Each OS backend imports its native handle directly into the rendering pipeline and waits on the producer's cross-queue fence before sampling. Pass a stable non-zero `AuxHandle` UID on D3D12 and Vulkan `VkImage` so advancing `SyncValue` reuses cached SRVs / `VkImageView`s without descriptor churn:
+
+```lineform
+@title "Per-Backend Zero-Copy Handle & Cross-Queue Sync Topology"
+
+row gap=1.8 align=center {
+  prods: group "OS & CPU Producers" badge="4 PATHS" {
+    col gap=0.9 align=stretch {
+      mtl: box "Metal 3 (macOS)" sub="IOSurface / MTLTexture\n+ MTLSharedEvent" detail="Supports RGBA8, BGRA8, NV12 (420v/420f), and I420 (y420/f420)"
+      d3d: box "Direct3D 12 (Win)" sub="DXGIShared + AuxHandle\n+ ID3D12Fence" detail="RGBA8, BGRA8, NV12; HasKeyedMutex is unwired in 1.0"
+      vk: box "Vulkan 1.3 (Linux)" sub="VkImage / DMABuf (dup FD)\n+ timeline VkSemaphore" detail="VkImage: RGBA8/BGRA8; DMABuf single-plane RGBA8/BGRA8"
+      cpu: box "All / CPU Fallback" fill=hatch sub="SoftwareBuffer planes\nRGBA · BGRA · NV12 · I420" detail="Validated against (rows-1)*stride + rowBytes"
+    }
+  }
+  reg: store "TextureRegistry" accent fill=dots sub="65,535 slots\nGen++ · Retire" detail="Fence / 3-frame retire ring + watcher notifications outside locks"
+  disp: group "Display Sinks" badge="L2 / L0" {
+    col gap=1.0 align=stretch {
+      w: box "ui.Texture" fill=solid sub="Widget · ImageFit"
+      cv: box "Canvas.DrawTexture" sub="Retained 2D draw"
+      sh: box "WGSL Tex0..Tex3" sub="etch_sample / YUV"
+    }
+  }
+}
+
+[prods.mtl#e, prods.d3d#e, prods.vk#e] -> reg#w style=signal
+prods.cpu#e --> reg#w
+reg#e -> [disp.w#w, disp.cv#w, disp.sh#w] style=signal
+```
 
 ## Displaying External Textures
 
@@ -80,7 +102,7 @@ ui.Box(c).Size(ui.Px(640), ui.Px(360)).Draw(func(cv *ui.Canvas, r geom.RectF) {
 ```
 ::
 ::tab{label="WGSL Tex0..Tex3" value="shader" badge="Max 4 Slots"}
-Bind up to `gpu.MaxCustomTextures` (**4**) textures via `ui.ShaderOpts` and sample with `etch_sample(idx, uv)`, `etch_sample_nv12`, or `etch_sample_i420` (see [Custom Shaders and AOT WGSL](./shaders-wgsl-aot.md)):
+Bind up to `gpu.MaxCustomTextures` (**4**) external textures via `ui.ShaderOpts` and sample with `etch_sample`, `etch_sample_nv12`, or `etch_sample_i420` (see [Custom Shaders and AOT WGSL](/guides/graphics-and-shaders/shaders-wgsl-aot)):
 
 ```go [shader_textures.go]
 ui.Shader(c, fx.VideoGrade, ui.ShaderOpts{
@@ -97,73 +119,7 @@ ui.Shader(c, fx.VideoGrade, ui.ShaderOpts{
 ::
 :::
 
-## `gpu.ExternalTextureDesc`
-
-::param-field{name="Kind" type="gpu.ExternalHandleKind" required="true"}
-Native handle kind (`IOSurface`, `MTLTexture`, `DXGIShared`, `VkImage`, `DMABuf`) or `ExternalHandleSoftwareBuffer`.
-::
-
-::param-field{name="Width / Height" type="int" required="true"}
-Frame dimensions in pixels (must be `> 0`).
-::
-
-::param-field{name="Format" type="gpu.TextureFormat" default="TexFormatRGBA8Premul"}
-`RGBA8Premul`, `BGRA8Premul`, `NV12`, or `I420`.
-::
-
-::param-field{name="ColorSpace / Range" type="gpu.YCbCrColorSpace / gpu.YCbCrRange" default="BT709 / Limited"}
-YCbCr matrix (`YCbCrBT709`, `YCbCrBT601`, `YCbCrBT2020`) and range (`YCbCrRangeLimited` `16..235`/`16..240`, `YCbCrRangeFull` `0..255`). Matched identically across all 4 backends.
-::
-
-::param-field{name="BackendHint" type="gpu.BackendKind"}
-Required for native D3D12/Vulkan fence interpretation (`BackendMetal`, `BackendD3D12`, `BackendVulkan`, `BackendSoftware`).
-::
-
-::param-field{name="Handle / AuxHandle" type="uintptr"}
-Primary native GPU handle. On D3D12 and Vulkan `VkImage`, pass a stable non-zero `AuxHandle` UID so advancing `SyncValue` reuses the cached SRV / `VkImageView` without recreating descriptors.
-::
-
-::param-field{name="FD / PlaneCount / Strides / Offsets / DRMModifier" type="int32 / int / [4]uint32 / uint64"}
-Linux DMA-BUF descriptor fields (`FD >= 0`). `DRMModifier`, `Strides[0]`, `Offsets[0]` apply when `VK_EXT_image_drm_format_modifier` is active.
-::
-
-::param-field{name="SyncFence / SyncValue" type="uintptr / uint64"}
-Cross-queue wait primitive (`MTLSharedEvent`, shared NT `ID3D12Fence` handle, or timeline `VkSemaphore`) and target value.
-::
-
-::param-field{name="HasKeyedMutex / KeyedMutexKey" type="bool / uint64"}
-Reserved for forward compatibility; **not yet wired** on D3D12 (use shared `ID3D12Fence`).
-::
-
-::param-field{name="CPUPixels / CPUStride / CPUChroma / CPUChromaStride / CPUChromaV" type="[]byte / int"}
-Software buffer planes. Zero strides indicate tightly packed rows; sizes are validated against `(rows-1)*stride + rowBytes`.
-::
-
-::param-field{name="OnRelease" type="func()"}
-Invoked outside registry locks once all in-flight GPU frames referencing this generation retire (or immediately on registration/update error).
-::
-
-### Pixel Formats
-
-| Format | Planes | Layout |
-| :--- | :---: | :--- |
-| `gpu.TexFormatRGBA8Premul` | 1 | Premultiplied RGBA8, 4 B/px (`W × H`). |
-| `gpu.TexFormatBGRA8Premul` | 1 | Premultiplied BGRA8, 4 B/px (`W × H`). |
-| `gpu.TexFormatNV12` | 2 | Bi-planar 4:2:0: Y (`W × H`, 1 B/px) + interleaved CbCr (`(W+1)/2 × (H+1)/2`, 2 B/px). |
-| `gpu.TexFormatI420` | 3 | Tri-planar 4:2:0: Y (`W × H`) + Cb/U (`(W+1)/2 × (H+1)/2`) + Cr/V (`(W+1)/2 × (H+1)/2`). |
-
-## Per-Backend Native Handles and Sync
-
-| Backend | `Kind` | Handle and Sync Primitive | Formats |
-| :--- | :--- | :--- | :--- |
-| **Metal** | `ExternalHandleIOSurface` | `Handle`: `IOSurfaceRef` (increments/decrements use count). Sync: `MTLSharedEvent` (`encodeWaitForEvent:value:`). | `RGBA8`, `BGRA8`, `NV12` (`420v`/`420f`), `I420` (`y420`/`f420`) |
-| **Metal** | `ExternalHandleMTLTexture` | `Handle`: `id<MTLTexture>` (retained). Sync: `MTLSharedEvent`. | `RGBA8`, `BGRA8` |
-| **D3D12** | `ExternalHandleDXGIShared` | `Handle`: NT shared `HANDLE` (`OpenSharedHandle`); `AuxHandle`: UID for SRV reuse. Sync: shared `ID3D12Fence` (`BackendHint: BackendD3D12`). | `RGBA8`, `BGRA8`, `NV12` |
-| **Vulkan** | `ExternalHandleVkImage` | `Handle`: intra-process `VkImage` (`SHADER_READ_ONLY_OPTIMAL`); `AuxHandle`: view key. Sync: timeline `VkSemaphore` (`BackendHint: BackendVulkan`). | `RGBA8`, `BGRA8` |
-| **Vulkan** | `ExternalHandleDMABuf` | `FD`: DMA-BUF fd (`>= 0`), `DRMModifier`, `Offsets[0]`, `Strides[0]`. Sync: timeline `VkSemaphore`. | `RGBA8`, `BGRA8` (single-plane) |
-| **All / CPU** | `ExternalHandleSoftwareBuffer` | `CPUPixels` / `CPUChroma` / `CPUChromaV`. Synchronous CPU upload/sample. | `RGBA8`, `BGRA8`, `NV12`, `I420` |
-
-### Producer Examples
+## Producer Examples
 
 :::tabs{group="texture-producer" label="External texture producer examples"}
 ::tab{label="macOS IOSurface" value="iosurface" badge="Metal"}
@@ -220,16 +176,17 @@ tex, err := c.Resources().RegisterTexture(gpu.ExternalTextureDesc{
 ::
 :::
 
-## Limitations and Outbound Status
+## Practical Limitations and Outbound Status
 
-::callout{type="note" title="Outbound export is internal-only in Etch 1.0"}
-Inbound APIs (`RegisterTexture`, `UpdateTexture`, `DeleteTexture`, `ui.Texture`, `Canvas.DrawTexture`, `Tex0..Tex3`) are stable public API. Outbound texture export (`OffscreenTargetExporter`, `RDGPassExport`, unexported `Node.exportLayer`) is internal-only in 1.0, powering offscreen compositing and [`go tool etch dev`](../tooling-and-testing/live-mode-and-devtools.md).
+::callout
++++
+type = "note"
+title = "Outbound texture export is internal-only in Etch 1.0"
++++
+Inbound APIs (`RegisterTexture`, `UpdateTexture`, `DeleteTexture`, `ui.Texture`, `Canvas.DrawTexture`, `Tex0..Tex3`) are stable public 1.0 API. Outbound texture export (`OffscreenTargetExporter`, `ExportPassReader`, `RDGPassExport`) is internal-only in 1.0, powering offscreen compositing and [`go tool etch dev`](/guides/tooling-and-testing/live-mode-and-devtools).
 ::
 
-| Backend | Limitation | Workaround |
-| :--- | :--- | :--- |
-| **Direct3D 12** | `DXGIShared` rejects `TexFormatI420`. | Convert to `NV12`/`BGRA8Premul` on GPU, or use `SoftwareBuffer`. |
-| **Direct3D 12** | `HasKeyedMutex` / `KeyedMutexKey` not yet wired. | Synchronize with shared `ID3D12Fence` via `SyncFence` + `SyncValue`. |
-| **Vulkan** | `DMABuf` imports single-plane `RGBA8`/`BGRA8` only. | Pass `NV12`/`I420` via `SoftwareBuffer` or convert before export. |
-| **Vulkan** | `vkImportMemoryFdInfoKHR` takes ownership of `FD` on success. | Pass a `dup()`'d FD if the producer keeps its handle (close only on error). |
-| **Vulkan** | Internal outbound export emits `VkImage`, not DMA-BUF FDs. | Cross-process DMA-BUF export planned with public outbound API. |
+Keep three platform rules in mind when wiring native producers (see the full matrix in [External Textures and Backends Reference](/reference/graphics/external-textures-and-backends)):
+- **Direct3D 12 `HasKeyedMutex` / `KeyedMutexKey` are unwired in 1.0:** Synchronize via a shared NT `ID3D12Fence` (`SyncFence` + `SyncValue` + `BackendHint: gpu.BackendD3D12`), and convert `I420` to `NV12` / `BGRA8Premul` or use `ExternalHandleSoftwareBuffer`.
+- **Vulkan DMA-BUF takes ownership of `FD` on success:** `vkImportMemoryFdInfoKHR` consumes the descriptor; pass a `dup()`'d FD if your producer retains its handle, and close your copy only on error. DMA-BUF currently imports single-plane `RGBA8`/`BGRA8` only.
+- **Never block or touch UI-thread state inside `OnRelease`:** `OnRelease` may fire from a GPU completion callback or render pass on any thread.

@@ -9,71 +9,81 @@ collapsed = true
 
 Etch ships a pure-Go CLI (`cmd/etch`), a two-process `--live` host with a GPU-rendered DevTools Workbench, a scriptable control plane (`go tool etch ctl`), and a deterministic headless test harness (`ui/uitest`) :badge[CGO_ENABLED=0]{variant="accent"}.
 
-## Section Guide
-
-:::cards{cols=2}
-::card{title="Live Mode and DevTools Workbench" href="/guides/tooling-and-testing/live-mode-and-devtools" badge="F12" description="Two-process --live host over ETCHFRM2 SHM, Tier 0–3 hot reload including *.etch.wgsl shaders, StateVault preservation, Reload Diff, and 5 DevTools tabs."}
+::callout
++++
+type = "tip"
+title = "Looking for exhaustive CLI flags, ctl commands, or API signatures?"
++++
+These guides focus on mental models, live workflows, and practical debugging recipes. For complete `cmd/etch` subcommands, `etch.json` schemas, `etch ctl` verb/predicate tables, `ui/uitest` option fields, and the single-source-of-truth `DevWarning` catalog, see the [Tooling and Testing Reference](/reference/tooling).
 ::
-::card{title="Automation and Probing (etch ctl)" href="/guides/tooling-and-testing/ctl-automation-and-probing" badge="JSON IPC" description="Command reference, single-round-trip chain pipelines, zero-overhead rule triggers, software PNG screenshots, trace recording, and debugging recipes."}
-::
-::card{title="Testing with ui/uitest" href="/guides/tooling-and-testing/testing-with-uitest" badge="Headless" description="TestRoot, TestID/Role/Text queries, synthetic pointer/keyboard/IME/a11y input, virtual clock settling, MockFlyoutHost, and golden-image assertions."}
-::
-::card{title="Troubleshooting and FAQ" href="/guides/tooling-and-testing/troubleshooting" badge="FAQ" description="Fixes for .Scroll() traps, 0px/overflow boxes, stale UI, state resets, blank windows, and all 8 runtime DevWarning codes."}
-::
-:::
 
 ## Toolchain Flow
 
 ```lineform
 @title "Etch CLI Toolchain Flow (Dev, Probe, Test & Release)"
 
-row gap=2.6 align=center {
-  src: box "Source" detail="*.go, *.etch.wgsl, locales/*.json"
-  col gap=1.6 align=stretch {
-    dev: box "etch dev --live" accent detail="File watcher, tier0 literal patching, and persistent host"
-    ctl: box "etch ctl" detail="Local JSON IPC inspection, probing, and rule audits"
-    bld: box "shaders · i18n · build" fill=solid detail="AOT WGSL & i18n codegen + cross-compilation"
-  }
-  col gap=1.6 align=stretch {
-    app: box "App (Process A + B)" detail="Double-buffered SHM frame ring + IPC proxy"
-    trc: box "etch trace" detail="Perfetto timelines and gen-test recording"
-    shp: box "sign · notarize" detail="Code signing, notarization, and delta packaging"
-  }
-  col gap=1.6 align=stretch {
-    tst: box "ui/uitest" fill=hatch detail="Headless virtual-clock go test assertions"
-    rel: box "Release" accent detail=".app, .exe, .deb, .AppImage artifacts"
+col gap=1.3 align=center {
+  src: chip "Source" sub="*.go · *.etch.wgsl · locales" fill=solid
+  row gap=1.8 align=start {
+    dev_col: group "Live Dev" border=dashed padding=0.7 gap=1.0 {
+      dev: box "etch dev --live" sub="Tier 0–3 · watcher" accent
+      app: box "Process A + B" sub="ETCHFRM2 SHM · Vault"
+    }
+    test_col: group "Probe & Test" border=dashed padding=0.7 gap=1.0 {
+      ctl: box "etch ctl" sub="local JSON IPC"
+      trc: box "etch trace" sub="Perfetto · gen-test"
+      tst: box "ui/uitest" sub="headless go test" fill=hatch
+    }
+    ship_col: group "Release" border=dashed padding=0.7 gap=1.0 {
+      bld: box "shaders · i18n · build" sub="AOT codegen + bundle" fill=solid
+      shp: box "sign · notarize" sub="codesign · Authenticode"
+      rel: box "package" sub=".dmg · .msi · .deb" accent
+    }
   }
 }
 
-src -> dev -> app "SHM + IPC" style=signal
-src -> [ctl, bld]
-app --> ctl
-ctl -> trc "trace" -> tst
-bld -> shp -> rel style=signal
+src#s -> [dev_col.dev#n, ship_col.bld#n] style=signal
+dev_col.dev#s -> dev_col.app#n "SHM + IPC" style=signal
+dev_col.app#e -> test_col.ctl#w "IPC" style=signal
+test_col.ctl#s -> test_col.trc#n -> test_col.tst#n style=signal
+ship_col.bld#s -> ship_col.shp#n -> ship_col.rel#n style=signal
 ```
 
-## Common Workflows
+## Section Guide
 
-| Task | Command | Guide |
+:::cards{cols=2}
+::card{title="Live Mode and DevTools Workbench" href="/guides/tooling-and-testing/live-mode-and-devtools" badge="F12" description="Two-process --live Scene Host over ETCHFRM2 SHM, Tier 0–3 hot reload with 2s codegen suppression, StateVault preservation, Reload Diff, and DevTools workflows."}
+::
+::card{title="Automation and Probing (etch ctl)" href="/guides/tooling-and-testing/ctl-automation-and-probing" badge="JSON IPC" description="Local IPC architecture, single-round-trip chain pipelines, zero-alloc rule/when telemetry triggers, and five practical debugging recipes."}
+::
+::card{title="Testing with ui/uitest" href="/guides/tooling-and-testing/testing-with-uitest" badge="Headless" description="Virtual-clock TestRoot execution without OS windows or Xvfb, synthetic input and IME, MockFlyoutHost, golden images, and rebuild-parity checks."}
+::
+::card{title="Troubleshooting and FAQ" href="/guides/tooling-and-testing/troubleshooting" badge="FAQ" description="Symptom-driven fixes for .Scroll() traps, 0px or overflowing boxes, stale UI, state resets, blank windows, and DevWarning triage."}
+::
+:::
+
+## Choosing the Right Workflow
+
+| Task | Starting Command | Guide and Reference |
 | :--- | :--- | :--- |
-| Pin CLI in `go.mod` | `go get -tool ekesti.dev/etch/cmd/etch` | [Installing the CLI](../../reference/cli.md#installing-the-cli) |
-| Zero-flicker live reload | `go tool etch dev --live` | [Live Mode and DevTools](./live-mode-and-devtools.md) |
-| Compile `*.etch.wgsl` AOT | `go tool etch shaders` | [`etch shaders`](../../reference/cli.md#etch-shaders) |
-| Inspect or probe a live app | `go tool etch ctl status \| tree \| pixel <x> <y> \| audit all` | [Automation and Probing](./ctl-automation-and-probing.md) |
-| Record flow to `ui/uitest` | `go tool etch trace gen-test flow.json -o flow_test.go` | [Testing with `ui/uitest`](./testing-with-uitest.md) |
-| Build, sign and ship bundles | `go tool etch build --bundle && sign && notarize && package` | [Shipping Checklist](../../reference/cli.md#end-to-end-shipping-checklist) |
+| Pin the CLI in `go.mod` | `go get -tool ekesti.dev/etch/cmd/etch` | [Installing the CLI](/reference/tooling/cli#installing-the-cli) |
+| Zero-flicker UI iteration | `go tool etch dev --live` | [Live Mode and DevTools](/guides/tooling-and-testing/live-mode-and-devtools) |
+| Compile `*.etch.wgsl` shaders AOT | `go tool etch shaders` | [`etch shaders` Reference](/reference/tooling/cli#etch-shaders) |
+| Drive or inspect a running app | `go tool etch ctl status \| tree \| audit all` | [Probing Guide](/guides/tooling-and-testing/ctl-automation-and-probing) · [`etch ctl` Reference](/reference/tooling/ctl) |
+| Run deterministic CI UI tests | `go test ./...` (`ui/uitest`) | [Testing with `ui/uitest`](/guides/tooling-and-testing/testing-with-uitest) · [`ui/uitest` Reference](/reference/tooling/uitest) |
+| Build, sign, notarize, and package | `go tool etch build --bundle && sign && notarize && package` | [End-to-End Shipping Checklist](/reference/tooling/cli#end-to-end-shipping-checklist) |
 
 ::callout
 +++
 type = "tip"
-title = "Agent / CI Verification Gate"
+title = "Agent and CI Verification Gate"
 +++
-Pass `--json --no-color --timeout 20s` (and `--addr` for a specific session). On headless Linux CI without Wayland, run `go test ./...` with [`ui/uitest`](./testing-with-uitest.md) instead of launching a live window.
+Always pass `--json --no-color --timeout 20s` (plus `--addr` when targeting a specific session). On headless Linux CI without a Wayland compositor (`WAYLAND_DISPLAY`), run `go test ./...` with [`ui/uitest`](/guides/tooling-and-testing/testing-with-uitest) instead of `Xvfb` or launching a live window. See the [Tooling and Testing Reference](/reference/tooling) for the full agent verification loop.
 
 ```bash [verify.sh]
 go tool etch ctl --json --no-color --timeout 20s --addr "$ADDR" chain \
   'input click --test-id save-btn' \
-  'wait_idle_ms 3000' \
+  'wait-idle:3000ms' \
   'audit layout' \
   'audit idle' \
   'warnings' \

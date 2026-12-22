@@ -1,54 +1,53 @@
 +++
 title = "Canvas, Images, and SVG"
 nav_title = "Canvas, Images, and SVG"
-description = "Retained 2D ui.Canvas drawing, 128 MiB LRU GPU image cache with UploadImage and ui.Task + ui.Image, pure-Go gfx/svg vector compilation, and gfx/geom primitives."
+description = "Mental models and runnable recipes for retained 2D ui.Canvas drawing with Ref.RequestDraw, 128 MiB LRU ImageCache async decoding and in-place updates, and pure-Go gfx/svg icons."
 +++
 
 # Canvas, Images, and SVG
 
-Three graphics workflows :badge[L0]{variant="important"} :badge[L2]{variant="info"} alongside declarative `ui.Node` nodes, all sharing DIP-space primitives from `ekesti.dev/etch/gfx/geom`:
-- **`ui.Canvas`** (retained 2D) — encodes GPU primitives into a per-node retained scene segment (`Node.Draw`, `Node.DrawOver`).
-- **`ui.Image`** (128 MiB LRU) — decoded raster bitmaps managed by Etch's per-surface `ImageCache` (pair with `ui.Task` + `c.Resources().UploadImage` for async decoding).
-- **`ui.SVG` / `gfx/svg`** (pure Go) — zero-dependency SVG parser, CSS cascade, and GPU curve emitter.
+Three graphics workflows :badge[L0]{variant="important"} :badge[L2]{variant="info"} complement declarative `ui.Node` chrome, all sharing pure-Go DIP primitives from `ekesti.dev/etch/gfx/geom`:
 
-## Geometry (`gfx/geom`)
+- **`ui.Canvas`** — retained immediate-mode 2D drawing inside `Node.Draw` / `Node.DrawOver`, redrawable without layout via `Ref.RequestDraw()`.
+- **`ui.Image`** — decoded raster bitmaps backed by each surface's **128 MiB** LRU `ImageCache` (pair with `ui.Task` + `c.Resources().UploadImage` and `ui.Use[T].Dispose()`).
+- **`ui.SVG` and `gfx/svg`** — zero-dependency pure-Go SVG parser, CSS cascade, programmatic `svg.NewDoc` builder, and GPU curve emitter.
 
-| Symbol | Signature | Behavior |
-| :--- | :--- | :--- |
-| `geom.Point` | `struct { X, Y float64 }` | 2D point in DIPs. |
-| `geom.Size` | `struct { W, H float64 }` | 2D extent in DIPs. |
-| `geom.Insets` | `struct { Top, Right, Bottom, Left float64 }` | Edge insets in DIPs. |
-| `geom.RectF` | `struct { X, Y, W, H float64 }` | Fractional rectangle in DIPs. |
-| `geom.Transform2D` | `[6]float32` (`[a, b, c, d, tx, ty]`) | 2D affine matrix `(x, y) → (ax+cy+tx, bx+dy+ty)`. |
+For exhaustive symbol tables (`gfx/geom`, `ui.Canvas` stacks and 16 draw ops, `ui.ImageOpts`, `ImageCache` residency tiers, `gfx/svg`, and `ui.SVGOpts`), see [Geometry, Canvas, and Images Reference](/reference/graphics/geom-and-canvas) and [Pure-Go SVG Reference](/reference/graphics/svg).
 
-### `RectF` and `Transform2D` Methods
+## Retained 2D Drawing (`ui.Canvas`)
 
-| Symbol | Signature | Behavior |
-| :--- | :--- | :--- |
-| `RectF.Contains` | `(x, y float64) bool` | Half-open `[X, X+W) × [Y, Y+H)`. |
-| `RectF.Empty` | `() bool` | `true` when `W <= 0 \|\| H <= 0`. |
-| `RectF.Center` | `() geom.Point` | `(X + W*0.5, Y + H*0.5)`. |
-| `RectF.Inset` | `(in geom.Insets) geom.RectF` | Shrinks by `in`, clamping `W`/`H` at `0`. |
-| `RectF.Intersect` | `(other geom.RectF) geom.RectF` | Overlap, or zero `RectF{}` if disjoint. |
-| `RectF.Union` | `(other geom.RectF) geom.RectF` | Bounding rect ignoring empty inputs. |
-| `RectF.Offset` | `(dx, dy float64) geom.RectF` | Translates by `(dx, dy)`. |
-| `Identity` / `Translate` / `Scale` / `Rotate` | `(args) geom.Transform2D` | Constructors (`Rotate` takes radians). |
-| `Transform2D.Mul` / `Invert` | `(other)` / `() (Transform2D, bool)` | Matrix composition and inverse. |
-| `Transform2D.Apply` / `TransformRect` | `(x, y float32)` / `(r RectF) RectF` | Point mapping and tight axis-aligned AABB. |
-| `IsAxisAligned` / `IsUnitTranslation` | `() bool` | Fast-path predicates. |
+Unlike a traditional immediate-mode canvas that repaints every frame, Etch records `Node.Draw` (painted **before** children) and `Node.DrawOver` (painted **after** children inside the node's clip and layer) into a **per-node retained scene segment**. While the node is unchanged, Etch replays that GPU segment at zero CPU cost and never invokes your callback.
 
-## Retained Drawing (`ui.Canvas`)
+When live data changes without changing bounds — audio waveforms, telemetry sparklines, CAD cursors — bind a `*ui.Ref` and call **`ref.RequestDraw()`** from any goroutine. Etch re-runs *only* that node's draw hooks and splices its updated segment straight into `GPUScene`, bypassing L2 builders and layout completely:
 
-Unchanged nodes reuse their retained scene segment with zero callback invocations. Passing `nil` detaches the callback and frees its segment.
+```lineform
+@title "ui.Canvas Retained Segment & Ref.RequestDraw() Zero-Layout Redraw"
 
-| Symbol | Signature | Behavior |
-| :--- | :--- | :--- |
-| `Node.Draw` | `(fn func(*ui.Canvas, geom.RectF)) ui.Node` | Renders **before** children (after node bg/border). Use `ui.Box(c).Draw(fn)` for a standalone canvas box. |
-| `Node.DrawOver` | `(fn func(*ui.Canvas, geom.RectF)) ui.Node` | Renders **after** children inside node clip/layer. |
+col gap=1.5 align=center {
+  row gap=2.2 align=stretch {
+    normal: group "Normal State Update" badge="FULL L2" {
+      col gap=0.9 align=stretch {
+        st: box "State.Set" sub="Marks Scope dirty"
+        bld: box "L2 Build & Layout" sub="Reconcile + measure"
+      }
+    }
+    fast: group "Live Canvas Redraw" accent badge="0 LAYOUT" {
+      col gap=0.9 align=stretch {
+        req: box "Ref.RequestDraw()" accent sub="Goroutine-safe" detail="Enqueues pending draw without touching UI tree or key index"
+        cb: box "Draw / DrawOver" fill=dots sub="Re-encodes 1 node" detail="Runs only this node's canvas callbacks against cached layout rect"
+      }
+    }
+  }
+  seg: box "Retained Scene Segment -> GPUScene" fill=solid sub="Replayed at 0 CPU cost on idle frames" detail="Unchanged nodes skip callbacks; dirty segment updates only its local GPU range"
+}
 
-### Zero-Layout Redraws (`Ref.RequestDraw`)
+normal.st#s -> normal.bld#n
+normal.bld#s -> seg#n
+fast.req#s -> fast.cb#n style=signal accent
+fast.cb#s -> seg#n "patch segment" style=signal accent
+```
 
-For live waveforms, charts, or crosshairs whose bounds don't change, bind a `ui.Ref` and call `ref.RequestDraw()` (goroutine-safe; skips builder and layout):
+### Live Waveform Recipe
 
 ```go [waveform.go]
 func WaveformPanel(c *ui.Ctx, samples *AtomicSamples) ui.Node {
@@ -80,77 +79,45 @@ func WaveformPanel(c *ui.Ctx, samples *AtomicSamples) ui.Node {
 }
 ```
 
-### `ui.Canvas` Reference
+### Practical `Canvas` Habits
 
-Frame state: `cv.Now() time.Duration` (monotonic timestamp), `cv.Scale() float32` (display scale factor). Always balance every `Push*` with `defer cv.Pop*()`.
+- **Prefer `PushOpacity` over `PushLayer`:** `PushOpacity` multiplies premultiplied alpha inline at zero offscreen RT cost; reserve `PushLayer(opacity, blend)` for overlapping shapes that must flatten together or use one of the 21 non-normal `ui.BlendMode`s.
+- **Balance every stack push with `defer`:** Pair every `PushTransform` / `PushTranslate` / `PushScale` / `PushRotate`, `PushClip` / `PushRoundedClip`, `PushOpacity`, and `PushLayer` with `defer cv.Pop*()`.
+- **Corner contour caveat:** `FillRoundedRect` and `PushRoundedClip` use circular SDF arcs. For G2 continuous squircles (`CornerContinuous`) or `CornerBevel`, apply `.CornerStyle(...)` + `.Clip(ui.ClipRounded)` on the host `ui.Node`, or fill an `svg.Path`.
+- **Pre-expand static complex strokes:** `Canvas.StrokePath` calls `p.ExpandStroke(st)` on each redraw. For static complex paths redrawn frequently via `RequestDraw()`, precompute `expanded := path.ExpandStroke(st)` once and emit `cv.FillPath(expanded, svg.FillNonZero, col)`.
 
-#### State Stacks
+See [Geometry, Canvas, and Images Reference](/reference/graphics/geom-and-canvas) for all `gfx/geom` methods and all 16 `ui.Canvas` primitives.
 
-| Symbol | Signature | Behavior |
-| :--- | :--- | :--- |
-| `PushTranslate` / `PushScale` / `PushRotate` | `(dx, dy)` / `(sx, sy)` / `(rad float32)` | Push transform; balance with `PopTransform()`. |
-| `PushTransform` / `PopTransform` | `(m geom.Transform2D)` / `()` | Push/pop arbitrary affine matrix. |
-| `PushClip` / `PopClip` | `(r geom.RectF)` / `()` | Axis-aligned rectangular clip. |
-| `PushRoundedClip` | `(r geom.RectF, radii [4]float32)` | Per-corner `[TL, TR, BR, BL]` clip (uniform radii use fast SDF). |
-| `PushOpacity` / `PopOpacity` | `(opacity float32)` / `()` | Multiplies per-draw alpha inline (zero offscreen layer). |
-| `PushLayer` / `PopLayer` | `(opacity float32, blend ui.BlendMode)` / `()` | Isolated compositing layer (TBDR tile SRAM or IMR L2 scratch). |
-| `PunchHole` | `(dst geom.RectF, radii [4]float32)` | Clears `dst` to transparent via `BlendDstIn` to reveal OS vibrancy/native views. |
+## Images and the 128 MiB LRU `ImageCache`
 
-Supported `ui.BlendMode` values: `BlendNormal`, `BlendMultiply`, `BlendScreen`, `BlendOverlay`, `BlendDarken`, `BlendLighten`, `BlendColorDodge`, `BlendColorBurn`, `BlendHardLight`, `BlendSoftLight`, `BlendDifference`, `BlendExclusion`, `BlendHue`, `BlendSaturation`, `BlendColor`, `BlendLuminosity`, `BlendPlus`, `BlendSrcIn`, `BlendDstIn`, `BlendSrcOut`, `BlendPlusLighter`.
+Every surface owns an `ImageCache` capped at **128 MiB** (`DefaultImageCacheBudget`) and **65,535** `uint16` generational slots. Always perform image decoding off the UI thread with `ui.Task`, upload through the goroutine-safe `c.Resources()` facade, and free handles deterministically in a `ui.Use[T]` `Dispose()` hook. For fixed-size CPU bitmaps that refresh continuously (spectrograms, live previews), call **`UpdateImage`** or **`UpdateImageBytes`** to replace pixels in place with **zero GPU texture reallocations and zero L2 rebuilds**:
 
-::callout{type="tip" title="PushOpacity vs. PushLayer"}
-Use `PushOpacity` whenever shapes don't overlap — zero offscreen render target. Use `PushLayer` only when overlapping shapes must flatten before blending.
-::
+```lineform
+@title "ImageCache 128 MiB LRU, Async ui.Task Decode & In-Place UpdateImage"
 
-#### Primitives, Vectors, Text and Textures
+col gap=1.5 align=center {
+  task: box "ui.Task (Off-UI)" sub="image.Decode PNG/JPEG" detail="Decodes compressed bytes without stalling the UI thread"
+  row gap=2.0 align=center {
+    upd: box "UpdateImage*" color=green sub="Same W×H & format" detail="Swaps pixel payload in place -> InvalidateResources() (0 L2 rebuilds)"
+    cache: store "ImageCache\n128 MiB LRU" accent fill=dots sub="65,535 slots" detail="Copies tightly packed premul RGBA8/BGRA8; trims by residency tier"
+    widget: box "ui.Image" fill=solid sub="ImageFit UV crop" detail="Reads State[ImageHandle] inside narrow ui.Scope"
+  }
+  disp: box "ui.Use.Dispose()" color=yellow sub="DeleteImage(h) via c.Resources()" detail="Deterministic unmount cleanup via retained c.Resources()"
+}
 
-| Symbol | Signature | Behavior |
-| :--- | :--- | :--- |
-| `FillRect` | `(r geom.RectF, col ui.Color)` | Solid (optionally transformed) rectangle. |
-| `FillRoundedRect` | `(r geom.RectF, radii [4]float32, col ui.Color)` | Analytic circular SDF rounded rectangle. |
-| `FillCircle` | `(cx, cy, radius float32, col ui.Color)` | Analytic circle. |
-| `FillBrush` | `(r geom.RectF, radii [4]float32, br ui.Brush)` | Linear, radial, or conic gradient (`SpreadPad`/`Repeat`/`Reflect`, `MixOklab`/`SRGB`). |
-| `Border` | `(r geom.RectF, radii [4]float32, width float32, col ui.Color)` | Uniform analytic rounded stroke. |
-| `Shadow` | `(r geom.RectF, radii [4]float32, sh ui.Shadow)` | Outer or inner (`Inset: true`) analytic shadow. |
-| `Line` | `(p0, p1 [2]float32, width float32, col ui.Color)` | Straight segment (diagonal uses rotated rect). |
-| `FillPath` | `(p svg.Path, rule svg.FillRule, col ui.Color)` | GPU curve fill (`FillNonZero` / `FillEvenOdd`); interned by 64-bit `p.Hash()`. |
-| `FillPathBrush` | `(p svg.Path, rule svg.FillRule, br ui.Brush)` | Gradient-filled vector path via curve alpha mask. |
-| `StrokePath` | `(p svg.Path, st svg.StrokeStyle, col ui.Color)` | Expands stroke (`p.ExpandStroke`) and fills contour on GPU. |
-| `DrawSVG` | `(doc *svg.Doc, dst geom.RectF, opts ...svg.DrawOptions)` | Emits compiled `*svg.Doc` (auto-attaches root's `text.System` shaper). |
-| `DrawText` | `(x, y float32, layout *text.Layout, col ui.Color)` | Draws shaped layout (atlas for body sizes, outlines for large display). |
-| `DrawTextColored` | `(x, y float32, l *text.Layout, def ui.Color, spans []ui.TextColorSpan)` | Per-rune foreground spans (O(log N) binary search when sorted/disjoint). |
-| `DrawImage` | `(dst geom.RectF, img gpu.ImageHandle, uv geom.RectF, tint ui.Color, radius float32)` | Zero `uv` = full `{0,0,1,1}`; zero `tint` = white. |
-| `DrawTexture` | `(dst geom.RectF, tex gpu.TextureHandle, uv geom.RectF, tint ui.Color, radius float32, filterNearest bool)` | Draws external texture with linear or nearest filtering. |
-| `DrawShader` | `(dst geom.RectF, shader gpu.ShaderSource, opts ...ui.ShaderOpts)` | Draws AOT `ShaderAsset` or `MaterialHandle` with uniforms and `Tex0..Tex3`. |
-
-::callout{type="note" title="Squircle and bevel corners inside Canvas"}
-`FillRoundedRect` and `PushRoundedClip` use circular SDF arcs. For `CornerContinuous` (squircle) or `CornerBevel`, apply `CornerStyle` + `Clip(ui.ClipRounded)` on the host `ui.Node`, or draw an `svg.Path`.
-::
-
-## Images and 128 MiB LRU Cache
-
-Every surface owns an `ImageCache` capped at **128 MiB** (`DefaultImageCacheBudget`) and **65,535** `uint16` slots. Both `c.Resources()` (safe across frames) and `*ui.Root` expose:
-
-| Symbol | Signature | Behavior |
-| :--- | :--- | :--- |
-| `UploadImage` | `(img image.Image) (gpu.ImageHandle, error)` | Converts to premultiplied RGBA8 (zero-copy fast path for packed `*image.RGBA` at `(0,0)`). |
-| `UploadImageBytes` | `(w, h int, data []byte, fmt gpu.TextureFormat) (gpu.ImageHandle, error)` | Tightly packed `RGBA8Premul`/`BGRA8Premul` (`len(data) == w*h*4`). |
-| `UpdateImage` | `(h gpu.ImageHandle, img image.Image) error` | Replaces pixels of an existing handle in place (same dimensions & RGBA8Premul) with zero GPU texture reallocation or L2 rebuilds; marks the surface dirty and wakes rendering. |
-| `UpdateImageBytes` | `(h gpu.ImageHandle, w, hgt int, data []byte, fmt gpu.TextureFormat) error` | Replaces tightly packed pixel bytes of an existing handle in place (same dimensions & format) across Metal, Vulkan, D3D12, and Software without changing `h`. |
-| `DeleteImage` | `(h gpu.ImageHandle) bool` | Frees handle slot from `ImageCache`. |
-
-::callout{type="warning" title="Two UploadImage lifecycle traps"}
-1. Calling `root.UploadImage` before `etch.NewWindow` attaches `root.Content()` fails with `errViewNotAttached`.
-2. Never retain `*ui.Ctx` across frames — capture `res := c.Resources()` for `ui.Use` disposers. Never call `UploadImage` unconditionally inside a builder.
-::
+task#s -> cache#n "UploadImage*" style=signal
+upd#e -> cache#w "version++" style=signal color=green
+cache#e -> widget#w "State.Set(h)" style=signal
+disp#n -> cache#s "free slot" style=dashed color=yellow
+```
 
 ### Embedded Assets (`//go:embed`) and Async Loading
 
-Blank-import `_ "image/png"` / `_ "image/jpeg"` for `image.Decode`.
+Blank-import `_ "image/png"` / `_ "image/jpeg"` for stdlib `image.Decode`:
 
 :::tabs{group="embed-image" label="Embedded image loading strategy"}
 ::tab{label="ui.Task + ui.Image (Recommended)" value="async" badge="Auto Cleanup"}
-Decode off the UI thread with `ui.Task`, upload via goroutine-safe `c.Resources().UploadImage`, and release the `ImageCache` handle deterministically in a `ui.Use[T]` `Dispose()` hook on unmount:
+Decode off the UI thread with `ui.Task`, upload via goroutine-safe `c.Resources().UploadImage`, and release the handle deterministically on unmount:
 
 ```go [assets/logo.go]
 //go:embed logo.png
@@ -216,6 +183,8 @@ func AppLogo(c *ui.Ctx) ui.Node {
 ```
 ::
 ::tab{label="Preload After NewWindow" value="preload" badge="Frame 1"}
+Upload synchronously right after `etch.NewWindow` attaches `root.Content()` when you want a hero asset ready on Frame 1:
+
 ```go [main.go]
 //go:embed hero.png
 var heroPNG []byte
@@ -246,45 +215,43 @@ func openMainWindow() {
 ::
 :::
 
-### `ui.ImageOpts` and `ui.ImageFit`
-
-::param-field{name="Width / Height" type="float32" default="0"}
-Target box size in DIPs.
-::
-
-::param-field{name="Fit" type="ui.ImageFit" default="ui.ImageFitContain"}
-`ImageFitContain`, `ImageFitCover` (crops via UV), `ImageFitFill`, `ImageFitNone`, or `ImageFitScaleDown`.
-::
-
-::param-field{name="Radius" type="float32" default="0"}
-Uniform corner radius in DIPs.
-::
-
-::param-field{name="Tint" type="ui.Color" default="zero"}
-Zero leaves pixels untinted.
-::
-
-::param-field{name="Alt" type="string" default="\"\""}
-Attaches `ui.Access{Role: input.RoleImage, Label: Alt}`.
+::callout
++++
+type = "warning"
+title = "Two UploadImage lifecycle traps"
++++
+1. Calling `root.UploadImage*` **before** `etch.NewWindow` attaches `root.Content()` fails with `errViewNotAttached`.
+2. Never retain `*ui.Ctx` across frames or call `UploadImage` unconditionally inside a builder — capture `res := c.Resources()` for `ui.Task` and `ui.Use[T].Dispose()`.
 ::
 
 ## Pure-Go SVG (`gfx/svg` and `ui.SVG`)
 
-`ekesti.dev/etch/gfx/svg` compiles SVG XML — or programmatic Go vector ops (`svg.NewDoc` / `svg.NewDocWith`) — into a flat, immutable, goroutine-safe `*svg.Doc` for zero-alloc emission onto the GPU curve pipeline:
+`ekesti.dev/etch/gfx/svg` compiles SVG XML (`svg.Parse` / `svg.ParseBasic`) or zero-XML programmatic Go ops (`svg.NewDoc` / `svg.NewDocWith`) into a flat, immutable, goroutine-safe `*svg.Doc` IR. Parse once at package initialization and share the `*svg.Doc` across every window, theme, and DPI scale:
 
 ```lineform
 @title "Pure-Go gfx/svg Compilation & GPU Curve Emission"
 
-row gap=2 align=center {
-  xml: box "SVG XML" detail="Embedded via //go:embed bytes"
-  dom: box "DOM Parser" detail="Zero-dependency pure-Go XML DOM parser"
-  css: box "CSS Cascade" detail="Full Parse runs cascade; ParseBasic skips <style>, <text>, <marker>"
-  doc: box "*svg.Doc IR" accent detail="Flat, immutable, goroutine-safe IR; parse once at init and share across windows"
-  gpu: store "CurveTable" fill=solid detail="Zero-alloc curve command emission onto the GPU pipeline"
+grid cols=2 col_gap=2.0 row_gap=1.4 align=stretch {
+  src: box "SVG XML / NewDoc" row=1 col=1 sub="//go:embed or Go ops" detail="Embedded SVG bytes or programmatic svg.NewDoc / NewDocWith"
+  parse: box "DOM & CSS Cascade" row=1 col=2 sub="Parse vs ParseBasic" detail="Parse evaluates <style>, dark @media, <text>, <marker>; ParseBasic skips them for icons"
+
+  node: box "ui.SVG Color Cascade" row=2 col=1 color=cyan sub="Tint > Cur > EnvFg" detail="Supports L1 Mix, Interactive.Fg, and Animate AnimFg with 0 L2 rebuilds"
+  doc: box "*svg.Doc IR" row=2 col=2 accent fill=dots sub="Immutable · 8w cache" detail="Share across windows; (*svg.Op).ExpandStroke caches up to 8 widths/op lock-free"
+
+  tbl: store "CurveTable" row=3 col=1 sub="64-bit Path.Hash()" detail="Interns quadratic/cubic curve contours once across instances"
+  gpu: store "GPUScene Curves" row=3 col=2 fill=solid sub="Zero-alloc emit" detail="Zero-opacity static ops cull; dynamic L1 preserves alpha-0 fade-ins"
 }
 
-xml -> dom -> css -> doc -> gpu style=signal
+src#e -> parse#w style=signal
+parse#s -> doc#n style=signal
+doc#w -> node#e "Emit / StrokeWidth" style=signal
+node#s -> tbl#n "intern paths" style=signal
+tbl#e -> gpu#w style=signal
 ```
+
+### Themed Icon Button with L1 Hover Color
+
+`ui.SVG` automatically inherits ambient `ui.EnvFg()` (overridable via `.Fg(col)`). Precedence is **`opts.Tint` > `opts.CurrentColor` > `.Fg()` / `ui.EnvFg()` > opaque black**. Because `.Fg()` maps to `currentColor`, multi-color illustrations keep explicit fills untouched while monochrome icons animate hover/focus colors directly on L1 with zero L2 rebuilds:
 
 ```go [icon_button.go]
 //go:embed icons/sparkle.svg
@@ -294,7 +261,6 @@ var sparkleIcon = svg.MustParseBasic(sparkleSVGBytes)
 
 func IconButton(c *ui.Ctx, accent ui.Color) ui.Node {
 	return ui.Box(c).PadAll(8).Body(func() {
-		// Inherits ambient ui.EnvFg() automatically; override with .Fg(), .Interactive(), or .Animate().
 		ui.SVG(c, sparkleIcon, ui.SVGOpts{
 			Width: 20, Height: 20, StrokeWidth: 1.75, Fit: svg.FitContain, Alt: "Enhance",
 		}).Fg(accent).Interactive(ui.Interactive{
@@ -304,50 +270,9 @@ func IconButton(c *ui.Ctx, accent ui.Color) ui.Node {
 }
 ```
 
-| Symbol | Signature | Behavior |
-| :--- | :--- | :--- |
-| `svg.Parse` / `MustParse` | `(data []byte) (*svg.Doc, error)` | Full SVG: `<style>`, `@media (prefers-color-scheme: dark)`, `<text>`, `<marker>`, `<use>`, `<clipPath>`, gradients. |
-| `svg.ParseBasic` / `MustParseBasic` | `(data []byte) (*svg.Doc, error)` | Fast icon path: presentation attributes + inline `style=""` only. |
-| `svg.NewDoc` / `NewDocWith` | `(w, h float32, ops ...DocOp) *Doc` | Programmatic `*svg.Doc` builder (zero XML parsing) from `FillOp`, `StrokeOp`, `TransformOp`, `OpacityOp`, `ClipRectOp`, and `DocConfig` (optional `ViewBox`, `Align`, `DarkOps`). |
-| `Doc.Size` / `ViewBox` | `() (w, h float32)` / `() geom.RectF` | Intrinsic dimensions and resolved `viewBox`. |
-| `Doc.UsesCurrentColor` / `UsesColorScheme` / `HasText` | `() bool` | Feature flags for tinting, dark IR, and text shaping. |
-| `Doc.OpCount` / `PathCount` | `() int` | Compiled IR stats. |
-| `Doc.Unsupported` | `() []string` | Sorted list of omitted constructs (`<filter>`, `<mask>`, `<pattern>`, `<foreignobject>`, `<image>`, `<textpath>`, `<switch>`, `var()`). |
-| `(*svg.Op).ExpandStroke` | `() svg.Path` | Concurrency-safe, bounded (8 widths/op) cached stroke expansion on the owning `*svg.Doc` (0 allocs on hit across all dest sizes; used automatically by `ui.SVG` and `Canvas.DrawSVG`). |
+### Programmatic `*svg.Doc` and `PathBuilder`
 
-### `ui.SVGOpts` and Color Cascade
-
-`ui.SVG` diffs `doc` and `opts` in place with zero steady-state allocations. Color precedence is `opts.Tint` > `opts.CurrentColor` > `.Fg()` / ambient `ui.EnvFg()` > opaque black:
-- **Ambient `ui.EnvFg()` and `.Fg()`:** When `opts.Tint` and `opts.CurrentColor` are unset (`Color{}`), `ui.SVG` inherits `ui.EnvFg()` (overridable via `.Fg(col)`). Both map to `DrawOptions.CurrentColor`, so multi-color SVGs keep explicit paints intact.
-- **L1 GPU color binding:** Dynamic `ui.Mix` colors (on `Tint`, `CurrentColor`, `.Fg()`, or `EnvFg()`), `.Interactive(ui.Interactive{Hover/Press/Focus: ui.Visual{}.Fg(...)})`, and `.Animate(ui.Anim{...})` `Fg` transitions animate directly on the GPU with zero L2 rebuilds.
-
-::param-field{name="Width / Height" type="float32" default="doc.Size()"}
-Setting one preserves aspect ratio; setting neither uses `doc.Size()` (default `300×150` if unspecified).
-::
-
-::param-field{name="CurrentColor / Tint" type="ui.Color" default="zero"}
-`CurrentColor` resolves CSS `currentColor` (overrides `.Fg()` / `ui.EnvFg()`); non-zero `Tint` overrides all paints preserving alpha.
-::
-
-::param-field{name="StrokeWidth" type="float32" default="0"}
-When `> 0`, overrides stroked op widths in viewBox/document units without mutating `*svg.Doc` (forwarded to `svg.DrawOptions.StrokeWidth`; `0` keeps compiled widths).
-::
-
-::param-field{name="Dark" type="bool" default="false"}
-Selects the compiled `@media (prefers-color-scheme: dark)` IR (or `DocConfig.DarkOps`) when present.
-::
-
-::param-field{name="Fit" type="svg.FitMode" default="svg.FitContain"}
-`FitContain`, `FitCover`, `FitFill`, `FitNone`, or `FitScaleDown`.
-::
-
-::param-field{name="Alt / TestID" type="string" default="\"\""}
-Accessibility label and `ui/uitest` selector ID.
-::
-
-### Programmatic `*svg.Doc`, Paths and Strokes
-
-For icon libraries or procedural vectors, construct `*svg.Doc` directly in Go with zero XML parsing and share it across windows and sizes:
+For icon libraries or procedural vector shapes, skip XML parsing altogether with `svg.NewDoc` / `svg.NewDocWith`:
 
 ```go [paths.go]
 var checkIcon = svg.NewDoc(24, 24,
@@ -368,4 +293,4 @@ rounded := svg.WrapPath(svg.RectPath(0, 0, 80, 40, 8, 8))
 ring := svg.WrapPath(svg.CirclePath(40, 40, 24))
 ```
 
-`svg.StrokeStyle` supports caps (`CapButt`/`Round`/`Square`), joins (`JoinMiter`/`Round`/`Bevel`), `MiterLimit`, `DashArray`, and `DashOffset`. Inside `ui.SVG` and `Canvas.DrawSVG`, stroke contours are expanded lazily and cached per op and stroke width on `*svg.Doc` (`(*svg.Op).ExpandStroke()`, up to 8 widths/op, goroutine-safe). For standalone `Canvas.StrokePath` calls on static complex paths, precompute `expanded := path.ExpandStroke(st)` once and draw with `cv.FillPath(expanded, svg.FillNonZero, col)`.
+Inside `ui.SVG` and `Canvas.DrawSVG`, stroke contours expand lazily and cache per op and stroke width on `*svg.Doc` (`(*svg.Op).ExpandStroke()`, bounded at **8 widths/op**, lock-free atomic read on hit). For full `gfx/svg` APIs, `Doc.Unsupported()` checks, and zero-opacity culling (`PreserveDynamicPaint`), see the [Pure-Go SVG Reference](/reference/graphics/svg).

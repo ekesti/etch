@@ -1,12 +1,14 @@
 +++
 title = "Custom Shaders and AOT WGSL"
 nav_title = "Shaders (WGSL)"
-description = "Etch's pure-Go gogpu/naga AOT WGSL shader pipeline: *.etch.wgsl authoring, directives, EtchFrag prelude, typed struct Params reflection, OS-build-tagged codegen, WithSoftware, and gpu.MaterialDesc."
+description = "Authoring portable *.etch.wgsl fragment shaders once with Etch's pure-Go gogpu/naga AOT compiler, sequential 12-float Params, L1 UniformChannels, backdrop glass, and WithSoftware CPU fallbacks."
 +++
 
 # Custom Shaders and AOT WGSL
 
-Author fragment shaders once in standard W3C WGSL (`*.etch.wgsl`). `go tool etch shaders` compiles them ahead of time via pure-Go `gogpu/naga` :badge[CGO_ENABLED=0]{variant="accent"} into OS-build-tagged Go files with **zero runtime compiler bloat**.
+Write custom fragment shaders once in standard W3C WGSL (`*.etch.wgsl`). `go tool etch shaders` compiles them ahead of time via pure-Go `gogpu/naga` :badge[CGO_ENABLED=0]{variant="accent"} into OS-build-tagged Go files — shipping only your target OS's bytecode with **zero runtime shader compiler bloat**.
+
+For exhaustive directive tables, prelude signatures, `Params` type rules, `gpu.ShaderAsset`/`MaterialDesc` structs, `ui.ShaderOpts` fields, and CLI flags, see the [Custom Shaders (WGSL AOT) Reference](/reference/graphics/shaders-wgsl) and [CLI Reference](/reference/tooling/cli#etch-shaders).
 
 ```lineform
 @title "AOT WGSL Shader Compilation Pipeline (Only CLI Links naga)"
@@ -15,43 +17,45 @@ Author fragment shaders once in standard W3C WGSL (`*.etch.wgsl`). `go tool etch
   fill=solid
 }
 
-row gap=2.5 align=center {
-  wgsl: box "*.etch.wgsl" detail="Standard W3C WGSL authored once with // etch:shader directives"
-  col gap=1.8 align=stretch {
-    naga: box "etch shaders" accent detail="Pure-Go gogpu/naga compiler; zero runtime shader compiler bloat"
-    cache: store ".etch/cache" fill=dots detail="SHA-256 content-addressed cache with sub-ms hits"
+row gap=2.0 align=center {
+  col gap=1.4 align=stretch {
+    wgsl: box "*.etch.wgsl" sub="Standard W3C WGSL" detail="Authored once with optional // etch:shader header directives"
+    naga: box "etch shaders" accent sub="Pure-Go gogpu/naga" detail="Linked only into cmd/etch; zero runtime shader compiler bloat"
+    cache: store ".etch/cache" fill=dots sub="SHA-256 cache" detail="Sub-ms cache hits keyed by compiler version, prelude, and WGSL hash"
   }
   gen: group "OS-Tagged Go Payloads" badge="1 PER BIN" {
-    col gap=1 align=stretch {
-      msl: box "MSL 3.0 / MTLLib" detail="shaders_darwin_gen.go"
-      hlsl: box "HLSL SM 5.1" detail="shaders_windows_gen.go"
-      spv: box "SPIR-V 1.6" detail="shaders_linux_gen.go"
-      cpu: box "WithSoftware" fill=hatch detail="Optional Go fallback function"
+    col gap=0.9 align=stretch {
+      msl: box "MSL 3.0 / MTLLib" sub="shaders_darwin_gen.go"
+      hlsl: box "HLSL SM 5.1" sub="shaders_windows_gen.go"
+      spv: box "SPIR-V 1.6" sub="shaders_linux_gen.go"
+      cpu: box "WithSoftware" fill=hatch sub="Package-level Go fn"
     }
   }
   run: group "Target Backends" badge="RUNTIME" {
-    col gap=1 align=stretch {
-      metal: box "Metal 3" use=gpu_backend detail="macOS"
-      d3d: box "Direct3D 12" use=gpu_backend detail="Windows · d3dcompiler_47.dll"
-      vk: box "Vulkan 1.3" use=gpu_backend detail="Linux"
-      sw: box "Software" fill=hatch detail="uitest and CPU fallback"
+    col gap=0.9 align=stretch {
+      metal: box "Metal 3" use=gpu_backend sub="macOS"
+      d3d: box "Direct3D 12" use=gpu_backend sub="Windows · ps_5_1"
+      vk: box "Vulkan 1.3" use=gpu_backend sub="Linux"
+      sw: box "Software" fill=hatch sub="uitest & CPU fallback"
     }
   }
 }
 
-wgsl -> naga style=signal
-cache --> naga
-naga -> [gen.msl, gen.hlsl, gen.spv] style=signal
-gen.msl -> run.metal style=signal
-gen.hlsl -> run.d3d style=signal
-gen.spv -> run.vk style=signal
-gen.cpu --> run.sw
+wgsl#s -> naga#n style=signal
+cache#n --> naga#s
+naga#e -> [gen.msl#w, gen.hlsl#w, gen.spv#w] style=signal
+gen.msl#e -> run.metal#w style=signal
+gen.hlsl#e -> run.d3d#w style=signal
+gen.spv#e -> run.vk#w style=signal
+gen.cpu#e --> run.sw#w
 ```
 
 ## Quick Start
 
 ::::steps
 :::step{title="Author a *.etch.wgsl file"}
+Declare optional metadata with `// etch:shader`, pack typed uniforms into `struct Params` (up to 12 floats), and return **premultiplied linear-sRGB RGBA** from `etch_main`:
+
 ```wgsl [fx/brand_glow.etch.wgsl]
 // etch:shader name=brand_glow blend=premul textures=0 backdrop=false
 
@@ -73,7 +77,7 @@ fn etch_main(frag: EtchFrag, p: Params) -> vec4<f32> {
 }
 ```
 :::
-:::step{title="Compile shaders"}
+:::step{title="Compile shaders ahead of time"}
 ```sh [terminal]
 go tool etch shaders
 ```
@@ -93,7 +97,9 @@ entries = [
 +++
 ::
 :::
-:::step{title="Render the generated gpu.ShaderAsset"}
+:::step{title="Render and animate uniforms on L1"}
+Bind static parameters through `params.Uniforms()` and override animated slots in `UniformChannels` so L1 `ChannelBank` patches the GPU uniform bank at display refresh rate with **zero L2 rebuilds**:
+
 ```go [main.go]
 package main
 
@@ -121,7 +127,7 @@ func HeroBadge(c *ui.Ctx, active bool) ui.Node {
 		Height:          96,
 		Radius:          16,
 		Uniforms:        params.Uniforms(),
-		UniformChannels: [3][4]ui.Channel{0: {0: phase}}, // drives Params.time in L1 (0 rebuilds)
+		UniformChannels: [3][4]ui.Channel{0: {0: phase}}, // drives Params.time in L1
 		Alt:             "Animated brand glow",
 	})
 }
@@ -129,184 +135,61 @@ func HeroBadge(c *ui.Ctx, active bool) ui.Node {
 :::
 ::::
 
-::callout{type="warning" title="Raw go build / go test skips shader compilation"}
-[`go tool etch build`](../../reference/cli.md#etch-shaders) compiles shaders automatically (unless `--no-shaders` is set), and [`go tool etch dev`](../tooling-and-testing/live-mode-and-devtools.md) hot-recompiles on save. After editing `*.etch.wgsl`, run `go tool etch shaders` (or wire `//go:generate go tool etch shaders .`) before raw `go build`, `go run`, or `go test`.
+::callout
++++
+type = "warning"
+title = "Raw go build and go test skip shader compilation"
++++
+[`go tool etch build`](/reference/tooling/cli#etch-shaders) runs shader compilation automatically (unless `--no-shaders` is set), and [`go tool etch dev`](/guides/tooling-and-testing/live-mode-and-devtools) recompiles on save. After editing any `*.etch.wgsl`, run `go tool etch shaders` (or wire `//go:generate go tool etch shaders .`) before running raw `go build`, `go run`, or `go test`.
 ::
 
-## Authoring `*.etch.wgsl`
+## `struct Params` Sequential Packing and L1 `UniformChannels`
 
-`go tool etch shaders` recursively walks the target directory (default: cwd), skipping hidden directories, `vendor`, `node_modules`, `dist`, `tmp`, `references`, and `testdata`. Generated files inherit the directory's Go package name (or sanitized directory name if no `.go` files exist yet). Deleting all `.etch.wgsl` files in a package removes stale generated files on the next run.
+Fields inside `struct Params` pack **sequentially into 12 float slots (48 bytes)** with **zero std140 padding** — vectors may cross `u0`→`u1`→`u2` boundaries, while `u32`/`i32` round-trip bit-exact via `Float32frombits` and WGSL `bitcast`. At runtime, `u0` lives inline on `DrawItem` while `u1` and `u2` live in `ParamEntry.{Color,Scalars}`, letting `UniformChannels[row][col]` patch individual slots directly in L1 `ChannelBank`:
 
-### Header Directives (`// etch:shader`)
+```lineform
+@title "Sequential 12-Float struct Params Packing & L1 ChannelBank Patching"
 
-Directive lines are replaced with `//` during compilation so WGSL error line numbers stay 1:1 with source. Both key-value and JSON forms are accepted:
-
-::code-group
-```wgsl [key=value]
-// etch:shader name=brand_stamp blend=add textures=2 backdrop=true entry=custom_entry
-```
-
-```wgsl [JSON]
-// etch:shader {"name":"brand_stamp","blend":"add","textures":2,"backdrop":true,"entry":"custom_entry"}
-```
-::
-
-| Flag | Default | Behavior |
-| :--- | :--- | :--- |
-| `name` (`name`) | File stem | Exported CamelCase Go identifier (`brand_stamp` → `BrandStamp`). Unique per package. |
-| `blend` (`blend_mode`) | `premul` | `premul` (`src + dst*(1-src.a)`), `opaque` (`src`), or `add` (`src + dst`). |
-| `textures` (`expects_textures`) | `0` | Advisory external texture count (`0..4`) reported to DevTools. |
-| `backdrop` (`reads_backdrop`) | `false` | Declares backdrop sampling via `etch_sample(0, uv)`. |
-| `entry` (`entry_point`) | `etch_main` | Fragment entry identifier (cannot be reserved `_etch_custom_fs`). |
-
-`wgsl-analyzer` parses `.etch.wgsl` files natively; the only Etch-injected symbols are the prelude types and helpers below.
-
-## Built-In WGSL Prelude
-
-Etch prepends its prelude and wraps your entry function in `@fragment fn _etch_custom_fs(...)`.
-
-```wgsl [prelude.wgsl]
-struct EtchFrag {
-    uv: vec2<f32>,       // Normalized [0, 1] primitive coordinates
-    local_px: vec2<f32>, // Physical pixel offset from primitive top-left
-    size_px: vec2<f32>,  // Primitive size in physical pixels
-    color: vec4<f32>,    // Premultiplied Tint * layer opacity
-    u0: vec4<f32>,       // Inline uniform vec4 #0
-    u1: vec4<f32>,       // Inline uniform vec4 #1
-    u2: vec4<f32>,       // Inline uniform vec4 #2
-}
-```
-
-::callout{type="important" title="Premultiplied linear-sRGB output"}
-Entry functions must return **premultiplied linear-sRGB RGBA** (`rgb` already multiplied by `a`). Un-premultiplied RGB produces dark fringes under `blend=premul`.
-::
-
-| Symbol | Signature | Behavior |
-| :--- | :--- | :--- |
-| `etch_sample` | `(idx: i32, uv: vec2<f32>) -> vec4<f32>` | Samples slot `0..3` via `textureSampleLevel(..., 0.0)` honoring `FilterNearest`; returns `vec4(0.0)` out of range. |
-| `etch_yuv_to_rgb` | `(y, cb, cr: f32, colorSpace: i32, fullRange: bool) -> vec3<f32>` | YCbCr → clamped RGB (`0`=BT.709, `1`=BT.601, `2`=BT.2020; `fullRange=false` uses `16..235` / `16..240`). |
-| `etch_sample_nv12` | `(uv: vec2<f32>, colorSpace: i32, fullRange: bool) -> vec4<f32>` | Samples Y from slot `0` (`.r`) and CbCr from slot `1` (`.rg`), returns `vec4(rgb, 1.0)`. |
-| `etch_sample_i420` | `(uv: vec2<f32>, colorSpace: i32, fullRange: bool) -> vec4<f32>` | Samples Y (`0.r`), U (`1.r`), V (`2.r`), returns `vec4(rgb, 1.0)`. |
-
-The generated `_etch_custom_fs` wrapper automatically handles:
-- Nearest vs. linear sampler selection from `ShaderOpts.FilterNearest`
-- Analytic corner SDF coverage (`Radius`/`Radii`, `CornerContinuous`, `CornerBevel`) with 1 px AA
-- Up to **16 nested ancestor clips** (including transformed, perspective, rounded, squircle, and bevel clips)
-- Early `discard` when coverage `<= 0.0`, and premultiplied coverage masking
-
-## Typed `struct Params` Reflection
-
-Declare your entry function with 1 parameter (raw `frag.u0..u2`) or 2 parameters where the second is a named WGSL struct (conventionally `Params`). Fields pack **sequentially without std140 padding** into the **12-float (48-byte)** uniform bank (`[3][4]float32`).
-
-| WGSL Type | Go Type | Slots / Encoding |
-| :--- | :--- | :--- |
-| `f32` | `float32` | 1 slot (4 B), direct |
-| `vec2f` / `vec2<f32>` | `[2]float32` | 2 slots (8 B), may span `u0` → `u1` |
-| `vec3f` / `vec3<f32>` | `[3]float32` | 3 slots (12 B) |
-| `vec4f` / `vec4<f32>` | `[4]float32` | 4 slots (16 B) |
-| `u32` | `uint32` | 1 slot (4 B), `Float32frombits` → `bitcast<u32>` |
-| `i32` | `int32` | 1 slot (4 B), `Float32frombits` → `bitcast<i32>` |
-
-Rules: total ≤ 12 floats (48 B); `snake_case` maps to exported `CamelCase` (collisions fail compile); arrays, matrices, nested structs, `bool`, `f16`, and integer vectors are rejected (pack flags into `u32`).
-
-::code-group
-```wgsl [fx/video_fx.etch.wgsl]
-// etch:shader name=video_fx blend=premul textures=3
-struct Params {
-    tint: vec4f,         // slots 0..3  (u0.xyzw)
-    uv_offset: vec2f,    // slots 4..5  (u1.xy)
-    gain: f32,           // slot  6     (u1.z)
-    seed: u32,           // slot  7     (u1.w, bitcast<u32>)
-    mode: i32,           // slot  8     (u2.x, bitcast<i32>)
-    rgb_bias: vec3<f32>, // slots 9..11 (u2.yzw)
-}
-```
-
-```go [fx/shaders_gen.go]
-type VideoFxParams struct {
-	Tint     [4]float32
-	UvOffset [2]float32
-	Gain     float32
-	Seed     uint32
-	Mode     int32
-	RgbBias  [3]float32
+col gap=1.6 align=center {
+  row gap=2.0 align=center {
+    params: record "WGSL struct Params" accent detail="Zero std140 padding; total <= 12 floats (48 B)" {
+      p0: "time: f32 -> u0.x [0]" color=green badge="L1 CH"
+      p1: "intensity: f32 -> u0.y [1]" color=cyan
+      p2: "accent: vec4f -> u0.zw+u1.xy [2..5]" color=blue
+      p3: "flags: u32 -> u1.z [6]" color=yellow badge="BITCAST"
+    }
+    col gap=1.2 align=stretch {
+      st: box "params.Uniforms()" sub="Static [3][4]float32" detail="Packed by generated Go helper"
+      ch: box "UniformChannels" color=green sub="[3][4]ui.Channel" detail="Non-zero entries patch GPU slot r*4+k in L1"
+    }
+  }
+  gpu: record "48-Byte GPU Uniform Bank" detail="Read in WGSL as frag.u0..u2 or unpacked into Params" {
+    u0: "in.u0 [0..3] · DrawItem inline" color=cyan badge="INLINE"
+    u1: "in.u1 [4..7] · ParamEntry.Color" color=blue badge="PARAM"
+    u2: "in.u2 [8..11] · ParamEntry.Scalars" color=magenta badge="PARAM"
+  }
 }
 
-func (p VideoFxParams) Uniforms() [3][4]float32 { /* ... */ }
-```
-::
-
-## Backend Targets, Caching and CLI Flags
-
-| OS / Build Tag | Format | Resource Binding ABI |
-| :--- | :--- | :--- |
-| `linux` (`shaders_linux_gen.go`) | SPIR-V 1.6 (`[]byte`) | `@group(0) @binding(2..3)` transforms/clips; `@group(1) @binding(0..3)` textures; `@binding(4..5)` samplers |
-| `darwin` (`shaders_darwin_gen.go`) | `MTLLib` (`xcrun metal/metallib`) or MSL 3.0 | `buffer(1..2)` transforms/clips; `texture(0..3)`; `sampler(0..1)`; `BoundsCheckUnchecked` |
-| `windows` (`shaders_windows_gen.go`) | HLSL SM 5.1 (`d3dcompiler_47.dll`) | `t22..t23, space0` `ByteAddressBuffer`; `t0..t3, space1` `Texture2D`; `s0..s1, space1` samplers |
-| `!darwin && !linux && !windows` | Empty `CompiledPayload{}` | Cross-compile stub |
-
-Each binary compiles only its own OS payload, and `gogpu/naga` is linked only into the `etch` CLI. Outputs are cached under `.etch/cache/shaders/<sha256>.json` (keyed by compiler version, `MTLLib` mode, metadata + WGSL hash, and prelude hash). Generated files are only rewritten when formatted bytes change.
-
-| Flag | Default | Behavior |
-| :--- | :--- | :--- |
-| `--no-cache` | `false` | Bypass `.etch/cache/shaders` incremental cache. |
-| `--force-metallib` | `false` | Fail on macOS if `xcrun metal/metallib` is unavailable. |
-| `--no-metallib` | `false` | Embed MSL 3.0 source on darwin instead of precompiling `.metallib`. |
-| `--no-shaders` | `false` | (`etch build` only) Skip automatic shader compilation before building. |
-
-```sh [terminal]
-go tool etch shaders ./internal/fx
+params#e -> st#w "AOT reflect"
+st#s -> gpu#n "static values" style=signal
+ch#s -> gpu#e "L1 patch (0 rebuilds)" style=dashed color=green
 ```
 
-With `tool ekesti.dev/etch/cmd/etch` in `go.mod`, add `//go:generate go tool etch shaders .` in the package containing your `.etch.wgsl` files to run compilation via `go generate ./...`.
-
-## Using `gpu.ShaderAsset` in Go
-
-`gpu.ShaderAsset` is immutable, opaque, and implements the sealed `gpu.ShaderSource` interface (alongside `gpu.MaterialHandle`).
-
-### `ui.ShaderOpts`
-
-::param-field{name="Width / Height" type="float32" default="0"}
-Explicit widget dimensions in DIPs.
+::callout
++++
+type = "important"
+title = "Premultiplied linear-sRGB output"
++++
+Entry functions must return **premultiplied linear-sRGB RGBA** (`rgb` already multiplied by `a`). Returning un-premultiplied RGB produces dark fringes under default `blend=premul`.
 ::
 
-::param-field{name="Radius / Radii" type="float32 / [4]float32" default="0"}
-Uniform corner radius, or per-corner `[TL, TR, BR, BL]` radii when `Radius == 0`.
-::
+## Ways to Render a `gpu.ShaderAsset`
 
-::param-field{name="Tint" type="ui.Color" default="zero"}
-Passed as premultiplied `frag.color`.
-::
-
-::param-field{name="Uniforms" type="[3][4]float32" default="zero"}
-Inline 48-byte uniform bank (`params.Uniforms()`).
-::
-
-::param-field{name="UniformChannels" type="[3][4]ui.Channel" default="zero"}
-Optional L1 [`ui.Channel`](../motion/motion.md) overrides mirroring `Uniforms` (`row*4 + col`, slots `0..11`). Zero `ui.Channel{}` entries keep the static `Uniforms[row][col]` value; active channels patch the GPU uniform slot directly in L1 `ChannelBank` at display refresh rate with **zero L2 rebuilds and zero allocations** (supported across `ui.MaterialShader`, `ui.Shader`, and `Canvas.DrawShader`).
-::
-
-::param-field{name="Tex0..Tex3" type="gpu.TextureHandle" default="invalid"}
-Up to 4 external textures sampled via `etch_sample(0..3, uv)`.
-::
-
-::param-field{name="BackdropBlur" type="float32" default="0"}
-When `> 0`, runs coalesced RDG backdrop ROI blur and binds it to `Tex0`.
-::
-
-::param-field{name="FilterNearest" type="bool" default="false"}
-Selects nearest-neighbor instead of linear sampling in `etch_sample`.
-::
-
-::param-field{name="Alt" type="string" default="\"\""}
-Accessibility label (`RoleImage`).
-::
-
-### Rendering Modes
+`ui.Root` lazily caches registered shader assets on first use and releases their GPU pipelines automatically on `Root.Detach()`. Pick the entry point that matches your layout needs:
 
 :::tabs{group="shader-usage" label="Ways to render a ShaderAsset"}
 ::tab{label="ui.Shader" value="widget" badge="Standalone"}
-Zero-allocation sugar over `ui.Box(c).Material(ui.MaterialShader(...))` — chaining `.Radius(...)`, `.Corners(...)`, or `.CornerStyle(...)` works identically:
+Zero-allocation sugar over `ui.Box(c).Material(ui.MaterialShader(...))` for leaf shader boxes:
 
 ```go [shader_widget.go]
 ui.Shader(c, fx.BrandGlow, ui.ShaderOpts{
@@ -320,8 +203,8 @@ ui.Shader(c, fx.BrandGlow, ui.ShaderOpts{
 })
 ```
 ::
-::tab{label="ui.MaterialShader" value="material" badge="Surface"}
-Single zero-alloc L1 shader engine supporting child layout, borders, shadows, `UniformChannels`, `Tex0..Tex3`, `BackdropBlur`, `FilterNearest`, and `CornerStyle` (`CornerContinuous` / `CornerBevel`):
+::tab{label="ui.MaterialShader" value="material" badge="With Children"}
+Use `MaterialShader` when the shader backs a container with children, borders, shadows, or `CornerStyle` (`CornerContinuous` / `CornerBevel`):
 
 ```go [material_shader.go]
 ui.Box(c).
@@ -346,18 +229,34 @@ ui.Box(c).Size(ui.Px(240), ui.Px(96)).Draw(func(cv *ui.Canvas, rect geom.RectF) 
 })
 ```
 ::
-::tab{label="UseShader" value="handle" badge="Handle"}
-```go [use_shader.go]
-matHandle := c.Resources().UseShader(fx.BrandGlow)
-```
-::
 :::
 
-`ui.Root` lazily caches registered assets in `shaderAssets` keyed by `(asset.Hash(), swID, name, blend, expectsTextures, readsBackdrop)`. Subsequent frames hit in O(1); `Root.Detach()` automatically deletes auto-registered materials and frees GPU pipelines.
+## Backdrop-Reading Shaders and the `_etch_custom_fs` Wrapper
 
-### Backdrop-Reading Shaders
+Set `backdrop=true` in the shader directive, sample `etch_sample(0, frag.uv)`, and supply a positive `BackdropBlur` (or `Material.WithBackdropBlur`). Etch's RDG compiler automatically runs a coalesced ROI blur pass, binds the result to `Tex0`, and wraps your entry function inside `_etch_custom_fs` to evaluate corner SDFs (including squircles and bevels) and up to **16 nested ancestor clips**:
 
-Set `backdrop=true` in the directive, sample `etch_sample(0, frag.uv)`, and pass a positive `BackdropBlur` (or `Material.WithBackdropBlur(...)`):
+```lineform
+@title "Backdrop-Reading RDG ROI Blur -> Tex0 -> _etch_custom_fs Wrapper"
+
+col gap=1.5 align=center {
+  row gap=1.8 align=stretch {
+    bg: box "Underlying Scene" sub="Pixels behind node"
+    roi: box "RDG ComputeROIBlur" color=cyan sub="ceil(Blur × 3) pad" detail="Coalesced compute ROI blur scheduled by RDGCompiler when BackdropBlur > 0"
+    t0: store "Tex0 Binding" fill=dots sub="etch_sample(0, uv)" detail="Blurred backdrop bound to slot 0 (CustomBindBackdrop bypasses Node.Cache)"
+  }
+  wrap: group "_etch_custom_fs (Generated Fragment Wrapper)" accent {
+    row gap=1.6 align=stretch {
+      cov: box "Corner SDF + 16 Clips" sub="Squircle / Bevel · discard" detail="Evaluates radii_px SDF + up to 16 nested ancestor clips; early discard if cov <= 0"
+      usr: box "etch_main(frag, p)" fill=solid sub="User WGSL · premul" detail="Samples Tex0..Tex3 and returns premultiplied linear-sRGB vec4f"
+      out: box "color * cov -> Blend" color=green sub="Premul / Opaque / Add" detail="Masks output by analytic coverage and composites into MainFB"
+    }
+  }
+}
+
+bg#e -> roi#w -> t0#w style=signal
+t0#s -> wrap.usr#n "Tex0" style=signal
+wrap.cov#e -> wrap.usr#w -> wrap.out#w style=signal
+```
 
 ::code-group
 ```wgsl [fx/tinted_glass.etch.wgsl]
@@ -390,9 +289,9 @@ ui.Shader(c, fx.TintedGlass, ui.ShaderOpts{
 ```
 ::
 
-### Deterministic Software Fallback (`WithSoftware`)
+## Deterministic Software Fallback (`WithSoftware`)
 
-Attach a Go fragment callback for headless [`ui/uitest`](../tooling-and-testing/testing-with-uitest.md) or CPU fallback. `gpu.CustomFragInput` mirrors the GPU ABI (`UV`, `LocalPx`, `SizePx`, `Color`, `U0..U2`, `SampleTex0..SampleTex3`).
+Attach a Go fragment callback for headless [`ui/uitest`](/guides/tooling-and-testing/testing-with-uitest) goldens or CPU fallback. `gpu.CustomFragInput` mirrors `EtchFrag` (`UV`, `LocalPx`, `SizePx`, `Color`, `U0..U2`, `SampleTex0..SampleTex3`):
 
 ```go [software_fallback.go]
 func brandGlowSoftware(in gpu.CustomFragInput) [4]float32 {
@@ -403,55 +302,27 @@ func brandGlowSoftware(in gpu.CustomFragInput) [4]float32 {
 var BrandGlowWithCPU = fx.BrandGlow.WithSoftware(brandGlowSoftware)
 ```
 
-::callout{type="caution" title="Never pass inline closures to WithSoftware"}
-`WithSoftware` keys the cache on function identity (`swID`). An inline closure inside a builder allocates a new `swID` every rebuild — leaking process-global `shaderAssetSlots` (cap **65,535**), per-surface `MaterialRegistry` slots (cap **65,535**), and compiling a new GPU PSO every frame. Always use a package-level function or package-level `var`.
+::callout
++++
+type = "caution"
+title = "Never pass inline closures to WithSoftware"
++++
+`WithSoftware` keys cache identity on function pointer (`swID`). An inline closure inside a builder allocates a new `swID` every rebuild — leaking **process-global `shaderAssetSlots` (cap 65,535)**, per-surface **`MaterialRegistry` (cap 65,535)**, and compiling a fresh GPU PSO every frame. Always bind a package-level function once.
 ::
 
-## Low-Level Escape Hatch: `gpu.MaterialDesc`
+## Runtime Escape Hatch (`gpu.MaterialDesc`) and Debugging
 
-For runtime-generated shaders or plugins supplying native bytecode, register manually via `c.Resources()` or `*ui.Root`. `gpu.MaterialHandle` implements `gpu.ShaderSource` identically to `gpu.ShaderAsset`.
+If you generate native shader bytecode at runtime (outside `*.etch.wgsl`), register it manually via `c.Resources().RegisterMaterial(gpu.MaterialDesc{...})` and clean up via `UpdateMaterial` / `DeleteMaterial` (`OnRelease` runs after the 3-frame retire ring). See the [Custom Shaders (WGSL AOT) Reference](/reference/graphics/shaders-wgsl) for every `MaterialDesc` field and D3D12 FXC DXBC rules.
 
-```go [manual_material.go]
-mat, err := c.Resources().RegisterMaterial(gpu.MaterialDesc{
-	Name:            "runtime-effect",
-	EntryPoint:      "_etch_custom_fs", // empty defaults to "etch_main"
-	BlendMode:       gpu.MaterialBlendPremul,
-	ExpectsTextures: 1,
-	ReadsBackdrop:   false,
-	MSLSource:       mslSource,   // darwin
-	MTLLib:          mtlLibBytes, // darwin optional precompiled bytecode
-	SPIRV:           spirvBytes,  // linux
-	HLSLSource:      hlslSource,  // windows
-	DXIL:            dxbcBytes,   // windows FXC DXBC only (see below)
-	SoftwareFrag:    cpuFn,       // optional CPU fallback
-	OnRelease:       func() { /* runs after 3-frame GPU retire window */ },
-})
-```
-
-| Symbol | Signature | Behavior |
-| :--- | :--- | :--- |
-| `RegisterMaterial` | `(desc gpu.MaterialDesc) (gpu.MaterialHandle, error)` | Allocates a generational handle in `MaterialRegistry`. |
-| `UpdateMaterial` | `(handle gpu.MaterialHandle, desc gpu.MaterialDesc) (gpu.MaterialHandle, error)` | Hot-swaps descriptor, bumps generation to recompile PSOs, retires previous `OnRelease`. |
-| `DeleteMaterial` | `(handle gpu.MaterialHandle) bool` | Removes slot if generation matches and queues `OnRelease` in the retire ring. |
-
-## Failures, Limits and Debugging
-
-::callout{type="warning" title="GPU pipeline failures silently skip custom shader draws"}
-If `customPipeline` creation fails on Metal, D3D12, or Vulkan, the executor **silently skips that draw call with no log output**.
+::callout
++++
+type = "warning"
+title = "GPU PSO compile failures silently skip draws"
++++
+If Metal, D3D12, or Vulkan fails to create a custom pipeline (missing `shaders_<os>_gen.go`, mismatched `EntryPoint`, or SM 6.x DXIL passed to D3D12 without `HLSLSource`), the draw call is silently skipped with no log output.
 ::
 
-Common causes:
-- Missing current-OS payload (`shaders_<os>_gen.go` stale or omitted in manual `MaterialDesc`)
-- Mismatched `EntryPoint` (AOT shaders always wrap into `_etch_custom_fs`; manual empty `EntryPoint` defaults to `"etch_main"`)
-- **D3D12 SM 6.x DXIL without `HLSLSource`:** D3D12 pairs custom pixel stages with an FXC `vs_5_1` vertex stage and accepts only FXC DXBC (`SHDR`/`SHEX` chunks, rejecting `DXIL`/`ILDB`), falling back to `HLSLSource` via `d3dcompiler_47.dll` (`ps_5_1`). Empty `HLSLSource` with SM 6.x DXIL fails silently.
-- Driver compile error in hand-written native shader code
-
-Debugging steps:
-1. Run `go tool etch ctl xray` to confirm the draw item exists and isn't clipped or `0×0`.
-2. Sample with `go tool etch ctl pixel <x> <y>` to distinguish transparent output from skipped draws.
-3. Enable validation layers: `ETCH_VK_VALIDATION=1` (Linux) or `ETCH_D3D12_DEBUG=1` (Windows).
-4. Re-run `go tool etch shaders --no-cache` and/or verify a `WithSoftware` fallback in `ui/uitest`.
-
-### Hard `65,535` Slot Caps
-
-Resource handles use `uint16` IDs (`1..65535`), capping process-global `shaderAssetSlots` and per-surface `MaterialRegistry`, `TextureRegistry`, and `ImageCache` at **65,535** active entries each. Exceeding the cap returns an invalid handle or `registry closed or full`.
+Quick debugging checklist:
+1. Run `go tool etch ctl xray` to confirm the custom draw item exists and isn't `0×0` or clipped.
+2. Probe with `go tool etch ctl pixel <x> <y>` to distinguish transparent output from a skipped PSO draw.
+3. Recompile clean (`go tool etch shaders --no-cache`) and test with validation layers (`ETCH_VK_VALIDATION=1` on Linux, `ETCH_D3D12_DEBUG=1` on Windows) or a `WithSoftware` fallback in `ui/uitest`.

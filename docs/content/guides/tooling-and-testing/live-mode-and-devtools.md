@@ -1,59 +1,61 @@
 +++
 title = "Live Mode and DevTools Workbench"
 nav_title = "Live Mode and DevTools"
-description = "Two-process etch dev --live Scene Host architecture, Tier 0–3 hot reload, StateVault preservation, Reload Diff overlay, DevTools Workbench tabs, and DevWarning diagnostics."
+description = "Two-process etch dev --live Scene Host architecture over ETCHFRM2 SHM, Tier 0–3 hot reload with 2s codegen suppression, StateVault preservation, Reload Diff, and DevTools Workbench workflows."
 +++
 
 # Live Mode and DevTools Workbench
 
-`go tool etch dev` :badge[cmd/etch]{variant="info"} :badge[DevTools]{variant="accent"} supports two modes: **Standard** (Build-Before-Swap with one-shot `ETCH_DEV_STATE` handover) and **Always-Live (`--live`)**, which splits OS window/GPU ownership (**Process A**) from your Go app (**Process B**) for **zero-flicker reloads**, instant **Tier 0** scalar literal hot-patching, in-memory **`StateVault`** preservation, and the built-in DevTools Workbench.
+`go tool etch dev` :badge[cmd/etch]{variant="info"} :badge[DevTools]{variant="accent"} runs in two modes: **Standard** (Build-Before-Swap with a short-lived `ETCH_DEV_STATE` file handover) and **Always-Live (`--live`)**, which separates OS window and GPU ownership (**Process A**) from your Go application (**Process B**) for zero-flicker reloads, instant Tier 0 scalar hot-patching, persistent `StateVault` memory, and the GPU-rendered DevTools Workbench.
 
-## Standard vs. Always-Live Mode
+For complete CLI flags, DevTools shortcuts, tab/sub-tab inventories, `ui.DevRoot` methods, all 8 `DevWarning` codes, and the 6-section `ETCHFRM2` wire spec, see the [CLI Reference](/reference/tooling/cli), [Diagnostics and DevTools Reference](/reference/tooling/diagnostics), and [`etch ctl` Reference](/reference/tooling/ctl#etchfrm2-live-shm-protocol-summary).
 
-| Feature | `go tool etch dev` | `go tool etch dev --live` |
+## Standard vs Always-Live Mode
+
+| Capability | `go tool etch dev` | `go tool etch dev --live` |
 | :--- | :--- | :--- |
-| **Window and GPU lifetime** | Recreated per rebuild (Build-Before-Swap) | Persistent in Process A — focus preserved |
-| **Tier 0 literal hot-patch** | No | Yes (`int`, `float`, `string`, `bool` in ms) |
-| **Token hot-patch (`--watch-tokens`)** | Yes | Yes |
-| **State handover** | `ETCH_DEV_STATE` JSON file (3s TTL) | Process A `StateVault` (16 MiB/val, 64 MiB cap) |
+| **Window and GPU lifetime** | Recreated on every rebuild | Persistent in Process A — focus stays intact |
+| **Tier 0 scalar hot-patch** | No | Yes (`int`, `uint`, `float`, `string`, `bool` in ms) |
+| **State handover** | One-shot `ETCH_DEV_STATE` JSON (`3s` TTL) | Process A `StateVault` (`16 MiB/val`, `64 MiB` total) |
 | **DevTools Workbench (:kbd[F12])** | No (`etch ctl` only) | Yes (`Elem`, `L1`, `Perf`, `Ctrl`, `Vault`, Picker) |
-| **Reload Diff (`--live-diff` / :kbd[f])** | No | Yes (flashes changed regions for 1.8s) |
-| **`screenshot` and Frame Scrubber** | No | Yes |
+| **Reload Diff, `screenshot`, Scrubber** | No | Yes (`--live-diff` / :kbd[f], offscreen PNG, L0 scrub) |
 
 ::callout
 +++
 type = "tip"
 title = "Open DevTools"
 +++
-Run `go tool etch dev --live`, then press :kbd[F12] (:kbd[Cmd+Opt+I] macOS, :kbd[Ctrl+Shift+I] Windows/Linux) or click the floating **Live Status Pill**.
+Launch `go tool etch dev --live`, then press :kbd[F12] (:kbd[Cmd+Opt+I] on macOS, :kbd[Ctrl+Shift+I] on Windows and Linux) or click the floating **Live Status Pill**.
 ::
 
-## Two-Process Timeline (`etch dev --live`)
+## Two-Process Reload Timeline
+
+In `--live` mode, saving a scalar literal skips compilation completely, while structural edits compile into a staging binary in the background while Process A keeps the previous frame pinned on screen:
 
 ```lineform
-@title "Two-Process Live Mode: Tier 0 Instant Patch vs. Tier 1 Build-Before-Swap"
+@title "Two-Process Live Mode: Tier 0 Instant Patch vs Tier 1 Build-Before-Swap"
 
 lanes {
-  phase "Tier 0: Instant Patch (~ms)" from=0 to=4.2 accent
-  phase "Tier 1: Build-Before-Swap" from=4.4 to=10.0
+  phase "Tier 0: Instant (~ms)" from=0 to=2.5 accent
+  phase "Tier 1: Build-Before-Swap" from=2.7 to=6.0
 
   save: lane "File Save" {
-    s1: bar "Literal edit" from=0 to=1.6 detail="Scalar literal change (padding, color, spring)"
-    s2: bar "Struct / WGSL" from=4.4 to=6.2 detail="Structural *.go or *.etch.wgsl edit"
+    s1: bar "Literal" from=0 to=0.9 detail="Scalar literal change (padding, color, spring)"
+    s2: bar "Go / WGSL" from=2.7 to=3.7 detail="Structural *.go or *.etch.wgsl edit"
   }
-  watch: lane "Watcher / tier0" {
-    w1: bar "tier0 diff" from=0.8 to=2.6 detail="AST scalar diff — no recompile"
-    w2: bar "go build (staging)" from=5.0 to=7.4 detail="Background compile into staging binary"
+  watch: lane "Watcher" {
+    w1: bar "tier0 diff" from=0.5 to=1.5 detail="AST scalar diff — no recompile"
+    w2: bar "go build" from=3.2 to=4.5 detail="Background compile into staging binary"
   }
-  app: lane "Process B (App)" {
-    b1: bar "devparam patch" from=1.8 to=3.6 accent detail="Patches live parameter slot in memory"
-    b2: bar "StateVault" from=6.6 to=8.0 detail="Snapshots reactive state before swap"
-    b3: bar "Swap & restore" from=8.0 to=9.4 accent detail="Clean Process B swap restoring StateVault"
+  app: lane "Process B" {
+    b1: bar "devparam" from=1.1 to=2.0 accent detail="Patches live DevParam slot in memory"
+    b2: bar "Vault" from=4.1 to=4.9 detail="Snapshots reactive state before swap"
+    b3: bar "Swap" from=4.9 to=5.6 accent detail="Clean Process B swap restoring StateVault"
   }
-  host: lane "Process A (Host)" {
-    a1: bar "Redraw (~ms)" from=2.8 to=4.2 fill=solid detail="Immediate zero-flicker redraw"
-    a2: region "Pin last frame" from=5.2 to=8.0 detail="OS window and GPU stay alive behind Building… pill"
-    a3: bar "ETCHFRM2 + diff" from=8.2 to=10.0 fill=solid detail="Presents new frame with 1.8s Reload Diff flash"
+  host: lane "Process A" {
+    a1: bar "Redraw" from=1.7 to=2.5 fill=solid detail="Immediate zero-flicker redraw"
+    a2: region "Pin frame" from=3.3 to=4.9 detail="Window and GPU stay alive behind Building… pill"
+    a3: bar "SHM+diff" from=5.1 to=6.0 fill=solid detail="Presents new frame with 1.8s Reload Diff flash"
   }
 }
 
@@ -66,104 +68,101 @@ app.b2 -> app.b3 -> host.a3 style=signal
 @step "Tier 1: background build & zero-flicker swap" focus=[save.s2, watch.w2, app.b2, app.b3, host.a2, host.a3]
 ```
 
-- **Persistent host:** Process A owns the OS window, swapchain, and GPU device; on compile errors the previous frame stays pinned behind an error overlay.
-- **SHM ring (`ETCHFRM2`):** Process B writes frames into a double-buffered `mmap` ring (`8 MiB` per slot default, falling back to inline IPC if oversized).
-- **1:1 VSync backpressure:** A 32-byte `FrameReady` triggers main-thread decode/present in Process A, which replies with a 56-byte `FrameAck` carrying decode/render/present timings and `BufferAge`.
-- **RPC proxying:** Native menus, OS flyout windows, clipboard calls, and window ops are proxied from Process B to Process A over the same IPC channel.
+## Process A and Process B Transport
 
-## Hot Reload Tiers
+Process B never touches the native OS window or swapchain directly. Instead, it writes serialized L0 scenes into a double-buffered `ETCHFRM2` shared-memory ring (`8 MiB` per slot by default, falling back to inline IPC if a frame exceeds slot capacity) and synchronizes 1:1 with VSync via tiny control frames:
 
-The watcher polls every `120ms` (debounced `120ms`) and routes saves to the cheapest tier:
+```lineform
+@title "Process A / Process B: ETCHFRM2 SHM Ring, Backpressure & RPC Proxy"
 
-| Tier | Trigger | Action |
-| :--- | :--- | :--- |
-| :badge[Tier 0 No-op]{variant="tip"} | Comments or formatting-only Go edits (`--live`) | Logged and skipped; no compile or swap. |
-| :badge[Tier 0 Patch]{variant="tip"} | Scalar literals (`int`, `uint`, `float`, `string`, `bool`) or `--watch-tokens` JSON | Dispatches `devparam patch` or `token apply` over `ctl`; immediate redraw, no compile. |
-| :badge[Tier 1 Swap]{variant="info"} | Structural Go edits, `go.mod`/`go.sum`, `*.etch.wgsl`, `locales/*.json` | Regenerates shaders/locales if changed, builds staging binary, snapshots `StateVault`, swaps Process B. |
-| :badge[Tier 2 Recreate]{variant="warning"} | Window-level structural change or explicit rebuild | Process A recreates the surface/window while retaining `StateVault`. |
-| :badge[Tier 3 Reset]{variant="danger"} | Native/host files (`.m`, `.mm`, `.c`, `.h`, `.metal`, raw `.wgsl`, `.hlsl`) or `internal/devhost/`, `internal/gpu/`, `internal/os/`, `gfx/` | Invalidates Tier 0 overlay, clears `StateVault`, cold rebuilds. |
+col gap=1.5 align=center {
+  b: group "Process B (Your App)" dir=lr padding=0.7 gap=1.4 {
+    scn: box "L2 + L1 Scene" sub="ui.Root · Surface"
+    enc: box "ETCHFRM2 Writer" sub="6 binary sections" fill=dots
+    rpc_b: box "Host RPC Client" sub="menus · flyouts · clip"
+  }
+  row gap=2.4 align=center {
+    shm: store "SHM Ring (mmap)" sub="2 × 8 MiB slots" accent
+    ipc: bus "Local IPC Socket" sub="32B Ready · 56B Ack · RPC" fill=solid
+  }
+  a: group "Process A (Scene Host)" dir=lr padding=0.7 gap=1.4 {
+    gpu: box "OS Window & GPU" sub="decode · present · diff" accent
+    vlt: store "StateVault" sub="16 MiB/val · 64 MiB" fill=hatch
+    dt: box "DevTools & Proxy" sub="F12 · native OS APIs"
+  }
+}
 
-### Tier 0 Literal Hot-Patching
-
-Enabled by default under `--live` (disable with `--no-tier0`), `cmd/etch/internal/tier0` requires zero manual annotations:
-
-1. Typechecks your main module via `go list -export -deps -json` and `go/types`, then generates a `go build -overlay` replacing eligible scalar literals with indexed `DevParam` slots.
-2. On save, `Engine.DiffFiles` compares AST tokens: identical structure + scalar-only delta dispatches `devparam patch`; structural changes promote automatically to Tier 1.
-
-Reset patched slots manually with `go tool etch ctl devparam reset`.
-
-### `*.etch.wgsl` Shader and Locale Loop Suppression
-
-- Application **`*.etch.wgsl`** files run as **Tier 1** (`go tool etch shaders` using `.etch/cache/shaders`), unlike raw engine `.wgsl` files (**Tier 3**). On WGSL compile error, Process B stays alive and Process A shows a **Shader Compile Error** banner with the line number.
-- After regenerating `shaders*_gen.go` or `catalog_gen.go`, the supervisor suppresses watcher events containing only those generated files for **2 seconds** to prevent double-build loops.
-
-### Design Token Hot-Patching (`--watch-tokens`)
-
-```bash
-go tool etch dev --live --watch-tokens theme/tokens.json
+b.scn#e -> b.enc#w style=signal
+b.enc#s -> shm#n "zero-copy" style=signal accent
+shm#s -> a.gpu#n "read slot" style=signal accent
+shm#e -> ipc#w "32B Ready" style=signal
+b.rpc_b#s <-> ipc#n "RPC / Ack" style=signal
+ipc#s -> [a.vlt#n, a.dt#n] style=signal
 ```
 
-Edits merge and push via `token apply <json>` in milliseconds with zero rebuilds.
+- **1:1 VSync backpressure:** A 32-byte `FrameReady` wakes Process A's main thread to decode and present; Process A returns a 56-byte `FrameAck` reporting host queue/decode/render/present timings and `BufferAge`.
+- **Transparent OS proxying:** Native menus, OS flyout windows, clipboard reads/writes, and window mutations forward from Process B to Process A over the same IPC channel.
+- **Persistent error safety:** If a Tier 1 build fails, Process A keeps the previous frame alive behind a compile-error overlay until the next clean save.
 
-## State Preservation (`StateVault`)
+## Hot-Reload Tiers and Codegen Loop Suppression
 
-- Non-flyout [`etch.Window`](../core/app-and-windows.md) instances key by `WindowOptions.StateKey` (or auto `__dev_win_<id>`).
-- **Standard mode:** one-shot `ETCH_DEV_STATE` JSON file (read and deleted on startup, `3s` restore TTL).
-- **Live mode:** Process A in-memory **`StateVault`** (`etch.win.<key>`, `etch.state.<key>`), capped at **16 MiB per value / 64 MiB total**.
-- **Cold reset:** press :kbd[R] in `etch dev`, run `go tool etch ctl vault clear`, click **Clear** in the **Vault** tab, or pass `--no-reload-state`.
+The file watcher polls and debounces on a `120ms` window, filters out self-generated codegen writes for **2 seconds**, and routes every remaining edit to the cheapest reload tier:
 
-## Live Status Pill and Reload Diff
+```lineform
+@title "Hot-Reload Tier 0–3 Routing & 2s Codegen Loop Suppression"
 
-Process A draws a draggable **Live Status Pill** in the host compositor overlay (never alters app layout): **Live** (emerald), **Building…** with timer (amber), **Synced** with duration (ice blue), plus live **`Jank N`** and amber **`Warn N`** badges whenever frame-budget outliers or runtime `DevWarning`s occur. Click the pill to toggle DevTools, or click the **`Warn N`** badge in the Workbench header / `Perf` subbar to jump straight to the Warnings section (`Ctrl` tab; also shown inline in the `Perf` timeline view when active).
+col gap=1.2 align=center {
+  row gap=1.6 align=center {
+    fs: chip "File Save" sub="120ms debounce" fill=solid
+    sup: diamond "Self gen?" sub="2s guard"
+    drop: chip "Ignore" sub="no double build" fill=hatch
+  }
+  cls: box "Tier Classifier" sub="cmd/etch/internal/devcmd" accent
+  row gap=1.2 align=stretch {
+    t0: box "Tier 0" sub="No-op or DevParam" fill=dots
+    t1: box "Tier 1 Swap" sub="go · wgsl · i18n" accent
+    t2: box "Tier 2 Surface" sub="recreate · keep Vault"
+    t3: box "Tier 3 Cold" sub="native/gfx · clear Vault" fill=solid
+  }
+}
 
-With `--live-diff` (or :kbd[f]), Process A FNV-64 hashes `GPUScene` primitives across reloads, classifies **`added`** / **`modified`** / **`removed`**, merges boxes within 10 DIP (capped at 16), and flashes them for **1.8s**.
+fs#e -> sup#w style=signal
+sup#e -> drop#w "yes (<2s)"
+sup#s -> cls#n "no" style=signal
+cls#s -> [t0#n, t1#n, t2#n, t3#n] style=signal
+```
 
-## Built-In DevTools Workbench
+- **Tier 0 No-op and Literal Patch (`--live`, disable via `--no-tier0`):** Formatting or comment-only edits do nothing. When only scalar literals (`int`, `uint`, `float`, `string`, `bool`) change, `cmd/etch/internal/tier0` diffs the Go AST against its `go build -overlay` slots and sends `devparam patch` over `ctl` — zero compilation, zero annotations. Reset live literal overrides anytime with `go tool etch ctl devparam reset`.
+- **Design token hot-patching (`--watch-tokens`):** Editing a watched JSON token file merges and pushes `token apply` in milliseconds without triggering a Go rebuild.
+- **Tier 1 Process Swap + 2-second suppression:** Structural `.go` changes, `go.mod`/`go.sum`, `*.etch.wgsl` shaders, and `locales/*.json` catalogs run `etch shaders` / `etch i18n gen` if needed, compile a staging binary, snapshot `StateVault`, and swap Process B. After writing `shaders*_gen.go` or `catalog_gen.go`, the supervisor ignores watcher events containing only those generated files for **2 seconds** so codegen never triggers a second build. If a `.etch.wgsl` shader fails to compile, Process B stays running and Process A displays a **Shader Compile Error** banner with the line number.
+- **Tier 2 Window Recreate:** Window-level surface changes recreate the native surface (`FrameFlagFullReset`) in Process A while keeping `StateVault` intact.
+- **Tier 3 Cold Reset:** Editing native or engine host code (`.m`, `.mm`, `.c`, `.h`, `.metal`, raw `.wgsl`, `.hlsl`, or `internal/devhost/`, `internal/gpu/`, `internal/os/`, `gfx/`) invalidates the Tier 0 overlay, clears `StateVault`, and performs a cold rebuild.
 
-### Shortcuts and Mount Modes
+## State Preservation, Status Pill, and Reload Diff
 
-| macOS | Windows / Linux | Action |
-| :--- | :--- | :--- |
-| :kbd[F12] / :kbd[Cmd+Opt+I] | :kbd[F12] / :kbd[Ctrl+Shift+I] | Toggle DevTools Workbench |
-| :kbd[Cmd+Shift+C] | :kbd[Ctrl+Shift+C] | Toggle Element Picker crosshair |
-| :kbd[Cmd+R] / :kbd[F5] | :kbd[Ctrl+R] / :kbd[F5] | Refresh active tab telemetry |
-| :kbd[Cmd+W] | :kbd[Ctrl+W] | Close DevTools Workbench |
-| :kbd[Esc] | :kbd[Esc] | Exit Scrubber, dismiss toast, or clear jump banner |
+- **`StateVault` persistence:** Non-flyout [`etch.Window`](/guides/core/app-and-windows) instances key state by `WindowOptions.StateKey` (or auto `__dev_win_<id>`). Under `--live`, Process A holds `etch.win.*` and `etch.state.*` in memory (`16 MiB` per value, `64 MiB` cap) across Tier 1 and Tier 2 reloads. Trigger a cold reset anytime with :kbd[R] in the `etch dev` terminal, `go tool etch ctl vault clear`, **Clear** in the **Vault** tab, or `--no-reload-state`.
+- **Live Status Pill:** Process A draws a draggable compositor pill (never affects app layout) showing **Live**, **Building…**, or **Synced**, alongside live **`Jank N`** and amber **`Warn N`** badges. Clicking the pill toggles DevTools; clicking **`Warn N`** jumps directly to active `DevWarning` diagnostics.
+- **Reload Diff (`--live-diff` or :kbd[f]):** Process A FNV-64 hashes `GPUScene` primitives across swaps, classifies **added**, **modified**, and **removed** regions, merges boxes within `10 DIP` (capped at 16), and highlights them for `1.8s` so visual regressions jump out immediately.
 
-Cycle placement via the toolbar button or `go tool etch ctl mount`: **`in_window` (`In`)**, **`attached_panel` (`Wing`, macOS default)**, or **`detached_window` (`Win`)**.
+## Working in the DevTools Workbench
 
-### Primary Tabs
+The Workbench mounts either docked beside your window (`attached_panel` / `Wing`, macOS default), embedded (`in_window` / `In`), or detached (`detached_window` / `Win`) — cycle via the toolbar button or `go tool etch ctl mount`:
 
-| Tab | What It Shows |
-| :--- | :--- |
-| **Elements (`Elem`)** | L2 `ui.Root` / L1 surface / L0 GPU scene tree, search filter, layout badges, callsites toggle; right pane shows box model, clipped rects, a11y, flex/grid, rebuild counts, and live overrides (`Pad`, `Gap`, `W`, `H`, `Radius`, `Opacity`, `Bg`, `Hidden`) with Go export. |
-| **L1 Runtime (`L1`)** | Cards for **Pacer** (Hz, P95, cold wakes), **Wakeups** (residency, wake reason, dirty bits, timers), **Hit Router** (regions, hover/press/focus, cursor), **Motion** ([`ChannelBank`](../motion/motion.md) tracks, hover leases), and **SceneStore** (segments, dirty ranges/area). |
-| **Perf (`Perf`)** | 7 sub-tabs listed below. |
-| **Controls (`Ctrl`)** | External `etch ctl` feed, env simulator (dark, RTL, high contrast, reduce motion, DPI, locale including `en-XA`/`ar-XB`), motion clock (`pause`/`0.1x`/`0.25x`/`1x`/step), overlay masks, Layout/Idle audits + explicit on-demand GPU-vs-Software Parity audit, and `DevWarning` list. |
-| **Vault (`Vault`)** | Vault key count, retained bytes, namespace chips (`etch.win.*`, `etch.state.*`) with two-step Clear, plus live color/float design tokens. |
+1. **Inspect and tweak live layout (`Elem` + Element Picker):** Press :kbd[Cmd+Shift+C] (:kbd[Ctrl+Shift+C]) to pick any node under the cursor, inspect its box model, flex/grid metadata, clip rect, accessibility properties, and rebuild counts, then dial transient overrides (`Pad`, `Gap`, `W`, `H`, `Radius`, `Opacity`, `Bg`, `Hidden`) and copy the generated Go snippet back into code.
+2. **Profile frames, GPU passes, and pixels (`Perf`):** Use **Timeline** to break frame cost across all 8 `probe.Phase` stages (`Input`, `Animate`, `Build`, `Layout`, `Compile`, `GPUEncode`, `GPUPresent`, `Access`) plus Process A host timings; freeze a frame in **Scrubber** to step L0 draw items (`0..N`) and RDG spans (`0..M`); correlate outliers in **Jank**; inspect RDG passes and pools in **X-Ray**; explain any coordinate's final RGBA and hit stack in **Pixel**; and audit goroutines/memory in **Tasks** and **Atlas**.
+3. **Simulate environments and run audits (`Ctrl`, `L1`, `Vault`):** Flip dark mode, RTL, DPI scale, reduce-motion, high-contrast, or pseudo-locales (`en-XA`, `ar-XB`) live; pause or step the `ChannelBank` motion clock; trigger Layout, Idle, and on-demand GPU-vs-Software Parity audits; inspect L1 `Pacer`/`Wakeups`/`Hit`/`SceneStore` telemetry; and inspect or clear `StateVault` keys and live design tokens.
 
-### `Perf` Sub-Tabs
+See the [Diagnostics and DevTools Reference](/reference/tooling/diagnostics#keyboard-shortcuts) for every keyboard shortcut, mount mode, tab, and sub-tab.
 
-| Sub-Tab | Signal | Behavior |
-| :--- | :--- | :--- |
-| **Timeline** | Frame phases | Zoomable bar chart of Input, Animate, Build, Layout, Compile, GPU Encode/Present, Access + Process A host timings. |
-| **Scrubber** | `capture snap` | Freezes a captured L0 `GPUScene` + `RDGPlan` to scrub draw items (`0..N`) and RDG spans (`0..M`) live. |
-| **Jank** | Budget outliers | Correlates frames over `16.67ms` with wake reason, root rebuilds, dirty scopes, damage, blur passes, GC pauses, and host timings. |
-| **X-Ray** | RDG and pools | Compiled RDG passes (blend, mask, TBDR memoryless), 12 scene/channel counters (`CullMode`, `ScratchRTBytes`, `BufferAgeHits`, etc.), and scope attributions. |
-| **Pixel** | `(x, y)` X-Ray | Final RGBA/hex, covering `GPUScene` primitives in paint order, and L2 hit stack (`TestID` and label). |
-| **Tasks** | [`ui.Task`](../core/roots-scopes-and-state.md) | Active/historical goroutines: scope ID, key, status, cancel reason, age, restarts, leak suspects, callsite. |
-| **Atlas** | Memory and heaps | UMA pools, glyph/color/shape atlas pages, image residency, hit regions, UI arena bytes, and Go heap. |
+## Programmatic Inspection (`root.Dev()`)
 
-## Programmatic Diagnostics (`ui.Root.Dev()`)
-
-`(*ui.Root).Dev()` returns a zero-allocation `ui.DevRoot` wrapper. When `ETCH_DEV` and `ETCH_PROBE_ADDR` are unset, callsite capture, warning tracking, and `DevItemToNode` emission are skipped with zero overhead.
+When writing custom dev panels or test assertions in Go, `(*ui.Root).Dev()` returns a zero-allocation `ui.DevRoot` facade (no-op with zero overhead in production builds where `ETCH_DEV` and `ETCH_PROBE_ADDR` are unset):
 
 ```go [dev_diagnostics.go]
 dv := root.Dev()
 dv.SetDiagnostics(true)
 dv.SetCallsites(true)
 
-nodes := dv.TreeSnapshot()
 if id, ok := dv.Pick(120, 48); ok {
 	fmt.Println("hit node:", id)
 }
@@ -171,40 +170,9 @@ if id, ok := dv.Pick(120, 48); ok {
 diag := dv.Diagnostics()
 fmt.Printf("warnings=%d scope_rebuilds=%d\n", len(diag.Warnings), diag.ScopeRebuilds)
 
-dv.ClearAllOverrides()
-dv.ClearTaskHistory()
-
 if err := dv.AuditParity(2); err != nil {
-	log.Printf("parity mismatch: %v", err)
+	log.Printf("incremental parity mismatch: %v", err)
 }
 ```
 
-### Runtime `DevWarning` Codes
-
-Enabled automatically in `etch dev --live` and `ui/uitest` (or via `dv.SetDiagnostics(true)`):
-
-| Code | Trigger | Fix |
-| :--- | :--- | :--- |
-| `layout_cycle` | `OnLayout` state write exceeded 3 relayout passes in one frame | Guard `State.Set` so unchanged bounds do not re-trigger. |
-| `constraint_conflict` | `MinW > MaxW`, `MinH > MaxH`, or `NaN`/`Inf` bounds | Keep bounds ordered and finite. |
-| `duplicate_ref` | Same `*ui.Ref` attached to multiple nodes in one build | Use one `ui.Use[ui.Ref](c)` or embedded `ui.Ref` field per node. |
-| `duplicate_use_key` | Duplicate `ui.Use` key under one parent in a scope | Pass distinct `ui.Key(...)` or wrap in `ui.For` / `ui.Scope`. |
-| `hook_type_mismatch` | Conditional `ui.Use` / `ui.UseState` / `ui.Task` shifted a positional slot onto another type | Keep retained slots unconditional (or bundle into one `ui.Use[T](c)` struct) or guard branches with `ui.Key(...)`. |
-| `duplicate_key` | Duplicate sibling `ui.NodeKey` under one parent | Use unique stable keys in `ui.For` / `ui.Key`. |
-| `l2_anim_heavy_scope` | Observed `Channel.Observe(c)` rebuilt root scope (`> 20` nodes) or heavy child scope (`> 32` nodes, or `> 20` nodes & `> 500 µs`) for `≥ 3` consecutive animated frames | Bind visuals in L1 (`Bind()`, `ui.Mix`, `ShaderOpts.UniformChannels`, `Animate`); confine unavoidable `Channel.Observe(c)` to a tiny leaf `ui.Scope` (`≤ 20` nodes). |
-| `frequent_root_rebuild` | Root scope (`> 32` nodes) rebuilt `≥ 10` times in `250 ms` without input or resize (e.g. `State.Set` / `WakeAfter` frame loop) | Move animations to L1 channels and isolate dynamic updates in narrow `ui.Scope` / `ui.Memo` boundaries. |
-
-## Appendix: `ETCHFRM2` Wire Format
-
-:::accordion
-::accordion-item{title="Internal 6-section SHM frame layout (unstable internal format)"}
-Process B writes frames to the `8 MiB`/slot `mmap` ring in 6 sections:
-
-- **Sec 0 (`SecHeader`, 168 B):** Magic `"ETCHFRM2"`, version `2`, flags (`Opaque`, `Release`, `HasDevNodes`, `HasRes`, `FullReset`), `FrameSeq`, `SnapGen`, `TimestampNS`, layout dims, scale, clear color, directory.
-- **Sec 1 (`SecScenePools`):** Flat pools (`Items`, `Bounds`, `Params`, `Transforms`, `Clips`, `Glyphs`, `GlyphMetrics`, `Curve*`, `Brushes`, `GradStops`, `CustomBindings`, `Patches`, dirty ranges).
-- **Sec 2 (`SecLayersSpans`):** `LayerOps`, `Spans`, `DirtyRects`, `CompositorLayers`, `OverlayLayers`, `Anchors`.
-- **Sec 3 (`SecTelemetry`):** `ItemCount`, `ActiveChannels`, `ActiveInteractiveLeases`, `BufferAgeHits`, `CullMode`, `RDGMode`, `ScratchRTBytes`, channel samples.
-- **Sec 4 (`SecDevItemToNode`):** GPU item index → L2 `ui.NodeID` map (omitted in release frames).
-- **Sec 5 (`SecResources`):** Incremental atlas/image/external-texture deltas (stripped in Process A's 64-frame / 8 MiB `.etch-snap` history ring).
-::
-:::
+Runtime `DevWarning` diagnostics (all 8 codes) are enabled automatically under `etch dev --live` and `ui/uitest`. See the single-source-of-truth [Runtime `DevWarning` Codes](/reference/tooling/diagnostics#runtime-devwarning-codes-all-8) for every trigger condition and fix, or jump to [Troubleshooting](/guides/tooling-and-testing/troubleshooting) for symptom-first triage.
