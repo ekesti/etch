@@ -488,3 +488,92 @@ func TestRDGElidesNoOpOpacityOneLayerPush(t *testing.T) {
 		t.Fatalf("nested idle inside active layer: len(Targets)=%d, want 1", len(plan.Targets))
 	}
 }
+
+func TestRDGNestedOpacityInsideOffscreenOrCachedLayerIsNotMemoryless(t *testing.T) {
+	var c RDGCompiler
+	var plan RDGPlan
+	vp := geom.RectF{W: 400, H: 300}
+	tbdrCaps := Caps{Backend: BackendMetal, UnifiedMemory: true, MaxMemorylessDepth: 4}
+
+	// Outer cached layer (partially offscreen on the left at X=-20) with a nested
+	// Opacity:0.7 child whose bounds extend into the offscreen region of the card.
+	sc := &scene.GPUScene{
+		Scale: 2, LayoutWidth: 400, LayoutHeight: 300,
+		Spans: []scene.SpanDesc{
+			{FirstItem: 0, ItemCount: 1},
+			{FirstItem: 1, ItemCount: 1},
+			{FirstItem: 2, ItemCount: 1},
+		},
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 1.0, CacheKey: 99, CacheGen: 1, Bounds: geom.RectF{X: -20, Y: 10, W: 140, H: 80}},
+			{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 0.7, Bounds: geom.RectF{X: -12, Y: 60, W: 60, H: 16}},
+			{Kind: scene.LayerOpPop, SpanIdx: 2},
+			{Kind: scene.LayerOpPop, SpanIdx: 3},
+		},
+	}
+	c.Compile(sc, tbdrCaps, scene.CullCPU, vp, &plan)
+	if len(plan.Targets) != 2 {
+		t.Fatalf("len(Targets) = %d, want 2", len(plan.Targets))
+	}
+	outerT, innerT := plan.Targets[0], plan.Targets[1]
+	if outerT.Memoryless || outerT.CacheKey != 99 {
+		t.Fatalf("outer target = %+v, want non-memoryless CacheKey=99", outerT)
+	}
+	if innerT.Memoryless {
+		t.Fatalf("inner Opacity:0.7 target inside cached layer must not be Memoryless: %+v", innerT)
+	}
+	if innerT.ParentTargetIdx != 0 {
+		t.Fatalf("inner ParentTargetIdx = %d, want 0", innerT.ParentTargetIdx)
+	}
+	// Inner child inside partially-offscreen cached card must clamp to cached card ROI
+	// rather than viewport X=0 so X=-12..48 stays intact (60 DIPs = 120 px at 2x).
+	if innerT.Width < 120 {
+		t.Fatalf("inner target width = %d px, want >= 120 px (must not clip to viewport X=0 inside cached parent)", innerT.Width)
+	}
+	var sawInnerRender, sawInnerPop, sawOuterPop bool
+	for _, p := range plan.Passes {
+		if p.Kind == RDGPassLayerPush || p.Kind == RDGPassLayerPop {
+			t.Fatalf("unexpected TBDR memoryless pass %+v inside non-memoryless cached parent", p)
+		}
+		if p.Kind == RDGPassMainRender && p.TargetIdx == 1 {
+			sawInnerRender = true
+			if !p.UseScissoredPerGroup {
+				t.Fatalf("inner MainRender must mark UseScissoredPerGroup=true: %+v", p)
+			}
+		}
+		if p.Kind == RDGPassScratchGroup && p.TargetIdx == 1 {
+			sawInnerPop = true
+			if p.DstTargetIdx != 0 || !p.UseScissoredPerGroup {
+				t.Fatalf("inner ScratchGroup pop = %+v, want DstTargetIdx=0 UseScissoredPerGroup=true", p)
+			}
+		}
+		if p.Kind == RDGPassScratchGroup && p.TargetIdx == 0 {
+			sawOuterPop = true
+			if p.DstTargetIdx != -1 {
+				t.Fatalf("outer ScratchGroup pop DstTargetIdx = %d, want -1", p.DstTargetIdx)
+			}
+		}
+	}
+	if !sawInnerRender || !sawInnerPop || !sawOuterPop {
+		t.Fatalf("missing passes: innerRender=%v innerPop=%v outerPop=%v", sawInnerRender, sawInnerPop, sawOuterPop)
+	}
+
+	// Same invariant when outer layer is non-memoryless due to blur (EffectPad > 0).
+	scBlur := &scene.GPUScene{
+		Scale: 1, LayoutWidth: 400, LayoutHeight: 300,
+		Spans: []scene.SpanDesc{
+			{FirstItem: 0, ItemCount: 1},
+			{FirstItem: 1, ItemCount: 1},
+		},
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 1.0, BlurRadius: 4, EffectPad: 12, Bounds: geom.RectF{X: 20, Y: 20, W: 120, H: 80}},
+			{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 0.7, Bounds: geom.RectF{X: 30, Y: 40, W: 60, H: 20}},
+			{Kind: scene.LayerOpPop, SpanIdx: 2},
+			{Kind: scene.LayerOpPop, SpanIdx: 2},
+		},
+	}
+	c.Compile(scBlur, tbdrCaps, scene.CullCPU, vp, &plan)
+	if len(plan.Targets) < 2 || plan.Targets[1].Memoryless {
+		t.Fatalf("nested opacity inside blurred offscreen layer must not be Memoryless: %+v", plan.Targets)
+	}
+}

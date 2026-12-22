@@ -211,11 +211,12 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 			continue
 		}
 		if targetSpan := min(op.SpanIdx, numSpans); targetSpan > curSpan {
-			curTgt, curOpIdx, curLocal, curROI := int32(-1), int32(-1), false, geom.RectF{}
+			curTgt, curOpIdx, curLocal, curScissored, curROI := int32(-1), int32(-1), false, false, geom.RectF{}
 			if n := len(c.stack); n > 0 {
-				curTgt, curOpIdx, curLocal, curROI = c.stack[n-1].tgtIdx, c.stack[n-1].opIdx, c.stack[n-1].useLocal, c.stack[n-1].roi
+				top := &c.stack[n-1]
+				curTgt, curOpIdx, curLocal, curScissored, curROI = top.tgtIdx, top.opIdx, top.useLocal, top.scissored, top.roi
 			}
-			dst.Passes = append(dst.Passes, RDGPass{Kind: RDGPassMainRender, SpanStart: curSpan, SpanCount: targetSpan - curSpan, LayerOpIdx: curOpIdx, TargetIdx: curTgt, SecondaryTargetIdx: -1, DstTargetIdx: curTgt, UseLocalRead: curLocal, CopyROI: curROI})
+			dst.Passes = append(dst.Passes, RDGPass{Kind: RDGPassMainRender, SpanStart: curSpan, SpanCount: targetSpan - curSpan, LayerOpIdx: curOpIdx, TargetIdx: curTgt, SecondaryTargetIdx: -1, DstTargetIdx: curTgt, UseScissoredPerGroup: curScissored, UseLocalRead: curLocal, CopyROI: curROI})
 			curSpan = targetSpan
 		}
 		pairedEffect := op.Kind == scene.LayerOpEffect && c.opPaired[opIdx]
@@ -248,9 +249,30 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 					}
 				}
 			}
-			memless := cacheKey == 0 && dst.Mode == RDGLowerTBDRMemoryless && len(c.stack)+1 <= int(caps.MaxMemorylessDepth) && op.EffectPad == 0 && !hasBlur
+			parentMemless := len(c.stack) == 0 || c.stack[len(c.stack)-1].memless
+			hasCachedAncestor := false
+			var cachedAncestorROI geom.RectF
+			for k := len(c.stack) - 1; k >= 0; k-- {
+				if tIdx := c.stack[k].tgtIdx; tIdx >= 0 && int(tIdx) < len(dst.Targets) && dst.Targets[tIdx].CacheKey != 0 {
+					hasCachedAncestor = true
+					cachedAncestorROI = c.stack[k].roi
+					break
+				}
+			}
+			// Memoryless TBDR attachments only live inside the main framebuffer render pass:
+			// a child layer inside any non-memoryless offscreen RT (cached, blurred, or overflow)
+			// must render offscreen and composite into its parent RT rather than mainFB.
+			memless := parentMemless && cacheKey == 0 && dst.Mode == RDGLowerTBDRMemoryless && len(c.stack)+1 <= int(caps.MaxMemorylessDepth) && op.EffectPad == 0 && !hasBlur
 			if cacheKey == 0 {
-				roi, w, h = clampAndPixels(padRectIf(!memless, op.Bounds, pad), vp, scale)
+				if hasCachedAncestor {
+					if cachedAncestorROI.W <= 0 || cachedAncestorROI.H <= 0 {
+						roi, w, h = geom.RectF{}, 0, 0
+					} else {
+						roi, w, h = clampAndPixels(padRectIf(!memless, op.Bounds, pad), cachedAncestorROI, scale)
+					}
+				} else {
+					roi, w, h = clampAndPixels(padRectIf(!memless, op.Bounds, pad), vp, scale)
+				}
 			}
 			frame := rdgLayerFrame{opIdx: int32(opIdx), op: op, tgtIdx: int32(len(dst.Targets)), maskTgtIdx: -1, spanStart: curSpan, memless: memless, useLocal: memless && allowLocalRead, roi: roi, slotRect: roi}
 			parentTgt := int32(-1)
