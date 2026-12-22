@@ -152,7 +152,7 @@ func tunerSlider(c *ui.Ctx, p palette, testID, label string, val *ui.State[float
 	ui.Col(c).W(ui.Fill).Gap(6).Body(func() {
 		ui.Row(c).W(ui.Fill).Justify(ui.AlignSpaceBetween).Cross(ui.AlignCenter).Body(func() {
 			ui.Text(c, label).FontSize(12).Weight(600).Fg(p.fg)
-			ui.Text(c, fmt.Sprintf("%.0f", cur)).FontSize(12).Weight(600).Fg(p.accent).TestID(testID + "-value")
+			ui.Textf(c, "%.0f", cur).FontSize(12).Weight(600).Fg(p.accent).TestID(testID + "-value")
 		})
 		control.Slider(c, val, func(c *ui.Ctx, sp control.SliderParts) {
 			frac := sp.Fraction
@@ -292,7 +292,7 @@ func Root(c *ui.Ctx, m *Model) {
 							}
 							return "Spring to 1"
 						}(), true, func() {
-							m.TargetOn.Set(!m.TargetOn.Peek())
+							m.TargetOn.Update(func(v bool) bool { return !v })
 						})
 					})
 
@@ -335,7 +335,7 @@ func Root(c *ui.Ctx, m *Model) {
 							Border(ui.Stroke(1, p.border)).
 							Clip(ui.ClipRounded).
 							Body(func() {
-								card := ui.Col(c).
+								ui.Col(c).
 									Size(ui.Px(128), ui.Px(68)).
 									Center().
 									Gap(2).
@@ -347,6 +347,11 @@ func Root(c *ui.Ctx, m *Model) {
 									Border(ui.Stroke(2, ui.Mix(c, p.border, ui.Hex(0xF8FAFC), springProgress))).
 									Shadow(ui.Shadow{OffsetY: 6, Blur: 16, Color: ui.HexA(0x4F46E544)}).
 									TestID("preview-card").
+									Bind().
+									TranslateX(cardShift.Add(c, -26)).
+									Scale(cardScale).
+									Rotate(cardTilt).
+									Opacity(cardAlpha).
 									Body(func() {
 										ui.Text(c, "Bind() Card").FontSize(13).Weight(700).Fg(ui.Hex(0xFFFFFF))
 										targetStr := "target: 0"
@@ -355,11 +360,6 @@ func Root(c *ui.Ctx, m *Model) {
 										}
 										ui.Text(c, targetStr).FontSize(11).Fg(ui.HexA(0xFFFFFFDD))
 									})
-								card.Bind().
-									TranslateX(cardShift.Add(c, -26)).
-									Scale(cardScale).
-									Rotate(cardTilt).
-									Opacity(cardAlpha)
 							})
 					})
 				})
@@ -380,7 +380,7 @@ func Root(c *ui.Ctx, m *Model) {
 								lbl = "Show Panel"
 							}
 							actionButton(c, p, "toggle-presence", lbl, cardVisible, func() {
-								m.CardVisible.Set(!m.CardVisible.Peek())
+								m.CardVisible.Update(func(v bool) bool { return !v })
 							})
 						})
 
@@ -432,7 +432,7 @@ func Root(c *ui.Ctx, m *Model) {
 								lbl = "Expand"
 							}
 							actionButton(c, p, "toggle-stagger", lbl, staggerOn, func() {
-								m.StaggerOn.Set(!m.StaggerOn.Peek())
+								m.StaggerOn.Update(func(v bool) bool { return !v })
 							})
 						})
 
@@ -454,7 +454,7 @@ func Root(c *ui.Ctx, m *Model) {
 								})
 								tx := ui.Lerp(c, -18, 0, prog)
 								op := ui.Lerp(c, 0.2, 1.0, prog)
-								row := ui.Row(c).
+								ui.Row(c).
 									W(ui.Fill).
 									H(ui.Px(30)).
 									PadXY(12, 0).
@@ -464,11 +464,13 @@ func Root(c *ui.Ctx, m *Model) {
 									Bg(p.elevated).
 									Border(ui.Stroke(1, p.border)).
 									TestID(fmt.Sprintf("stagger-item-%d", i)).
+									Bind().
+									TranslateX(tx).
+									Opacity(op).
 									Body(func() {
 										ui.Text(c, name).FontSize(12).Weight(600).Fg(p.fg)
-										ui.Text(c, fmt.Sprintf("+%dms", i*55)).FontSize(11).Fg(p.muted)
+										ui.Textf(c, "+%dms", i*55).FontSize(11).Fg(p.muted)
 									})
-								row.Bind().TranslateX(tx).Opacity(op)
 							}
 						})
 					})

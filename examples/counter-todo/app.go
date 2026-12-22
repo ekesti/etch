@@ -61,6 +61,14 @@ func paletteFor(dark bool) todoPalette {
 	}
 }
 
+func flexRowItem(h ui.Node) ui.Node {
+	return h.W(ui.Flex(1)).MinW(ui.Px(0)).Shrink(1)
+}
+
+func pillButton(h ui.Node) ui.Node {
+	return h.H(ui.Px(28)).PadXY(12, 0).Radius(14).Center()
+}
+
 // Root builds the reactive Todo UI.
 func Root(c *ui.Ctx) {
 	items := ui.UseState(c, []*TodoItem{
@@ -78,14 +86,18 @@ func Root(c *ui.Ctx) {
 		if title == "" {
 			return false
 		}
-		id := nextID.Peek()
-		nextID.Set(id + 1)
+		var id int
+		nextID.Update(func(n int) int {
+			id = n
+			return n + 1
+		})
 		item := &TodoItem{ID: id, Title: title, Done: ui.NewState(false)}
-		list := items.Peek()
-		next := make([]*TodoItem, len(list)+1)
-		copy(next, list)
-		next[len(list)] = item
-		items.Set(next)
+		items.Update(func(list []*TodoItem) []*TodoItem {
+			next := make([]*TodoItem, len(list)+1)
+			copy(next, list)
+			next[len(list)] = item
+			return next
+		})
 		draft.Set("")
 		return true
 	}
@@ -93,7 +105,7 @@ func Root(c *ui.Ctx) {
 	toggle := func(id int) {
 		for _, it := range items.Peek() {
 			if it.ID == id {
-				it.Done.Set(!it.Done.Peek())
+				it.Done.Update(func(done bool) bool { return !done })
 				items.Touch()
 				return
 			}
@@ -101,25 +113,27 @@ func Root(c *ui.Ctx) {
 	}
 
 	remove := func(id int) {
-		list := items.Peek()
-		out := make([]*TodoItem, 0, len(list))
-		for _, it := range list {
-			if it.ID != id {
-				out = append(out, it)
+		items.Update(func(list []*TodoItem) []*TodoItem {
+			out := make([]*TodoItem, 0, len(list))
+			for _, it := range list {
+				if it.ID != id {
+					out = append(out, it)
+				}
 			}
-		}
-		items.Set(out)
+			return out
+		})
 	}
 
 	clearCompleted := func() {
-		list := items.Peek()
-		out := make([]*TodoItem, 0, len(list))
-		for _, it := range list {
-			if !it.Done.Peek() {
-				out = append(out, it)
+		items.Update(func(list []*TodoItem) []*TodoItem {
+			out := make([]*TodoItem, 0, len(list))
+			for _, it := range list {
+				if !it.Done.Peek() {
+					out = append(out, it)
+				}
 			}
-		}
-		items.Set(out)
+			return out
+		})
 	}
 
 	derived := func(c *ui.Ctx) (visible []*TodoItem, active, done int) {
@@ -171,7 +185,7 @@ func Root(c *ui.Ctx) {
 					ui.Spacer(c)
 					ui.Scope(c, func(c *ui.Ctx) {
 						_, active, done := derived(c)
-						ui.Text(c, fmt.Sprintf("%d active · %d done", active, done)).
+						ui.Textf(c, "%d active · %d done", active, done).
 							FontSize(12).
 							Weight(600).
 							Fg(pal.muted).
@@ -192,7 +206,7 @@ func Root(c *ui.Ctx) {
 						OnSubmit: func(val string) {
 							add(val)
 						},
-					}).W(ui.Flex(1)).MinW(ui.Px(0)).Shrink(1).H(ui.Px(38)).
+					}).Apply(flexRowItem).H(ui.Px(38)).
 						Bg(pal.itemBg).Border(ui.Stroke(1, pal.border)).Radius(8).PadXY(12, 0)
 
 					control.Button(c, func() {
@@ -224,7 +238,7 @@ func Root(c *ui.Ctx) {
 								Label:  string(f),
 								States: states,
 								TestID: "filter-" + strings.ToLower(string(f)),
-							}).H(ui.Px(28)).PadXY(12, 0).Bg(bg).Radius(14).Center().Body(func() {
+							}).Apply(pillButton).Bg(bg).Body(func() {
 								ui.Text(c, string(f)).FontSize(12).Weight(600).Fg(fg)
 							})
 						}
@@ -242,7 +256,7 @@ func Root(c *ui.Ctx) {
 								}
 								return 1
 							}()).Body(func() {
-							ui.Text(c, fmt.Sprintf("Clear completed (%d)", doneCount)).FontSize(12).Fg(pal.danger)
+							ui.Textf(c, "Clear completed (%d)", doneCount).FontSize(12).Fg(pal.danger)
 						})
 					})
 				})
@@ -289,7 +303,7 @@ func Root(c *ui.Ctx) {
 					if active == 1 {
 						unit = "item"
 					}
-					ui.Text(c, fmt.Sprintf("%d %s left", active, unit)).
+					ui.Textf(c, "%d %s left", active, unit).
 						FontSize(12).Fg(pal.muted).TestID("items-left")
 				})
 			})
@@ -339,7 +353,7 @@ func todoRow(c *ui.Ctx, it *TodoItem, onToggle, onDelete func(int), pal todoPale
 				Color:         labelColor,
 				FontSize:      14,
 				Strikethrough: done,
-			}).W(ui.Flex(1)).MinW(ui.Px(0)).Shrink(1).TestID(fmt.Sprintf("todo-title-%d", it.ID))
+			}).Apply(flexRowItem).TestID(fmt.Sprintf("todo-title-%d", it.ID))
 
 			control.Button(c, func() {
 				onDelete(it.ID)
