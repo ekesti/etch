@@ -1,129 +1,144 @@
 +++
 title = "Layout"
 nav_title = "Layout"
-description = "Master Etch's single-pass retained layout engine: border-box and logical RTL padding, ui.Size modes, Flex (Row/Col), Wrap, CSS-style Grid, ZStack/Absolute/Inset, scrollport rules, Sticky, CustomLayout, responsive queries, and virtualized ui.For / ui.ForN."
+description = "Mental models and visual walkthroughs for Etch's single-pass retained layout engine: border-box and RTL logical insets, ui.Size modes, Flex (Row/Col/Spacer), Wrap, Grid, ZStack/Absolute/Inset, scrollports, Sticky, layout caching, CustomLayout, responsive queries, and virtualized ui.For/ForN."
 +++
 
 # Layout
 
-Single-pass retained layout inside `ui.Root` :badge[L2]{variant="info"}: Flex (`Row`/`Col`), `Wrap`, CSS-style `Grid`, `ZStack`/absolute positioning, `Sticky`, `CustomLayout`, and virtualized `ui.For`/`ui.ForN` lists. All coordinates and lengths are **DIPs** (`float32`).
+Single-pass retained layout inside `ui.Root` :badge[L2]{variant="info"}: `Box`, Flex (`Row`/`Col`/`Spacer`), `Wrap`, 2D `Grid`, `ZStack`/absolute positioning, `Sticky`, `CustomLayout`, responsive queries, and virtualized `ui.For`/`ui.ForN`. All coordinates and lengths are logical **DIPs** (`float32`).
 
-## Box Model and Directionality
+For the exhaustive modifier tables, `ui.Size` / `ui.Track` / `ui.Align` signatures, and `LayoutCtx` API, see the [Layout Reference](/reference/core/layout).
 
-Etch uses a **border-box** model: a node's declared `W` and `H` include its padding and inward border thickness.
+## Box Model, Border Insets, and RTL Directionality
 
-### Padding and Logical Insets
+Etch uses a **border-box** model: a node's declared `W` and `H` include its padding and inward border thickness. Child content sits inside the remaining content box (`W - inwardBorder - pad`).
 
-| Method | Behavior |
-| :--- | :--- |
-| `Pad(ui.Edge{Top, Right, Bottom, Left})` | Sets physical padding on all four sides. |
-| `PadAll(dp)` / `PadXY(x, y)` / `PadTRBL(t, r, b, l)` | Physical padding shorthands. |
-| `PadStart(dp)` / `PadEnd(dp)` | Sets inline-start or inline-end padding and marks padding logical for RTL flipping. |
+Two choices control how that inner box shifts:
 
-### Border Insets (`BorderPosition`)
-
-When a node has a `Border`, how much it insets child content depends on `Border.Position`:
-
-- **`BorderInside`** (default): `100%` of border width insets content (matches CSS `box-sizing: border-box`).
-- **`BorderCenter`**: `50%` of border width insets content, `50%` extends outward.
-- **`BorderOutside`**: `0%` insets content (stroke paints purely outside the box).
-- **`BorderOverlay`**: `0%` insets content (stroke paints inward over children and clips).
-
-### Directionality (`Dir`) and `Collapsed`
-
-- **`h.Dir(d ui.Dir)`**: Sets inline direction (`DirAuto` inherits from parent / OS `c.Env().RightToLeft`, `DirLTR`, `DirRTL`). In RTL, `Row` and `Wrap` lay out children right-to-left, `Grid` mirrors columns, `AlignStart`/`AlignEnd` flip horizontally, and logical padding (`PadStart`/`PadEnd`) swaps.
-- **`h.Collapsed()`**: Removes the node from layout flow (`0×0` size, skipped by flex gaps and focus order) without destroying its retained state.
-
-## Sizing (`ui.Size`, Limits, and Aspect Ratio)
-
-`ui.Size` is a pointer-free 8-byte packed value encoding a `SizeKind` and a `float32` parameter.
-
-| Constructor / Constant | `SizeKind` | Meaning |
-| :--- | :--- | :--- |
-| `ui.Auto` (zero value) | `SizeAuto` | Container default: hugs content unless stretched by parent (`AlignStretch`). |
-| `ui.Hug` | `SizeHug` | Explicitly shrinks to fit content (resists parent cross-axis `AlignStretch`). |
-| `ui.Fill` | `SizeFill` (weight `1`) | Expands to fill available space along the axis (flex weight `1` in `Row`/`Col`/`Wrap`). |
-| `ui.Flex(weight)` | `SizeFill` | Expands proportionally to `weight` among sibling `Fill`/`Flex` children (`<= 0` defaults to `1`). |
-| `ui.Px(dp)` | `SizeFixed` | Exact length in DIPs. |
-| `ui.Pct(frac)` | `SizePercent` | Fraction of parent's inner extent (`0.5` = 50% — **not** `50`). |
-
-### Choosing `Auto` vs. `Hug` vs. `Fill` vs. `Flex(w)` vs. `Pct(f)`
-
-| Mode | Follows Parent `AlignStretch`? | Splits Remaining Flex Space? | Behavior Inside Unconstrained / `.Scroll()` Axis | Typical Use |
-| :--- | :--- | :--- | :--- | :--- |
-| **`ui.Auto`** | **Yes** (stretches on cross axis if parent is `AlignStretch`) | No | Hugs content (`0` if empty leaf) | Default for containers, cards, buttons, and scrollable content columns. |
-| **`ui.Hug`** | **No** (always shrinks to content) | No | Hugs content | Badges, chips, and inline pills that must never stretch even in an `AlignStretch` parent. |
-| **`ui.Fill`** | — (fills axis) | **Yes** (weight `1`) | **Danger on scroll axis:** resolves to `1,000,000 DIP` (`scrollUnbounded`)! | Main pane in a `Row`/`Col`, full-size root (`Size(ui.Fill, ui.Fill)`), or cross-axis full width inside a vertical scroll. |
-| **`ui.Flex(w)`** | — (fills proportionally) | **Yes** (weight `w`) | **Danger on scroll axis:** resolves to `1,000,000 DIP`! | Proportional split columns/rows (e.g., `Flex(1)` sidebar + `Flex(3)` editor). |
-| **`ui.Pct(f)`** | No | No (fixed fraction `[0, 1]` of parent inner size) | **Danger on scroll axis:** fraction of `1,000,000 DIP`! | Responsive fractional widths/heights (`Pct(0.5)` = 50%, **not** `Pct(50)`). |
-
-### Size Modifiers on `Node`
-
-```go [sizing.go]
-ui.Box(c).
-	Size(ui.Px(320), ui.Auto).     // Sets both W and H (shorthands: .W(...), .H(...), .Fill())
-	MinW(ui.Px(200)).MinH(ui.Px(80)). // Accepts Px or Pct
-	MaxW(ui.Pct(0.8)).MaxH(ui.Px(480)). // Accepts Px or Pct
-	Aspect(16.0 / 9.0)             // width / height ratio (derives the unconstrained axis)
-```
-
-::callout{type="warning" title="Pct takes [0, 1] fractions and constraints must be consistent"}
-`ui.Pct` takes a **`0..1` fraction** (`ui.Pct(0.5)` = 50%), not `0..100`. Setting `MaxW < MinW` or non-finite bounds emits `constraint_conflict` and clamps `max = max(max, min)`.
-::
-
-## Flex Layout (`Row`, `Col`, and `Spacer`)
-
-- **`ui.Row(c)`** arranges children along the horizontal main axis; **`ui.Col(c)`** along the vertical main axis.
-- **`ui.Spacer(c)`** is a leaf with `Size(ui.Fill, ui.Fill)` that pushes siblings apart.
+- **`BorderPosition`:** `BorderInside` (default) insets children by `100%` of the border width, `BorderCenter` by `50%`, `BorderOutside` by `0%` (paints outside the edge), and **`BorderOverlay`** by `0%` while stroking inward *over* children and clips. Use `BorderOverlay` for animated selection or focus borders so changing border width never shifts layout.
+- **Logical padding & `Dir`:** Use `.PadStart(dp)` / `.PadEnd(dp)` instead of physical left/right when your UI supports right-to-left locales. Under `DirRTL` (explicit `.Dir(ui.DirRTL)` or inherited from `c.Env().RightToLeft`), `Row` and `Wrap` flow right-to-left, `Grid` mirrors columns, `AlignStart`/`AlignEnd` flip horizontally, and logical padding swaps automatically.
+- **`.Collapsed()`:** Pulls a node out of layout (`0×0`, skipped by flex gaps and focus order) while keeping its retained state intact.
 
 ```lineform
-@title "Border-Box Geometry & Flex Row / Col Axes"
+@title "Box Model, BorderPosition & RTL Logical Insets"
 
-row gap=3 align=stretch {
-  rowbox: group "ui.Row · border-box" badge="MAIN →" {
-    content: group "content box (W − BorderInside − Pad)" {
-      row gap=1.2 align=center {
-        a: box "A" detail="Auto / Px fixed main-axis size"
-        b: box "B" detail="Opt-in Shrink(1) yields space when constrained"
-        sp: box "Spacer" accent fill=dots detail="Size(Fill, Fill) absorbs remaining free space"
-        c: box "C" detail="Hug sizes to intrinsic child bounds"
+col gap=1.8 align=stretch {
+  row gap=2.0 align=stretch {
+    ltr: group "Border-Box · DirLTR" badge="INLINE →" {
+      ltr_pad: group "PadStart (L) · PadEnd (R)" border=dashed {
+        ltr_c: box "Content Box" accent sub="W − inwardBorder − pad" detail="Declared W/H includes padding and inward border thickness"
+      }
+    }
+    rtl: group "Mirrored · DirRTL" badge="← INLINE" {
+      rtl_pad: group "PadEnd (L) · PadStart (R)" border=dashed {
+        rtl_c: box "Content Box" color=cyan sub="Row · Wrap · Grid flip" detail="AlignStart/AlignEnd and PadStart/PadEnd mirror automatically under DirRTL"
       }
     }
   }
-  colbox: group "ui.Col · main ↓" badge="CROSS" {
-    col gap=1.2 align=stretch {
-      hdr: box "Header · Px(40)" detail="Fixed cross-stretched header band"
-      body: box "Flex(1) + Scroll" accent fill=dots detail="Bounded viewport taking remaining column height"
+  grid cols=2 col_gap=1.6 row_gap=1.2 align=stretch {
+    bi: box "BorderInside (default)" fill=solid sub="100% content inset · relayouts" detail="Matches CSS border-box; stroke shrinks child content box"
+    bc: box "BorderCenter" fill=dots sub="50% inside · 50% outside" detail="Half of border width insets content, half extends outward"
+    bo: box "BorderOutside" sub="0% inset · outside edge" detail="Paints purely outside box edge with zero layout impact"
+    bv: box "BorderOverlay" accent fill=hatch sub="0% inset · paints over kids" detail="Strokes inward over children and clips; ideal for animated focus rings"
+  }
+}
+
+dim ltr#w .. ltr#e "Declared W (border-box)" offset=-1.3
+```
+
+## Sizing Intuition (`ui.Size`, Limits, and Aspect Ratio)
+
+`ui.Size` is a pointer-free 8-byte value encoding how a node negotiates space along each axis (`W` and `H`). The two distinctions that trip up newcomers coming from CSS are **`Auto` vs `Hug`** and **`Fill`/`Flex` vs `Pct`**:
+
+- **`ui.Auto` vs `ui.Hug`:** Both hug content when unconstrained, but `Auto` (the zero value) obeys a parent's cross-axis `AlignStretch`, whereas `Hug` explicitly refuses stretching. Put `ui.Hug` on badges, chips, and inline pills inside stretched columns.
+- **`ui.Fill` & `ui.Flex(w)`:** Split remaining main-axis space proportionally in `Row`, `Col`, and `Wrap` (`Fill` is `Flex(1)`), clamping iteratively when any sibling hits `MinW`/`MaxW`.
+- **`ui.Pct(frac)`:** Computes a fraction of the parent's *inner* extent in **`[0, 1]`** (`ui.Pct(0.5)` = 50%, **not** `50`).
+- **`ui.Px(dp)`:** Exact logical DIP length.
+
+```lineform
+@title "ui.Size Modes: Auto, Hug, Fill, Flex, Pct & Px"
+
+col gap=1.6 align=stretch {
+  row gap=1.8 align=stretch {
+    stretch: group "Inside AlignStretch Parent" gap=1.0 {
+      s_auto: box "ui.Auto (zero)" accent sub="Stretches on cross axis" detail="Hugs content normally, stretches when parent cross-axis is AlignStretch"
+      s_hug: box "ui.Hug" color=green sub="Resists AlignStretch" detail="Always shrinks to intrinsic content bounds (chips, badges, pills)"
+    }
+    fixed: group "Fixed & Fractional" gap=1.0 {
+      s_px: box "ui.Px(240)" fill=solid sub="Exact DIP length" detail="Ignores free-space distribution; safe on scroll axes"
+      s_pct: box "ui.Pct(0.5)" color=yellow sub="Fraction in [0, 1]" detail="50% of parent inner extent (never pass 50!)"
+    }
+  }
+  split: group "Proportional Flex Row · W(ui.Fill)" badge="FREE SPACE" {
+    row gap=1.2 align=center {
+      f_px: box "Sidebar\nPx(180)" fill=solid detail="Fixed sibling claims space first"
+      f_1: box "List\nFlex(1)" accent fill=dots detail="Gets 1/4 of remaining free space"
+      f_3: box "Editor\nFlex(3)" accent fill=hatch detail="Gets 3/4 of remaining free space; Fill == Flex(1)"
     }
   }
 }
 
-dim rowbox#w .. rowbox#e "Justify · main axis (W includes border + pad)" offset=-1.6
+dim split#w .. split#e "Parent inner width distributes leftover space to Fill / Flex(w)" offset=-1.3
 ```
 
-### Alignment and Spacing
+Chain `.Size(w, h)`, `.W(...)`, `.H(...)`, `.Fill()`, `.MinW`/`.MinH`, `.MaxW`/`.MaxH` (accepting `Px` or `Pct`), and `.Aspect(ratio)` on any `ui.Node`:
 
-| Method | Axis | Notes |
-| :--- | :--- | :--- |
-| `.Gap(dp)` / `.RowColGap(row, col)` | Between visible flow children | Collapsed and absolutely positioned children never consume gap space. |
-| `.Align(main, cross)` | Both | Sets main-axis distribution and cross-axis alignment simultaneously. |
-| `.Justify(main)` | Main axis | `AlignAuto` (defaults to `AlignStart` in flex, `AlignStretch` in `Grid`), `AlignStart`, `AlignCenter`, `AlignEnd`, `AlignSpaceBetween`, `AlignSpaceAround`, `AlignSpaceEvenly`. |
-| `.Cross(cross)` | Cross axis | `AlignAuto` (defaults to `AlignStart` in flex, `AlignStretch` in `Grid`), `AlignStart`, `AlignCenter`, `AlignEnd`, `AlignStretch`, `AlignBaseline`. |
-| `.Center()` | Both | Shorthand for `.Align(ui.AlignCenter, ui.AlignCenter)`. |
-| `.AlignSelf(a)` | Child cross axis | Overrides parent's `Cross` alignment for a single child. |
+```go [sizing.go]
+ui.Box(c).
+	Size(ui.Px(320), ui.Auto).
+	MinW(ui.Px(200)).MaxW(ui.Pct(0.8)).
+	MinH(ui.Px(80)).MaxH(ui.Px(480)).
+	Aspect(16.0 / 9.0) // Derives the unconstrained axis from width/height
+```
 
-### Grow, Shrink, and Collapse Rules
+::callout{type="warning" title="Pct takes [0, 1] fractions and constraints must be consistent"}
+`ui.Pct` takes a **`0..1` fraction** (`ui.Pct(0.5)` = 50%), not `0..100`. Setting `MaxW < MinW` or non-finite bounds emits a `constraint_conflict` dev warning and clamps `max = max(max, min)`.
+::
 
-- **Grow:** Children with `ui.Fill` (weight 1) or `ui.Flex(w)` along the main axis split remaining space proportionally, clamped by `Min`/`Max` bounds (iteratively redistributing when a child hits its limit).
-- **Shrink (important difference from CSS!):** Unlike CSS Flexbox where `flex-shrink: 1` is the default, Etch defaults shrink weight to **`0`**—children keep their natural size unless you opt in with **`.Shrink(weight)`**.
-  - **Automatic exception:** Horizontal [`ui.Text`](./text-and-rich-text.md) nodes with truncation enabled (`.Truncate(ui.TruncateEnd)`, `.Truncate(ui.TruncateMiddle)`, or `TextOpts{MaxLines: ..., Truncate: ...}`) automatically default to shrink weight **`1`**, so truncated labels in a `Row` shrink smoothly instead of overflowing.
-- **`Fill`/`Flex` 0px collapse trap:** Unlike CSS's automatic `min-width: auto`, a `ui.Fill` or `ui.Flex(w)` child starts at its declared `MinW`/`MinH` (`0` by default) and automatically inherits `shrink = flexWeight`. If fixed-size siblings consume all available space on the main axis, the `Fill`/`Flex` child **collapses to `0px`** unless you set `.MinW(...)` / `.MinH(...)`!
+## Flex Layout (`Row`, `Col`, and Ancestor-Aware `Spacer`)
+
+`ui.Row(c)` arranges children along the horizontal main axis and `ui.Col(c)` along the vertical main axis, using `.Gap(dp)`, `.Justify(main)`, `.Cross(cross)`, `.Center()`, and child `.AlignSelf(a)` (full alignment constants in [Layout Reference](/reference/core/layout)).
+
+Three mechanics differ sharply from CSS Flexbox and explain almost every flex surprise:
+
+1. **Ancestor-aware `ui.Spacer(c)`:** `Spacer` inspects its enclosing layout ancestor (skipping transparent `ui.Scope` boundaries): inside `ui.Row`, it sets `W = Fill, H = Px(0)`; inside `ui.Col`, it sets `W = Px(0), H = Fill`; only outside `Row`/`Col` does it use `Size(Fill, Fill)`. A `Spacer` therefore pushes siblings apart without ever inflating a `Row`'s height or a `Col`'s width. (The enclosing `Row`/`Col` still needs a bounded main-axis extent such as `W(ui.Fill)` or `Px(...)` so there is free space to absorb.)
+2. **Opt-in `.Shrink(weight)` (defaults to `0`):** Unlike CSS's default `flex-shrink: 1`, fixed and auto children keep their natural size unless you opt in with `.Shrink(1)`. The one ergonomic exception is horizontal [`ui.Text`](./text-and-rich-text.md) with truncation (`.Truncate(...)`), which automatically defaults to shrink weight **`1`** so titles ellipsize cleanly inside toolbars.
+3. **`Fill`/`Flex` `0px` collapse trap:** Unlike CSS `min-width: auto`, a `Fill` or `Flex(w)` child starts with `MinW`/`MinH = 0` and inherits `shrink = flexWeight`. When fixed siblings fill the parent, a `Fill`/`Flex` child **collapses to `0px`** unless you give it `.MinW(...)` / `.MinH(...)`.
+
+```lineform
+@title "Flex Row, Col, Ancestor-Aware Spacer & Shrink Rules"
+
+col gap=1.8 align=stretch {
+  rowbox: group "ui.Row · W(ui.Fill) · Cross(AlignCenter)" badge="MAIN →" {
+    row gap=1.2 align=center {
+      icon: box "Icon\nPx(32)" fill=solid sub="Shrink = 0" detail="Fixed sibling never shrinks unless .Shrink(w) is set"
+      title: box "Truncated Title\nTruncateEnd" color=cyan sub="Auto Shrink(1)" detail="Truncated horizontal ui.Text auto-enables Shrink(1)"
+      sp: box "ui.Spacer" accent fill=dots sub="W=Fill · H=Px(0)" detail="Ancestor-aware: 0px cross axis never inflates Row height"
+      pane: box "Fill + MinW(80)" color=yellow sub="Guards 0px collapse" detail="Fill/Flex inherits shrink=weight; set MinW to prevent 0px collapse"
+    }
+  }
+  row gap=1.8 align=stretch {
+    colbox: group "ui.Col · Fill()" badge="MAIN ↓" gap=1.0 {
+      hdr: box "Header · Px(40)" fill=solid detail="Fixed top band"
+      vsp: box "ui.Spacer" accent fill=dots sub="W=Px(0) · H=Fill" detail="0px cross width inside Col"
+      ftr: box "Footer · Auto" detail="Hugs bottom actions"
+    }
+    rules: group "Key Flex Differences vs CSS" border=dashed gap=1.0 {
+      r1: box "Default Shrink = 0" color=green sub="Opt in via .Shrink(1)" detail="Fixed/Auto children keep natural size unless opted in"
+      r2: box "Fill/Flex Min = 0" color=red sub="Set .MinW / .MinH" detail="Otherwise fixed siblings squeeze Fill/Flex down to 0px"
+    }
+  }
+}
+
+dim rowbox#w .. rowbox#e "Justify distributes extra main-axis space when parent is bounded" offset=-1.3
+```
 
 ```go [flex_row.go]
 ui.Row(c).W(ui.Fill).PadXY(16, 10).Gap(12).Cross(ui.AlignCenter).Body(func() {
 	ui.Box(c).Size(ui.Px(32), ui.Px(32)).Radius(16).Bg(ui.Hex(0x6366F1))
 	ui.Text(c, "A very long document title that truncates gracefully").
-		MaxLines(1).Truncate(ui.TruncateEnd) // Auto-shrinks horizontally inside Row!
+		MaxLines(1).Truncate(ui.TruncateEnd) // Auto-shrinks horizontally inside Row
 	ui.Spacer(c)
 	ui.Box(c).PadXY(10, 6).Radius(6).Bg(ui.Hex(0x334155)).Body(func() {
 		ui.Text(c, "Share").NoWrap()
@@ -133,14 +148,40 @@ ui.Row(c).W(ui.Fill).PadXY(16, 10).Gap(12).Cross(ui.AlignCenter).Body(func() {
 
 ## Wrap Layout (`ui.Wrap`)
 
-`ui.Wrap(c)` arranges children left-to-right (or right-to-left in RTL) and wraps onto new horizontal lines whenever the next child would exceed the container's inner width (or `MaxW` when hugging).
+`ui.Wrap(c)` flows children horizontally (reversing under `DirRTL`) and opens a new line whenever the next child would exceed the container's inner width (or `MaxW` when hugging):
 
-- **Gaps:** `.Gap(dp)` or `.RowColGap(rowGap, colGap)` controls vertical line spacing and horizontal item spacing independently.
-- **Line and Cross Alignment:**
-  - `.Justify(main)` distributes items along each line.
-  - `.Cross(cross)` (and child `.AlignSelf`) aligns items vertically within each line, including `AlignBaseline`.
-  - `.AlignContent(a)` distributes the wrapped lines vertically when the `Wrap` container has extra height (`AlignStart`, `AlignCenter`, `AlignEnd`, `AlignSpaceBetween`, `AlignSpaceAround`, `AlignSpaceEvenly`).
-- **Flex on wrapped lines:** Children with `W(ui.Fill)` or `W(ui.Flex(w))` expand to fill leftover space on their respective wrapped line when the container width is constrained.
+- Use `.RowColGap(rowGap, colGap)` to space wrapped lines vertically and items horizontally independently.
+- `.Justify(main)` distributes items *within* each line, `.Cross(cross)` (and child `.AlignSelf`) aligns items vertically on a line (including `AlignBaseline`), and **`.AlignContent(a)`** distributes the *lines themselves* vertically when the container has extra height.
+- Children with `W(ui.Fill)` or `W(ui.Flex(w))` expand to consume remaining space on their wrapped line when width is bounded.
+
+```lineform
+@title "ui.Wrap Multi-Line Flow & Vertical AlignContent"
+
+row gap=2.0 align=stretch {
+  flow: group "ui.Wrap · RowColGap(row, col)" badge="WRAPS →" gap=1.2 {
+    l1: group "Line 1 · Justify + Cross" border=dashed {
+      row gap=1.0 align=center {
+        t1: chip "Go" fill=solid
+        t2: chip "Metal" fill=solid
+        t3: chip "W(Fill) remainder" accent fill=dots detail="Fill/Flex children absorb leftover width on their wrapped line"
+      }
+    }
+    l2: group "Line 2 · Wrapped on overflow" border=dashed {
+      row gap=1.0 align=center {
+        t4: chip "Vulkan" fill=solid
+        t5: chip "Wayland" fill=solid
+      }
+    }
+  }
+  ac: group "AlignContent (Extra H)" badge="LINES ↓" gap=1.0 {
+    ac1: box "AlignStart / End" sub="Pack lines top or bottom" detail="Default AlignStart packs wrapped lines at the top"
+    ac2: box "AlignCenter" sub="Center line group" detail="Centers all wrapped lines vertically inside container"
+    ac3: box "SpaceBetween / Evenly" accent sub="Distribute vertical slack" detail="Spreads extra height between wrapped lines"
+  }
+}
+
+dim flow#w .. flow#e "Container inner width triggers line break" offset=-1.3
+```
 
 ```go [wrap_tags.go]
 ui.Wrap(c).W(ui.Fill).RowColGap(8, 6).Cross(ui.AlignCenter).Body(func() {
@@ -154,31 +195,31 @@ ui.Wrap(c).W(ui.Fill).RowColGap(8, 6).Cross(ui.AlignCenter).Body(func() {
 
 ## Grid Layout (`ui.Grid`)
 
-`ui.Grid(c)` implements a 2D CSS-Grid-style track solver with explicit tracks, implicit auto-tracks, spanning cells, dense packing, and baseline alignment.
+`ui.Grid(c)` is a 2D CSS-Grid-style track solver with explicit tracks (`GridCols`, `GridRows`), implicit tracks (`GridAutoCols`, `GridAutoRows`), spanning cells, dense hole-backfilling, and baseline alignment (see all `ui.Track*` constructors in [Layout Reference](/reference/core/layout)).
 
-### Track Sizing Constructors (`ui.Track`)
+Keep three rules in mind when building grids:
 
-| Constructor | Behavior |
-| :--- | :--- |
-| `ui.TrackAuto()` | Sizes to content and participates in free-space distribution. |
-| `ui.TrackFixed(dp)` | Exact track size in DIPs. |
-| `ui.TrackFr(fr)` | Fractional share of remaining grid space after fixed/intrinsic tracks. |
-| `ui.TrackMinContent()` | Shrinks to the narrowest non-overflowing intrinsic content size. |
-| `ui.TrackMaxContent()` | Expands to the widest natural content size without wrapping. |
-| `ui.TrackFitContent(max)` | Sizes to content up to `max` DIPs. |
-| `ui.TrackMinMax(min, max)` | Clamps track between `min` and `max` DIPs. |
+- **`AlignAuto` defaults to `AlignStretch`:** Unlike `Row`/`Col`/`Wrap` (where `AlignAuto` means `AlignStart`), `ui.Grid` stretches children to fill their cell tracks on both axes unless you pass `.Justify(ui.AlignStart)` / `.Cross(ui.AlignStart)` (or child `.AlignSelf` / `ui.Hug`).
+- **1-based `GridPlacement`:** `.GridPlacement(colStart, rowStart, colSpan, rowSpan)` uses **1-based** track numbers (`1` = first track, `0` = auto-placed). Use `.Span(cols, rows)` when you only want to span from an auto-placed slot.
+- **Dense packing:** `.GridAutoFlow(ui.GridFlowRowDense)` (or `GridFlowColumnDense`) backfills smaller auto-placed items into empty holes left by multi-cell spans.
 
-### Grid Container and Child Modifiers
+```lineform
+@title "ui.Grid 2D Tracks, 1-Based Placement & Dense Packing"
 
-- **Container alignment:** `ui.Grid` treats `AlignAuto` (zero value) as `AlignStretch` on both axes; pass `.Justify(ui.AlignStart)` or `.Cross(ui.AlignStart)` explicitly to align items to the track start.
-- **Container tracks:** `.GridCols(tracks...)`, `.GridRows(tracks...)`, `.GridAutoCols(t)`, `.GridAutoRows(t)`, `.Gap(dp)` / `.RowColGap(row, col)`.
-- **Auto-placement flow (`.GridAutoFlow`):**
-  - `ui.GridFlowRow` (default) — fills row by row.
-  - `ui.GridFlowColumn` — fills column by column.
-  - `ui.GridFlowRowDense` / `ui.GridFlowColumnDense` — backfills earlier empty holes left by multi-cell spans.
-- **Child placement:**
-  - `.GridPlacement(colStart, rowStart, colSpan, rowSpan)` — **1-based** start track indices (`0` = auto-placed; `1` = first column/row, matching CSS Grid). Spans default to `1`.
-  - `.Span(cols, rows)` — Shorthand to set column/row span while keeping auto-placement (or existing start tracks).
+col gap=1.4 align=stretch {
+  g: group "ui.Grid · GridAutoFlow(GridFlowRowDense)" badge="AlignAuto = AlignStretch" {
+    grid cols=3 col_gap=1.4 row_gap=1.2 align=stretch {
+      hdr: box "Header · Span(3, 1)" row=1 col=1 col_span=3 accent fill=solid sub="Cols 1..3 · Row 1 (1-based)" detail="Spans all 3 explicit column tracks"
+      nav: box "Nav\n(1, 2, 1, 2)" row=2 col=1 row_span=2 fill=dots sub="TrackFixed(220)" detail="GridPlacement(colStart=1, rowStart=2, colSpan=1, rowSpan=2)"
+      feat: box "Feature · Span(2, 1)" row=2 col=2 col_span=2 color=cyan sub="TrackFr(1) + MinMax(180, 320)" detail="Spans columns 2 and 3 on row 2"
+      hole: box "Dense Backfill" row=3 col=2 color=green sub="Fills open cell" detail="GridFlowRowDense pulls smaller items into earlier gaps"
+      card: box "Detail Card" row=3 col=3 sub="Auto-placed" detail="Stretched to cell by default unless AlignStart or Hug"
+    }
+  }
+}
+
+dim g#w .. g#e "Tracks: [1] Fixed(220) · [2] Fr(1) · [3] MinMax(180, 320)" offset=-1.3
+```
 
 ```go [grid.go]
 ui.Grid(c).W(ui.Fill).
@@ -193,22 +234,30 @@ ui.Grid(c).W(ui.Fill).
 	})
 ```
 
-## Absolute Positioning and Overlays (`ZStack`, `Channel`, `Pos`, `Inset`)
+## Stacking and Absolute Positioning (`ZStack`, `Absolute`, `Pos`, `Inset`)
 
-### `ui.ZStack`
+Two tools layer UI elements over one another:
 
-`ui.ZStack(c)` stacks all flow children on top of one another within the same box, sizing itself to the maximum child width/height when hugging, and aligning children via `.Align(horiz, vert)` / `.Center()` / child `.AlignSelf(...)`.
+- **`ui.ZStack(c)` (in-flow stacking):** Places all flow children in the same box, sizing itself to the maximum child width and height when hugging, and aligning children via `.Align(...)` / `.Center()` / `.AlignSelf(...)` and `.ZOrder(z)`.
+- **Out-of-flow positioning (`.Absolute()`, `.Pos(x, y)`, `.Inset*`):** Works inside *any* container (`Box`, `Row`, `Col`, `Grid`, `ZStack`) without affecting sibling flow or parent hugging size. `.Pos(x, y)` pins top-left to `(x, y)`. `.InsetTop`/`.InsetRight`/`.InsetBottom`/`.InsetLeft` pin specific edges to the parent—or to the **full window viewport** when combined with `.Portal(...)`—and setting **both opposite edges** (e.g. `InsetLeft(12).InsetRight(12)`) stretches the node across the span between them.
 
-### Absolute Positioning and Edge Insets
+```lineform
+@title "ZStack (In-Flow) vs Absolute, Pos & Opposite-Edge Inset"
 
-Any child inside *any* container (`Box`, `Row`, `Col`, `Grid`, `ZStack`) can be pulled out of normal flow so it does not affect sibling positions or parent hugging size:
-
-- **`.Absolute()`**: Removes the node from normal flow and aligns it inside the parent using the parent's alignment (or child `.AlignSelf`).
-- **`.Pos(x, y)`**: Implicitly sets `Absolute()` and pins the node's top-left corner to `(x, y)` DIPs inside the parent.
-- **`.Inset(ui.Edge)`** / **`.InsetTop(dp)`** / **`.InsetRight(dp)`** / **`.InsetBottom(dp)`** / **`.InsetLeft(dp)`**: Implicitly sets `Absolute()` and anchors the specified edges to the parent's box (or to the **entire window viewport** when combined with `.Portal(...)`). Setting both opposite edges (e.g., `InsetLeft(12).InsetRight(12)`) stretches the node across the span between them.
+row gap=2.0 align=stretch {
+  zs: group "ui.ZStack · In-Flow" badge="HUGS MAX" gap=1.0 {
+    z0: box "Base Media (Z=0)" fill=solid sub="Sets ZStack hug size" detail="All flow children participate in max-child hug measurement"
+    z1: box "Centered Caption (Z=1)" accent sub="AlignCenter / AlignSelf" detail="Painted above base; ZOrder reorders siblings"
+  }
+  abs: group "Out-of-Flow · Any Parent" badge="0 FLOW IMPACT" gap=1.0 {
+    p1: box "Pos(16, 12)" sub="Implicit Absolute · top-left" detail="Pinned to (x, y) DIPs inside parent"
+    p2: box "InsetTop(8) + InsetRight(8)" color=green sub="Corner badge pin" detail="Anchors top & right edges without shifting siblings"
+    p3: box "InsetLeft(12) + InsetRight(12)" color=cyan fill=dots sub="Opposite edges stretch W" detail="Spans parent width minus 24 DIP; anchors to viewport with Portal()"
+  }
+}
+```
 
 ```go [overlay_badge.go]
-// Badge pinned 8 DIPs from the top-right corner of a card:
 ui.Box(c).Size(ui.Px(240), ui.Px(140)).Radius(12).Bg(ui.Hex(0x1E293B)).Body(func() {
 	ui.Text(c, "Primary Content").PadAll(16)
 	ui.Box(c).InsetTop(8).InsetRight(8).PadXY(8, 3).Radius(999).Bg(ui.Hex(0x22C55E)).Body(func() {
@@ -217,59 +266,81 @@ ui.Box(c).Size(ui.Px(240), ui.Px(140)).Radius(12).Bg(ui.Hex(0x1E293B)).Body(func
 })
 ```
 
-### Observing Resolved Layout (`Node.OnLayout`)
-
-Attach `.OnLayout(func(bounds, visible geom.RectF))` to be notified whenever a node's resolved layout `bounds` or clipped `visible` rectangle changes (deduplicated per frame via `onLayoutMemo`). Multiple `OnLayout` calls on the same node chain cleanly.
-
-::callout
-+++
-type = "warning"
-title = "3-pass cycle limit (layout_cycle)"
-+++
-If an `OnLayout` callback mutates `ui.State` unconditionally, Etch reruns layout up to **3 passes per frame** and then aborts with a `layout_cycle` dev warning. Always guard state writes inside `OnLayout` against unchanged bounds (or compare against a breakpoint threshold / `0.5 DIP` hysteresis).
-::
-
 ## Scroll Containers and Sticky Positioning
 
-### Scrollport Constraints and Implicit Clipping
+`.Scroll(opts...)` introduces a bounded viewport on the container and an unbounded scroll axis inside it. Getting both sides right prevents the two most common scroll bugs:
 
-A scrollable container (`.Scroll(...)`) follows two critical layout rules:
+- **Bound the scroll container itself:** Give the `.Scroll()` node a constrained scroll-axis size (`H(ui.Px(...))`, `H(ui.Flex(1))` inside a `Fill()` parent, or `MaxH(...)`). Leaving it `H(ui.Auto)` makes it hug all content (`maxScroll == 0`), never scroll, and disable `ui.For`/`ui.ForN` virtualization.
+- **Avoid the `1e6` DIP scrollport trap:** Children along an active scroll axis receive `scrollUnbounded = 1,000,000 DIP` of available space. Putting `H(ui.Fill)`, `H(ui.Pct(...))`, or `ui.Spacer` inside a vertical `.Scroll()` blows content height up to **`1,000,000 DIP`**. Use `H(ui.Auto)`, `H(ui.Hug)`, or `H(ui.Px(...))` on the scroll axis (`W(ui.Fill)` is completely fine on the *cross* axis of a vertical scroll).
+- **Implicit clip:** `.Scroll()` automatically clips descendants to its rectangular bounds (`ClipRect`); only add `.Clip(ui.ClipRounded)` when the scrollport has rounded corners.
+- **L1 `.Sticky(opts)`:** Pins a header/column against its nearest ancestor `.Scroll()` viewport edge while clamping it inside its immediate parent section—computed purely on L1 scroll channels with **0 L2 rebuilds**. Wrap each section in its own `Col` and set positive `.ZOrder(...)` on sticky headers. See [Scroll and Pan](../motion/scroll-and-pan.md) and [Scroll and Pan Reference](/reference/motion/scroll-and-pan).
 
-- **Bounded container required:** Give the scroll container a constrained extent on its scroll axis (`H(ui.Px(...))`, `H(ui.Flex(1))` inside a `Fill()` parent, or `MaxH(...)`). An unconstrained `H(ui.Auto)` / `H(ui.Hug)` scroll container expands to hug its full content (`maxScroll == 0`), **never scrolls**, and disables `ui.For` deferred virtualization.
-- **The `1e6` DIP scrollport trap:** Inside `.Scroll()`, children receive `scrollUnbounded = 1,000,000 DIP` as available space along the scroll axis. Placing `H(ui.Fill)`, `H(ui.Pct(...))`, or `ui.Spacer` inside a vertical `.Scroll()` blows content height up to **`1,000,000 DIP`**! Use `H(ui.Auto)` / `H(ui.Hug)` or fixed `Px` sizes along the scroll axis (`W(ui.Fill)` is fine on the *cross* axis of a vertical scroll).
-- **Implicit clipping:** `.Scroll()` automatically clips descendants to its rectangular bounds (`ClipRect`) when `ClipMode == ClipNone`—you do **not** need `.Clip(ui.ClipRect)` alongside `.Scroll()`. Only add `.Clip(ui.ClipRounded)` when the scrollport has rounded corners.
+```lineform
+@title "Scrollport 1e6 Trap, Bounded Viewport & Sticky Clamping"
 
-### Sticky Positioning (`Node.Sticky`)
-
-`.Sticky(opts ui.StickyOpts)` pins a node (via `ui.StickyTop`, `StickyBottom`, `StickyLeft`, `StickyRight`, or multi-edge `ui.StickyOpts`) against the viewport edge of its nearest ancestor `.Scroll()` container while clamping it inside its immediate parent section—driven purely on L1 scroll offsets with zero L2 rebuilds. Wrap each section in its own `Col` and set a positive `.ZOrder(...)` on sticky headers.
-
-See [Scroll and Pan](../motion/scroll-and-pan.md) for full sticky constructors, multi-edge table pinning, and runnable examples.
-
-## Intrinsic Sizing and Layout Caching
-
-Every arena node owns a compact `measureCacheSlot` (`layout_cache.go` / `layout_intrinsic.go`):
-
-- **Fast-path single-pass layout:** LTR `Row`/`Col` containers with `AlignStart` and fixed/leaf children skip intermediate scratch allocation completely.
-- **Constraint-independent memoization:** When `measureNodeIndep` discovers a subtree's width or height does not depend on available parent space (for example, fixed-size boxes or `NoWrap` text), subsequent probes at different `availW`/`availH` reuse the cached dimensions in O(1) without descending into the subtree.
-- **Width-fit text caching:** Wrapping text caches both its natural width and the probed available width; re-probing with any `availW` between `outW` and the cached `availW` hits the cache without re-shaping.
-
-## Custom Layout (`ui.Custom` and `CustomLayout`)
-
-When Flex, Wrap, and Grid are not enough (e.g., radial menus, masonry grids, timeline Gantt tracks, node-graph canvases), implement `ui.CustomLayout` and mount it with `ui.Custom(c, myLayout)`:
-
-```go [custom_layout.go]
-type CustomLayout interface {
-	Measure(lc *LayoutCtx, avail Constraints) Size2D
-	Arrange(lc *LayoutCtx, final Size2D)
+col gap=1.6 align=stretch {
+  row gap=1.8 align=stretch {
+    trap: group "TRAP: Wrong Constraints" color=red gap=1.0 {
+      t_auto: box "H(Auto) Scrollport" color=red sub="maxScroll = 0 · never scrolls" detail="Hugs all children and disables For/ForN virtualization"
+      t_fill: box "Child H(Fill) / Pct / Spacer" color=red fill=hatch sub="Resolves to 1,000,000 DIP!" detail="Scroll axis exposes scrollUnbounded = 1e6 DIP"
+    }
+    good: group "CORRECT: Bounded Scrollport" color=green gap=1.0 {
+      g_vp: box "Scrollport: H(Flex(1)) / Px" color=green fill=solid sub="Implicit ClipRect" detail="Constrained scroll axis enables scrollbars and virtualization"
+      g_kid: box "Kids: H(Auto)/Px · W(Fill)" color=green sub="Cross axis may Fill" detail="Main scroll axis hugs content or uses fixed Px"
+    }
+  }
+  sticky: group "Node.Sticky (L1 Transform Clamp · 0 L2 Rebuilds)" {
+    row gap=1.8 align=center {
+      sc: box "Scroll Channel\n(scrollY)" accent detail="Nearest ancestor .Scroll() viewport and L1 scroll channel"
+      clamp: box "Section Clamp\n[0 .. secH − hdrH]" fill=dots detail="Clamped strictly inside immediate parent section Col"
+      hdr: box "Sticky Header\nZOrder > 0" color=cyan detail="Pins to viewport edge at 120 Hz without triggering L2 build"
+    }
+  }
 }
+
+t_auto -> t_fill "scrollUnbounded" style=dashed color=red
+g_vp -> g_kid "bounded viewport" style=signal color=green
+g_vp#s -> sc#n style=dashed
+sc -> clamp -> hdr style=signal
 ```
 
-During `Measure` and `Arrange`, `*ui.LayoutCtx`{.ts-type} gives allocation-free indexed access to all non-collapsed, in-flow (non-`Absolute`) children:
+## Layout Caching, `CustomLayout`, and `OnLayout`
 
-- `lc.ChildCount() int`
-- `lc.MeasureChild(i int, c ui.Constraints) ui.Size2D`
-- `lc.PlaceChild(i int, x, y, w, h float32)` — positions child `i` in content-relative DIPs (padding/border insets are added automatically)
-- `lc.VisibleRect() geom.RectF` — container's local clipped visible rect against ancestor scroll/clip boxes
+Etch keeps full-tree layout fast in a single pass via a per-node **`measureCacheSlot`** inside the arena (`ui/layout_cache.go`, `ui/layout_intrinsic.go`):
+
+- **Fast-path flex:** LTR `Row`/`Col` with `AlignStart` and fixed/leaf children skip intermediate scratch buffers.
+- **Constraint-independent memoization:** When a subtree's measured size does not depend on available space (fixed boxes, `NoWrap` text), repeated probes hit `measureCacheSlot` in O(1).
+- **Width-fit text caching:** Wrapping text caches both its natural width and probed width so re-probes in `[outW, cachedAvailW]` avoid re-shaping.
+
+When built-in containers are not enough (radial menus, masonry grids, Gantt tracks, node canvases), implement `ui.CustomLayout` (`Measure` + `Arrange`) and mount it via `ui.Custom(c, myLayout)`. `*ui.LayoutCtx` gives allocation-free access to in-flow children (`ChildCount`, `MeasureChild`, `PlaceChild`, `VisibleRect`).
+
+To observe resolved geometry after layout, chain `.OnLayout(func(bounds, visible geom.RectF))`. Etch deduplicates callbacks per frame via `onLayoutMemo` and guards against feedback loops with a **3-pass per-frame limit** (`layout_cycle` warning if `OnLayout` mutates `ui.State` unconditionally).
+
+```lineform
+@title "measureCacheSlot, CustomLayout (Measure→Arrange) & OnLayout 3-Pass Guard"
+
+grid cols=3 col_gap=1.6 row_gap=1.6 align=center {
+  pass: box "layoutAll()\nSingle Pass" row=1 col=1 accent detail="Clears dirty caches; attempts scope-local relayout first"
+  cache: box "measureCacheSlot" row=1 col=2 fill=dots sub="O(1) indep / width-fit" detail="Reuses cached dimensions for unchanged or constraint-independent subtrees"
+  cust: box "CustomLayout\nMeasure → Arrange" row=1 col=3 sub="MeasureChild / PlaceChild" detail="Computes Size2D then places in-flow children in content-relative DIPs"
+
+  guard: diamond "Pass <= 3?" row=2 col=1 detail="Etch caps OnLayout-triggered relayouts at 3 passes per frame"
+  mut: diamond "State\nchanged?" row=2 col=2 detail="Guard writes with threshold bools or >= 0.5 DIP hysteresis"
+  onl: box "OnLayout(bounds, vis)" row=2 col=3 sub="onLayoutMemo dedup" detail="Fires only when resolved bounds or visible rect changed"
+
+  warn: box "layout_cycle\nDevWarning" row=3 col=1 color=red sub="Aborts after 3 passes" detail="Prevents infinite layout oscillation within a frame"
+  emit: box "Emit Snapshot\n→ L1 / L0" row=3 col=2 color=green fill=solid detail="Commits retained scene segments to rt.Surface"
+}
+
+pass#e -> cache#w style=signal
+cache#e -> cust#w style=signal
+cust#s -> onl#n style=signal
+onl#w -> mut#e style=signal
+mut#s -> emit#n "No" style=signal color=green
+mut#w -> guard#e "Yes" style=dashed color=yellow
+guard#n -> pass#s "Yes" style=dashed color=yellow
+guard#s -> warn#n "No (> 3)" style=dashed color=red
+```
 
 ```go [diagonal_layout.go]
 type DiagonalLayout struct{ Step float32 }
@@ -279,8 +350,7 @@ func (d DiagonalLayout) Measure(lc *ui.LayoutCtx, avail ui.Constraints) ui.Size2
 	for i := range lc.ChildCount() {
 		sz := lc.MeasureChild(i, ui.Constraints{MaxW: avail.MaxW, MaxH: avail.MaxH})
 		off := float32(i) * d.Step
-		maxW = max(maxW, off+sz.W)
-		maxH = max(maxH, off+sz.H)
+		maxW, maxH = max(maxW, off+sz.W), max(maxH, off+sz.H)
 	}
 	return ui.Size2D{W: maxW, H: maxH}
 }
@@ -292,28 +362,36 @@ func (d DiagonalLayout) Arrange(lc *ui.LayoutCtx, final ui.Size2D) {
 		lc.PlaceChild(i, off, off, sz.W, sz.H)
 	}
 }
-
-// Usage:
-ui.Custom(c, DiagonalLayout{Step: 20}).Body(func() {
-	Card(c, "One")
-	Card(c, "Two")
-	Card(c, "Three")
-})
 ```
 
-## Responsive Breakpoints (`c.Viewport` and `Node.OnLayout`)
+## Responsive Breakpoints (`c.Viewport` vs Pane `OnLayout`)
 
-Etch supports both **window-level** and **pane-level** responsive layouts:
+Choose between **window-level** queries and **pane-level** `OnLayout` based on what bounds drive the breakpoint:
 
-### Window Queries on `*ui.Ctx`
+- **Window-level (`c.Viewport()`, `c.Scale()`, `c.TextScale()`, `c.HighContrast()`, `c.Env()`):** Known *before* the build pass runs and automatically subscribes the calling scope (including clean child `ui.Memo` and `ui.For` scopes). Switching `Col` vs `Row` on `c.Viewport().W < 640` renders in **one pass with zero flicker**.
+- **Pane-level (`Node.OnLayout`):** Inside a resizable split pane, attach `.OnLayout(func(bounds, _ geom.RectF) { compact.Set(bounds.W < 420) })` on the pane host and read `compact.Get(c)` inside a narrow child `ui.Scope`. Because `State.Set` is a no-op when the boolean is unchanged, the pane rebuilds *only* on the exact frame it crosses the threshold.
 
-All window and environment getters on `*ui.Ctx` automatically subscribe the active scope (including clean child `ui.Memo` and `ui.For` scopes):
+```lineform
+@title "Responsive Breakpoints: c.Viewport() vs Pane OnLayout"
 
-- **`c.Viewport() geom.RectF`** — Current window surface dimensions in DIPs.
-- **`c.Scale() float32`** — Current display DPI scale factor (e.g., `1.0`, `2.0`).
-- **`c.TextScale() float32`** — Effective OS accessibility text scale (`1.0` if `RootOpts.RespectTextScale` is false).
-- **`c.HighContrast() bool`** — Whether OS high-contrast mode is active.
-- **`c.Env() ui.Env`** — Full desktop environment snapshot (`Dark`, `RightToLeft`, `Active`, `ShowsMaterial`, etc.).
+col gap=1.5 align=center {
+  ev: chip "Window Resize or Split-Pane Drag" accent
+  row gap=2.2 align=stretch {
+    win: group "Window-Level · c.Viewport()" badge="0 FLICKER" gap=1.0 {
+      w1: box "Read c.Viewport().W" fill=solid sub="Known before build" detail="Auto-subscribes active Scope / Memo / For scope"
+      w2: box "Single-Pass Branch" color=green sub="< 640 Col · >= 640 Row" detail="Zero extra layout pass and zero one-frame jump"
+    }
+    pane: group "Pane-Level · Node.OnLayout" badge="LOCAL PANE" gap=1.0 {
+      p1: box "OnLayout(bounds, _)" fill=dots sub="compact.Set(W < 420)" detail="Discrete bool state avoids continuous relayouts"
+      p2: box "Child ui.Scope" color=cyan sub="Rebuilds only on crossing" detail="Equality no-op on State.Set stays within 3-pass guard"
+    }
+  }
+}
+
+ev#s -> [win.w1#n, pane.p1#n] style=signal
+win.w1 -> win.w2 style=signal
+pane.p1 -> pane.p2 style=signal
+```
 
 ```go [responsive.go]
 // Window-level breakpoint with zero layout flicker (known before build):
@@ -330,11 +408,39 @@ if c.Viewport().W < 640 {
 }
 ```
 
-For pane-local breakpoints inside a resizable split pane, attach `.OnLayout(func(bounds, _ geom.RectF) { compact.Set(bounds.W < 420) })` on the pane container and read `compact.Get(c)` inside a child `ui.Scope`—`State.Set` is an equality no-op so it only rebuilds when crossing the breakpoint!
-
 ## Unified Virtualized Lists (`ui.For` and `ui.ForN`)
 
-Etch uses **one unified virtualization engine** for both slice-driven lists (`ui.For`) and massive count-indexed datasets (`ui.ForN` — 100,000+ database rows, log streams, virtual tables):
+Etch backs both slice-driven lists (`ui.For`) and massive count-indexed datasets (`ui.ForN` — 100,000–1,000,000+ rows) with **one unified virtualization engine** inside any bounded scrollable `Col` or `Row`:
+
+- **O(visible) live nodes:** Only rows intersecting the visible viewport plus `Overscan` (`max(ext*2, 1024)` DIPs by default) are materialized; off-screen ranges collapse to lightweight prefix and suffix spacers.
+- **Zero-rebuild scrolling within overscan:** While the L1 scroll offset moves `<= 25%` of the overscan buffer, scrolling runs purely on L1 GPU transforms with **0 L2 rebuilds and 0 allocations**. Once scroll crosses the trigger threshold, L2 shifts the realized window seamlessly.
+- **O(1) uniform or O(log N) variable heights:** Set `ui.ForOpts{UniformExtent: h}` for instant O(1) indexing and exact scrollbars on uniform rows; omit it to use a **Fenwick prefix tree** with O(log N) indexing over incrementally measured variable row heights.
+- **Choosing `ui.For` vs `ui.ForN`:** Use `ui.For(c, items, keyFn, render, opts...)` for in-memory slices with inserts, deletions, drag-reorders, and automatic O(1) diffing on comparable `T` (never key by slice index!). Use `ui.ForN(c, count, render, opts...)` for index-backed stores, virtual tables, and 1M-row log streams where materializing a Go slice is unnecessary. (See [Roots, Scopes, and State](./roots-scopes-and-state.md) and [Roots Reference](/reference/core/roots-scopes-and-state).)
+
+```lineform
+@title "Unified ui.For / ui.ForN Viewport & Overscan Window"
+
+row gap=2.2 align=stretch {
+  strip: group "Bounded Scroll Col (1M Logical Rows)" gap=0.8 {
+    pre: box "Prefix Spacer" border=dashed sub="0 live nodes" detail="Collapses off-screen rows above window into one extent"
+    ovt: box "Top Overscan" fill=dots sub="Buffer above viewport" detail="Realized nodes ready for instant upward L1 scroll"
+    vis: box "Visible Viewport" accent fill=solid sub="O(visible) live nodes" detail="Only rows on screen + overscan occupy arena slots"
+    ovb: box "Bottom Overscan" fill=dots sub="Buffer below viewport" detail="Default overscan = max(viewport*2, 1024) DIP"
+    suf: box "Suffix Spacer" border=dashed sub="0 live nodes" detail="Collapses off-screen rows below window into one extent"
+  }
+  ctrl: col gap=1.4 align=stretch {
+    idx: box "Offset Index" color=cyan sub="UniformExtent: O(1)\nVariable: Fenwick O(log N)" detail="Computes exact prefix/suffix heights and first visible row"
+    l1: box "L1 Scroll Path" color=green sub="Delta <= 25% overscan\n0 L2 rebuilds · 120 Hz" detail="Pure GPU transform translation while inside overscan margin"
+    l2: box "L2 Window Shift" color=yellow sub="Delta > 25% overscan\nMaterialize next slice" detail="ViewportNeed flushes post-frame to recycle leaving/entering rows"
+  }
+}
+
+idx#w -> [strip.pre#e, strip.suf#e] style=dashed
+strip.vis#e -> l1#w "within buffer" style=signal color=green
+strip.ovb#e -> l2#w "crosses 25%" style=signal color=yellow
+l2 -> idx "re-index" style=dashed
+strip.ovt#e -> l1#w style=dashed
+```
 
 ```go [forn_example.go]
 scroll := ui.Use[ui.ScrollState](c)
@@ -342,35 +448,20 @@ scroll := ui.Use[ui.ScrollState](c)
 ui.Col(c).Fill().Scroll(ui.ScrollOpts{State: scroll}).Body(func() {
 	ui.ForN(c, 1_000_000, func(c *ui.Ctx, idx int) {
 		ui.Row(c).W(ui.Fill).H(ui.Px(28)).PadXY(12, 0).Cross(ui.AlignCenter).Body(func() {
-			ui.Text(c, fmt.Sprintf("Log line #%d", idx)).NoWrap()
+			ui.Textf(c, "Log line #%d", idx).NoWrap()
 		})
 	}, ui.ForOpts{
 		UniformExtent: 28,
-		Overscan:      240, // Extra DIPs realized above & below viewport
+		Overscan:      240,
 	})
 })
 ```
 
-### How `ui.For` and `ui.ForN` Stay 120 Hz
-
-1. **O(visible) arena nodes:** Inside a bounded scrollable `Col` or `Row`, only items intersecting the visible viewport plus `Overscan` are materialized as live nodes.
-2. **Zero-rebuild scrolling within overscan:** While scrolling stays inside the realized overscan buffer, scrolling executes purely on L1 GPU transforms (`0` L2 rebuilds, `0` allocations).
-3. **O(1) uniform or O(log N) variable extents:** Setting `ForOpts{UniformExtent: h}` uses O(1) window indexing; omitting it automatically switches to a **Fenwick prefix tree** with O(log N) indexing and incremental measured variable heights.
-
-### `ui.ForN` vs. `ui.For`
-
-| Dimension | `ui.ForN(c, count, render, opts...)` | `ui.For(c, items, keyFn, render, opts...)` |
-| :--- | :--- | :--- |
-| **Data source** | Integer index `[0, count)` — no Go slice required. | In-memory slice `[]T`. |
-| **Item identity and updates** | Keyed by integer index. Ideal for pull-based tables/logs backed by external cursors or `State`. | Keyed by stable domain key (`keyFn`); preserves focus, `Use`, and animations across inserts/reorders, and auto-diffs comparable `T` in O(1). |
-| **Variable-height scaling** | O(1) with `UniformExtent`, or O(log N) Fenwick tree for variable heights. | O(1) with `UniformExtent`, or O(log N) Fenwick tree for variable heights. |
-| **Best for** | **100k–1M+ rows**, virtualized tables, log streams, index-backed stores. | In-memory slices with insertions, deletions, drag-reorder, and per-row state. |
-
 ## Common Pitfalls
 
-1. **Passing `Pct(50)` instead of `Pct(0.5)`:** `ui.Pct` expects a fraction in `[0, 1]`. `ui.Pct(50)` asks for 5000% of the parent!
-2. **Expecting flex children to shrink automatically (or `Fill` to preserve content width):** Unlike CSS, Etch defaults shrink to `0` (add `.Shrink(1)` to compress fixed/auto children), while `Fill`/`Flex` children start at `MinW = 0` and inherit `shrink = flexWeight`, collapsing to `0px` unless `.MinW`/`.MinH` is set.
-3. **Putting `Fill`, `Pct`, or `Spacer` on the scroll axis inside `.Scroll()`:** Available scroll-axis extent is `1,000,000 DIP` (`scrollUnbounded`), so `H(ui.Fill)` inside a vertical scroll blows content height to `1,000,000 DIP`. Conversely, leaving the scroll container itself `H(ui.Auto)` makes it hug its children and never scroll.
-4. **Using 0-based indices in `GridPlacement`:** `GridPlacement(colStart, rowStart, colSpan, rowSpan)` is **1-based** (`0` means auto-place, `1` is the first column/row).
-5. **Forgetting `UniformExtent` on huge fixed-height `For`/`ForN` lists:** Setting `ui.ForOpts{UniformExtent: rowHeight}` unlocks instant O(1) window indexing and exact scrollbars for 100k–1M+ fixed-height rows.
-6. **Forgetting `W(ui.Fill)` on a `Row` containing `ui.Spacer(c)`:** If a `Row` hugs its content width (`W(ui.Auto)`), there is no extra space for `Spacer` or `AlignSpaceBetween` to distribute—give the `Row` `W(ui.Fill)` or a fixed width.
+1. **Passing `Pct(50)` instead of `Pct(0.5)`:** `ui.Pct` expects a `[0, 1]` fraction; `ui.Pct(50)` requests 5000% of the parent.
+2. **Expecting CSS flex shrink or `min-width: auto`:** Fixed/auto children default to `Shrink(0)` (opt in with `.Shrink(1)`), while `Fill`/`Flex` children start at `MinW = 0` and inherit `shrink = flexWeight`—add `.MinW`/`.MinH` so they cannot collapse to `0px`.
+3. **Putting `Fill`, `Pct`, or `Spacer` on a scroll axis (or leaving `.Scroll()` `Auto`):** Inside `.Scroll()`, the scroll axis exposes `1,000,000 DIP` (`scrollUnbounded`). Bound the scroll container (`Flex(1)`/`Px`/`MaxH`) and size children along the scroll axis with `Auto`/`Hug`/`Px`.
+4. **0-based `GridPlacement` or unexpected `Grid` stretching:** `GridPlacement` is **1-based** (`0` = auto-place, `1` = first track), and `Grid` treats `AlignAuto` as **`AlignStretch`**.
+5. **Forgetting `W(ui.Fill)` on a `Row` containing `ui.Spacer`:** An `Auto`-width `Row` hugs its children, leaving zero slack for `Spacer` or `AlignSpaceBetween`.
+6. **Debugging live layout bugs:** Run `go tool etch ctl audit layout` (flags `0px` collapsed boxes, `1e6` scrollport blowups, and overflows) — see [CTL Reference](/reference/tooling/ctl) and [Diagnostics Reference](/reference/tooling/diagnostics).

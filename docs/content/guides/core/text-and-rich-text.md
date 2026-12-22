@@ -1,158 +1,140 @@
 +++
 title = "Text and Rich Text"
 nav_title = "Text and Rich Text"
-description = "Render native-shaped typography with ui.Text, incremental ui.TextSource, clickable ui.RichText, Node.Selectable, and gfx/text (CoreText, DirectWrite, Pango)."
+description = "Mental models and patterns for native-shaped typography in Etch: CoreText/DirectWrite/Pango shaping, 1.5x bitmap-vs-Slug curve rendering, ui.Text/Textf/RichText/TextSource, Selectable, custom font bundling, and incremental DocLayout."
 +++
 
 # Text and Rich Text
 
-Two layers: declarative `ui` primitives (`ui.Text`, `ui.TextSource`, `ui.RichText`, `Node.Selectable`) over pure-Go `gfx/text` bindings to **CoreText** (macOS), **DirectWrite** (Windows), and **Pango** (Linux) :badge[CGO_ENABLED=0]{variant="accent"}.
+Two clean layers: declarative `ui` typography nodes (`ui.Text`, `ui.Textf`, `ui.TextSource`, `ui.RichText`, `Node.Selectable`) :badge[L2]{variant="info"} over pure-Go `gfx/text` bindings to **CoreText** (macOS), **DirectWrite** (Windows), and **Pango/HarfBuzz/Cairo** (Linux) :badge[CGO_ENABLED=0]{variant="accent"}.
+
+For complete `TextStyle`/`TextOpts`/`TextSpan`/`SelectableOpts` structs and the full `gfx/text` (`System`, `Layout`, `Source`, `DocLayout`, `Boundaries`) API, see the [Text and Typography Reference](/reference/core/text).
+
+## Pure-Go Native Typography Pipeline
+
+Every `ui.Root` owns a goroutine-safe `*text.System` (shared automatically with child OS flyouts so glyph atlas pages are never duplicated). Text flows through the host OS native shaper, cross-platform wrapping/BiDi/truncation, and an automatic **bitmap-vs-vector render switch**:
+
+- **Native bitmap glyphs (`KindGlyphRun`, default):** Axis-aligned text at scales in **`[0, 1.5x]`** (and inside axis-aligned `CacheLayer`/`CacheScaled` subtrees) renders from native OS font-smoothed bitmap atlas pages (plus native color emoji pages). Downscales and subtle near-unit animations (`0.85..1.0` reveals, `1.08..1.0` depth settles) stay on crisp OS-hinted bitmaps without snapping mid-flight.
+- **Slug vector outlines (`KindCurve`):** Rotated or perspective text, negative scales, magnification **`> 1.5x`**, or effective sizes **`>= 64 DIP`** automatically extract exact curves via `text.GlyphPath` and render on the GPU Slug curve path—staying razor-sharp at any zoom or angle without huge atlas textures.
 
 ```lineform
 @title "Pure-Go Native Typography Pipeline (CGO_ENABLED=0)"
 
-row gap=2.5 align=center {
-  src: box "ui.Text / Source" fill=solid detail="Text, TextSource rope, or RichText inline spans"
-  shape: box "Native Shaper" accent detail="CoreText (macOS), DirectWrite (Windows), Pango (Linux)"
-  wrap: box "Break & BiDi" detail="UAX #14 line breaking, BiDi runs, balance, and truncation"
-  col gap=1.8 align=stretch {
-    atlas: store "Glyph Atlas" fill=dots detail="Shared GPU alpha/color bitmap pages for body text"
-    vec: box "Vector Outlines" fill=hatch detail="text.GlyphPath outlines for large or rotated display text"
+col gap=1.5 align=center {
+  row gap=1.6 align=center {
+    src: box "ui.Text / Textf /\nRichText / Source" fill=solid detail="Inherits EnvFg & EnvTextStyle from env_cascade"
+    shape: box "Native OS Shaper" accent sub="CoreText · DirectWrite · Pango" detail="Zero-CGO native bindings with OS font fallback, OpenType features & color emoji"
+    wrap: box "Wrap, BiDi &\nTruncate" sub="UAX #14 · Balance · Pretty" detail="Grapheme-safe ellipsis (Start/Middle/End), justification, and BiDi runs"
+  }
+  gate: diamond "Axis-aligned &\n<= 1.5x & < 64dp?" detail="Also stays on bitmap glyphs inside axis-aligned CacheLayer/CacheScaled subtrees"
+  row gap=2.2 align=stretch {
+    atlas: store "Glyph Bitmap Atlas\n(KindGlyphRun)" color=green fill=dots sub="OS font-smoothed + color emoji" detail="Shared GPU alpha/color pages; subtle scales <= 1.2x reuse surfScale without jitter"
+    slug: box "Slug Vector Curves\n(KindCurve)" color=cyan fill=hatch sub="text.GlyphPath outlines" detail="Crisp outlines for > 1.5x zoom, rotation, perspective, or >= 64 DIP display text"
   }
 }
 
 src -> shape -> wrap style=signal
-wrap -> atlas "body" style=signal
-wrap -> vec "large / rot"
+wrap#s -> gate#n style=signal
+gate#w -> atlas#n "yes (body)" style=signal color=green
+gate#e -> slug#n "no (>1.5x / rot)" style=signal color=cyan
 ```
 
-## `ui.Text`, `ui.TextSource`, and `ui.RichText`
+## Choosing `ui.Text`, `ui.Textf`, `ui.RichText`, and `ui.TextSource`
 
-### Choosing the Right Text Primitive
+All four primitives inherit ambient `ui.WithTextStyle` and `ui.WithFg` defaults from `env_cascade` and return a standard `ui.Node`. Pick based on formatting richness, update frequency, and document size:
 
-| Primitive | Signature | When to Use |
-| :--- | :--- | :--- |
-| **`ui.Text`** | `ui.Text(c, s, styles...)` | Everyday labels, headings, paragraphs, and reactive text inside a narrow [`ui.Scope`](./roots-scopes-and-state.md). |
-| **`ui.TextSource`** | `ui.TextSource(c, src, styles...)` | Large, incrementally editable multi-paragraph documents backed by a `*text.Source` B-tree rope and lazy `text.DocLayout`. |
-| **`ui.RichText`** | `ui.RichText(c, spans...)` | Inline mixed-style text (colors, weights, italics, backgrounds, underlines, strikethroughs, and clickable inline links). |
+```lineform
+@title "Choosing the Right Text Primitive"
 
-All three inherit ambient `ui.WithTextStyle` and `ui.Provide(c, ui.EnvFg(), ...)` defaults from `env_cascade.go` and return a standard `ui.Node`.
-
-### Styling and Typography Modifiers on `Node`
-
-`ui.TextStyle` aliases `text.Style`:
-
-```go [style.go]
-type Visual struct {
-	Family        string  // Comma-separated fallback list; "" or "system-ui", "monospace"
-	Size          float32 // DIPs (0 defaults to 14)
-	Weight        int     // 100 (thin)..900 (black); 0 defaults to 400
-	Italic        bool
-	LineHeight    float32 // Multiplier of Size; 0 uses font's natural line spacing
-	LetterSpacing float32 // Extra DIPs after every character (negative tightens)
-	Features      string  // Comma-separated OpenType tags, e.g. "tnum, liga=0, salt=2"
-	Lang          string  // BCP-47 language tag (e.g. "ja", "zh-Hant", "ko") for glyph selection & line breaking
-	TabSize       float32 // Tab stop width in space advances (0 = platform default)
+col gap=1.5 align=center {
+  q: diamond "Document shape &\ninteractivity?" detail="Match the primitive to update rate, inline styling, and line count"
+  row gap=1.4 align=stretch {
+    t: box "ui.Text / ui.Textf" accent fill=solid sub="Labels · headings · prose" detail="Read State inside a narrow ui.Scope; use control.ObservedText for 60-120 Hz Channels"
+    rt: box "ui.RichText(spans)" color=cyan sub="Mixed styles & links" detail="Single shaped paragraph with per-span colors, fonts, underlines, and OnClick"
+    ts: box "ui.TextSource(src)" color=green fill=dots sub="50k+ lines / editors" detail="Backed by *text.Source B+ tree rope + Fenwick lazy DocLayout"
+  }
+  row gap=1.8 align=stretch {
+    sel: box "+ .Selectable(opts)" fill=hatch sub="Read-only drag / copy" detail="Adds CursorText, double/triple-click, Cmd/Ctrl+A and Cmd/Ctrl+C"
+    edit: box "kit/edit TextInput / Area" color=yellow sub="Editable + UTF-16 IME" detail="Full caret, undo/redo, and OS IME composition"
+  }
 }
+
+q#w -> t#n "single style" style=signal
+q#s -> rt#n "inline spans" style=signal
+q#e -> ts#n "huge / multi-para" style=signal
+[t#s, rt#s] -> sel#n "read-only copy" style=dashed
+ts#s -> edit#n "full editing" style=dashed
 ```
 
-Convenient chainable modifiers on text nodes:
-
-| Method | Effect |
-| :--- | :--- |
-| `.TextStyle(ui.TextStyle{...})` | Replaces style (merging over ambient `EnvTextStyle`). |
-| `.FontSize(dp)` / `.Weight(w)` | Shorthands to override font size or weight without clearing inherited style fields. |
-| `.Fg(col)` | Text color (supports static colors, `ui.Mix`, and L1 `h.Animate` / `h.Interactive`). |
-| `.NoWrap()` | Disables word wrapping (breaks only at explicit `\n`). |
-| `.MaxLines(n)` | Caps displayed lines to `n` (`0` = unlimited). |
-| `.Truncate(mode)` | `TruncateNone`, `TruncateEnd` (pair with `.MaxLines(1)` for single-line truncation), `TruncateMiddle` (great for file paths), or `TruncateStart`. |
-| `.TextAlign(a)` | `TextAlignStart` (default, BiDi-aware), `TextAlignCenter`, `TextAlignEnd`, `TextAlignLeft`, `TextAlignRight`. |
-| `.TextOpts(ui.TextOpts{...})` | Full layout options: `MaxLines`, custom truncation marker (default `"…"`), `Truncate`, `NoWrap`, `NoBreakWords`, `Align`, `Justify`, `Balance`, `Pretty`, `Indent`, and low-level `Spans []text.Span`. |
+- **Everyday typography (`ui.Text` & `ui.Textf`):** Use `ui.Text(c, s)` for static strings and `ui.Textf(c, "Items: %d", count.Get(c))` for formatted strings (note `Textf` never unwraps `State` implicitly—call `.Get(c)` inside a narrow `ui.Scope`). For 60–120 Hz L1 `ui.Channel` readouts (FPS counters, playback timers), use `control.ObservedText` (see [Kit Control Reference](/reference/kit/control)) so updates stay isolated to a single leaf node.
+- **Wrapping, balancing, and truncation:** Chain `.FontSize(dp)`, `.Weight(w)`, `.Fg(col)`, `.NoWrap()`, `.MaxLines(n)`, `.Truncate(TruncateEnd|Middle|Start)`, or `.TextOpts(ui.TextOpts{Balance: true, Pretty: true, ...})`. `Balance: true` evens heading line lengths, `Pretty: true` prevents single-word orphans, and `TruncateMiddle` preserves leading directories plus the filename on long paths while slicing safely at Unicode grapheme boundaries.
 
 ```go [typography.go]
 ui.Col(c).W(ui.Px(360)).Gap(8).Body(func() {
 	ui.Text(c, "Quarterly Architecture Review").
 		FontSize(22).Weight(700).
-		TextOpts(ui.TextOpts{Balance: true}) // Even line lengths like CSS text-wrap: balance
+		TextOpts(ui.TextOpts{Balance: true}) // Even heading line lengths
 
 	ui.Text(c, "/Users/dev/projects/etch/internal/gfx/gpu/rdg.go").
 		TextStyle(ui.TextStyle{Family: "monospace", Size: 12}).
-		MaxLines(1).Truncate(ui.TruncateMiddle) // Keeps leading dirs + filename!
+		MaxLines(1).Truncate(ui.TruncateMiddle) // Keeps leading dirs + filename
 })
 ```
 
-## Rich Text (`ui.RichText` and `ui.TextSpan`)
+## Rich Text (`ui.RichText`), Hit-Testing, and Inline Objects
 
-`ui.RichText(c, spans...)` concatenates one or more `ui.TextSpan` segments into a single shaped paragraph so line wrapping, kerning, BiDi reordering, and baseline alignment flow seamlessly across style boundaries:
+`ui.RichText(c, spans...)` concatenates `ui.TextSpan` segments into **one shaped paragraph** so wrapping, kerning, BiDi reordering, and baseline alignment flow seamlessly across style boundaries.
 
-```go [text_span.go]
-type TextSpan struct {
-	Text                             string
-	Color, Bg                        Color
-	Font                             string  // Font family override
-	FontSize, LetterSpacing          float32
-	Weight                           int
-	Italic, Underline, Strikethrough bool
-	OnClick                          func(*InputEvent) // Per-span hit-tested click handler!
+When any span provides `OnClick`, `RichText` marks the node pressable. On click, `dispatchRichTextSpanClick` subtracts the node's content insets from `(LocalX, LocalY)`, walks each clickable span's rune range `[start, end)`, and tests the point against `tx.layout.AppendSelection(...)`—matching accurately even when a link wraps across two lines or BiDi runs.
+
+For inline badges, icons, or superscripts inside low-level `TextOpts{Spans: []text.Span{...}}`, `text.Span` supports `BaselineShift`, RTL-aware `PaddingStart`/`PaddingX`, and **inline object boxes** (`ObjectWidth`, `ObjectHeight`, `ObjectDescent`) anchored to `U+FFFC` (Object Replacement Character) so custom inline widgets reserve exact wrapped space alongside prose.
+
+```lineform
+@title "RichText Span Hit-Testing & Inline Object Boxes"
+
+row gap=2.2 align=center {
+  para: group "Single Shaped Paragraph (Rune Offsets)" gap=0.9 {
+    s0: box "Span 0 · \"Read the \"" sub="[0..9) prose" detail="Plain prose inheriting base style"
+    s1: box "Span 1 · Clickable Link" accent fill=dots sub="[9..37) · wraps L1 → L2" detail="Single OnClick span yields multiple line rects when wrapped"
+    s2: box "U+FFFC Inline Object" color=cyan fill=hatch sub="ObjectW × H · Descent" detail="text.Span reserves exact inline space for icons, pills, or math"
+    s3: box "Span 3 · \"Cmd+K\"" fill=solid sub="Mono + Bg pill" detail="Inline monospace span with background highlight"
+  }
+  hitflow: group "Click Hit-Testing (dispatchRichTextSpanClick)" gap=1.1 {
+    lay: box "Shaped text.Layout" accent fill=solid sub="Unified wrap & BiDi" detail="Shapes all spans together across line and script boundaries"
+    clk: box "Click − Content Insets" sub="(LocalX, LocalY)" detail="Node marked FlagPressable; subtracts RTL-aware padding & border"
+    hit: box "AppendSelection(start, end)" color=green sub="Zero-alloc stack [16]Rect" detail="Tests click point against every wrapped/BiDi rect of clickable spans"
+    cb: box "Invoke Span.OnClick(ev)" accent sub="First matching span" detail="Fires handler even when link wraps across lines or BiDi runs"
+  }
 }
+
+[para.s0#e, para.s1#e, para.s2#e, para.s3#e] -> hitflow.lay#w style=signal
+hitflow.lay -> hitflow.clk -> hitflow.hit -> hitflow.cb style=signal
 ```
-
-### Clickable Inline Links
-
-When any span provides `OnClick`, `ui.RichText` marks the node pressable and hit-tests the click coordinates against that span's exact shaped selection rectangles (`tx.layout.AppendSelection`), even when a link wraps across two lines:
 
 ```go [rich_text.go]
 ui.RichText(c,
 	ui.TextSpan{Text: "Read the "},
 	ui.TextSpan{
-		Text:      "Etch 1.0 Architecture Guide",
+		Text:      "Etch Architecture Guide",
 		Color:     ui.Hex(0x60A5FA),
 		Underline: true,
-		OnClick: func(*ui.InputEvent) {
-			openDocs("architecture")
-		},
+		OnClick:   func(*ui.InputEvent) { openDocs("architecture") },
 	},
 	ui.TextSpan{Text: " or press "},
 	ui.TextSpan{
-		Text:   "Cmd+K",
-		Font:   "monospace",
-		Weight: 600,
-		Bg:     ui.RGBA(1, 1, 1, 0.08),
+		Text: "Cmd+K", Font: "monospace", Weight: 600,
+		Bg: ui.RGBA(1, 1, 1, 0.08),
 	},
 	ui.TextSpan{Text: " to search."},
 ).FontSize(14)
 ```
 
-### Low-Level `text.Span` Capabilities
+## Read-Only Selection (`Node.Selectable`)
 
-For advanced typography via `TextOpts{Spans: ...}` or direct `gfx/text` calls, `text.Span` additionally supports:
-- **`FontStyle`** (`StyleInherit`, `StyleNormal`, `StyleItalic`) to explicitly reset an italic parent span back to upright.
-- **`SpacingSet: true`** to reset inherited `LetterSpacing` back to `0`.
-- **`BaselineShift`** (DIPs above/below baseline for superscripts and subscripts, automatically expanding line metrics).
-- **Inline Objects (`ObjectWidth`, `ObjectHeight`, `ObjectDescent`)** on `U+FFFC` (Object Replacement Character) to reserve exact inline boxes for icons, pills, or math widgets that wrap with surrounding prose.
-- **Inline Box Padding (`PaddingX`, `PaddingStart`)** to reserve space inside a span for pill backgrounds or leading link icons (RTL-aware).
+Call `.Selectable(opts ...ui.SelectableOpts)` on a `ui.Text`, `ui.TextSource`, `ui.RichText`, or enclosing container (it finds the first descendant text node automatically) to add read-only selection and clipboard copy:
 
-## Selectable Text (`Node.Selectable`)
-
-Call `.Selectable(opts ...ui.SelectableOpts)` on a `ui.Text`, `ui.TextSource`, `ui.RichText`, or an enclosing container box (it locates the first descendant text node automatically) to add full read-only text selection and copy support:
-
-```go [selectable_opts.go]
-type SelectableOpts struct {
-	SelectionColor Color         // Default: RGBA(0.24, 0.52, 0.96, 0.35)
-	OnCopy         func(selected string)
-	WriteClipboard func(string)  // Optional override (defaults to sys/clipboard.WriteText)
-}
-```
-
-### Built-In Interactions
-
-Calling `.Selectable()` automatically sets `CursorText`, `.Focusable()`, `.Opaque()`, and wires:
-
-- **Click and drag:** Sets anchor via `layout.PositionAt(x, y)` and drags selection with pointer capture (`SetCapture`/`ReleaseCapture`).
-- **Double-click:** Selects the entire word (or whitespace run) under the cursor.
-- **Triple-click:** Selects the entire text node.
-- **Select all** — :kbd[⌘] / :kbd[Ctrl] + :kbd[A]: Selects all text in the node.
-- **Copy** — :kbd[⌘] / :kbd[Ctrl] + :kbd[C]: Copies selected text to the OS clipboard (via `sys/clipboard.WriteText` or `WriteClipboard`) and invokes `OnCopy`.
+- Automatically configures `CursorText`, `.Focusable()`, and `.Opaque()`.
+- Wires pointer-capture click-and-drag, double-click word selection, triple-click select-all, :kbd[⌘]/:kbd[Ctrl] + :kbd[A], and :kbd[⌘]/:kbd[Ctrl] + :kbd[C] (writing to `sys/clipboard.WriteText` or a custom `WriteClipboard` hook and invoking `OnCopy`).
 
 ```go [selectable.go]
 ui.Text(c, "Error 0x4F2A: connection reset by peer").
@@ -162,44 +144,14 @@ ui.Text(c, "Error 0x4F2A: connection reset by peer").
 	})
 ```
 
-::callout
-+++
-type = "note"
-title = "Read-only selection vs. editable inputs"
-+++
-`Node.Selectable` is for **read-only** selectable prose and logs. For editable text fields with carets, undo/redo, and IME composition, use `kit/edit.TextInput` or `kit/edit.TextArea` (see [Kit Controls and Edit](../kit/control.md)).
+::callout{type="note" title="Read-only selection vs editable inputs"}
+`Node.Selectable` is strictly for **read-only** prose, diagnostics, and logs. For editable text fields with carets, undo/redo, and OS UTF-16 IME composition, use `kit/edit.TextInput` or `kit/edit.TextArea` (see [Kit Edit Guide](../kit/edit.md) and [Kit Edit Reference](/reference/kit/edit)).
 ::
 
-## Inside `gfx/text`: Platform Shaping, Wrapping, Documents, and Outlines
+## Font Bundling, Fallback, and Language Tags
 
-Every `ui.Root` owns a `*text.System`{.ts-type} (accessible via `c.TextSystem()`), and child flyouts share their parent root's `*text.System` and GPU glyph/color atlas pages automatically.
-
-### Platform Text Engines (Zero-CGO)
-
-| OS | Native Engine | Capabilities |
-| :--- | :--- | :--- |
-| **macOS** | **CoreText** (`coretext_*_darwin.go`) | Native SF Pro / system UI font, OpenType features, optical sizing, Apple Color Emoji, ink-skipping underlines, vector glyph outlines (`CTFontCreatePathForGlyph`). |
-| **Windows** | **DirectWrite** (`dwrite_*_windows.go`) | ClearType / grayscale rasterization, DirectWrite font fallback and private app font collection, COLR/CPAL color emoji, `IDWriteGeometrySink` outlines. |
-| **Linux** | **Pango + HarfBuzz + Cairo/FreeType** (`pango_*_linux.go`) | Fontconfig fallback, desktop antialias/hinting/subpixel preferences (`SetFontRendering`), color emoji, FreeType/Cairo glyph outlines. |
-
-### Word Wrap, Typographic Polishing, and Truncation
-
-`text.Params` controls line breaking and truncation cleanly across all three backends:
-
-- **Wrapping:** Wraps to `Width` DIPs (`0` or `NoWrap: true` breaks only on `\n`). Set `NoBreakWords: true` to forbid mid-word breaks on overflowing words.
-- **Typographic balancing:**
-  - `Balance: true` (CSS `text-wrap: balance`) minimizes line-length variance across lines of a heading without adding extra lines.
-  - `Pretty: true` (CSS `text-wrap: pretty`) prevents orphan single-word last lines by pulling a word down from the penultimate line.
-  - `Justify: true` stretches wrapped lines across `Width` by widening inter-word spaces and CJK/kana inter-character room.
-- **Grapheme-safe ellipsis:** `MaxLines` combined with `TruncateEnd` (default), `TruncateMiddle`, or `TruncateStart` measures cluster advances and slices cleanly at Unicode grapheme boundaries so ligatures, combining marks, and ZWJ emoji are never torn in half.
-
-### Font Registration and Fallback
-
-- **Fallback chain:** `Style.Family` accepts a comma-separated list (e.g., `"Inter, JetBrains Mono, system-ui"`). Missing glyphs automatically fall back through the list and then to OS script-aware fallback fonts (guided by `Style.Lang`, so `"ja"` vs. `"zh-Hant"` select the proper Han glyph variants and `"ko"` enables Korean word-level line breaking).
-- **Bundling custom fonts (TTF/OTF):**
-  - `text.RegisterAppFont(fontBytes, "Inter")` — Registers an embedded font globally for all `text.System` instances (process-wide).
-  - `sys.RegisterFont(fontBytes, "Inter")` — Registers a font privately on a single `*text.System`.
-  - `sys.FontFamilies() []text.FontFamily` — Enumerates installed + registered font families.
+- **Fallback chains & script tags:** `TextStyle.Family` takes a comma-separated fallback chain (`"Inter, JetBrains Mono, system-ui"`), falling through to OS script-aware fallback fonts guided by `TextStyle.Lang` (for example, `"ja"` vs `"zh-Hant"` select appropriate Han glyph variants, and `"ko"` enables Korean word-level line breaking).
+- **Embedding TTF/OTF fonts:** Call `text.RegisterAppFont(fontBytes, "Inter")` during startup (before `App.Run()`) so Frame 1 shapes with your bundled font immediately with zero fallback flash. Keep the passed byte slice immutable—the text engine retains it directly.
 
 ```go [fonts.go]
 //go:embed fonts/Inter-Variable.ttf
@@ -212,37 +164,44 @@ func init() {
 }
 ```
 
-### Caret, Selection, and Grapheme Geometry (`*text.Layout`)
+## Incremental Document Layout (`text.Source` and `text.DocLayout`)
 
-Custom editors and canvas text widgets can query any `*text.Layout`{.ts-type} directly:
+Shaping a 50,000-line file inside a single `ui.Text(c, hugeString)` forces the shaper to process the entire document at once. For large logs, markdown panes, and code editors, Etch pairs two incremental structures—accessible directly via **`ui.TextSource(c, src, style)`** or `gfx/text`:
 
-- `l.PositionAt(x, y) text.CaretPosition` / `l.IndexAt(x, y) int` — Hit-tests a DIP coordinate to its nearest grapheme cluster and line affinity.
-- `l.CaretAt(pos) (x, y, h float32)` / `l.Caret(index)` — Returns caret rectangle in DIPs (properly respecting BiDi visual order and wrapped line boundaries).
-- `l.MoveCaret(pos, direction)` and `l.NextGrapheme(i)` — Visually/grapheme-aware caret stepping.
-- `l.AppendSelection(dst, start, end, on)` / `l.SelectionVisual(start, end, on)` — Zero-alloc selection highlight rectangles across BiDi runs and multiline wraps.
-- `sys.IntrinsicWidths(p) (minW, maxW float32)` and `sys.Metrics(style) (ascent, descent, lineHeight float32)` — Fast intrinsic sizing and baseline metrics.
+1. **`*text.Source` (Paragraph B+ Tree Rope):** Stores paragraphs in balanced leaf chunks (`<= 64` paragraphs/leaf) with per-subtree summaries of `(paras, bytes, utf16, runes)`. `Edit` (UTF-8 bytes) and `EditUTF16` (UTF-16 code units for IME) mutate in **`O(log P + edit_bytes)`** without whole-document string copies and record the dirty paragraph range `[startPara, oldEndPara -> newEndPara]`.
+2. **`*text.DocLayout` (Fenwick Tree + Lazy Window):** Maintains a 1-indexed **Fenwick tree (Binary Indexed Tree)** over per-paragraph heights. Off-screen paragraphs keep O(1) deterministic height estimates; calling `EnsureWindow(y0, y1)` or `ForEachVisibleLine(y0, y1, fn)` shapes **only the paragraphs intersecting the viewport**, invokes an optional lazy `ParagraphStyler` only for visible paragraphs, and updates prefix heights in **`O(log P)`**.
 
-### Incremental Document Layout (`text.Source` + `text.DocLayout`)
+```lineform
+@title "text.Source B+ Tree Rope & DocLayout Fenwick Lazy Shaping Window"
 
-For multi-megabyte documents, code editors, and long markdown panes where shaping the entire buffer on every keystroke or resize would be prohibitive, `gfx/text` provides a two-part incremental document engine:
+col gap=1.6 align=stretch {
+  rope: group "*text.Source · Chunked Paragraph B+ Tree Rope" badge="O(log P) EDIT" {
+    row gap=1.6 align=center {
+      edit: box "Edit() / EditUTF16()" accent sub="Bytes or UTF-16" detail="Incremental edit without copying the whole document"
+      btree: box "Internal Summaries" fill=solid sub="paras · bytes · utf16 · runes" detail="Balanced internal nodes speed up O(log P) offset conversions"
+      leaves: box "Leaf Chunks (<= 64)" fill=dots sub="Dirty [start..newEnd]" detail="Tracks monotonic Version() and dirty paragraph range"
+    }
+  }
+  doc: group "*text.DocLayout · Fenwick BIT & Lazy Viewport Shaping" badge="O(visible) SHAPE" {
+    row gap=1.6 align=center {
+      bit: store "Fenwick BIT\nHeight Prefix Sum" color=cyan sub="ParagraphY / AtY\nO(log P)" detail="Unshaped off-screen paragraphs use O(1) deterministic height estimates"
+      win: box "EnsureWindow(y0, y1)" accent fill=solid sub="Shapes visible only" detail="Runs optional lazy ParagraphStyler + native shaper only on dirty visible paras"
+      out: box "Visible Lines\nEmit / Caret / Select" color=green sub="Zero off-screen work" detail="Updates Fenwick delta in O(log P) and emits only on-screen glyphs"
+    }
+  }
+}
 
-1. **`*text.Source`** (`source.go`): A B-tree rope of paragraphs tracking per-subtree summaries of `paras`, `bytes`, `utf16`, and `runes`, plus dirty edit ranges and monotonic `Version()`.
-2. **`*text.DocLayout`** (`doc_layout.go` / `doc_layout_edit.go`): Pairs a `*text.Source` with a **Fenwick tree (Binary Indexed Tree)** over per-paragraph heights and an optional lazy `text.ParagraphStyler`:
-   - Unshaped off-screen paragraphs use O(1) deterministic height estimates (`ParagraphCount()`, `TotalHeight()`, `ParagraphY(i)`, `ParagraphAtY(y)`).
-   - Calling `d.EnsureWindow(y0, y1)` or `d.ForEachVisibleLine(y0, y1, fn)` shapes **only the paragraphs intersecting `[y0, y1]`**, updating the Fenwick tree in O(log P) time.
-   - Edits to `src` or `d.InvalidateParagraphs(start, end)` re-shape only the touched paragraphs while keeping all unaffected paragraphs cached.
-
-Pass a `*text.Source` straight to `ui.TextSource(c, src, style)` to use this incremental document pipeline directly inside `ui` layouts!
-
-### Decorations and Vector Glyph Outlines
-
-- **Decorations (`decoration.go`):** Supports `Underline` (with native ink-skipping around descenders on CoreText), `SolidUnderline`, and `Strikethrough` with `DecoSolid`, `DecoDotted`, `DecoDashed`, `DecoWavy` (ideal for spellcheck/diagnostics), and `DecoDouble` patterns, plus pixel-snapped thickness and offset (`text.LineStyle`).
-- **Vector Outlines (`text.GlyphPath`):** `text.GlyphPath(font, glyphID) []text.PathSeg` extracts exact vector curves (`PathMove`, `PathLine`, `PathQuad`, `PathCubic`, `PathClose`) in DIPs (y-up from glyph origin) from CoreText, DirectWrite, or FreeType/Pango—used automatically by Etch for ultra-large display typography, crisp rotated/scaled text, and custom GPU path effects without giant bitmap atlas pages.
+rope.edit -> rope.btree -> rope.leaves style=signal
+rope.leaves#s -> doc.bit#n "SyncSourceDelta()" style=signal
+doc.bit -> doc.win -> doc.out style=signal
+doc.win#w -> doc.bit#e "height delta" style=dashed
+```
 
 ## Common Pitfalls
 
-1. **Expecting `ui.Text` to truncate without setting width or `Shrink`:** `.Truncate(...)` automatically enables horizontal shrink (`Shrink(1)`) inside a `Row`, but if the parent `Row` itself is `W(ui.Auto)` (unconstrained), there is no outer bound to truncate against. Give the enclosing `Row` or container a constrained width (`W(ui.Fill)` or `MaxW`).
-2. **Updating a 60 Hz counter with `ui.Text(c, fmt.Sprintf(...))` inside a large scope:** Rebuilds the entire enclosing scope on every tick. Isolate the `ui.Text` read inside a tight leaf [`ui.Scope`](./roots-scopes-and-state.md) (with fixed size if layout does not change) so only that single retained segment updates.
-3. **Registering embedded fonts after creating windows:** Call `text.RegisterAppFont(...)` during startup (e.g., `init()` or before `App.Run()`) so the initial frame shapes with your custom font immediately rather than falling back and flashing.
-4. **Assuming byte offsets equal rune or UTF-16 offsets:** `ui.RichText` / `text.Span.End` / `text.Layout` carets use **rune offsets**; `sys/input.TextInputClient` (OS IME) uses **UTF-16 code units**. Never mix them when writing custom editors.
-5. **Shaping a 50,000-line file inside a single `ui.Text(c, hugeString)`:** A single `ui.Text` lays out as one block. Use `ui.TextSource(c, src)` (backed by `text.DocLayout`) or [`ui.ForN`](./layout.md) for huge multi-paragraph documents.
+1. **Expecting `.Truncate(...)` to work inside an unbounded `Row`:** `.Truncate(...)` sets `MaxLines = 1` (when unset) and auto-enables horizontal `Shrink(1)`, but if the enclosing `Row` is `W(ui.Auto)`, there is no outer width bound to truncate against. Give the parent `W(ui.Fill)` or `MaxW(...)`.
+2. **Updating a 60–120 Hz counter with `ui.Textf` inside a large scope:** Rebuilds the whole enclosing scope every frame. Wrap the read in a tiny leaf [`ui.Scope`](./roots-scopes-and-state.md), or use `control.ObservedText` ([Kit Control Reference](/reference/kit/control)) when reading an L1 `ui.Channel`.
+3. **Registering embedded fonts after creating windows (or mutating the slice):** Call `text.RegisterAppFont(...)` before `App.Run()` to prevent Frame-1 fallback flicker, and never mutate the retained `[]byte`.
+4. **Mixing UTF-8 bytes, runes, and UTF-16 code units:** `text.Span.End`, `TextColorSpan`, and `text.Layout` carets use **rune offsets**; `Source.Edit` uses **UTF-8 bytes**; `Source.EditUTF16` and `sys/input.TextInputClient` (OS IME) use **UTF-16 code units**.
+5. **Passing a 50,000-line file to `ui.Text(c, hugeString)`:** A single `ui.Text` shapes as one block. Use `ui.TextSource(c, src)` (`DocLayout`) or virtualized [`ui.ForN`](./layout.md) for large multi-paragraph documents.
+6. **Mutating a cached `*text.Layout` from `sys.Layout(...)`:** `System.Layout` returns a shared cached instance—call `System.Shape` when you need caller-owned ownership, and always read `Line.GlyphY(g)` / `Line.GlyphCluster(g)` when walking incremental lines.
