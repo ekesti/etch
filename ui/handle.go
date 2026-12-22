@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"unsafe"
 
 	"ekesti.dev/etch/gfx/geom"
@@ -75,6 +76,14 @@ func Text(c *Ctx, s string, styles ...TextStyle) Node {
 		st = mergeTextStyleOver(st, x)
 	}
 	return buildTextNode(c, s, nil, st)
+}
+
+// Textf creates a text node formatted with fmt.Sprintf(format, args...).
+// It inherits ambient WithTextStyle and WithFg values identically to Text and
+// supports fluent styling (.FontSize, .Weight, .Fg, .TextStyle, etc.).
+// Reactive values are not implicitly unwrapped; read State explicitly via s.Get(c).
+func Textf(c *Ctx, format string, args ...any) Node {
+	return buildTextNode(c, fmt.Sprintf(format, args...), nil, TextStyle{})
 }
 
 func TextSource(c *Ctx, src *text.Source, styles ...TextStyle) Node {
