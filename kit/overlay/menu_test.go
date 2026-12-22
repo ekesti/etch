@@ -972,3 +972,76 @@ func TestMenuPaletteLeftRightArrowAndEnterSpaceSelection(t *testing.T) {
 		t.Fatalf("picked after Space = %v, want [green menu:green]", picked)
 	}
 }
+
+func TestMenuBarHoverSwitchQuietFocusAndKeyboardVisibleFocus(t *testing.T) {
+	t.Parallel()
+	openSec := -1
+	var secRefs [2]*ui.Ref
+	sections := []overlay.MenuBarSection{
+		{ID: "file", Label: "File", Items: []overlay.MenuItem{
+			{ID: "new", Kind: overlay.MenuAction, Label: "New"},
+		}},
+		{ID: "edit", Label: "Edit", Items: []overlay.MenuItem{
+			{ID: "undo", Kind: overlay.MenuAction, Label: "Undo"},
+		}},
+	}
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Box(c).Size(ui.Fill, ui.Fill).Body(func() {
+			overlay.MenuBar(c, sections,
+				func(c *ui.Ctx, p overlay.MenuBarTriggerParts) {
+					secRefs[p.Index] = ui.Use[ui.Ref](c)
+					p.Handle.Ref(secRefs[p.Index]).Size(ui.Px(70), ui.Px(28)).Body(func() {
+						ui.Text(c, p.Section.Label, text.Style{Size: 13})
+					})
+				},
+				func(c *ui.Ctx, h ui.Node, item overlay.MenuItem, _ overlay.MenuRenderItemState) {
+					h.Size(ui.Fill, ui.Px(26)).Body(func() {
+						ui.Text(c, item.Label, text.Style{Size: 13})
+					})
+				},
+				overlay.MenuBarOpts{
+					Label:        "App menu",
+					OnOpenChange: func(idx int) { openSec = idx },
+				},
+			).Size(ui.Hug, ui.Px(28))
+		})
+	}, uitest.TestRootOpts{Width: 320, Height: 180, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.StepFrame(0)
+
+	// Click File (x=35, y=14) -> opens section 0 without keyboard focus ring.
+	tv.ClickAt(35, 14)
+	if openSec != 0 {
+		t.Fatalf("openSec = %d, want 0", openSec)
+	}
+	if secRefs[0].IsFocusVisible(nil) {
+		t.Fatal("clicking MenuBar section flashed keyboard focus ring")
+	}
+
+	// Hover Edit (x=105, y=14) while File is open -> switches to section 1 quietly.
+	tv.MoveTo(105, 14)
+	if openSec != 1 {
+		t.Fatalf("hover-switch openSec = %d, want 1", openSec)
+	}
+	if secRefs[1].IsFocusVisible(nil) {
+		t.Fatal("hover-switching MenuBar section flashed keyboard focus ring")
+	}
+
+	// Close menu and navigate triggers via keyboard ArrowRight -> FocusVisible == true.
+	tv.PressKey(input.KeyEscape)
+	if openSec != -1 {
+		t.Fatalf("Escape did not close MenuBar menu: openSec=%d", openSec)
+	}
+	secRefs[0].Focus()
+	tv.StepFrame(16 * time.Millisecond)
+	tv.PressKey(input.KeyRight)
+	if !secRefs[1].IsFocused(nil) || !secRefs[1].IsFocusVisible(nil) {
+		t.Fatalf("ArrowRight on MenuBar: focused=%v visible=%v, want true/true",
+			secRefs[1].IsFocused(nil), secRefs[1].IsFocusVisible(nil))
+	}
+	tv.AssertNoDevWarnings(t)
+}

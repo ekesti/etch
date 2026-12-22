@@ -368,7 +368,7 @@ func Listbox[T any](
 								if dis {
 									return
 								}
-								focusAndScrollItem(idx)
+								ctrl.roving.SetActive(idx)
 								if selMode != focus.SelectionNone {
 									if sel.HandleClick(items, item, mods, o.ItemDisabled) {
 										syncActiveFromSel()
@@ -567,6 +567,7 @@ type selectController[T any] struct {
 	justDismissedOutside bool
 	suppressNextClick    bool
 	pendingFocus         int
+	pendingFocusQuiet    bool
 }
 
 // Select renders an accessible RolePopUpButton trigger paired with an anchored
@@ -662,7 +663,7 @@ func Select[T any](
 			return -1
 		}
 
-		openPopup := func(preferLast bool) {
+		openPopup := func(preferLast, quiet bool) {
 			if o.Disabled || o.ReadOnly || count == 0 {
 				return
 			}
@@ -676,26 +677,32 @@ func Select[T any](
 			}
 			if target >= 0 {
 				ctrl.pendingFocus = target
+				ctrl.pendingFocusQuiet = quiet
 				ctrl.roving.SetActive(target)
 			}
 			ctrl.open.Set(true)
 		}
 
-		closePopup := func(restoreFocus bool, reason ...focus.DismissReason) {
+		closePopup := func(restoreFocus, quiet bool, reason ...focus.DismissReason) {
 			ctrl.pendingFocus = -1
+			ctrl.pendingFocusQuiet = false
 			wasOpen := ctrl.open.Peek()
 			if wasOpen {
 				ctrl.open.Set(false)
 			}
 			if restoreFocus {
-				trigRef.Focus()
+				if quiet {
+					trigRef.Focus(ui.FocusOpts{Quiet: true, PreventScroll: true})
+				} else {
+					trigRef.Focus()
+				}
 			}
 			if wasOpen && len(reason) > 0 && o.OnDismiss != nil {
 				o.OnDismiss(reason[0])
 			}
 		}
 
-		commitIndex := func(idx int) {
+		commitIndex := func(idx int, quiet bool) {
 			if o.Disabled || o.ReadOnly || isItemDisabled(idx) {
 				return
 			}
@@ -705,7 +712,7 @@ func Select[T any](
 			if changed && o.OnChange != nil {
 				o.OnChange(next)
 			}
-			closePopup(true)
+			closePopup(true, quiet)
 		}
 
 		var trigStates input.AccessStates
@@ -757,18 +764,18 @@ func Select[T any](
 					case input.AccessPress:
 						ctrl.suppressNextClick = false
 						if ctrl.open.Peek() {
-							closePopup(true)
+							closePopup(true, false)
 						} else {
-							openPopup(false)
+							openPopup(false, false)
 						}
 						return true
 					case input.AccessExpand:
 						ctrl.suppressNextClick = false
-						openPopup(false)
+						openPopup(false, false)
 						return true
 					case input.AccessCollapse:
 						ctrl.suppressNextClick = false
-						closePopup(true)
+						closePopup(true, false)
 						return true
 					}
 					return false
@@ -799,9 +806,9 @@ func Select[T any](
 					return
 				}
 				if ctrl.open.Peek() {
-					closePopup(true)
+					closePopup(true, true)
 				} else {
-					openPopup(false)
+					openPopup(false, true)
 				}
 			}).
 			OnKeyDown(func(ev *ui.InputEvent) {
@@ -812,25 +819,25 @@ func Select[T any](
 				case input.KeyDown:
 					if !ctrl.open.Peek() {
 						ctrl.suppressNextClick = false
-						openPopup(false)
+						openPopup(false, false)
 						ev.StopPropagation()
 					}
 				case input.KeyEnter, input.KeySpace:
 					if !ctrl.open.Peek() && isPlainActivateKey(ev) {
 						ctrl.suppressNextClick = false
-						openPopup(false)
+						openPopup(false, false)
 						ev.StopPropagation()
 					}
 				case input.KeyUp:
 					if !ctrl.open.Peek() {
 						ctrl.suppressNextClick = false
-						openPopup(true)
+						openPopup(true, false)
 						ev.StopPropagation()
 					}
 				case input.KeyEscape:
 					if ctrl.open.Peek() {
 						ctrl.suppressNextClick = false
-						closePopup(true, focus.DismissEscape)
+						closePopup(true, false, focus.DismissEscape)
 						ev.StopPropagation()
 					}
 				default:
@@ -893,6 +900,7 @@ func Select[T any](
 				ref.Focus()
 			} else {
 				ctrl.pendingFocus = targetIdx
+				ctrl.pendingFocusQuiet = false
 			}
 		}
 
@@ -933,7 +941,13 @@ func Select[T any](
 			}
 			if ctrl.pendingFocus == idx && !dis {
 				ctrl.pendingFocus = -1
-				optRef.Focus()
+				quiet := ctrl.pendingFocusQuiet
+				ctrl.pendingFocusQuiet = false
+				if quiet {
+					optRef.Focus(ui.FocusOpts{Quiet: true})
+				} else {
+					optRef.Focus()
+				}
 			}
 
 			h := ui.Row(oc).
@@ -953,7 +967,7 @@ func Select[T any](
 						if dis || kind != input.AccessPress {
 							return false
 						}
-						commitIndex(idx)
+						commitIndex(idx, false)
 						return true
 					},
 				}).
@@ -968,7 +982,7 @@ func Select[T any](
 				}).
 				OnClick(func(*ui.InputEvent) {
 					if !dis {
-						commitIndex(idx)
+						commitIndex(idx, true)
 					}
 				}).
 				OnKeyDown(func(ev *ui.InputEvent) {
@@ -982,11 +996,11 @@ func Select[T any](
 					switch ev.Key {
 					case input.KeyEnter, input.KeySpace:
 						if !dis && isPlainActivateKey(ev) {
-							commitIndex(idx)
+							commitIndex(idx, false)
 							ev.StopPropagation()
 						}
 					case input.KeyEscape:
-						closePopup(true, focus.DismissEscape)
+						closePopup(true, false, focus.DismissEscape)
 						ev.StopPropagation()
 					default:
 						if match, ok := ctrl.ta.MatchKey(ev, count, idx, itemLabelAt, isItemDisabled); ok {
@@ -1017,10 +1031,10 @@ func Select[T any](
 			DismissOnEscape:  true,
 			OnDismiss: func(r ui.DismissReason) {
 				if r == ui.DismissEscape {
-					closePopup(false, focus.DismissEscape)
+					closePopup(false, false, focus.DismissEscape)
 				} else {
 					ctrl.justDismissedOutside = true
-					closePopup(false, focus.DismissOutside)
+					closePopup(false, false, focus.DismissOutside)
 				}
 			},
 		}).Body(func() {

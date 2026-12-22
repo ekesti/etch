@@ -447,7 +447,7 @@ func (p SegmentedParts[T]) RenderItems(itemRender func(c *ui.Ctx, h ui.Node, ite
 				}).
 				OnClick(func(*ui.InputEvent) {
 					if !dis {
-						roving.FocusItem(idx)
+						roving.SetActive(idx)
 						ctrl.selectIndex(idx)
 					}
 				}).

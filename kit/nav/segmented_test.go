@@ -388,3 +388,127 @@ func TestSegmentedAndTabsDirAutoInheritsEnvRTL(t *testing.T) {
 		t.Fatalf("RTL Tabs ArrowLeft = %q, want T2", tabActive.Peek())
 	}
 }
+
+func TestSegmentedPointerClickQuietFocusPreserveFocusKeyboardAndAccessPress(t *testing.T) {
+	t.Parallel()
+	items := []string{"Smooth", "Fast", "Instant"}
+	normActive := ui.NewState("Smooth")
+	presActive := ui.NewState("Smooth")
+	var editorRef *ui.Ref
+	var normRefs [3]*ui.Ref
+	var presRefs [3]*ui.Ref
+	var normStates [3]nav.SegmentedItemState
+	var presStates [3]nav.SegmentedItemState
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Col(c).Size(ui.Px(360), ui.Px(160)).Gap(8).Body(func() {
+			nav.Segmented(c, normActive, items, func(c *ui.Ctx, parts nav.SegmentedParts[string]) {
+				parts.Root.Gap(4)
+				parts.Indicator()
+				parts.RenderItems(func(c *ui.Ctx, ih ui.Node, item string, st nav.SegmentedItemState) {
+					normRefs[st.Index] = ui.Use[ui.Ref](c)
+					normStates[st.Index] = st
+					ih.Ref(normRefs[st.Index]).Size(ui.Px(80), ui.Px(28)).Body(func() {
+						ui.Text(c, item, text.Style{Size: 12})
+					})
+				})
+			}, nav.SegmentedOpts[string]{
+				Label:      "Normal Segmented",
+				ItemTestID: func(s string) string { return "norm-" + s },
+			})
+
+			editorRef = ui.Use[ui.Ref](c)
+			ui.Box(c).Ref(editorRef).Focusable().Size(ui.Px(120), ui.Px(28)).TestID("editor")
+
+			nav.Segmented(c, presActive, items, func(c *ui.Ctx, parts nav.SegmentedParts[string]) {
+				parts.Root.Gap(4)
+				parts.Indicator()
+				parts.RenderItems(func(c *ui.Ctx, ih ui.Node, item string, st nav.SegmentedItemState) {
+					presRefs[st.Index] = ui.Use[ui.Ref](c)
+					presStates[st.Index] = st
+					ih.Ref(presRefs[st.Index]).PreserveFocus().Size(ui.Px(80), ui.Px(28)).Body(func() {
+						ui.Text(c, item, text.Style{Size: 12})
+					})
+				})
+			}, nav.SegmentedOpts[string]{
+				Label:      "PreserveFocus Segmented",
+				ItemTestID: func(s string) string { return "pres-" + s },
+			})
+		})
+	}, uitest.TestRootOpts{Width: 360, Height: 160, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.SetAccessibility(true)
+	tv.StepFrame(0)
+
+	// 1. Mouse click on normal Segmented item focuses quietly (FocusVisible == false).
+	tv.ClickTestID(t, "norm-Fast")
+	if normActive.Peek() != "Fast" {
+		t.Fatalf("normal click active = %q, want Fast", normActive.Peek())
+	}
+	if !normRefs[1].IsFocused(nil) {
+		t.Fatal("expected normal clicked segment to receive quiet focus")
+	}
+	if normRefs[1].IsFocusVisible(nil) || normStates[1].FocusVisible {
+		t.Fatalf("mouse click on normal segment flashed focus ring: ref=%v state=%v",
+			normRefs[1].IsFocusVisible(nil), normStates[1].FocusVisible)
+	}
+
+	// 2. Keyboard ArrowRight from quietly focused segment shows FocusVisible == true.
+	tv.PressKey(input.KeyRight)
+	if normActive.Peek() != "Instant" {
+		t.Fatalf("ArrowRight active = %q, want Instant", normActive.Peek())
+	}
+	if !normRefs[2].IsFocused(nil) || !normRefs[2].IsFocusVisible(nil) || !normStates[2].FocusVisible {
+		t.Fatalf("keyboard ArrowRight expected visible focus: focused=%v refVis=%v stateVis=%v",
+			normRefs[2].IsFocused(nil), normRefs[2].IsFocusVisible(nil), normStates[2].FocusVisible)
+	}
+
+	// 3. Subsequent mouse click clears FocusVisible back to false.
+	tv.ClickTestID(t, "norm-Smooth")
+	if normActive.Peek() != "Smooth" || !normRefs[0].IsFocused(nil) || normRefs[0].IsFocusVisible(nil) || normStates[0].FocusVisible {
+		t.Fatalf("subsequent click: active=%q focused=%v refVis=%v stateVis=%v",
+			normActive.Peek(), normRefs[0].IsFocused(nil), normRefs[0].IsFocusVisible(nil), normStates[0].FocusVisible)
+	}
+
+	// 4. PreserveFocus Segmented item click selects without stealing focus or flashing focus ring.
+	editorRef.Focus()
+	tv.StepFrame(16 * time.Millisecond)
+	if !editorRef.IsFocused(nil) {
+		t.Fatal("expected editor to be focused before PreserveFocus click")
+	}
+	tv.ClickTestID(t, "pres-Fast")
+	if presActive.Peek() != "Fast" {
+		t.Fatalf("PreserveFocus click active = %q, want Fast", presActive.Peek())
+	}
+	if !editorRef.IsFocused(nil) {
+		t.Fatal("PreserveFocus segment click stole focus from editor")
+	}
+	if presRefs[1].IsFocused(nil) || presRefs[1].IsFocusVisible(nil) || presStates[1].FocusVisible {
+		t.Fatalf("PreserveFocus segment should not be focused after click: focused=%v refVis=%v stateVis=%v",
+			presRefs[1].IsFocused(nil), presRefs[1].IsFocusVisible(nil), presStates[1].FocusVisible)
+	}
+
+	// 5. Tab from editor lands on active PreserveFocus segment ("Fast") with FocusVisible == true.
+	tv.Tab(false)
+	if !presRefs[1].IsFocused(nil) || !presRefs[1].IsFocusVisible(nil) || !presStates[1].FocusVisible {
+		t.Fatalf("Tab into PreserveFocus Segmented: focused=%v refVis=%v stateVis=%v",
+			presRefs[1].IsFocused(nil), presRefs[1].IsFocusVisible(nil), presStates[1].FocusVisible)
+	}
+	tv.PressKey(input.KeyRight)
+	if presActive.Peek() != "Instant" || !presRefs[2].IsFocused(nil) || !presRefs[2].IsFocusVisible(nil) || !presStates[2].FocusVisible {
+		t.Fatalf("ArrowRight in PreserveFocus Segmented: active=%q focused=%v refVis=%v stateVis=%v",
+			presActive.Peek(), presRefs[2].IsFocused(nil), presRefs[2].IsFocusVisible(nil), presStates[2].FocusVisible)
+	}
+
+	// 6. Accessibility AccessPress selects and sets FocusVisible == true.
+	smoothAX := tv.MustFindByTestID(t, "pres-Smooth")
+	tv.DispatchAccessAction(smoothAX.ID, input.AccessPress)
+	if presActive.Peek() != "Smooth" || !presRefs[0].IsFocused(nil) || !presRefs[0].IsFocusVisible(nil) || !presStates[0].FocusVisible {
+		t.Fatalf("AccessPress on Segmented item: active=%q focused=%v refVis=%v stateVis=%v",
+			presActive.Peek(), presRefs[0].IsFocused(nil), presRefs[0].IsFocusVisible(nil), presStates[0].FocusVisible)
+	}
+	tv.AssertNoDevWarnings(t)
+}

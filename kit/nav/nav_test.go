@@ -705,3 +705,97 @@ func TestToolbarPreservesDisabledIsolatesRovingContextAndDirRTL(t *testing.T) {
 	}
 	tv.AssertNoDevWarnings(t)
 }
+
+func TestTabsPointerClickQuietFocusPreserveFocusKeyboardAndAccessPress(t *testing.T) {
+	t.Parallel()
+	normItems := []string{"TabA", "TabB", "TabC"}
+	presItems := []string{"PTabA", "PTabB"}
+	normActive := ui.NewState("TabA")
+	presActive := ui.NewState("PTabA")
+	var editorRef *ui.Ref
+	var normRefs [3]*ui.Ref
+	var presRefs [2]*ui.Ref
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Col(c).Size(ui.Px(360), ui.Px(160)).Gap(8).Body(func() {
+			nav.Tabs(c, normActive, normItems, func(c *ui.Ctx, api nav.TabsAPI[string]) {
+				api.TabList(c, func(renderTabs func(func(c *ui.Ctx, h ui.Node, item string, st nav.TabState))) {
+					renderTabs(func(c *ui.Ctx, h ui.Node, item string, st nav.TabState) {
+						normRefs[st.Index] = ui.Use[ui.Ref](c)
+						h.Ref(normRefs[st.Index]).Size(ui.Px(80), ui.Px(28)).Body(func() {
+							ui.Text(c, item, text.Style{Size: 12})
+						})
+					})
+				}).Gap(4)
+			}, nav.TabsOpts[string]{
+				Label:      "Normal Tabs",
+				ItemTestID: func(s string) string { return "tab-" + s },
+			})
+
+			editorRef = ui.Use[ui.Ref](c)
+			ui.Box(c).Ref(editorRef).Focusable().Size(ui.Px(120), ui.Px(28)).TestID("tabs-editor")
+
+			nav.Tabs(c, presActive, presItems, func(c *ui.Ctx, api nav.TabsAPI[string]) {
+				api.TabList(c, func(renderTabs func(func(c *ui.Ctx, h ui.Node, item string, st nav.TabState))) {
+					renderTabs(func(c *ui.Ctx, h ui.Node, item string, st nav.TabState) {
+						presRefs[st.Index] = ui.Use[ui.Ref](c)
+						h.Ref(presRefs[st.Index]).PreserveFocus().Size(ui.Px(80), ui.Px(28)).Body(func() {
+							ui.Text(c, item, text.Style{Size: 12})
+						})
+					})
+				}).Gap(4)
+			}, nav.TabsOpts[string]{
+				Label:      "PreserveFocus Tabs",
+				ItemTestID: func(s string) string { return "tab-" + s },
+			})
+		})
+	}, uitest.TestRootOpts{Width: 360, Height: 160, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.SetAccessibility(true)
+	tv.StepFrame(0)
+
+	// 1. Clicking a normal tab focuses it quietly (IsFocusVisible == false).
+	tv.ClickTestID(t, "tab-TabB")
+	if normActive.Peek() != "TabB" || !normRefs[1].IsFocused(nil) || normRefs[1].IsFocusVisible(nil) {
+		t.Fatalf("normal tab click: active=%q focused=%v visible=%v, want TabB/true/false",
+			normActive.Peek(), normRefs[1].IsFocused(nil), normRefs[1].IsFocusVisible(nil))
+	}
+
+	// 2. ArrowRight from quietly focused tab sets IsFocusVisible == true.
+	tv.PressKey(input.KeyRight)
+	if normActive.Peek() != "TabC" || !normRefs[2].IsFocused(nil) || !normRefs[2].IsFocusVisible(nil) {
+		t.Fatalf("ArrowRight tab: active=%q focused=%v visible=%v, want TabC/true/true",
+			normActive.Peek(), normRefs[2].IsFocused(nil), normRefs[2].IsFocusVisible(nil))
+	}
+
+	// 3. PreserveFocus tab click updates selection & roving index without stealing focus.
+	editorRef.Focus()
+	tv.StepFrame(16 * time.Millisecond)
+	tv.ClickTestID(t, "tab-PTabB")
+	if presActive.Peek() != "PTabB" {
+		t.Fatalf("PreserveFocus tab click active = %q, want PTabB", presActive.Peek())
+	}
+	if !editorRef.IsFocused(nil) || presRefs[1].IsFocused(nil) || presRefs[1].IsFocusVisible(nil) {
+		t.Fatalf("PreserveFocus tab click stole focus: editor=%v tab=%v visible=%v",
+			editorRef.IsFocused(nil), presRefs[1].IsFocused(nil), presRefs[1].IsFocusVisible(nil))
+	}
+
+	// 4. Tab from editor lands on active PreserveFocus tab (PTabB) with visible focus ring.
+	tv.Tab(false)
+	if !presRefs[1].IsFocused(nil) || !presRefs[1].IsFocusVisible(nil) {
+		t.Fatalf("Tab into PreserveFocus Tabs: focused=%v visible=%v, want true/true",
+			presRefs[1].IsFocused(nil), presRefs[1].IsFocusVisible(nil))
+	}
+
+	// 5. Accessibility AccessPress selects and sets IsFocusVisible == true.
+	tabAAX := tv.MustFindByTestID(t, "tab-TabA")
+	tv.DispatchAccessAction(tabAAX.ID, input.AccessPress)
+	if normActive.Peek() != "TabA" || !normRefs[0].IsFocused(nil) || !normRefs[0].IsFocusVisible(nil) {
+		t.Fatalf("AccessPress on tab: active=%q focused=%v visible=%v, want TabA/true/true",
+			normActive.Peek(), normRefs[0].IsFocused(nil), normRefs[0].IsFocusVisible(nil))
+	}
+	tv.AssertNoDevWarnings(t)
+}

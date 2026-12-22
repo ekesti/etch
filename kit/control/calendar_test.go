@@ -507,3 +507,112 @@ func TestCalendarIgnoresModifiedActivateKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestCalendarOutsideMonthPointerClickQuietFocusAndPreserveFocus(t *testing.T) {
+	t.Parallel()
+
+	// 1. Normal calendar: clicking an outside-month date switches month and keeps quiet focus.
+	month := ui.NewState(utcDate(2026, time.April, 1))
+	selected := ui.NewState(time.Time{})
+	cellRefs := map[string]*ui.Ref{}
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		control.Calendar(c, control.CalendarOpts{
+			Month:     month,
+			Selected:  selected,
+			Today:     utcDate(2026, time.April, 10),
+			WeekStart: time.Sunday,
+			RenderCell: func(c *ui.Ctx, h ui.Node, st control.CalendarCellState) {
+				key := st.Date.Format("2006-01-02")
+				r, ok := cellRefs[key]
+				if !ok {
+					r = &ui.Ref{}
+					cellRefs[key] = r
+				}
+				h.Ref(r).Size(ui.Px(28), ui.Px(24)).Body(func() {
+					ui.Text(c, strconv.Itoa(st.Date.Day()), ui.TextStyle{})
+				})
+			},
+		})
+	}, uitest.TestRootOpts{Width: 320, Height: 260, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.StepFrame(0)
+
+	b, ok := cellRefs["2026-03-31"].Bounds()
+	if !ok {
+		t.Fatal("missing bounds for outside-month date 2026-03-31")
+	}
+	tv.ClickAt(b.X+b.W/2, b.Y+b.H/2)
+	if got := month.Peek().Format("2006-01-02"); got != "2026-03-01" {
+		t.Fatalf("month after clicking 2026-03-31 = %s, want 2026-03-01", got)
+	}
+	if !cellRefs["2026-03-31"].IsFocused(nil) || cellRefs["2026-03-31"].IsFocusVisible(nil) {
+		t.Fatalf("outside-month click focus: focused=%v visible=%v, want true/false",
+			cellRefs["2026-03-31"].IsFocused(nil), cellRefs["2026-03-31"].IsFocusVisible(nil))
+	}
+
+	// Keyboard ArrowRight from 2026-03-31 switches back to April 1 with visible keyboard focus.
+	tv.PressKey(input.KeyRight)
+	if got := month.Peek().Format("2006-01-02"); got != "2026-04-01" {
+		t.Fatalf("month after ArrowRight = %s, want 2026-04-01", got)
+	}
+	if !cellRefs["2026-04-01"].IsFocused(nil) || !cellRefs["2026-04-01"].IsFocusVisible(nil) {
+		t.Fatalf("keyboard ArrowRight cross-month focus: focused=%v visible=%v, want true/true",
+			cellRefs["2026-04-01"].IsFocused(nil), cellRefs["2026-04-01"].IsFocusVisible(nil))
+	}
+	tv.AssertNoDevWarnings(t)
+
+	// 2. PreserveFocus calendar cells: clicking an outside-month date does not steal focus.
+	month2 := ui.NewState(utcDate(2026, time.April, 1))
+	selected2 := ui.NewState(time.Time{})
+	var editorRef *ui.Ref
+	cellRefs2 := map[string]*ui.Ref{}
+
+	tv2, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Col(c).Fill().Gap(6).Body(func() {
+			editorRef = ui.Use[ui.Ref](c)
+			ui.Box(c).Ref(editorRef).Focusable().Size(ui.Px(120), ui.Px(24))
+			control.Calendar(c, control.CalendarOpts{
+				Month:     month2,
+				Selected:  selected2,
+				Today:     utcDate(2026, time.April, 10),
+				WeekStart: time.Sunday,
+				RenderCell: func(c *ui.Ctx, h ui.Node, st control.CalendarCellState) {
+					key := st.Date.Format("2006-01-02")
+					r, ok := cellRefs2[key]
+					if !ok {
+						r = &ui.Ref{}
+						cellRefs2[key] = r
+					}
+					h.Ref(r).PreserveFocus().Size(ui.Px(28), ui.Px(24)).Body(func() {
+						ui.Text(c, strconv.Itoa(st.Date.Day()), ui.TextStyle{})
+					})
+				},
+			})
+		})
+	}, uitest.TestRootOpts{Width: 320, Height: 300, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot #2: %v", err)
+	}
+	defer tv2.Close()
+	tv2.StepFrame(0)
+
+	editorRef.Focus()
+	tv2.StepFrame(16 * time.Millisecond)
+	b2, ok := cellRefs2["2026-03-31"].Bounds()
+	if !ok {
+		t.Fatal("missing bounds for PreserveFocus 2026-03-31")
+	}
+	tv2.ClickAt(b2.X+b2.W/2, b2.Y+b2.H/2)
+	if got := selected2.Peek().Format("2006-01-02"); got != "2026-03-31" {
+		t.Fatalf("PreserveFocus calendar selected = %s, want 2026-03-31", got)
+	}
+	if !editorRef.IsFocused(nil) || cellRefs2["2026-03-31"].IsFocused(nil) {
+		t.Fatalf("PreserveFocus outside-month click stole focus: editor=%v cell=%v",
+			editorRef.IsFocused(nil), cellRefs2["2026-03-31"].IsFocused(nil))
+	}
+	tv2.AssertNoDevWarnings(t)
+}

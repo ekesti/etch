@@ -227,3 +227,81 @@ func TestTreeViewVirtualizedExpandCollapseAndReveal(t *testing.T) {
 		t.Fatal("expected deep-target to be realized after TreeState.Reveal")
 	}
 }
+
+func TestTreeViewPointerClickQuietFocusAndPreserveFocus(t *testing.T) {
+	t.Parallel()
+	roots := []string{"alpha", "beta"}
+	normSt := collection.NewTreeState[string](focus.SelectionSingle)
+	presSt := collection.NewTreeState[string](focus.SelectionSingle)
+	var editorRef *ui.Ref
+	normRefs := map[string]*ui.Ref{}
+	presRefs := map[string]*ui.Ref{}
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Col(c).Size(ui.Fill, ui.Fill).Gap(6).Body(func() {
+			collection.TreeView(c, roots, normSt,
+				func(c *ui.Ctx, h ui.Node, item string, st collection.TreeNodeState) {
+					r := ui.Use[ui.Ref](c)
+					normRefs[item] = r
+					h.Ref(r).Size(ui.Px(160), ui.Px(24)).Body(func() {
+						ui.Text(c, item, text.Style{Size: 12})
+					})
+				},
+				collection.TreeOpts[string]{
+					Label:      "Normal Tree",
+					ItemTestID: func(s string) string { return "nt-" + s },
+				},
+			)
+
+			editorRef = ui.Use[ui.Ref](c)
+			ui.Box(c).Ref(editorRef).Focusable().Size(ui.Px(120), ui.Px(24)).TestID("tree-editor")
+
+			collection.TreeView(c, roots, presSt,
+				func(c *ui.Ctx, h ui.Node, item string, st collection.TreeNodeState) {
+					r := ui.Use[ui.Ref](c)
+					presRefs[item] = r
+					h.Ref(r).PreserveFocus().Size(ui.Px(160), ui.Px(24)).Body(func() {
+						ui.Text(c, item, text.Style{Size: 12})
+					})
+				},
+				collection.TreeOpts[string]{
+					Label:      "Preserve Tree",
+					ItemTestID: func(s string) string { return "pt-" + s },
+				},
+			)
+		})
+	}, uitest.TestRootOpts{Width: 240, Height: 200, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.SetAccessibility(true)
+	tv.StepFrame(0)
+
+	// Normal tree row click gives quiet focus (IsFocusVisible == false).
+	tv.ClickTestID(t, "nt-alpha")
+	if !normSt.Selection().IsSelected("alpha") || !normRefs["alpha"].IsFocused(nil) || normRefs["alpha"].IsFocusVisible(nil) {
+		t.Fatalf("normal tree click: sel=%v focused=%v visible=%v, want true/true/false",
+			normSt.Selection().IsSelected("alpha"), normRefs["alpha"].IsFocused(nil), normRefs["alpha"].IsFocusVisible(nil))
+	}
+
+	// ArrowDown transitions to visible keyboard focus.
+	tv.PressKey(input.KeyDown)
+	if !normRefs["beta"].IsFocused(nil) || !normRefs["beta"].IsFocusVisible(nil) {
+		t.Fatalf("tree ArrowDown: focused=%v visible=%v, want true/true",
+			normRefs["beta"].IsFocused(nil), normRefs["beta"].IsFocusVisible(nil))
+	}
+
+	// PreserveFocus tree row click selects without stealing focus from editor.
+	editorRef.Focus()
+	tv.StepFrame(16 * time.Millisecond)
+	tv.ClickTestID(t, "pt-beta")
+	if !presSt.Selection().IsSelected("beta") {
+		t.Fatal("PreserveFocus tree click did not select beta")
+	}
+	if !editorRef.IsFocused(nil) || presRefs["beta"].IsFocused(nil) || presRefs["beta"].IsFocusVisible(nil) {
+		t.Fatalf("PreserveFocus tree click stole focus: editor=%v item=%v visible=%v",
+			editorRef.IsFocused(nil), presRefs["beta"].IsFocused(nil), presRefs["beta"].IsFocusVisible(nil))
+	}
+	tv.AssertNoDevWarnings(t)
+}

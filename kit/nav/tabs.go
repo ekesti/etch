@@ -314,7 +314,7 @@ func (a TabsAPI[T]) TabList(
 						OnClick(func(*ui.InputEvent) {
 							if !dis {
 								ctrl.ta.Clear()
-								roving.FocusItem(idx)
+								roving.SetActive(idx)
 								selectIndex(idx)
 							}
 						}).

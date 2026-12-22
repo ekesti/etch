@@ -118,16 +118,17 @@ type CalendarOpts struct {
 }
 
 type calendarMem struct {
-	localSelected    ui.State[time.Time]
-	localRange       ui.State[DateRange]
-	localMonth       ui.State[time.Time]
-	localFocus       ui.State[time.Time]
-	defaultToday     time.Time
-	cellRefs         [6][7]ui.Ref
-	pendingFocus     bool
-	pendingFocusDate time.Time
-	didAutoFocus     bool
-	focusedCell      ui.State[time.Time]
+	localSelected     ui.State[time.Time]
+	localRange        ui.State[DateRange]
+	localMonth        ui.State[time.Time]
+	localFocus        ui.State[time.Time]
+	defaultToday      time.Time
+	cellRefs          [6][7]ui.Ref
+	pendingFocus      bool
+	pendingFocusQuiet bool
+	pendingFocusDate  time.Time
+	didAutoFocus      bool
+	focusedCell       ui.State[time.Time]
 }
 
 // Calendar renders a headless, accessible month calendar grid supporting
@@ -227,6 +228,7 @@ func Calendar(c *ui.Ctx, opts ...CalendarOpts) ui.Node {
 			if o.AutoFocus && !mem.didAutoFocus && !o.Disabled {
 				mem.didAutoFocus = true
 				mem.pendingFocus = true
+				mem.pendingFocusQuiet = false
 				mem.pendingFocusDate = curFocus
 			}
 
@@ -249,7 +251,7 @@ func Calendar(c *ui.Ctx, opts ...CalendarOpts) ui.Node {
 				return false
 			}
 
-			selectDate := func(d time.Time) {
+			selectDate := func(d time.Time, focusOnMonthSwitch, quiet bool) {
 				nd := NormalizeDate(d)
 				if nd.IsZero() || isDateDisabled(nd) {
 					return
@@ -257,8 +259,11 @@ func Calendar(c *ui.Ctx, opts ...CalendarOpts) ui.Node {
 				focusState.Set(nd)
 				if !sameMonth(nd, curMonth) {
 					monthState.Set(NormalizeMonth(nd))
-					mem.pendingFocus = true
-					mem.pendingFocusDate = nd
+					if focusOnMonthSwitch {
+						mem.pendingFocus = true
+						mem.pendingFocusQuiet = quiet
+						mem.pendingFocusDate = nd
+					}
 				}
 				if o.Mode == CalendarRange {
 					cur := normalizeDateRange(rangeState.Peek())
@@ -292,6 +297,7 @@ func Calendar(c *ui.Ctx, opts ...CalendarOpts) ui.Node {
 				if !sameMonth(targetMonth, curMonth) {
 					monthState.Set(targetMonth)
 					mem.pendingFocus = true
+					mem.pendingFocusQuiet = false
 					mem.pendingFocusDate = nt
 					return
 				}
@@ -304,6 +310,7 @@ func Calendar(c *ui.Ctx, opts ...CalendarOpts) ui.Node {
 					}
 				}
 				mem.pendingFocus = true
+				mem.pendingFocusQuiet = false
 				mem.pendingFocusDate = nt
 			}
 
@@ -343,7 +350,7 @@ func Calendar(c *ui.Ctx, opts ...CalendarOpts) ui.Node {
 				}
 				if isPlainActivateKey(ev) {
 					if !disabled {
-						selectDate(d)
+						selectDate(d, true, false)
 						ev.StopPropagation()
 					}
 					return
@@ -534,7 +541,7 @@ func Calendar(c *ui.Ctx, opts ...CalendarOpts) ui.Node {
 															if cellDis || kind != input.AccessPress {
 																return false
 															}
-															selectDate(d)
+															selectDate(d, true, false)
 															return true
 														},
 													}).
@@ -552,7 +559,7 @@ func Calendar(c *ui.Ctx, opts ...CalendarOpts) ui.Node {
 													}).
 													OnClick(func(*ui.InputEvent) {
 														if !cellDis {
-															selectDate(d)
+															selectDate(d, cellRef.IsFocused(nil), true)
 														}
 													}).
 													OnKeyDown(func(ev *ui.InputEvent) {
@@ -565,7 +572,13 @@ func Calendar(c *ui.Ctx, opts ...CalendarOpts) ui.Node {
 
 												if mem.pendingFocus && sameDate(d, mem.pendingFocusDate) {
 													mem.pendingFocus = false
-													cellRef.Focus()
+													quiet := mem.pendingFocusQuiet
+													mem.pendingFocusQuiet = false
+													if quiet {
+														cellRef.Focus(ui.FocusOpts{Quiet: true, PreventScroll: true})
+													} else {
+														cellRef.Focus()
+													}
 												}
 
 												cs := CalendarCellState{

@@ -186,14 +186,16 @@ func (r *RovingController) TabIndex(c *ui.Ctx, i int) int {
 	return -1
 }
 
-// FocusItem moves keyboard focus to item i (if enabled) and updates ActiveIndex.
-func (r *RovingController) FocusItem(i int) bool {
+// FocusItem moves focus to item i (if enabled) and updates ActiveIndex.
+// Optional ui.FocusOpts are forwarded to Ref.Focus (e.g. ui.FocusOpts{Quiet: true,
+// PreventScroll: true} for pointer-driven focus transfers).
+func (r *RovingController) FocusItem(i int, opts ...ui.FocusOpts) bool {
 	if r == nil || i < 0 || i >= r.count() || r.isDisabled(i) {
 		return false
 	}
 	r.active.Set(i)
 	if !r.virtual && r.items[i].ref != nil {
-		r.items[i].ref.Focus()
+		r.items[i].ref.Focus(opts...)
 	}
 	return true
 }

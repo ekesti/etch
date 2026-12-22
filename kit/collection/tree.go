@@ -716,7 +716,7 @@ func TreeView[T any](
 										if nd.disabled {
 											return
 										}
-										focusAndScrollNode(idx)
+										st.roving.SetActive(idx)
 										if selMode != focus.SelectionNone {
 											if sel.HandleClick(ordered, nd.item, mods, o.ItemDisabled) {
 												notifySelection()

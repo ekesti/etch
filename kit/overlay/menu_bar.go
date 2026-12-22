@@ -530,7 +530,7 @@ func MenuBar(
 							if entered && !sec.Disabled {
 								cur := slot.activeIdx.Peek()
 								if cur >= 0 && cur != idx {
-									slot.roving.FocusItem(idx)
+									slot.roving.FocusItem(idx, ui.FocusOpts{Quiet: true, PreventScroll: true})
 									slot.pendingMenuFocus = 0
 									setActive(idx)
 								}

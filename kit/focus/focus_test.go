@@ -262,3 +262,74 @@ func TestSelectionModelDenseIntRangeZeroAlloc(t *testing.T) {
 		t.Fatalf("after Clear: Count=%d IsSelected(0)=%v", sel.Count(), sel.IsSelected(0))
 	}
 }
+
+func TestRovingControllerFocusItemOptsQuietAndVisible(t *testing.T) {
+	t.Parallel()
+	var refs [3]*ui.Ref
+	var roving *focus.RovingController
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Row(c).Size(ui.Px(240), ui.Px(40)).Body(func() {
+			roving = focus.UseRovingController(c, focus.RovingOpts{
+				Orientation: focus.Horizontal,
+				Loop:        true,
+			}, 0)
+			roving.Begin(len(refs))
+			for i := range refs {
+				idx := i
+				ui.Key(c, idx, func() {
+					ref := ui.Use[ui.Ref](c)
+					ui.Box(c).Ref(ref).Size(ui.Px(60), ui.Px(32)).
+						Focusable().
+						TabIndex(roving.TabIndex(c, idx)).
+						OnKeyDown(func(ev *ui.InputEvent) {
+							roving.HandleKey(c, idx, ev)
+						})
+					refs[idx] = ref
+					roving.Register(idx, ref, false)
+				})
+			}
+		})
+	}, uitest.TestRootOpts{Width: 260, Height: 60, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.StepFrame(0)
+
+	if !roving.FocusItem(1, ui.FocusOpts{Quiet: true, PreventScroll: true}) {
+		t.Fatal("FocusItem(1, Quiet) returned false")
+	}
+	tv.StepFrame(16 * time.Millisecond)
+	if roving.ActiveIndex() != 1 || !refs[1].IsFocused(nil) || refs[1].IsFocusVisible(nil) {
+		t.Fatalf("quiet FocusItem(1): active=%d focused=%v visible=%v, want 1/true/false",
+			roving.ActiveIndex(), refs[1].IsFocused(nil), refs[1].IsFocusVisible(nil))
+	}
+
+	if !roving.FocusItem(2) {
+		t.Fatal("FocusItem(2) returned false")
+	}
+	tv.StepFrame(16 * time.Millisecond)
+	if roving.ActiveIndex() != 2 || !refs[2].IsFocused(nil) || !refs[2].IsFocusVisible(nil) {
+		t.Fatalf("default FocusItem(2): active=%d focused=%v visible=%v, want 2/true/true",
+			roving.ActiveIndex(), refs[2].IsFocused(nil), refs[2].IsFocusVisible(nil))
+	}
+
+	// Quiet focus on the already-focused item clears FocusVisible while keeping focus.
+	if !roving.FocusItem(2, ui.FocusOpts{Quiet: true, PreventScroll: true}) {
+		t.Fatal("quiet FocusItem(2) returned false")
+	}
+	tv.StepFrame(16 * time.Millisecond)
+	if !refs[2].IsFocused(nil) || refs[2].IsFocusVisible(nil) {
+		t.Fatalf("quiet re-focus(2): focused=%v visible=%v, want true/false",
+			refs[2].IsFocused(nil), refs[2].IsFocusVisible(nil))
+	}
+
+	// Keyboard HandleKey restores FocusVisible=true.
+	tv.PressKey(input.KeyLeft)
+	if roving.ActiveIndex() != 1 || !refs[1].IsFocused(nil) || !refs[1].IsFocusVisible(nil) {
+		t.Fatalf("HandleKey ArrowLeft: active=%d focused=%v visible=%v, want 1/true/true",
+			roving.ActiveIndex(), refs[1].IsFocused(nil), refs[1].IsFocusVisible(nil))
+	}
+	tv.AssertNoDevWarnings(t)
+}
