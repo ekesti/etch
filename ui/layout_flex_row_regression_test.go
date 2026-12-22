@@ -422,3 +422,120 @@ func TestScopeInheritsLinearDirectionAndGap(t *testing.T) {
 		t.Fatalf("memo after parent Col+Gap(12) mismatch: a=(%v,%v) b=(%v,%v)", ba.AbsX, ba.AbsY, bb.AbsX, bb.AbsY)
 	}
 }
+
+func TestHugLinearWithFlexChildPreservesIntrinsicAndDistributesMinMain(t *testing.T) {
+	t.Parallel()
+	var (
+		hugRowID, markID, labelID, shortID       NodeID
+		spacerRowID, spacerID                    NodeID
+		minRowID, minLabelID, minShortID         NodeID
+		minColID, minColBodyID, minColFootID     NodeID
+		popID, popRow1ID, popRow2ID, popShort1ID NodeID
+		popLongID, popShort2ID                   NodeID
+	)
+	v := newHeadlessView(nil, 800, 600, 1, func(c *Ctx) {
+		Col(c).Fill().Align(AlignStart, AlignStart).Gap(12).Body(func() {
+			// 1. Hugging Row (no MinW) with Flex(1) non-empty Text: must NOT collapse text to 0px or overlap trailing sibling.
+			hugRowID = Row(c).Gap(8).Align(AlignStart, AlignCenter).Body(func() {
+				markID = Box(c).Size(Px(14), Px(14)).id
+				labelID = Text(c, "Paragraph", text.Style{Size: 13}).NoWrap().W(Flex(1)).id
+				shortID = Text(c, "Cmd+0", text.Style{Size: 11}).NoWrap().id
+			}).id
+
+			// 2. Empty Flex(1) spacer inside a hugging Row still measures 0px (or MinW if set).
+			spacerRowID = Row(c).Gap(8).Body(func() {
+				Box(c).Size(Px(20), Px(14))
+				spacerID = Box(c).W(Flex(1)).H(Px(1)).id
+				Box(c).Size(Px(20), Px(14))
+			}).id
+
+			// 3. Hugging Row with MinW(220) distributes surplus to Flex(1) child, aligning trailing sibling flush right.
+			minRowID = Row(c).MinW(Px(220)).PadXY(8, 4).Gap(8).Align(AlignStart, AlignCenter).Body(func() {
+				minLabelID = Text(c, "Quote", text.Style{Size: 13}).NoWrap().W(Flex(1)).id
+				minShortID = Text(c, "Q", text.Style{Size: 11}).NoWrap().id
+			}).id
+
+			// 4. Vertical symmetry: hugging Col with MinH(140) distributes surplus to H(Flex(1)) child.
+			minColID = Col(c).MinH(Px(140)).PadAll(6).Gap(4).Body(func() {
+				minColBodyID = Text(c, "Header", text.Style{Size: 13}).NoWrap().H(Flex(1)).id
+				minColFootID = Box(c).Size(Px(40), Px(20)).id
+			}).id
+
+			// 5. Popover panel Box().MinW(220) -> Col().W(Fill).Cross(AlignStretch) -> Row().W(Fill)
+			//    with one short row and one long row exceeding 220px.
+			popID = Box(c).MinW(Px(220)).PadAll(6).Body(func() {
+				Col(c).W(Fill).Cross(AlignStretch).Body(func() {
+					popRow1ID = Row(c).W(Fill).PadXY(8, 4).Gap(8).Align(AlignStart, AlignCenter).Body(func() {
+						Text(c, "Quote", text.Style{Size: 13}).NoWrap().W(Flex(1))
+						popShort1ID = Text(c, "Q", text.Style{Size: 11}).NoWrap().id
+					}).id
+					popRow2ID = Row(c).W(Fill).PadXY(8, 4).Gap(8).Align(AlignStart, AlignCenter).Body(func() {
+						popLongID = Text(c, "Very Long Menu Item Exceeding Min Panel Width", text.Style{Size: 13}).NoWrap().W(Flex(1)).id
+						popShort2ID = Text(c, "Cmd+Shift+9", text.Style{Size: 11}).NoWrap().id
+					}).id
+				})
+			}).id
+		})
+	}, RootOpts{DisableTasks: true})
+	defer v.Detach()
+
+	_, _ = v.stepFrame(16*time.Millisecond, 16*time.Millisecond)
+
+	// 1. Hugging Row with Flex(1) Text
+	markB, labelB, shortB := v.box(markID), v.box(labelID), v.box(shortID)
+	if labelB.Rect[2] < 30 {
+		t.Fatalf("Flex(1) text in hugging Row collapsed to %.1fpx (rect=%v)", labelB.Rect[2], labelB.Rect)
+	}
+	if markB.AbsX+markB.Rect[2]+7.5 > labelB.AbsX {
+		t.Fatalf("mark right %.1f overlaps label left %.1f", markB.AbsX+markB.Rect[2], labelB.AbsX)
+	}
+	if labelB.AbsX+labelB.Rect[2]+7.5 > shortB.AbsX {
+		t.Fatalf("label right %.1f overlaps shortcut left %.1f (hugRow=%v)", labelB.AbsX+labelB.Rect[2], shortB.AbsX, v.box(hugRowID).Rect)
+	}
+
+	// 2. Empty spacer still measures 0px
+	if spW := v.box(spacerID).Rect[2]; spW != 0 {
+		t.Fatalf("empty Flex(1) spacer in hugging Row = %.1f, want 0", spW)
+	}
+	if srW := v.box(spacerRowID).Rect[2]; math.Abs(float64(srW-56)) > 0.5 {
+		t.Fatalf("hugging Row with empty Flex(1) spacer width = %.1f, want 56", srW)
+	}
+
+	// 3. Hugging Row with MinW(220) expands Flex(1) child so shortcut sits flush right
+	minRowB, minLblB, minShB := v.box(minRowID), v.box(minLabelID), v.box(minShortID)
+	if math.Abs(float64(minRowB.Rect[2]-220)) > 0.5 {
+		t.Fatalf("MinW(220) hugging Row width = %.1f, want 220", minRowB.Rect[2])
+	}
+	wantRight := minRowB.AbsX + minRowB.Rect[2] - 8
+	gotRight := minShB.AbsX + minShB.Rect[2]
+	if math.Abs(float64(gotRight-wantRight)) > 1.0 {
+		t.Fatalf("MinW(220) Row shortcut right %.1f != flush right %.1f (label=%v)", gotRight, wantRight, minLblB.Rect)
+	}
+
+	// 4. Hugging Col with MinH(140) pushes footer to bottom
+	minColB, minBodyB, minFootB := v.box(minColID), v.box(minColBodyID), v.box(minColFootID)
+	if math.Abs(float64(minColB.Rect[3]-140)) > 0.5 {
+		t.Fatalf("MinH(140) hugging Col height = %.1f, want 140", minColB.Rect[3])
+	}
+	wantBot := minColB.AbsY + minColB.Rect[3] - 6
+	gotBot := minFootB.AbsY + minFootB.Rect[3]
+	if math.Abs(float64(gotBot-wantBot)) > 1.0 {
+		t.Fatalf("MinH(140) Col footer bottom %.1f != flush bottom %.1f (body=%v)", gotBot, wantBot, minBodyB.Rect)
+	}
+
+	// 5. Popover panel grows beyond 220px for long Flex(1) item and stretches all rows cleanly
+	popB, r1B, r2B := v.box(popID), v.box(popRow1ID), v.box(popRow2ID)
+	longB, s1B, s2B := v.box(popLongID), v.box(popShort1ID), v.box(popShort2ID)
+	if popB.Rect[2] <= 220 {
+		t.Fatalf("popover panel failed to expand past MinW(220) for long Flex(1) label: width=%.1f", popB.Rect[2])
+	}
+	if math.Abs(float64(r1B.Rect[2]-r2B.Rect[2])) > 0.5 {
+		t.Fatalf("popover rows mismatched widths: row1=%.1f row2=%.1f", r1B.Rect[2], r2B.Rect[2])
+	}
+	if math.Abs(float64((s1B.AbsX+s1B.Rect[2])-(s2B.AbsX+s2B.Rect[2]))) > 1.0 {
+		t.Fatalf("popover trailing shortcuts not right-aligned: s1Right=%.1f s2Right=%.1f", s1B.AbsX+s1B.Rect[2], s2B.AbsX+s2B.Rect[2])
+	}
+	if longB.AbsX+longB.Rect[2]+7.5 > s2B.AbsX {
+		t.Fatalf("long popover label right %.1f overlaps shortcut left %.1f", longB.AbsX+longB.Rect[2], s2B.AbsX)
+	}
+}

@@ -75,7 +75,7 @@ func resolveLinearMainSize(mainAxis, crossAxis Size, horizontal bool, availMain,
 		return min(max(resolveAxis(mainAxis, availMain, false), mMin), mMax), true
 	}
 	if mainAxis.Kind() == SizeFill {
-		return mMin, true
+		return 0, false
 	}
 	if ams, ok := aspectMainSize(crossAxis, horizontal, availCross, mMin, mMax, cMin, cMax, aspect); ok {
 		return ams, true
@@ -511,6 +511,7 @@ func (v *Root) layoutLinearHugMain(parent NodeID, horizontal, rtl bool, insets E
 	baseIdx := len(v.layoutChildScratch)
 	var maxAscentBase, maxDescentBase float32
 	hasBaselineChild := false
+	hasMainFlex := false
 	pos := startMain
 	visCount := 0
 
@@ -536,12 +537,16 @@ func (v *Root) layoutLinearHugMain(parent NodeID, horizontal, rtl bool, insets E
 		}
 
 		mainAxis, crossAxis := v.linearChildAxes(ch, horizontal)
+		isMainFlex := mainAxis.Kind() == SizeFill && minMain > 0
+		if isMainFlex {
+			hasMainFlex = true
+		}
 		ca := crossAl
 		if chSt.HasAlignSelf {
 			ca = resolveAlign(chSt.AlignSelf, crossAl)
 		}
 		wantCrossStretch, crossFill, pass1CrossAvail := linearCrossParams(crossAxis, ca, hugCross, availCross)
-		if !needFixup && ((ca != AlignStart && (hugCross || ca != AlignStretch)) || (hugCross && wantCrossStretch)) {
+		if !needFixup && (isMainFlex || (ca != AlignStart && (hugCross || ca != AlignStretch)) || (hugCross && wantCrossStretch)) {
 			needFixup = true
 			for prev := v.hdr(parent).FirstChild; prev != ch; prev = v.hdr(prev).NextSibling {
 				if v.hdr(prev).Flags&nodeFlagCollapsed != 0 || v.isTransparentEmptyScope(prev) || v.isEffectiveFloat(prev) {
@@ -591,10 +596,16 @@ func (v *Root) layoutLinearHugMain(parent NodeID, horizontal, rtl bool, insets E
 			outBaseline = cr[1] + rawBase
 		}
 		if needFixup {
-			v.layoutChildScratch = append(v.layoutChildScratch, layoutChildItem{
+			it := layoutChildItem{
 				id: ch, mainSize: cMain, crossSz: cCross, baseline: itemBase,
-				x: prevRect[0], y: prevRect[1], frozen: prevRect[2] != cr[2] || prevRect[3] != cr[3],
-			})
+				x: prevRect[0], y: prevRect[1],
+			}
+			if isMainFlex {
+				it.flexW = max(mainAxis.Value(), 0)
+				it.mainMin = cMain
+				it.mainMax = max(mMax, cMain)
+			}
+			v.layoutChildScratch = append(v.layoutChildScratch, it)
 		}
 		pos += cMain
 		visCount++
@@ -613,12 +624,65 @@ func (v *Root) layoutLinearHugMain(parent NodeID, horizontal, rtl bool, insets E
 		return usedMain, maxCross, outBaseline, hasFloat
 	}
 	finalMain := max(usedMain, minMain)
+	items := v.layoutChildScratch[baseIdx:]
+	if hasMainFlex && finalMain > usedMain+1e-4 {
+		distributeFlexClamp(items, finalMain-usedMain, true)
+		var grown float32
+		anyGrown := false
+		for i := range items {
+			it := &items[i]
+			if it.flexW > 0 && it.mainSize > it.mainMin+1e-4 {
+				anyGrown = true
+				ca := crossAl
+				if v.sty(it.id).HasAlignSelf {
+					ca = resolveAlign(v.sty(it.id).AlignSelf, crossAl)
+				}
+				_, crossAxis := v.linearChildAxes(it.id, horizontal)
+				_, crossFill, pass1CrossAvail := linearCrossParams(crossAxis, ca, hugCross, availCross)
+				v.layoutAxisChild(it.id, horizontal, startMain, startCross, it.mainSize, pass1CrossAvail, true, crossFill, false, rtl)
+				cr := v.box(it.id).Rect
+				cMain, cCross := axisSplit(horizontal, cr[2], cr[3])
+				grown += cMain - it.mainMin
+				it.mainSize, it.crossSz = cMain, cCross
+				if horizontal {
+					rawBase := v.nodeBaseline(it.id)
+					if rawBase <= 0 {
+						rawBase = cr[3]
+					}
+					it.baseline = rawBase
+				}
+			}
+		}
+		if anyGrown {
+			usedMain += grown
+			maxCross = 0
+			maxAscentBase, maxDescentBase = 0, 0
+			hasBaselineChild = false
+			for i := range items {
+				it := &items[i]
+				ca := crossAl
+				if v.sty(it.id).HasAlignSelf {
+					ca = resolveAlign(v.sty(it.id).AlignSelf, crossAl)
+				}
+				if horizontal && ca == AlignBaseline {
+					hasBaselineChild = true
+					maxAscentBase = max(maxAscentBase, it.baseline)
+					maxDescentBase = max(maxDescentBase, it.crossSz-it.baseline)
+				} else {
+					maxCross = max(maxCross, it.crossSz)
+				}
+			}
+			if hasBaselineChild {
+				maxCross = max(maxCross, maxAscentBase+maxDescentBase)
+				outBaseline = insets.Top + maxAscentBase
+			}
+		}
+	}
 	finalCross := maxCross
 	if hugCross {
 		finalCross = max(maxCross, minCross)
 	}
 	leadExtra, stepExtra := justifyDistribution(mainAl, max(finalMain-usedMain, 0), visCount)
-	items := v.layoutChildScratch[baseIdx:]
 	outBaseline = v.finalizeLinearFixup(items, insets, horizontal, rtl, hugCross, availCross, finalCross, gap, startMain, leadExtra, stepExtra, finalMain, startCross, crossAl, maxAscentBase, hasBaselineChild, true, outBaseline)
 	v.layoutChildScratch = v.layoutChildScratch[:baseIdx]
 	return usedMain, maxCross, outBaseline, hasFloat

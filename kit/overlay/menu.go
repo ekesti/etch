@@ -1306,7 +1306,7 @@ func renderMenuLevelBody(c *ui.Ctx, items []MenuItem, state *menuLevelState, hos
 		}
 	}
 
-	panel := ui.Col(c).Ref(&state.panelRef)
+	panel := ui.Col(c).Cross(ui.AlignStretch).Ref(&state.panelRef)
 	if host.configurePanel != nil {
 		panel = host.configurePanel(panel)
 	}
