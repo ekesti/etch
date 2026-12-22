@@ -5,6 +5,7 @@
     "": {
       "name": "etch-docs",
       "devDependencies": {
+        "@ekesti/brand": "^0.1.0",
         "@ekesti/prophecy": "^0.2.2",
         "@ppcp/benchmark": "^0.1.1",
         "@sveltejs/adapter-vercel": "^7.0.5",
@@ -17,6 +18,8 @@
   },
   "packages": {
     "@comark/svelte": ["@comark/svelte@0.10.1", "", { "dependencies": { "comark": "0.10.1" }, "peerDependencies": { "svelte": "^5.57.1" } }, "sha512-+G/62mbHJrVQ/ZKeVFd9dew0WYiKbEHcqWYge17bYeEcgRWfZRZ31Cu76+YZg1olsVz0MC6W2bOgV2wkjtFsGg=="],
+
+    "@ekesti/brand": ["@ekesti/brand@0.1.0", "", {}, "sha512-kllzTCXFQJudNY4hEuOSe3seQ7Q5M+dAXqQ0uHlOGERvICczjpQhDYPTjUdy5FwaVzSo7MMzCL/1R+yu/rm6jA=="],
 
     "@ekesti/prophecy": ["@ekesti/prophecy@0.2.2", "", { "dependencies": { "@comark/svelte": "^0.10.0", "@lineform/svelte": "^0.1.1", "@lucide/svelte": "^1.90.0", "@sveltejs/kit": "^3.5.2", "@sveltejs/vite-plugin-svelte": "^7.3.3", "beautiful-mermaid": "^1.1.3", "comark": "^0.10.0", "limn-hl": "^0.9.0", "lineform": "^0.1.1", "smol-toml": "^1.9.1", "svelte": "^5.60.2", "vertin": "^0.4.0", "vite": "^8.4.2", "zod": "^4.6.7" }, "bin": { "prophecy": "bin/prophecy.js" } }, "sha512-S6qwo89QhX6ixKDcBBatCemRYDGdJ8JNPOuwA2IH+jRZJ4PNrykHU5y/0tWyr1vTkeoXN91rc6Ja2+A8Ox2d0A=="],
 
