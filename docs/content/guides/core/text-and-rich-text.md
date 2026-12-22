@@ -17,54 +17,52 @@ Every `ui.Root` owns a goroutine-safe `*text.System` (shared automatically with 
 - **Native bitmap glyphs (`KindGlyphRun`, default):** Axis-aligned text at scales in **`[0, 1.5x]`** (and inside axis-aligned `CacheLayer`/`CacheScaled` subtrees) renders from native OS font-smoothed bitmap atlas pages (plus native color emoji pages). Downscales and subtle near-unit animations (`0.85..1.0` reveals, `1.08..1.0` depth settles) stay on crisp OS-hinted bitmaps without snapping mid-flight.
 - **Slug vector outlines (`KindCurve`):** Rotated or perspective text, negative scales, magnification **`> 1.5x`**, or effective sizes **`>= 64 DIP`** automatically extract exact curves via `text.GlyphPath` and render on the GPU Slug curve path—staying razor-sharp at any zoom or angle without huge atlas textures.
 
-```lineform
+```lineform inspector
 @title "Pure-Go Native Typography Pipeline (CGO_ENABLED=0)"
+@port_labels
 
-col gap=1.5 align=center {
-  row gap=1.6 align=center {
-    src: box "ui.Text / Textf /\nRichText / Source" fill=solid detail="Inherits EnvFg & EnvTextStyle from env_cascade"
+@style main { style=signal }
+@style bmp { color=green style=signal }
+@style vec { color=cyan style=signal }
+
+col gap=2.1 align=center {
+  row gap=1.8 align=center {
+    src: box "ui.Text / Textf\nRichText / Source" fill=solid detail="Inherits EnvFg & EnvTextStyle from env_cascade"
     shape: box "Native OS Shaper" accent sub="CoreText · DirectWrite · Pango" detail="Zero-CGO native bindings with OS font fallback, OpenType features & color emoji"
-    wrap: box "Wrap, BiDi &\nTruncate" sub="UAX #14 · Balance · Pretty" detail="Grapheme-safe ellipsis (Start/Middle/End), justification, and BiDi runs"
+    wrap: box "Wrap, BiDi & Render Route" sub="UAX #14 · Balance · Pretty" size=[14.4, 4.4] accent ports=[
+      { id="bmp", side=s, label="<=1.5x & <64dp", along=0.22 },
+      { id="vec", side=s, label=">1.5x / rot / >=64dp", along=0.78 }
+    ] detail="Grapheme-safe ellipsis, justification, BiDi runs, and automatic bitmap-vs-Slug routing (CacheLayer/CacheScaled stay bitmap when axis-aligned)"
   }
-  gate: diamond "Axis-aligned &\n<= 1.5x & < 64dp?" detail="Also stays on bitmap glyphs inside axis-aligned CacheLayer/CacheScaled subtrees"
-  row gap=2.2 align=stretch {
-    atlas: store "Glyph Bitmap Atlas\n(KindGlyphRun)" color=green fill=dots sub="OS font-smoothed + color emoji" detail="Shared GPU alpha/color pages; subtle scales <= 1.2x reuse surfScale without jitter"
-    slug: box "Slug Vector Curves\n(KindCurve)" color=cyan fill=hatch sub="text.GlyphPath outlines" detail="Crisp outlines for > 1.5x zoom, rotation, perspective, or >= 64 DIP display text"
+  row gap=2.6 align=stretch {
+    atlas: store "Glyph Bitmap Atlas (KindGlyphRun)" sub="OS font-smoothed + color emoji" color=green fill=dots detail="Shared GPU alpha/color pages; subtle scales <= 1.5x and axis-aligned CacheScaled stay crisp without jitter"
+    slug: box "Slug Vector Curves (KindCurve)" sub="text.GlyphPath · GPU curve outlines" color=cyan fill=hatch detail="Crisp GPU curve outlines for > 1.5x magnification, rotation, perspective, negative scale, or >= 64 DIP display text"
   }
 }
 
-src -> shape -> wrap style=signal
-wrap#s -> gate#n style=signal
-gate#w -> atlas#n "yes (body)" style=signal color=green
-gate#e -> slug#n "no (>1.5x / rot)" style=signal color=cyan
+src#e -> shape#w id=w_sh use=main
+shape#e -> wrap#w id=w_wr use=main
+wrap.bmp -> atlas#n id=w_bmp use=bmp
+wrap.vec -> slug#n id=w_vec use=vec
+
+dim src#w .. shape#e "Zero-CGO native shaping (shared *text.System)" offset=-1.4 color=cyan
+note atlas "CacheLayer / CacheScaled stay bitmap when axis-aligned" side=s n=1
+
+@step "1. Zero-CGO Shaping & BiDi Wrap" focus=[src, shape, wrap] wires=[w_sh, w_wr] caption="Native OS shapers (CoreText, DirectWrite, Pango) feed cross-platform UAX #14 wrapping, BiDi reordering, and grapheme-safe truncation."
+@step "2. Bitmap Atlas Path (<=1.5x & <64dp)" focus=[wrap, atlas] wires=[w_bmp] caption="Axis-aligned body text in [0, 1.5x] (and CacheScaled) stays on native OS font-smoothed bitmap atlas pages plus color emoji."
+@step "3. Slug Vector Curves (>1.5x / Rot / >=64dp)" focus=[wrap, slug] wires=[w_vec] caption="Magnification > 1.5x, rotation, perspective, negative scales, or >= 64 DIP text promote automatically to GPU Slug vector curves."
 ```
 
 ## Choosing `ui.Text`, `ui.Textf`, `ui.RichText`, and `ui.TextSource`
 
 All four primitives inherit ambient `ui.WithTextStyle` and `ui.WithFg` defaults from `env_cascade` and return a standard `ui.Node`. Pick based on formatting richness, update frequency, and document size:
 
-```lineform
-@title "Choosing the Right Text Primitive"
-
-col gap=1.5 align=center {
-  q: diamond "Document shape &\ninteractivity?" detail="Match the primitive to update rate, inline styling, and line count"
-  row gap=1.4 align=stretch {
-    t: box "ui.Text / ui.Textf" accent fill=solid sub="Labels · headings · prose" detail="Read State inside a narrow ui.Scope; use control.ObservedText for 60-120 Hz Channels"
-    rt: box "ui.RichText(spans)" color=cyan sub="Mixed styles & links" detail="Single shaped paragraph with per-span colors, fonts, underlines, and OnClick"
-    ts: box "ui.TextSource(src)" color=green fill=dots sub="50k+ lines / editors" detail="Backed by *text.Source B+ tree rope + Fenwick lazy DocLayout"
-  }
-  row gap=1.8 align=stretch {
-    sel: box "+ .Selectable(opts)" fill=hatch sub="Read-only drag / copy" detail="Adds CursorText, double/triple-click, Cmd/Ctrl+A and Cmd/Ctrl+C"
-    edit: box "kit/edit TextInput / Area" color=yellow sub="Editable + UTF-16 IME" detail="Full caret, undo/redo, and OS IME composition"
-  }
-}
-
-q#w -> t#n "single style" style=signal
-q#s -> rt#n "inline spans" style=signal
-q#e -> ts#n "huge / multi-para" style=signal
-[t#s, rt#s] -> sel#n "read-only copy" style=dashed
-ts#s -> edit#n "full editing" style=dashed
-```
+| Primitive | Best For | Selection / Editing | Scaling & Update Model |
+| :--- | :--- | :--- | :--- |
+| **`ui.Text` / `ui.Textf`** | Single-style labels, headings, formatted prose | Add `.Selectable(...)` for read-only drag/copy | Rebuilds only enclosing `ui.Scope`; use `control.ObservedText` for 60–120 Hz L1 `Channel` readouts. |
+| **`ui.RichText(spans)`** | Mixed inline fonts, colors, underlines, clickable links, `U+FFFC` objects | Per-span `OnClick` hit-testing + optional `.Selectable(...)` | Single shaped `text.Layout` across wrapped lines and BiDi runs. |
+| **`ui.TextSource(src)`** | 50k+ line logs, markdown panes, multi-paragraph documents | Optional `.Selectable(...)` or custom editor bridge | `*text.Source` B+ tree rope (`O(log P)` edits) + Fenwick `DocLayout` (`O(visible)` shaping). |
+| **`kit/edit` (`TextInput` / `TextArea`)** | Editable single-line fields and multi-line text areas | Full caret, undo/redo, selection, and UTF-16 OS IME | Uses `TextBuffer` with sparse L1 caret blink and automatic large-doc promotion. |
 
 - **Everyday typography (`ui.Text` & `ui.Textf`):** Use `ui.Text(c, s)` for static strings and `ui.Textf(c, "Items: %d", count.Get(c))` for formatted strings (note `Textf` never unwraps `State` implicitly—call `.Get(c)` inside a narrow `ui.Scope`). For 60–120 Hz L1 `ui.Channel` readouts (FPS counters, playback timers), use `control.ObservedText` (see [Kit Control Reference](/reference/kit/control)) so updates stay isolated to a single leaf node.
 - **Wrapping, balancing, and truncation:** Chain `.FontSize(dp)`, `.Weight(w)`, `.Fg(col)`, `.NoWrap()`, `.MaxLines(n)`, `.Truncate(TruncateEnd|Middle|Start)`, or `.TextOpts(ui.TextOpts{Balance: true, Pretty: true, ...})`. `Balance: true` evens heading line lengths, `Pretty: true` prevents single-word orphans, and `TruncateMiddle` preserves leading directories plus the filename on long paths while slicing safely at Unicode grapheme boundaries.
@@ -88,28 +86,6 @@ ui.Col(c).W(ui.Px(360)).Gap(8).Body(func() {
 When any span provides `OnClick`, `RichText` marks the node pressable. On click, `dispatchRichTextSpanClick` subtracts the node's content insets from `(LocalX, LocalY)`, walks each clickable span's rune range `[start, end)`, and tests the point against `tx.layout.AppendSelection(...)`—matching accurately even when a link wraps across two lines or BiDi runs.
 
 For inline badges, icons, or superscripts inside low-level `TextOpts{Spans: []text.Span{...}}`, `text.Span` supports `BaselineShift`, RTL-aware `PaddingStart`/`PaddingX`, and **inline object boxes** (`ObjectWidth`, `ObjectHeight`, `ObjectDescent`) anchored to `U+FFFC` (Object Replacement Character) so custom inline widgets reserve exact wrapped space alongside prose.
-
-```lineform
-@title "RichText Span Hit-Testing & Inline Object Boxes"
-
-row gap=2.2 align=center {
-  para: group "Single Shaped Paragraph (Rune Offsets)" gap=0.9 {
-    s0: box "Span 0 · \"Read the \"" sub="[0..9) prose" detail="Plain prose inheriting base style"
-    s1: box "Span 1 · Clickable Link" accent fill=dots sub="[9..37) · wraps L1 → L2" detail="Single OnClick span yields multiple line rects when wrapped"
-    s2: box "U+FFFC Inline Object" color=cyan fill=hatch sub="ObjectW × H · Descent" detail="text.Span reserves exact inline space for icons, pills, or math"
-    s3: box "Span 3 · \"Cmd+K\"" fill=solid sub="Mono + Bg pill" detail="Inline monospace span with background highlight"
-  }
-  hitflow: group "Click Hit-Testing (dispatchRichTextSpanClick)" gap=1.1 {
-    lay: box "Shaped text.Layout" accent fill=solid sub="Unified wrap & BiDi" detail="Shapes all spans together across line and script boundaries"
-    clk: box "Click − Content Insets" sub="(LocalX, LocalY)" detail="Node marked FlagPressable; subtracts RTL-aware padding & border"
-    hit: box "AppendSelection(start, end)" color=green sub="Zero-alloc stack [16]Rect" detail="Tests click point against every wrapped/BiDi rect of clickable spans"
-    cb: box "Invoke Span.OnClick(ev)" accent sub="First matching span" detail="Fires handler even when link wraps across lines or BiDi runs"
-  }
-}
-
-[para.s0#e, para.s1#e, para.s2#e, para.s3#e] -> hitflow.lay#w style=signal
-hitflow.lay -> hitflow.clk -> hitflow.hit -> hitflow.cb style=signal
-```
 
 ```go [rich_text.go]
 ui.RichText(c,
@@ -171,30 +147,39 @@ Shaping a 50,000-line file inside a single `ui.Text(c, hugeString)` forces the s
 1. **`*text.Source` (Paragraph B+ Tree Rope):** Stores paragraphs in balanced leaf chunks (`<= 64` paragraphs/leaf) with per-subtree summaries of `(paras, bytes, utf16, runes)`. `Edit` (UTF-8 bytes) and `EditUTF16` (UTF-16 code units for IME) mutate in **`O(log P + edit_bytes)`** without whole-document string copies and record the dirty paragraph range `[startPara, oldEndPara -> newEndPara]`.
 2. **`*text.DocLayout` (Fenwick Tree + Lazy Window):** Maintains a 1-indexed **Fenwick tree (Binary Indexed Tree)** over per-paragraph heights. Off-screen paragraphs keep O(1) deterministic height estimates; calling `EnsureWindow(y0, y1)` or `ForEachVisibleLine(y0, y1, fn)` shapes **only the paragraphs intersecting the viewport**, invokes an optional lazy `ParagraphStyler` only for visible paragraphs, and updates prefix heights in **`O(log P)`**.
 
-```lineform
-@title "text.Source B+ Tree Rope & DocLayout Fenwick Lazy Shaping Window"
+```lineform inspector
+@title "text.Source B+ Tree Rope & DocLayout Fenwick Lazy Window"
 
-col gap=1.6 align=stretch {
-  rope: group "*text.Source · Chunked Paragraph B+ Tree Rope" badge="O(log P) EDIT" {
-    row gap=1.6 align=center {
-      edit: box "Edit() / EditUTF16()" accent sub="Bytes or UTF-16" detail="Incremental edit without copying the whole document"
-      btree: box "Internal Summaries" fill=solid sub="paras · bytes · utf16 · runes" detail="Balanced internal nodes speed up O(log P) offset conversions"
-      leaves: box "Leaf Chunks (<= 64)" fill=dots sub="Dirty [start..newEnd]" detail="Tracks monotonic Version() and dirty paragraph range"
+@style edit { color=cyan style=signal }
+@style lazy { style=signal accent }
+
+row gap=1.5 align=center {
+  col gap=1.5 align=stretch {
+    rope: record "*text.Source B+ Tree Rope" accent badge="O(log P)" detail="Chunked paragraph B+ tree (<=64 paras/leaf); Edit() UTF-8 / EditUTF16() mutates without whole-doc copy" {
+      sum: "Internal: paras·bytes·utf16·runes" color=blue
+      leaf: "Leaf (<=64): dirty [start..end]" color=cyan badge="EDIT"
+    }
+    bit: record "*text.DocLayout Fenwick BIT" color=cyan badge="O(log P)" detail="1-indexed Binary Indexed Tree over paragraph heights; ParagraphY / AtY in O(log P)" {
+      est: "Off-screen: O(1) est. height" color=blue
+      vis: "Visible [y0..y1]: shaped delta" color=green badge="LIVE"
     }
   }
-  doc: group "*text.DocLayout · Fenwick BIT & Lazy Viewport Shaping" badge="O(visible) SHAPE" {
-    row gap=1.6 align=center {
-      bit: store "Fenwick BIT\nHeight Prefix Sum" color=cyan sub="ParagraphY / AtY\nO(log P)" detail="Unshaped off-screen paragraphs use O(1) deterministic height estimates"
-      win: box "EnsureWindow(y0, y1)" accent fill=solid sub="Shapes visible only" detail="Runs optional lazy ParagraphStyler + native shaper only on dirty visible paras"
-      out: box "Visible Lines\nEmit / Caret / Select" color=green sub="Zero off-screen work" detail="Updates Fenwick delta in O(log P) and emits only on-screen glyphs"
+  vp: group "50k-Line Viewport (Lazy Shaping)" border=dashed padding=0.8 {
+    col gap=0.8 align=stretch {
+      above: region "Off-screen Above (O(1) est.)" fill=dots size=[9.8, 2.8] detail="Unshaped paragraphs keep deterministic height estimates"
+      win: box "Visible Window [y0..y1]" accent fill=solid sub="ParagraphStyler + Shaper" size=[9.8, 4.0] detail="EnsureWindow / ForEachVisibleLine shapes ONLY dirty paragraphs intersecting [y0..y1]"
+      below: region "Off-screen Below (O(1) est.)" fill=dots size=[9.8, 2.8] detail="Zero off-screen shaping or glyph emission"
     }
   }
 }
 
-rope.edit -> rope.btree -> rope.leaves style=signal
-rope.leaves#s -> doc.bit#n "SyncSourceDelta()" style=signal
-doc.bit -> doc.win -> doc.out style=signal
-doc.win#w -> doc.bit#e "height delta" style=dashed
+rope.leaf#s -> bit#n "SyncSourceDelta()" id=w_sync use=edit
+bit.vis#e <-> vp.win#w "EnsureWindow / delta" id=w_win use=lazy
+dim vp.win#n:1 .. vp.win#s:1 "y0..y1" offset=1.1 accent
+note rope "Edit / EditUTF16: O(log P + edit_bytes)" side=n n=1
+
+@step "1. O(log P) Dirty Rope Edit" focus=[rope, bit] wires=[w_sync] caption="Edit() / EditUTF16() mutates balanced leaf chunks (<=64 paras) in O(log P + edit_bytes) and forwards dirty [start..end] via SyncSourceDelta()."
+@step "2. O(visible) Lazy Viewport Shape" focus=[bit, vp.win, vp.above, vp.below] wires=[w_win] caption="EnsureWindow(y0, y1) shapes only visible dirty paragraphs and writes exact height deltas back into the Fenwick BIT in O(log P)."
 ```
 
 ## Common Pitfalls

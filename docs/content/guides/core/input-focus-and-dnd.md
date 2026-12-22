@@ -20,33 +20,47 @@ Every OS pointer, wheel, zoom, or keyboard event enters through `rt.Surface`'s *
 - **L2 three-phase dispatch:** Clicks, keys, focus transitions, drags, and nodes with L2 listeners traverse **Capture (`PhaseCapture`: root → target) → Target (`PhaseTarget`) → Bubble (`PhaseBubble`: target → root)** unless a handler calls `e.StopPropagation()`.
 - **Pointer capture (`e.SetCapture()`):** Calling `e.SetCapture()` inside `OnPointerDown` routes all subsequent move, up, and cancel events straight to the capturing node even after the cursor leaves its bounds—essential for sliders, splitters, and canvas brushes.
 
-```lineform
+```lineform inspector
 @title "Input Dispatch Flow (L1 HitIndex -> L2 ui.Root)"
+@port_labels
 
-col gap=1.6 align=stretch {
-  row gap=1.8 align=center {
-    ev: box "OS Event" sub="sys/input" fill=solid detail="Pointer, wheel, zoom, or key event from OS host"
-    hit: box "L1 HitIndex & Router" sub="Clip · Modal · HitSlop" accent detail="Evaluates clipping, modal portals, HitSlop, Opaque, and PassThrough"
-    l1fast: box "Pure-L1 Fast Path" sub="Hover / Wheel (0 L2)" color=green fill=dots detail="Interactive hover/press leases, cursor, and scroll inertia stay in L1"
+@style l1 { color=green style=signal }
+@style l2 { style=signal accent }
+@style cap { color=yellow style=dashed }
+
+row gap=2.0 align=center {
+  col gap=1.3 align=stretch {
+    ev: box "OS Event" sub="Pointer · Wheel · Key" fill=solid detail="Raw sys/input event from AppKit, Win32, or Wayland host"
+    hit: box "L1 HitIndex & Router" sub="Clip · Modal · HitSlop\nOpaque · PassThrough" size=[11.4, 5.4] accent ports=[
+      { id="l1", side=e, label="hover/wheel", along=0.22 },
+      { id="l2", side=e, label="NeedsL2", along=0.58 },
+      { id="cap", side=s, label="captured", along=0.5 }
+    ] detail="Evaluates rounded clips, 2D/3D transforms, ModalScope, HitSlop, and pointer capture before waking L2"
   }
-  phases: group "L2 ui.Root Event Phases" badge="TREE" {
-    row gap=1.6 align=center {
-      cap: box "PhaseCapture" sub="root -> target" detail="Runs ancestor capture handlers before target"
-      tgt: box "PhaseTarget" sub="hit or focused" accent detail="Invokes listeners on the hit or focused node"
-      bub: box "PhaseBubble" sub="StopPropagation?" detail="Bubbles target -> root unless stopped"
+  col gap=1.3 align=stretch {
+    l1fast: box "Pure-L1 Fast Path" color=green fill=dots sub="Interactive leases · Cursor · Scroll (0 L2)" detail="Hover/press springs, cursor changes, and inertial scroll resolve in L1 with zero Go UI wakeups"
+    phases: group "L2 ui.Root 3-Phase Dispatch" badge="TREE" padding=0.7 {
+      row gap=1.1 align=center {
+        cap: box "1. Capture" sub="root -> target" detail="Runs ancestor capture listeners before target"
+        tgt: box "2. Target" accent sub="hit / focused" detail="Invokes listeners on hit or focused node"
+        bub: box "3. Bubble" sub="StopPropagation?" detail="Bubbles target -> root; Tab wrap & OnWindowShortcut"
+      }
     }
-  }
-  row gap=2 align=center {
-    ptr: box "Pointer Capture" sub="e.SetCapture() bypasses hit" fill=hatch detail="Delivers drag move/up/cancel directly to captor until release"
-    trap: box "FocusNode.Trap & Keys" sub="Tab wrap · Shortcuts" fill=dots detail="Constrains Tab inside active modals and dispatches OnWindowShortcut"
+    ptr: box "Pointer Capture Bypass" color=yellow fill=hatch sub="e.SetCapture() -> direct move / up / cancel" detail="Armed in OnPointerDown; subsequent drag events bypass hit-testing directly to captor"
   }
 }
 
-ev -> hit -> l1fast "visual / wheel" color=green style=signal
-hit#s -> phases.cap#n "needs L2" style=signal accent
-phases.cap -> phases.tgt -> phases.bub
-phases.tgt#s -> ptr#n "SetCapture()" style=dashed
-phases.bub#s -> trap#n "Tab / hotkey" style=dashed
+ev#s -> hit#n id=w_ev style=signal
+hit.l1 -> l1fast#w id=w_l1 use=l1
+hit.l2 -> phases.cap#w id=w_l2 use=l2
+phases.cap#e -> phases.tgt#w id=w_c2t use=l2
+phases.tgt#e -> phases.bub#w id=w_t2b use=l2
+phases.tgt#s -> ptr#n "SetCapture()" id=w_arm use=cap
+hit.cap -> ptr#w "bypass hit" id=w_byp use=cap
+
+@step "1. Pure-L1 Hover & Wheel Fast-Path" focus=[ev, hit, l1fast] wires=[w_ev, w_l1] caption="Visual .Interactive() hover/press leases, cursor updates, and trackpad/wheel scrolling run 100% in L1 with zero L2 wakeups."
+@step "2. L2 Capture -> Target -> Bubble" focus=[ev, hit, phases.cap, phases.tgt, phases.bub] wires=[w_ev, w_l2, w_c2t, w_t2b] caption="Clicks, keys, drags, and L2 listeners traverse Capture (root->target), Target, and Bubble (unless e.StopPropagation() stops it)."
+@step "3. SetCapture() Drag Bypass" focus=[ev, hit, phases.tgt, ptr] wires=[w_ev, w_arm, w_byp] caption="Calling e.SetCapture() in OnPointerDown routes subsequent move/up/cancel events directly to the captor even outside its bounds."
 ```
 
 ### Chaining Shorthands, Full `Node.Input`, and Hit Modifiers
@@ -85,32 +99,6 @@ Focus in Etch separates **which node has focus** (`IsFocused`) from **whether a 
 - **`TabIndex` ordering:** Positive `TabIndex` values (`> 0`) are visited before `0`; negative values (`< 0`) remain programmatically focusable via `Ref.Focus()` but are skipped by :kbd[Tab].
 - **Focus traps and restoration:** Mounting a node with `FocusNode{Trap: true, RestoreFocus: true}` (or a modal `ui.PortalOpts{FocusTrap: true}`) pushes a `focusTrapEntry` capturing the prior focused node and visibility state, wraps :kbd[Tab] / :kbd[Shift]+:kbd[Tab] inside the trap (realizing deferred virtualized rows if needed), and automatically restores focus to the trigger when the trap unmounts.
 
-```lineform
-@title "FocusVisible Contract, TabIndex & FocusTrap Restore Stack"
-
-col gap=1.6 align=stretch {
-  vis: group "FocusVisible Contract (Pointer vs. Keyboard)" {
-    grid cols=2 col_gap=2.2 row_gap=1.3 {
-      ptr: box "Pointer Click / Hover\nFocusOpts{Quiet: true}" sub="No ring flash" row=1 col=1 detail="Mouse clicks and hover-switches keep FocusVisible false"
-      quiet: box "FocusVisible = false" sub="PreserveFocus skips jump" color=cyan fill=dots row=1 col=2 detail="Toolbar buttons with .PreserveFocus() leave editor focus untouched"
-      kbd: box "Tab / Arrows / A11y\nRef.Focus() default" sub="Keyboard navigation" row=2 col=1 detail="Keyboard traversal, AccessPress, and default imperative focus"
-      ring: box "FocusVisible = true" sub="Shows keyboard ring" color=green accent fill=solid row=2 col=2 detail="Matches .Interactive(Focus) and ref.IsFocusVisible(c)"
-    }
-  }
-  trap: group "TabIndex Ordering & FocusTrap Restore Stack" badge="MODAL" {
-    row gap=1.8 align=center {
-      trig: box "Trigger Node" sub="Saved in focusTrapEntry" detail="Records restoreID, restoreKey, and restoreVis on trap mount"
-      modal: box "Trap Subtree" sub="TabIndex >0 then 0\n(<0 skipped by Tab)" accent fill=hatch detail="Wraps Tab / Shift+Tab inside modal; CaptureShortcuts blocks global hotkeys"
-      rest: box "Trap Unmounts" sub="Restores trigger + vis" color=green fill=solid detail="Returns focus to trigger if still alive and focusable"
-    }
-  }
-}
-
-vis.ptr -> vis.quiet
-vis.kbd -> vis.ring style=signal accent
-trap.trig -> trap.modal "push trap" -> trap.rest "pop & restore"
-```
-
 Attach a `*ui.Ref` to read or drive focus with **O(1) targeted invalidation**—moving focus wakes only the losing and gaining scopes, and `ref.FocusWithin(c)` follows both physical ancestors and `PortalOpts.AnchorRef` logical portal chains:
 
 ```go [focus_ref.go]
@@ -140,26 +128,38 @@ Calling `.TextInput(opts)` automatically applies `CursorText` (if unset) and mar
 2. **Automatic projection and sync (`viewTextInputClient`):** With the default `CaretInWindow: false`, `ui.Root` wraps your client in `viewTextInputClient`, which automatically projects `BoundsForRange` from node-local DIPs into window-space DIPs through L1 scroll offsets and GPU transforms (`ProjectNodeRect`), inverse-projects `IndexForPoint` (`WorldToLocalNode`), dispatches `EventTextInput` before `ReplaceText`, and calls `SyncTextInput()` after every IME mutation.
 
 ```lineform
-@title "IME UTF-16 viewTextInputClient Projection & Sync Flow"
+@title "IME UTF-16 viewTextInputClient Projection & Sync"
 
-col gap=1.6 align=stretch {
-  os: box "OS IME Host (NSRange / TSF / Wayland)" sub="All TextRange & selection offsets in UTF-16 code units" fill=solid detail="Sends composition edits and queries caret rectangle for candidate popup"
-  bridge: group "ui.Root IME Bridge & L1 Projection" badge="UTF-16" {
-    grid cols=2 col_gap=3.0 row_gap=1.6 align=stretch {
-      wrap: box "viewTextInputClient" sub="Wraps when !CaretInWindow\nBlur -> clearTextInputState" accent row=1 col=1 detail="Dispatches EventTextInput, forwards edits, and clears stale composition on window blur"
-      proj: box "L1 Surface Projection" sub="ProjectNodeRect (local -> win)\nWorldToLocalNode (win -> local)" color=cyan fill=hatch row=1 col=2 detail="Applies L1 scroll and GPU transforms so candidate popups track scrolled editors"
-      ed: box "Your TextInputClient" sub="UTF-16 <-> UTF-8 helpers\nNode-local DIPs" fill=dots row=2 col=1 detail="Your editor model implements sys/input.TextInputClient"
-      sync: box "SyncTextInput()" sub="Auto after IME edit\nManual on caret move" color=green row=2 col=2 detail="Pushes updated caret rect and selection context back to OS IME"
-    }
+sequence gap=0.9 {
+  os: box "OS IME (UTF-16)" color=blue
+  wrap: box "viewTextInputClient" accent
+  l1: box "L1 Surface" color=cyan
+  ed: box "Editor Client" color=green
+
+  alt "Hit-Test & UTF-16 Edit" {
+    os -> wrap "IndexForPoint(winDIP)" id=m1
+    wrap -> l1 "WorldToLocalNode()" id=m2
+    l1 --> wrap "nodeLocalDIP" id=m3
+    wrap -> ed "ReplaceText(utf16)" id=m4
+    ed -> wrap "SyncTextInput()" id=m5
+  }
+  opt "Candidate Popup (!CaretInWindow)" {
+    os -> wrap "BoundsForRange(utf16)" id=m6
+    wrap -> ed "localCaretRect" id=m7
+    wrap -> l1 "ProjectNodeRect()" id=m8
+    l1 --> wrap "winDIP (scroll+XF)" id=m9
+    wrap --> os "CandidateRect" id=m10
+  }
+  opt "Window Blur (!windowFocused)" {
+    os -> wrap "WindowBlur" id=m11
+    wrap -> ed "clearTextInputState()" id=m12
+    note ed "Discards uncommitted preedit"
   }
 }
 
-os -> bridge.wrap "IME edit / query"
-bridge.wrap <-> bridge.proj "scroll & xform" style=dashed
-bridge.wrap -> bridge.ed "node-local UTF-16"
-bridge.ed -> bridge.sync "edit / caret"
-bridge.sync -> bridge.proj "project caret" style=signal accent
-bridge.proj -> os "window-DIP caret" style=signal accent
+@step "1. Hit-Test & UTF-16 Edit" focus=[os, wrap, l1, ed] wires=[m1, m2, m3, m4, m5] caption="viewTextInputClient inverse-projects window DIPs via WorldToLocalNode, forwards UTF-16 ReplaceText, and auto-runs SyncTextInput()."
+@step "2. L1 Caret Projection" focus=[os, wrap, l1, ed] wires=[m6, m7, m8, m9, m10] caption="ProjectNodeRect transforms node-local caret bounds through L1 scroll offsets and GPU transforms so candidate popups track scrolled editors."
+@step "3. Window Blur Reset" focus=[os, wrap, ed] wires=[m11, m12] caption="Losing window focus triggers clearTextInputState() immediately so uncommitted marked text never lingers across window switches."
 ```
 
 Two lifecycle rules keep custom editors rock-solid:
@@ -177,36 +177,6 @@ Etch unifies **in-window internal drags** and **native OS cross-app drags** behi
 
 1. **Internal drag (`Payload.Native == false`):** Zero OS session overhead, passes any Go value directly in `Payload.Local`, renders your declarative `DragSource.Preview` inside an automatic `PassThroughSubtree()` portal (`ZOrder: 1000000`) translated via L1 channels (**0 L2 rebuilds** during motion), and automatically **edge-scrolls** nested `.Scroll()` containers (`40 DIP` quadratic auto-scroll zone).
 2. **Native OS drag (`Payload.Native == true`, or `win.StartDataDrag`):** Launches a real OS drag session (AppKit `NSDraggingSession`, Windows OLE `DoDragDrop`, Linux Wayland DnD) carrying `sys/transfer.Data` formats (`Text`, `HTML`, `Markdown`, `PNG`, `URIList`, `FileList`, or custom MIME types, eager `Bytes` or deferred `Lazy`). Same-process drops still resolve `Payload.Local` securely via a per-session token—never passing Go pointers through OS APIs.
-
-```lineform
-@title "Unified DnD: Internal L1 Preview vs. Native OS sys/transfer"
-
-col gap=1.6 align=center {
-  src: box "Node.DragSource" sub="Threshold (TouchSlop) -> OnDragStart" fill=solid detail="Starts drag after pointer moves past threshold"
-  row gap=2.2 align=stretch {
-    int: group "Internal Drag (Native: false)" badge="0-REBUILD" {
-      col gap=1.3 align=stretch {
-        prev: box "L1 Preview Portal" sub="ZOrder 1M · PassThrough" accent detail="Declarative Preview func(*ui.Ctx) translated in L1 without L2 rebuilds"
-        scrl: box "Edge Auto-Scroll" sub="40 DIP quadratic · L1 scroll" color=cyan detail="Drives deepest ancestor .Scroll() channel automatically"
-        loc: box "Payload.Local" sub="Direct Go value" detail="Zero serialization overhead inside the same window"
-      }
-    }
-    nat: group "Native OS Drag (Native: true)" badge="CROSS-APP" {
-      col gap=1.3 align=stretch {
-        sess: box "OS Drag Session" sub="AppKit / OLE / Wayland" fill=dots detail="Drags across windows and into Finder, Explorer, or browsers"
-        xfer: box "sys/transfer.Data" sub="Bytes / Lazy · FileList" color=green detail="Lazy providers materialize on drop and isolate panics"
-        tok: box "Same-Process Token" sub="Resolves Local safely" detail="Never passes raw Go pointers across OS APIs"
-      }
-    }
-  }
-  dst: box "Node.DropTarget (or win.OnFileDrop)" sub="AcceptFormats synced via syncDropFormats · OnDragOver -> OnDrop" accent fill=solid detail="OnDragOver negotiates Copy/Move/None; unmatched OS files fall back to win.OnFileDrop"
-}
-
-src -> int.prev "in-window"
-int.prev -> int.scrl -> int.loc -> dst
-src -> nat.sess "cross-app"
-nat.sess -> nat.xfer -> nat.tok -> dst
-```
 
 ::code-group
 
@@ -282,32 +252,6 @@ ui.Box(c).Fill().Radius(12).
 ## Lazy Accessibility and Virtual Assistive Trees
 
 Etch maintains a **lazy, zero-overhead native assistive tree** (macOS NSAccessibility, Windows UI Automation, Linux AT-SPI2). When no screen reader or assistive tool is connected (`c.Env().AccessibilityOn == false`), Etch builds zero accessibility nodes and treats `c.Announce`/`c.Alert` as no-ops. When a client attaches, Etch activates tree synchronization (throttled to a 100 ms flush cadence during continuous motion).
-
-```lineform
-@title "Lazy Assistive Tree & AccessVirtual Bridge"
-
-col gap=1.6 align=center {
-  gate: diamond "Env().AccessibilityOn?"
-  row gap=2 align=stretch {
-    off: box "Zero Overhead" sub="No tree build\nAnnounce / Alert no-op" fill=dots border=dashed detail="Default when no assistive client or uitest a11y flag is active"
-    on: group "Active Assistive Sync (100 ms Motion Throttle)" accent {
-      col gap=1.4 align=center {
-        row gap=1.6 align=stretch {
-          std: box "Arena Nodes" sub="Auto-infer +\nAccess / UpdateAccess" detail="Infers Text, TextField, Button, Focusable, Disabled + ARIA relations"
-          virt: box "Node.AccessVirtual" sub="ID=(host<<32)|(idx+1)\nAccessFocusedProvider" color=cyan fill=hatch detail="Exposes canvas/grid items without creating arena nodes"
-        }
-        os: store "OS Assistive Host" sub="NSAccessibility · UIA · AT-SPI2" color=green fill=solid detail="Delivers tree updates, live announcements, and routes AccessAction back"
-      }
-    }
-  }
-}
-
-gate -> off "false"
-gate -> on.std "true" style=signal accent
-gate -> on.virt "virtual host" style=signal
-on.std -> on.os "tree & alerts"
-on.virt <-> on.os "children / Action" style=dashed
-```
 
 ### Automatic Semantics, `Access`, and `UpdateAccess`
 
