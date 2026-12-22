@@ -13,7 +13,7 @@ type stateScopeSub struct {
 
 // State holds a single typed reactive value shared cleanly across UI scopes and
 // worker goroutines. State[T] is zero-value usable (can be embedded directly as
-// a struct field or created via NewState/UseState). Set and Touch are
+// a struct field or created via NewState/UseState). Set, Update, and Touch are
 // goroutine-safe and coalesce main-thread wakes; Get subscribes the active UI
 // scope during main-thread build.
 type State[T any] struct {
@@ -72,6 +72,35 @@ func (s *State[T]) Set(v T) {
 	}
 	s.val = v
 	s.gen++
+	s.notifyLocked()
+}
+
+// Update atomically reads s's current value, computes the next value with fn,
+// stores it, and notifies subscribed scopes when the stored value changed.
+// Safe from any goroutine.
+//
+// fn executes while s's write lock is held, so it must be fast and must not
+// re-enter s (calling Get, Peek, Set, Update, or Touch on s inside fn will
+// deadlock). If fn panics, s's lock is released and the previous value remains
+// unchanged.
+func (s *State[T]) Update(fn func(T) T) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			s.mu.Unlock()
+		}
+	}()
+	next := fn(s.val)
+	if stateValueEqual(&s.val, &next) {
+		return
+	}
+	s.val = next
+	s.gen++
+	locked = false
 	s.notifyLocked()
 }
 
