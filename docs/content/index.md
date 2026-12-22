@@ -18,70 +18,32 @@ actions = [
 
 ```lineform inspector
 @title "Etch Architecture Layers"
+@projection iso
+@origin [10, 17]
 
-@style pub { color=cyan style=signal }
-@style core { style=signal accent }
-
-row gap=1.8 align=center {
-  app: box "Your app" sub="Composes any public\npackage directly" size=[9.8, 5.2] fill=solid ports=[
-    { id="kit", side=e, along=0.3 },
-    { id="ui", side=e, along=0.7 }
-  ] detail="Composes any public package directly — etch, ui, kit/*, motion, gfx/*, sys/*, i18n, native/*"
-  stack: group "Imports Only Point Down (TestSemanticTierImportDAG)" padding=0.8 {
-    col gap=1.1 align=stretch {
-      row gap=1.4 align=stretch {
-        l3: box "L3 · Headless kit" sub="Accessible widgets · public APIs only (no etch)" fill=dots ports=[
-          { id="in", side=w, along=0.5 },
-          { id="out", side=s, along=0.5 }
-        ] detail="Accessible unstyled widgets over public APIs only — zero internal/* or etch"
-        svc: box "Host services & native" sub="sys/{dialog,menu,shell} · native/{macos,windows}" ports=[
-          { id="out", side=s, along=0.5 }
-        ] detail="Whitelisted root etch importers; native/linux omits etch"
-      }
-      row gap=1.4 align=stretch {
-        l2: box "L2 · Retained UI" sub="SoA arena · scopes · ui/layout*.go · segments" fill=grid color=blue ports=[
-          { id="app", side=w, along=0.5 },
-          { id="kit", side=n, along=0.5 },
-          { id="host", side=e, along=0.5 },
-          { id="sys", side=s, along=0.5 }
-        ] detail="SoA arena, fine-grained scopes, ui/layout*.go, and retained segments"
-        host: box "Root · etch" sub="Windows · flyouts · main-thread host" color=cyan ports=[
-          { id="svc", side=n, along=0.5 },
-          { id="ui", side=w, along=0.5 },
-          { id="l1", side=s, along=0.5 }
-        ] detail="Root etch windows and flyouts, sitting above L1 internal/rt"
-      }
-      row gap=1.4 align=stretch {
-        sys: box "sys/* · i18n" sub="Clipboard · input · theme · locale · watch" detail="Cross-platform zero-CGO services; sys/transfer is a 0-import leaf"
-        l1: box "L1 · Compositor" sub="ChannelBank · scroll · HitIndex · DirtyGrid" accent ports=[
-          { id="in", side=n, along=0.5 },
-          { id="l0", side=s, along=0.5 }
-        ] detail="ChannelBank motion, inertial scroll, HitIndex, DirtyGrid, and Residency"
-      }
-      row gap=1.4 align=stretch {
-        sub: box "OS substrate (c0)" sub="Zero-CGO AppKit, Win32, and Wayland" fill=solid ports=[
-          { id="sys", side=n, along=0.5 },
-          { id="drv", side=e, along=0.5 }
-        ] detail="Zero-CGO drivers (c0, purego, wlx) for AppKit, Win32, and Wayland"
-        l0: box "L0 · Graphics" sub="GPUScene · RDGCompiler · Metal / D3D12 / Vk / SW" fill=hatch ports=[
-          { id="in", side=n, along=0.5 },
-          { id="drv", side=w, along=0.5 }
-        ] detail="GPUScene, RDGCompiler, and Metal / D3D12 / Vulkan / Software backends"
-      }
-    }
-  }
+stack dz=3 {
+  os: plate "Platform" size=[8, 8] fill=solid detail="Windows, input, menus, dialogs, and system services"
+  l0: plate "Render graph" size=[8, 8] fill=hatch detail="Turns GPUScene into TBDR/IMR GPU passes"
+  l1: plate "Compositor" size=[8, 8] accent detail="ChannelBank motion, inertial scroll, hit-testing, and dirty rects"
+  l2: plate "Retained UI" size=[8, 8] fill=grid detail="Arena nodes, fine-grained scopes, and layout cache"
+  l3: plate "Headless kit" size=[8, 8] fill=dots detail="Accessible unstyled widgets over public APIs only"
+  app: plate "Your app" size=[8, 8] fill=none detail="Composes any public layer directly"
 }
 
-app.kit -> stack.l3.in use=pub
-app.ui -> stack.l2.app
-stack.l3.out -> stack.l2.kit "public only" use=core
-stack.svc.out -> stack.host.svc "etch hooks"
-stack.l2.host -> stack.host.ui
-stack.l2.sys -> stack.sys#n
-stack.host.l1 -> stack.l1.in use=pub
-stack.sys#s -> stack.sub.sys
-stack.l1.l0 -> stack.l0.in use=core
-stack.l0.drv -> stack.sub.drv "os/driver"
+app -> l3 style=signal
+l3 -> l2 style=signal
+l2 -> l1 style=signal
+l1 -> l0 style=signal
+l0 -> os style=signal
+
+note app "Builds on any public layer" side=e
+note l3 "Accessible widgets, unstyled" side=e
+note l2 "Rebuilds only what state touches" side=e
+note l1 "Motion, scrolling and hit-testing" side=e
+note l0 "Turns the scene into GPU passes" side=e
+note os "Windows, input and system services" side=e
+
+dim [-0.2, 5] .. [-0.2, 21] "imports only point down" offset=0
 ```
 
 ::::
