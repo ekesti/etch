@@ -74,6 +74,8 @@ func (v *Root) emitTextNode(id NodeID, ws *emitWalkState, box *layoutBox, st *la
 	return itemStart, uint32(v.enc.ItemCount()), sk
 }
 
+const nearUnitRasterScaleThreshold float32 = 1.2
+
 func (v *Root) resolveGlyphRenderMode(fontSize float32, inDynScale bool) (surfScale, rasterScale float32, vectorMode bool) {
 	surfScale = float32(1)
 	xfScale := float32(1)
@@ -92,9 +94,11 @@ func (v *Root) resolveGlyphRenderMode(fontSize float32, inDynScale bool) (surfSc
 		}
 	}
 	rasterScale = surfScale
-	// Keep atlas rasterScale fixed at surfScale during downscale/near-unit transitions
-	// (e.g. 0.85..1.0 card/desk motion) to prevent mid-animation bitmap-swap jitter.
-	if xfScale > 1.05 {
+	// Keep atlas rasterScale fixed at surfScale during downscale and subtle near-unit
+	// scale pops (e.g. 0.85..1.0 reveals, 1.08..1.0 depth settles, or bouncy overshoot)
+	// so Frame 0 and settled 1.0x share identical glyph atlas entries without
+	// mid-animation bitmap-swap jitter or CacheScaled invalidation.
+	if xfScale > nearUnitRasterScaleThreshold {
 		rasterScale = min(max(float32(math.Round(float64(surfScale*xfScale)*4))/4, 0.5), 8.0)
 	}
 	if fontSize <= 0 {

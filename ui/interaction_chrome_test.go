@@ -248,7 +248,7 @@ func TestAccessPressEventKindFloatExprBoundsAndConcurrentResources(t *testing.T)
 	var resStore Resources
 	scrollSt := &ScrollState{}
 	clicked := false
-	var exceedClamped, exceedRemap, exceedUpscale, exceedUnbounded, exceedBezierOvershoot, exceedCustomCurve bool
+	var exceedClamped, exceedRemap, exceedSubtlePop, exceedUpscale, exceedUnbounded, exceedBezierOvershoot, exceedCustomCurve bool
 
 	v := newView(rt.NewSurface(nil, 300, 200, 1), func(c *Ctx) {
 		resStore = c.Resources()
@@ -256,12 +256,14 @@ func TestAccessPressEventKindFloatExprBoundsAndConcurrentResources(t *testing.T)
 		clampedLerp := Lerp(c, 0.38, 1.0, raw.Clamp(c, 0, 1))
 		prog := Spring(c, 1, SpringSpec{Stiffness: 380, Damping: 32, Mass: 1}, 0)
 		remapped := prog.Remap(c, 0, 1, 0.9, 1.0)
-		upscale := Lerp(c, 0.9, 1.5, prog)
+		subtlePop := Lerp(c, 1.0, 1.08, prog)
+		upscale := Lerp(c, 0.9, 2.0, prog)
 		unboundedF := scrollSt.OffsetY(c)
-		bezierOver := Transition(c, 1, TransitionSpec{Duration: 200 * time.Millisecond, Bezier: [4]float32{0.34, 1.56, 0.64, 1}}, 0)
+		bezierOver := Transition(c, 1.45, TransitionSpec{Duration: 200 * time.Millisecond, Bezier: [4]float32{0.34, 1.56, 0.64, 1}}, 0)
 		customCurve := Transition(c, 1, TransitionSpec{Duration: 200 * time.Millisecond, Curve: func(u float32) float32 { return u * 1.4 }}, 0.8)
 		exceedClamped = c.v.scaleFloatExceedsUnit(clampedLerp)
 		exceedRemap = c.v.scaleFloatExceedsUnit(remapped)
+		exceedSubtlePop = c.v.scaleFloatExceedsUnit(subtlePop)
 		exceedUpscale = c.v.scaleFloatExceedsUnit(upscale)
 		exceedUnbounded = c.v.scaleFloatExceedsUnit(unboundedF)
 		exceedBezierOvershoot = c.v.scaleFloatExceedsUnit(bezierOver)
@@ -287,9 +289,9 @@ func TestAccessPressEventKindFloatExprBoundsAndConcurrentResources(t *testing.T)
 	if resStore == nil {
 		t.Fatal("expected non-nil Ctx.Resources()")
 	}
-	if exceedClamped || exceedRemap || !exceedUpscale || !exceedUnbounded || !exceedBezierOvershoot || !exceedCustomCurve {
-		t.Fatalf("unexpected scaleFloatExceedsUnit results: clamped=%v remap=%v upscale=%v unbounded=%v bezierOver=%v custom=%v",
-			exceedClamped, exceedRemap, exceedUpscale, exceedUnbounded, exceedBezierOvershoot, exceedCustomCurve)
+	if exceedClamped || exceedRemap || exceedSubtlePop || !exceedUpscale || !exceedUnbounded || !exceedBezierOvershoot || !exceedCustomCurve {
+		t.Fatalf("unexpected scaleFloatExceedsUnit results: clamped=%v remap=%v subtlePop=%v upscale=%v unbounded=%v bezierOver=%v custom=%v",
+			exceedClamped, exceedRemap, exceedSubtlePop, exceedUpscale, exceedUnbounded, exceedBezierOvershoot, exceedCustomCurve)
 	}
 
 	v.dispatchEvent(input.SurfaceEvent{

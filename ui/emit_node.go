@@ -174,6 +174,8 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 	pushedXF2 := false
 	pushedDynamicXF := false
 	pushedDynamicScale := false
+	boundVectorScale := false
+	boundRot := false
 	var xfIdx, animXFSlot, animParXF uint16
 	var tr *transformNodeState
 	if vis.HasTransform {
@@ -227,8 +229,7 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 				t2, baseT2 := buildLocalTransform2D(tr, box)
 				xf2 := v.enc.PushLocalTransform2D(t2, false)
 				animXFSlot, animParXF = xf2, parXFIdx
-				boundCh, boundScaleRot := v.bindTransformChannels(id, xf2, parXFIdx, baseT2, box, dmgRect, tr)
-				_ = boundScaleRot
+				boundCh, _, _ := v.bindTransformChannels(id, xf2, parXFIdx, baseT2, box, dmgRect, tr)
 				if interactiveHasXF {
 					v.bindInteractiveTransforms(id, hdr.Gen, xf2, box, tr, dmgRect, in.interactive)
 				}
@@ -247,16 +248,12 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 			t2, baseT2 := buildLocalTransform2D(tr, box)
 			xfIdx = v.enc.PushLocalTransform2D(t2, false)
 			animXFSlot, animParXF = xfIdx, parXFIdx
-			boundCh, boundScaleRot := false, false
+			boundCh := false
 			if tr != nil {
-				boundCh, boundScaleRot = v.bindTransformChannels(id, xfIdx, parXFIdx, baseT2, box, dmgRect, tr)
+				boundCh, boundVectorScale, boundRot = v.bindTransformChannels(id, xfIdx, parXFIdx, baseT2, box, dmgRect, tr)
 			}
 			if interactiveHasXF {
 				v.bindInteractiveTransforms(id, hdr.Gen, xfIdx, box, tr, dmgRect, in.interactive)
-			}
-			if boundScaleRot {
-				pushedDynamicScale = true
-				ws.dynamicScaleDepth++
 			}
 			if !boundCh && parXFIdx != 0 && ws.dynamicXFDepth > 0 {
 				v.enc.BindChannel(rt.ChannelBind{TargetKind: rt.TargetTransform2D, TargetSlot: uint32(xfIdx), ParentXF: parXFIdx, BaseTransform: t2, Bounds: dmgRect})
@@ -376,6 +373,7 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 		})
 	}
 	pushedInterOpLayer := false
+	cachesBitmap := false
 	if pushedEffectLayer {
 		layerLocalRect := rect
 		if vis.CacheMode != CacheNone {
@@ -400,6 +398,7 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 				cacheFlags |= scene.LayerCacheScaled
 			}
 		}
+		cachesBitmap = cacheKey != 0 && layerLocalRect.W > 0 && layerLocalRect.H > 0 && !boundRot && (tr == nil || !tr.hasRot || tr.rot == 0)
 		op := scene.LayerOp{
 			Kind: scene.LayerOpPush, Blend: scene.BlendMode(vis.Blend), CacheFlags: cacheFlags,
 			EffectPad: uint16(math.Ceil(float64(effBlur * 2))), Opacity: initOpacity, BlurRadius: effBlur, ColorFilter: effCF, Bounds: layerBounds,
@@ -429,6 +428,13 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 				v.bindInteractiveOpacity(id, hdr.Gen, uint32(opIdx), initOpacity, layerBounds, in.interactive)
 			}
 		}
+	}
+	// Cached axis-aligned bitmap layers rasterize once into a persistent offscreen
+	// texture and GPU-scale it, so do not force unsmoothed vector glyph outlines
+	// for this node's own bound scale (rotation bypasses cache and still uses vector).
+	if !pushedDynamicScale && (boundRot || (boundVectorScale && !cachesBitmap)) {
+		pushedDynamicScale = true
+		ws.dynamicScaleDepth++
 	}
 	if backdropActive {
 		extra0, rFl := rt.PackRadii4(vis.Radii)
@@ -1443,14 +1449,14 @@ func (v *Root) bindInteractiveFg(id NodeID, gen uint32, startSlot, endSlot uint3
 	emit(rt.EventFocusVisible, spec.Focus)
 }
 
-func (v *Root) bindTransformChannels(id NodeID, xfIdx, parentXF uint16, base scene.Transform2D, box *layoutBox, rect geom.RectF, tr *transformNodeState) (bound, boundScaleOrRot bool) {
+func (v *Root) bindTransformChannels(id NodeID, xfIdx, parentXF uint16, base scene.Transform2D, box *layoutBox, rect geom.RectF, tr *transformNodeState) (bound, boundVectorScale, boundRot bool) {
 	chX, _, okX := v.resolveFloatChannel(tr.chX, &v.ctx)
 	chY, _, okY := v.resolveFloatChannel(tr.chY, &v.ctx)
 	chSX, _, okSX := v.resolveFloatChannel(tr.chSX, &v.ctx)
 	chSY, _, okSY := v.resolveFloatChannel(tr.chSY, &v.ctx)
 	chRot, _, okRot := v.resolveFloatChannel(tr.chRot, &v.ctx)
 	if !okX && !okY && !okSX && !okSY && !okRot {
-		return false, false
+		return false, false, false
 	}
 	var axX, axY float32
 	if okX {
@@ -1480,18 +1486,22 @@ func (v *Root) bindTransformChannels(id NodeID, xfIdx, parentXF uint16, base sce
 		cb.OriginX, cb.OriginY = transformOriginXY(tr, box)
 	}
 	v.enc.BindChannel(cb)
-	needsVectorScale := okRot || (okSX && v.scaleFloatExceedsUnit(tr.chSX)) || (okSY && v.scaleFloatExceedsUnit(tr.chSY))
-	return true, needsVectorScale
+	needsVectorScale := (okSX && v.scaleFloatExceedsUnit(tr.chSX)) || (okSY && v.scaleFloatExceedsUnit(tr.chSY))
+	return true, needsVectorScale, okRot
 }
 
+const dynamicScaleVectorThreshold float32 = 1.5
+
 // scaleFloatExceedsUnit reports whether a dynamically bound scale channel may
-// exceed unit scale (>1.05x) or flip sign. Bounded downscale expressions
-// (e.g. 0.38..1.0 scene transitions or 0.8..1.0 popover reveals) stay crisp on
-// native surfScale bitmap glyphs without paying per-pixel Slug curve cost.
+// exceed the bitmap-glyph magnification threshold (>1.5x), flip sign (<0), or
+// vary unboundedly. Bounded downscales and subtle near-unit scale animations
+// (e.g. 0.38..1.0 transitions, 0.85..1.0 reveals, or 1.08..1.0 depth settles)
+// stay on native OS font-smoothed KindGlyphRun bitmaps without snapping to
+// unsmoothed Slug KindCurve outlines during flight.
 func (v *Root) scaleFloatExceedsUnit(f Channel) bool {
 	if f.handle == 0 {
-		return f.val < 0 || f.val > 1.05
+		return f.val < 0 || f.val > dynamicScaleVectorThreshold
 	}
 	fe, ok := v.ctx.floatExprAt(f.handle)
-	return !ok || !fe.bounded || fe.lo < 0 || fe.hi > 1.05
+	return !ok || !fe.bounded || fe.lo < 0 || fe.hi > dynamicScaleVectorThreshold
 }

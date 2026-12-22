@@ -13,8 +13,8 @@ import (
 	"ekesti.dev/etch/internal/gfx/scene"
 	"ekesti.dev/etch/internal/gfx/textbridge"
 	"ekesti.dev/etch/internal/gpu/software"
-	"ekesti.dev/etch/internal/rt"
 	"ekesti.dev/etch/internal/os/input"
+	"ekesti.dev/etch/internal/rt"
 )
 
 func TestAtlasLifecycleMakeRoomAndRepackInvalidation(t *testing.T) {
@@ -481,4 +481,301 @@ func TestEmitParityFiltersBordersRichTextSelectableHover3D(t *testing.T) {
 		t.Fatalf("expected BindScaleX(2.5) to scale X independently and chain into Transform3D child translation (37.5, 25)")
 	}
 	_ = geom.RectF{}
+}
+
+func countTextSceneKinds(sc *scene.GPUScene) (glyphRuns, curves int) {
+	for _, it := range sc.Items {
+		switch k, _, _ := scene.UnpackItemKind(it.Kind); k {
+		case scene.KindGlyphRun:
+			glyphRuns++
+		case scene.KindCurve:
+			curves++
+		}
+	}
+	return glyphRuns, curves
+}
+
+func glyphRunMetricsSnapshot(sc *scene.GPUScene) []scene.GlyphMetric {
+	var out []scene.GlyphMetric
+	for _, it := range sc.Items {
+		if k, _, _ := scene.UnpackItemKind(it.Kind); k != scene.KindGlyphRun {
+			continue
+		}
+		first := int(math.Float32bits(it.Param[0]))
+		count := int(it.Param[1])
+		for i := first; i < first+count && i < len(sc.Glyphs); i++ {
+			mi := int(sc.Glyphs[i].MetricIdx)
+			if mi < len(sc.GlyphMetrics) {
+				out = append(out, sc.GlyphMetrics[mi])
+			}
+		}
+	}
+	return out
+}
+
+func platformSupportsGlyphPath(v *Root) bool {
+	if v == nil || v.textSys == nil {
+		return false
+	}
+	lay := v.textSys.Layout(text.Params{Text: "Ag", Style: text.Style{Size: 16}})
+	if lay == nil || len(lay.Lines) == 0 {
+		return false
+	}
+	for _, g := range lay.Lines[0].Glyphs {
+		if g.Font != nil && len(text.GlyphPath(g.Font, g.ID)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func TestDynamicScaleTextBitmapVsVectorPolicy(t *testing.T) {
+	t.Run("SubtleScale108KeepsGlyphRunAndUniformRasterScale", func(t *testing.T) {
+		sr := software.NewRenderer(300, 160, 2)
+		defer sr.Destroy()
+
+		target := NewState[float32](1.0)
+		tick := NewState(0)
+		v := newHeadlessView(sr, 300, 160, 2, func(c *Ctx) {
+			_ = tick.Get(c)
+			s := Spring(c, target.Get(c), SpringSnappy(), 1.08)
+			Box(c).Fill().Bg(Hex(0x141414)).Body(func() {
+				Box(c).Size(Px(200), Px(60)).Bg(Hex(0x222222)).
+					TransformOrigin(0.5, 0.5).
+					Bind().Scale(s).Node().
+					Body(func() {
+						Text(c, "Card Heading", text.Style{Size: 13})
+					})
+			})
+		}, RootOpts{DisableTasks: true})
+		defer v.Detach()
+
+		// Frame 0 (enter start at 1.08 -> 1.0) must emit native KindGlyphRun (zero KindCurve).
+		now := 16 * time.Millisecond
+		_, _ = v.stepFrame(16*time.Millisecond, now)
+		ws0 := v.surf.WorkScene()
+		runs0, curves0 := countTextSceneKinds(ws0)
+		if runs0 == 0 || curves0 != 0 {
+			t.Fatalf("1.08->1.0 frame 0 emitted glyphRuns=%d curves=%d, want >0 and 0", runs0, curves0)
+		}
+		metrics0 := glyphRunMetricsSnapshot(ws0)
+		if len(metrics0) == 0 {
+			t.Fatal("expected non-empty glyph metrics on frame 0")
+		}
+
+		// Mid-flight during 1.08 -> 1.0 keeps KindGlyphRun with zero KindCurve.
+		for range 8 {
+			now += 16 * time.Millisecond
+			_, _ = v.stepFrame(16*time.Millisecond, now)
+			runs, curves := countTextSceneKinds(v.surf.WorkScene())
+			if runs == 0 || curves != 0 {
+				t.Fatalf("1.08->1.0 mid-flight emitted glyphRuns=%d curves=%d, want >0 and 0", runs, curves)
+			}
+		}
+
+		// Settle at 1.0 and trigger an L2 rebuild: glyph metrics must match Frame 0 (same rasterScale=surfScale).
+		for range 60 {
+			now += 16 * time.Millisecond
+			_, _ = v.stepFrame(16*time.Millisecond, now)
+		}
+		tick.Set(1)
+		now += 16 * time.Millisecond
+		_, _ = v.stepFrame(16*time.Millisecond, now)
+		wsRest := v.surf.WorkScene()
+		runsRest, curvesRest := countTextSceneKinds(wsRest)
+		if runsRest == 0 || curvesRest != 0 {
+			t.Fatalf("settled 1.0 emitted glyphRuns=%d curves=%d, want >0 and 0", runsRest, curvesRest)
+		}
+		metricsRest := glyphRunMetricsSnapshot(wsRest)
+		if len(metricsRest) != len(metrics0) {
+			t.Fatalf("glyph metric count changed from 1.08 to 1.0: %d vs %d", len(metrics0), len(metricsRest))
+		}
+		for i := range metrics0 {
+			if metricsRest[i].W != metrics0[i].W || metricsRest[i].H != metrics0[i].H ||
+				metricsRest[i].DU != metrics0[i].DU || metricsRest[i].DV != metrics0[i].DV {
+				t.Fatalf("glyph[%d] atlas metric mismatch between 1.08 and 1.0: frame0=%+v rest=%+v", i, metrics0[i], metricsRest[i])
+			}
+		}
+
+		// Exit animation (1.0 -> 1.08) also keeps KindGlyphRun (zero KindCurve) throughout flight.
+		target.Set(1.08)
+		for range 12 {
+			now += 16 * time.Millisecond
+			_, _ = v.stepFrame(16*time.Millisecond, now)
+			runs, curves := countTextSceneKinds(v.surf.WorkScene())
+			if runs == 0 || curves != 0 {
+				t.Fatalf("1.0->1.08 exit flight emitted glyphRuns=%d curves=%d, want >0 and 0", runs, curves)
+			}
+		}
+	})
+
+	t.Run("LargeDynamicScaleAndRotateEmitKindCurve", func(t *testing.T) {
+		vScale := newHeadlessView(nil, 300, 160, 2, func(c *Ctx) {
+			s := Spring(c, 2.0, SpringSnappy(), 1.0)
+			Box(c).Size(Px(200), Px(60)).Bind().Scale(s).Node().Body(func() {
+				Text(c, "Zooming", text.Style{Size: 14})
+			})
+		}, RootOpts{DisableTasks: true})
+		defer vScale.Detach()
+
+		_, _ = vScale.stepFrame(16*time.Millisecond, 16*time.Millisecond)
+		hasPaths := platformSupportsGlyphPath(vScale)
+		runsS, curvesS := countTextSceneKinds(vScale.surf.WorkScene())
+		if hasPaths && (curvesS == 0 || runsS != 0) {
+			t.Fatalf("1.0->2.0 dynamic scale emitted glyphRuns=%d curves=%d, want 0 and >0", runsS, curvesS)
+		}
+
+		vRot := newHeadlessView(nil, 300, 160, 2, func(c *Ctx) {
+			r := Spring(c, 0.25, SpringSnappy(), 0)
+			Box(c).Size(Px(200), Px(60)).Bind().Rotate(r).Node().Body(func() {
+				Text(c, "Rotating", text.Style{Size: 14})
+			})
+		}, RootOpts{DisableTasks: true})
+		defer vRot.Detach()
+
+		_, _ = vRot.stepFrame(16*time.Millisecond, 16*time.Millisecond)
+		runsR, curvesR := countTextSceneKinds(vRot.surf.WorkScene())
+		if hasPaths && (curvesR == 0 || runsR != 0) {
+			t.Fatalf("Bind().Rotate emitted glyphRuns=%d curves=%d, want 0 and >0", runsR, curvesR)
+		}
+
+		vFlip := newHeadlessView(nil, 300, 160, 2, func(c *Ctx) {
+			s := Spring(c, 1.0, SpringSnappy(), -1.0)
+			Box(c).Size(Px(200), Px(60)).Bind().ScaleX(s).Node().Body(func() {
+				Text(c, "Flipped", text.Style{Size: 14})
+			})
+		}, RootOpts{DisableTasks: true})
+		defer vFlip.Detach()
+
+		_, _ = vFlip.stepFrame(16*time.Millisecond, 16*time.Millisecond)
+		runsF, curvesF := countTextSceneKinds(vFlip.surf.WorkScene())
+		if hasPaths && (curvesF == 0 || runsF != 0) {
+			t.Fatalf("negative scale (-1.0->1.0) emitted glyphRuns=%d curves=%d, want 0 and >0", runsF, curvesF)
+		}
+	})
+
+	t.Run("CacheScaledEmitsGlyphRunAndHitsAcrossScale", func(t *testing.T) {
+		sr := software.NewRenderer(260, 140, 2)
+		defer sr.Destroy()
+
+		target := NewState[float32](1.0)
+		tick := NewState(0)
+		v := newHeadlessView(sr, 260, 140, 2, func(c *Ctx) {
+			_ = tick.Get(c)
+			s := Spring(c, target.Get(c), SpringSnappy(), 1.08)
+			Box(c).Fill().Bg(Hex(0x141414)).Body(func() {
+				Box(c).Size(Px(160), Px(60)).Bg(Hex(0x1E293B)).Radius(8).
+					TransformOrigin(0.5, 0.5).
+					Cache(CacheScaled).
+					Bind().Scale(s).Node().
+					Body(func() {
+						Text(c, "Cached Card", text.Style{Size: 13})
+					})
+			})
+		}, RootOpts{DisableTasks: true})
+		defer v.Detach()
+
+		now := 16 * time.Millisecond
+		_, _ = v.stepFrame(16*time.Millisecond, now)
+		if st := v.surf.LastStats; st.CachedLayerMisses != 1 || st.CachedLayerHits != 0 {
+			t.Fatalf("frame 0 CacheScaled stats = (hits=%d, misses=%d), want (0, 1)", st.CachedLayerHits, st.CachedLayerMisses)
+		}
+		if runs, curves := countTextSceneKinds(v.surf.WorkScene()); runs == 0 || curves != 0 {
+			t.Fatalf("CacheScaled 1.08->1.0 emitted glyphRuns=%d curves=%d, want >0 and 0", runs, curves)
+		}
+		cachedMetrics0 := glyphRunMetricsSnapshot(v.surf.WorkScene())
+		if len(cachedMetrics0) == 0 {
+			t.Fatal("expected non-empty glyph metrics inside CacheScaled on frame 0")
+		}
+
+		var hits, misses uint32
+		for range 40 {
+			now += 16 * time.Millisecond
+			_, _ = v.stepFrame(16*time.Millisecond, now)
+			st := v.surf.LastStats
+			hits += st.CachedLayerHits
+			misses += st.CachedLayerMisses
+		}
+		if hits < 15 || misses != 0 {
+			t.Fatalf("CacheScaled 1.08->1.0 flight stats = (hits=%d, misses=%d), want hits>=15 misses=0", hits, misses)
+		}
+
+		// Settle and trigger an L2 rebuild at 1.0: glyph metrics must remain identical
+		// to Frame 0 (same rasterScale=surfScale, zero atlas-scale weight/size jump).
+		for range 40 {
+			now += 16 * time.Millisecond
+			_, _ = v.stepFrame(16*time.Millisecond, now)
+		}
+		tick.Set(1)
+		now += 16 * time.Millisecond
+		_, _ = v.stepFrame(16*time.Millisecond, now)
+		if runs, curves := countTextSceneKinds(v.surf.WorkScene()); runs == 0 || curves != 0 {
+			t.Fatalf("CacheScaled settled 1.0 emitted glyphRuns=%d curves=%d, want >0 and 0", runs, curves)
+		}
+		cachedMetricsRest := glyphRunMetricsSnapshot(v.surf.WorkScene())
+		if len(cachedMetricsRest) != len(cachedMetrics0) {
+			t.Fatalf("CacheScaled glyph metric count changed from 1.08 to 1.0: %d vs %d", len(cachedMetrics0), len(cachedMetricsRest))
+		}
+		for i := range cachedMetrics0 {
+			if cachedMetricsRest[i].W != cachedMetrics0[i].W || cachedMetricsRest[i].H != cachedMetrics0[i].H ||
+				cachedMetricsRest[i].DU != cachedMetrics0[i].DU || cachedMetricsRest[i].DV != cachedMetrics0[i].DV {
+				t.Fatalf("CacheScaled glyph[%d] metric mismatch between 1.08 and 1.0: frame0=%+v rest=%+v", i, cachedMetrics0[i], cachedMetricsRest[i])
+			}
+		}
+
+		// CacheScaled with large bounded scale (1.0 -> 1.8, exceeding 1.5x) still emits KindGlyphRun into the cached bitmap.
+		srLarge := software.NewRenderer(300, 180, 2)
+		defer srLarge.Destroy()
+		largeTarget := NewState[float32](1.0)
+		vLarge := newHeadlessView(srLarge, 300, 180, 2, func(c *Ctx) {
+			s := Spring(c, largeTarget.Get(c), SpringSnappy())
+			Box(c).Fill().Bg(Hex(0x141414)).Body(func() {
+				Box(c).Size(Px(120), Px(50)).Bg(Hex(0x1E293B)).
+					TransformOrigin(0.5, 0.5).
+					Cache(CacheScaled).
+					Bind().Scale(s).Node().
+					Body(func() {
+						Text(c, "Scaled Cache", text.Style{Size: 13})
+					})
+			})
+		}, RootOpts{DisableTasks: true})
+		defer vLarge.Detach()
+
+		nowL := 16 * time.Millisecond
+		_, _ = vLarge.stepFrame(16*time.Millisecond, nowL)
+		largeTarget.Set(1.8)
+		nowL += 16 * time.Millisecond
+		_, _ = vLarge.stepFrame(16*time.Millisecond, nowL)
+		if runs, curves := countTextSceneKinds(vLarge.surf.WorkScene()); runs == 0 || curves != 0 {
+			t.Fatalf("CacheScaled 1.0->1.8 emitted glyphRuns=%d curves=%d, want >0 and 0", runs, curves)
+		}
+		var lHits, lMisses uint32
+		for range 30 {
+			nowL += 16 * time.Millisecond
+			_, _ = vLarge.stepFrame(16*time.Millisecond, nowL)
+			st := vLarge.surf.LastStats
+			lHits += st.CachedLayerHits
+			lMisses += st.CachedLayerMisses
+		}
+		if lHits < 15 || lMisses != 0 {
+			t.Fatalf("CacheScaled 1.0->1.8 flight stats = (hits=%d, misses=%d), want hits>=15 misses=0", lHits, lMisses)
+		}
+
+		// CacheScaled combined with Bind().Rotate(...) bypasses cache when rotated, so it must still use KindCurve.
+		vCacheRot := newHeadlessView(nil, 260, 140, 2, func(c *Ctx) {
+			s := Spring(c, 1.08, SpringSnappy(), 1.0)
+			r := Spring(c, 0.3, SpringSnappy(), 0)
+			Box(c).Size(Px(160), Px(60)).Cache(CacheScaled).Bind().Scale(s).Rotate(r).Node().Body(func() {
+				Text(c, "Cached Rot", text.Style{Size: 13})
+			})
+		}, RootOpts{DisableTasks: true})
+		defer vCacheRot.Detach()
+
+		_, _ = vCacheRot.stepFrame(16*time.Millisecond, 16*time.Millisecond)
+		if platformSupportsGlyphPath(vCacheRot) {
+			if runs, curves := countTextSceneKinds(vCacheRot.surf.WorkScene()); curves == 0 || runs != 0 {
+				t.Fatalf("CacheScaled + Bind().Rotate emitted glyphRuns=%d curves=%d, want 0 and >0", runs, curves)
+			}
+		}
+	})
 }
