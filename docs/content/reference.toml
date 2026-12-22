@@ -10,6 +10,12 @@ search = true
 [order]
 "." = [
   "packages",
+  "core",
+  "motion",
+  "kit",
+  "graphics",
+  "platform",
+  "tooling",
   "etch-and-ui-api",
   "motion-and-testing-api",
   "kit-api",
@@ -17,4 +23,46 @@ search = true
   "sys-api",
   "native-api",
   "cli",
+]
+"core" = [
+  "app-and-windows",
+  "roots-scopes-and-state",
+  "layout",
+  "styling-and-chrome",
+  "text",
+  "input-focus-and-access",
+  "overlays",
+]
+"motion" = [
+  "specs-and-channels",
+  "presence-and-flip",
+  "scroll-and-pan",
+]
+"kit" = [
+  "control",
+  "edit",
+  "collection",
+  "nav",
+  "overlay",
+  "pane",
+  "focus",
+]
+"graphics" = [
+  "geom-and-canvas",
+  "svg",
+  "shaders-wgsl",
+  "external-textures-and-backends",
+]
+"platform" = [
+  "menus-dialogs-clipboard",
+  "shell-and-system",
+  "input-and-a11y",
+  "i18n-and-locale",
+  "native",
+]
+"tooling" = [
+  "cli",
+  "ctl",
+  "uitest",
+  "diagnostics",
 ]
