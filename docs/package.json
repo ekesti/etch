@@ -11,12 +11,8 @@
   },
   "devDependencies": {
     "@ekesti/brand": "^0.1.0",
-    "@ekesti/prophecy": "^0.2.2",
+    "@ekesti/prophecy": "^0.2.3",
     "@ppcp/benchmark": "^0.1.1",
     "@sveltejs/adapter-vercel": "^7.0.5"
-  },
-  "overrides": {
-    "lineform": "file:../../../Ekesti/lineform/packages/lineform",
-    "@lineform/svelte": "file:../../../Ekesti/lineform/packages/svelte"
   }
 }
