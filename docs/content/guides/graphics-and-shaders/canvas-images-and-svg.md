@@ -273,7 +273,7 @@ Attaches `ui.Access{Role: input.RoleImage, Label: Alt}`.
 `ekesti.dev/etch/gfx/svg` compiles SVG XML — or programmatic Go vector ops (`svg.NewDoc` / `svg.NewDocWith`) — into a flat, immutable, goroutine-safe `*svg.Doc` for zero-alloc emission onto the GPU curve pipeline:
 
 ```lineform
-title "Pure-Go gfx/svg Compilation & GPU Curve Emission"
+@title "Pure-Go gfx/svg Compilation & GPU Curve Emission"
 
 row gap=2 align=center {
   xml: box "SVG XML" detail="Embedded via //go:embed bytes"
@@ -283,10 +283,7 @@ row gap=2 align=center {
   gpu: store "CurveTable" fill=solid detail="Zero-alloc curve command emission onto the GPU pipeline"
 }
 
-xml -> dom style=signal
-dom -> css style=signal
-css -> doc style=signal
-doc -> gpu style=signal
+xml -> dom -> css -> doc -> gpu style=signal
 ```
 
 ```go [icon_button.go]

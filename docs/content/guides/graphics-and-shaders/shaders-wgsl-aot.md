@@ -9,7 +9,11 @@ description = "Etch's pure-Go gogpu/naga AOT WGSL shader pipeline: *.etch.wgsl a
 Author fragment shaders once in standard W3C WGSL (`*.etch.wgsl`). `go tool etch shaders` compiles them ahead of time via pure-Go `gogpu/naga` :badge[CGO_ENABLED=0]{variant="accent"} into OS-build-tagged Go files with **zero runtime compiler bloat**.
 
 ```lineform
-title "AOT WGSL Shader Compilation Pipeline (Only CLI Links naga)"
+@title "AOT WGSL Shader Compilation Pipeline (Only CLI Links naga)"
+
+@style gpu_backend {
+  fill=solid
+}
 
 row gap=2.5 align=center {
   wgsl: box "*.etch.wgsl" detail="Standard W3C WGSL authored once with // etch:shader directives"
@@ -17,7 +21,7 @@ row gap=2.5 align=center {
     naga: box "etch shaders" accent detail="Pure-Go gogpu/naga compiler; zero runtime shader compiler bloat"
     cache: store ".etch/cache" fill=dots detail="SHA-256 content-addressed cache with sub-ms hits"
   }
-  group gen "OS-Tagged Go Payloads" badge="1 PER BIN" {
+  gen: group "OS-Tagged Go Payloads" badge="1 PER BIN" {
     col gap=1 align=stretch {
       msl: box "MSL 3.0 / MTLLib" detail="shaders_darwin_gen.go"
       hlsl: box "HLSL SM 5.1" detail="shaders_windows_gen.go"
@@ -25,25 +29,23 @@ row gap=2.5 align=center {
       cpu: box "WithSoftware" fill=hatch detail="Optional Go fallback function"
     }
   }
-  group run "Target Backends" badge="RUNTIME" {
+  run: group "Target Backends" badge="RUNTIME" {
     col gap=1 align=stretch {
-      metal: box "Metal 3" fill=solid detail="macOS"
-      d3d: box "Direct3D 12" fill=solid detail="Windows · d3dcompiler_47.dll"
-      vk: box "Vulkan 1.3" fill=solid detail="Linux"
+      metal: box "Metal 3" use=gpu_backend detail="macOS"
+      d3d: box "Direct3D 12" use=gpu_backend detail="Windows · d3dcompiler_47.dll"
+      vk: box "Vulkan 1.3" use=gpu_backend detail="Linux"
       sw: box "Software" fill=hatch detail="uitest and CPU fallback"
     }
   }
 }
 
 wgsl -> naga style=signal
-cache -> naga style=dashed
-naga -> gen.msl style=signal
-naga -> gen.hlsl style=signal
-naga -> gen.spv style=signal
+cache --> naga
+naga -> [gen.msl, gen.hlsl, gen.spv] style=signal
 gen.msl -> run.metal style=signal
 gen.hlsl -> run.d3d style=signal
 gen.spv -> run.vk style=signal
-gen.cpu -> run.sw style=dashed
+gen.cpu --> run.sw
 ```
 
 ## Quick Start

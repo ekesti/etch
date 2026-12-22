@@ -11,15 +11,15 @@ Scrolling, rubber-band overscroll, momentum edge capture, discrete wheel smoothi
 ## Scroll Geometry, Sticky Clamping and Rubber-Band Physics
 
 ```lineform
-title "Scroll Geometry, Sticky Clamping & Rubber-Band Physics"
+@title "Scroll Geometry, Sticky Clamping & Rubber-Band Physics"
 
 row gap=3.5 align=center {
   col gap=1.2 align=stretch {
     over_top: box "Overscroll (32..180 DIP)" border=dashed detail="Rubber-band limit above MinOffset"
-    group vp "Viewport (ClipRect / ClipRounded)" badge="BOUNDED" {
+    vp: group "Viewport (ClipRect / ClipRounded)" badge="BOUNDED" {
       col gap=1 align=stretch {
         sticky: box "StickyTop(0) · ZOrder(10)" accent detail="Clamped within parent section bounds"
-        group sec "Section Bounds" {
+        sec: group "Section Bounds" {
           col gap=0.8 align=stretch {
             r1: box "Row (Hug / Px)" fill=dots
             r2: box "Row (Hug / Px)" fill=dots
@@ -36,12 +36,11 @@ row gap=3.5 align=center {
   }
 }
 
-phys -> over_top "bounce" style=dashed
+phys --> over_top "bounce"
 phys -> vp.sticky "clamp" style=signal
-vp.sticky -> vp.sec.r1 style=dashed
-vp.sec.r1 -> vp.sec.r2 style=dashed
+vp.sticky --> vp.sec.r1 --> vp.sec.r2
 vp.sec.r2 -> chan style=signal
-trap -> over_bot "unbounded axis" style=dashed
+trap --> over_bot "unbounded axis"
 ```
 
 ## GPU-Bound Scrolling (`Node.Scroll` and `ui.ScrollState`)

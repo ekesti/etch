@@ -31,18 +31,18 @@ collapsed = true
 `kit/*` handles WAI-ARIA roles/states, relationships (`Controls`, `DescribedBy`, `ErrorMessage`), live regions (`c.Announce`, `c.Alert`), roving tabindex, buffered typeahead, UTF-16 IME, safe-triangle submenu hover intent, focus restoration, and [`ui.ForN`](../core/layout.md) virtualization. Your design system owns 100% of spacing, typography, color, motion, and child layout.
 
 ```lineform
-title "L3 Headless Kit Dependency Boundary (Zero internal/*)"
+@title "L3 Headless Kit Dependency Boundary (Zero internal/*)"
 
 row gap=2.8 align=center {
   ds: box "Design System" fill=solid detail="Application owns 100% of visual craft, spacing, and motion"
-  group l3 "L3 Headless Kit" badge="ZERO INTERNAL" {
+  l3: group "L3 Headless Kit" badge="ZERO INTERNAL" {
     col gap=1.4 align=stretch {
       shared: box "control · collection · nav · overlay" detail="WAI-ARIA roles, state machines, and keyboard behavior"
       focus: box "kit/focus" accent detail="Shared roving tabindex, selection model, and typeahead"
       direct: box "edit · pane" fill=dots detail="UTF-16 IME text buffers, scrollbars, and split sashes"
     }
   }
-  group pub "Public APIs Only" badge="L2..L0" {
+  pub: group "Public APIs Only" badge="L2..L0" {
     col gap=1.2 align=stretch {
       ui: box "ui" detail="Node, Scope, Portal, Flyout, and L1 Bind"
       gfx: box "gfx/*" detail="geom, text shaping, canvas, and SVG"
@@ -55,8 +55,7 @@ ds -> l3.shared style=signal
 ds -> l3.direct
 l3.shared -> l3.focus
 l3.focus -> pub.ui style=signal
-l3.direct -> pub.gfx
-l3.direct -> pub.sys
+l3.direct -> [pub.gfx, pub.sys]
 ```
 
 ## The Seven `kit/*` Packages
@@ -118,13 +117,13 @@ control.Slider(c, vol, func(c *ui.Ctx, p control.SliderParts) {
 ### Lazy `*Parts` Slot Composition
 
 ```lineform
-title "Lazy *Parts Slot Composition (control.Slider)"
+@title "Lazy *Parts Slot Composition (control.Slider)"
 
 row gap=2.5 align=center {
   fn: box "control.Slider" accent detail="Wires drag math, keyboard steps, and RoleSlider"
-  group root "p.Root (caller-styled)" badge="LAZY SLOTS" {
+  root: group "p.Root (caller-styled)" badge="LAZY SLOTS" {
     col gap=1.2 align=stretch {
-      group track "p.Track() — created when called" {
+      track: group "p.Track() — created when called" {
         row gap=1.2 align=center {
           fillbox: box "fill Box" fill=dots detail="Width = Pct(p.Fraction)"
           thumb: box "p.Thumb()" accent detail="Drag handle positioned along track"
@@ -138,8 +137,8 @@ row gap=2.5 align=center {
 
 fn -> root.track.fillbox "fraction" style=signal
 root.track.fillbox -> root.track.thumb
-fn -> root.omit "skipped" style=dashed
-root.track.thumb -> at "refs" style=dashed
+fn --> root.omit "skipped"
+root.track.thumb --> at "refs"
 ```
 
 ## Scope Isolation and Performance

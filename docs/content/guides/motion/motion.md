@@ -13,11 +13,11 @@ Implicit property animations (`Node.Animate`), unified hover/press/focus states 
 L2 allocates channel IDs once during build and writes lightweight bind records into `SceneMeta`. On every vsync tick, L1 steps only active slots, evaluates the topologically sorted expression graph, patches `Transform2D` / `LayerOps.Opacity` / `Item` colors in place, and marks only projected bounding rects dirty.
 
 ```lineform
-title "Compositor Stepping & Channel Flow (Zero L2 Runs While Active)"
+@title "Compositor Stepping & Channel Flow (Zero L2 Runs While Active)"
 
 row gap=2.8 align=center {
   l2: box "L2 ui Scope" detail="Allocates persistent channel IDs once during build"
-  group cb "L1 ChannelBank" badge="POINTER-FREE" {
+  cb: group "L1 ChannelBank" badge="POINTER-FREE" {
     col gap=1.4 align=stretch {
       step: box "Steppers" accent detail="RK4 Springs, Transitions, and Ambient Tweens"
       expr: box "Expression Graph" detail="Topologically sorted Lerp, Clamp, and Mix nodes"
@@ -29,34 +29,36 @@ row gap=2.8 align=center {
 }
 
 l2 -> cb.step "bind ID"
-cb.step -> cb.expr style=signal
-cb.expr -> patch style=signal
-cb.lease -> patch style=dashed
-patch -> l0 style=signal
-cb.step -> l2 "OnSettle (once)" style=dashed curve=smooth
+cb.step -> cb.expr -> patch -> l0 style=signal
+cb.lease --> patch
+cb.step --> l2 "OnSettle (once)" curve=smooth
 ```
 
 ### Track Cadence and Timing Timeline
 
 ```lineform
-title "Track Cadence & Timing Timeline (0–400 ms)"
+@title "Track Cadence & Timing Timeline (0–400 ms)"
+
+@style ambient {
+  fill=dots
+}
 
 lanes ticks=["0 ms", "100 ms", "200 ms", "300 ms", "400 ms"] {
-  lane spr "Spring (120 Hz)" {
+  spr: lane "Spring (120 Hz)" {
     sp: bar "RK4 step → settle" from=0 to=180 accent detail="Adaptive RK4 spring settles at eps"
     sp_idle: region "idle (0 CPU)" from=180 to=400 detail="Zero CPU and zero GPU wakeups at rest"
   }
-  lane tr "Transition" {
+  tr: lane "Transition" {
     tr1: bar "0 → 0.45" from=0 to=90 detail="Interrupted mid-flight"
     tr2: bar "0.45 → 0 (reverse)" from=90 to=180 fill=hatch detail="Proportional reverse duration"
   }
-  lane tw "Tween (30 Hz)" {
-    tw1: bar "30 Hz" from=0 to=96 fill=dots detail="CadenceAmbient tick"
-    tw2: bar "30 Hz" from=100 to=196 fill=dots
-    tw3: bar "30 Hz" from=200 to=296 fill=dots
-    tw4: bar "30 Hz" from=300 to=400 fill=dots
+  tw: lane "Tween (30 Hz)" {
+    tw1: bar "30 Hz" from=0 to=96 use=ambient detail="CadenceAmbient tick"
+    tw2: bar "30 Hz" from=100 to=196 use=ambient
+    tw3: bar "30 Hz" from=200 to=296 use=ambient
+    tw4: bar "30 Hz" from=300 to=400 use=ambient
   }
-  lane hv "Interactive Lease" {
+  hv: lane "Interactive Lease" {
     hv_off: region "0 slots" from=0 to=80 detail="No channel allocated at rest"
     hv_on: bar "leased (enter → leave)" from=80 to=230 accent detail="Transient hover/press lease active"
     hv_free: region "freed (0 slots)" from=230 to=400 detail="Automatically freed on settle"

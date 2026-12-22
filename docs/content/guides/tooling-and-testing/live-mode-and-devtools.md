@@ -31,42 +31,39 @@ Run `go tool etch dev --live`, then press :kbd[F12] (:kbd[Cmd+Opt+I] macOS, :kbd
 ## Two-Process Timeline (`etch dev --live`)
 
 ```lineform
-title "Two-Process Live Mode: Tier 0 Instant Patch vs. Tier 1 Build-Before-Swap"
+@title "Two-Process Live Mode: Tier 0 Instant Patch vs. Tier 1 Build-Before-Swap"
 
-lanes ticks=[] {
+lanes {
   phase "Tier 0: Instant Patch (~ms)" from=0 to=4.2 accent
   phase "Tier 1: Build-Before-Swap" from=4.4 to=10.0
 
-  lane save "File Save" {
+  save: lane "File Save" {
     s1: bar "Literal edit" from=0 to=1.6 detail="Scalar literal change (padding, color, spring)"
     s2: bar "Struct / WGSL" from=4.4 to=6.2 detail="Structural *.go or *.etch.wgsl edit"
   }
-  lane watch "Watcher / tier0" {
+  watch: lane "Watcher / tier0" {
     w1: bar "tier0 diff" from=0.8 to=2.6 detail="AST scalar diff — no recompile"
     w2: bar "go build (staging)" from=5.0 to=7.4 detail="Background compile into staging binary"
   }
-  lane app "Process B (App)" {
+  app: lane "Process B (App)" {
     b1: bar "devparam patch" from=1.8 to=3.6 accent detail="Patches live parameter slot in memory"
     b2: bar "StateVault" from=6.6 to=8.0 detail="Snapshots reactive state before swap"
     b3: bar "Swap & restore" from=8.0 to=9.4 accent detail="Clean Process B swap restoring StateVault"
   }
-  lane host "Process A (Host)" {
+  host: lane "Process A (Host)" {
     a1: bar "Redraw (~ms)" from=2.8 to=4.2 fill=solid detail="Immediate zero-flicker redraw"
     a2: region "Pin last frame" from=5.2 to=8.0 detail="OS window and GPU stay alive behind Building… pill"
     a3: bar "ETCHFRM2 + diff" from=8.2 to=10.0 fill=solid detail="Presents new frame with 1.8s Reload Diff flash"
   }
 }
 
-save.s1 -> watch.w1 style=signal
-watch.w1 -> app.b1 style=signal
-app.b1 -> host.a1 style=signal
+save.s1 -> watch.w1 -> app.b1 -> host.a1 style=signal
 save.s2 -> watch.w2 style=signal
-watch.w2 -> app.b2 style=dashed
-app.b2 -> app.b3 style=signal
-app.b3 -> host.a3 style=signal
+watch.w2 --> app.b2
+app.b2 -> app.b3 -> host.a3 style=signal
 
-step "Tier 0: scalar literal hot-patch" focus=[save.s1, watch.w1, app.b1, host.a1]
-step "Tier 1: background build & zero-flicker swap" focus=[save.s2, watch.w2, app.b2, app.b3, host.a2, host.a3]
+@step "Tier 0: scalar literal hot-patch" focus=[save.s1, watch.w1, app.b1, host.a1]
+@step "Tier 1: background build & zero-flicker swap" focus=[save.s2, watch.w2, app.b2, app.b3, host.a2, host.a3]
 ```
 
 - **Persistent host:** Process A owns the OS window, swapchain, and GPU device; on compile errors the previous frame stays pinned behind an error overlay.

@@ -36,24 +36,24 @@ For walkthroughs and mental models, start at [Getting Started](../guides/getting
 ### Ownership, Lifetimes and Thread Boundary
 
 ```lineform
-title "Value Lifetimes & Thread-Safety Boundary"
+@title "Value Lifetimes & Thread-Safety Boundary"
 
 row gap=3.4 align=center {
-  ui_rec: record "UI Thread Only (Build / Draw)" accent fields=[
-    "frame: *Ctx · Node · Channel · *Canvas",
-    "queries: State.Get(c) · Ref.Bounds",
-    "loop: etch.App.Run() on main()"
-  ] detail="Scratch-arena backed values valid only inside synchronous build or Draw"
-  safe_rec: record "Cross-Frame / Goroutine-Safe" fields=[
-    "plain: Size · Color · RectF · Spec",
-    "retained: State[T] · Ref cmds · ScrollState",
-    "handles: Window · Flyout · Root · ImageHandle"
-  ] detail="Safe to hold across frames or call from background goroutines"
+  ui_rec: record "UI Thread Only (Build / Draw)" accent detail="Scratch-arena backed values valid only inside synchronous build or Draw" {
+    frame: "*Ctx · Node · Channel · *Canvas" color=yellow badge="SCRATCH"
+    queries: "State.Get(c) · Ref.Bounds" color=yellow
+    loop: "etch.App.Run() on main()" badge="MAIN"
+  }
+  safe_rec: record "Cross-Frame / Goroutine-Safe" detail="Safe to hold across frames or call from background goroutines" {
+    plain: "Size · Color · RectF · Spec" color=green badge="VALUE"
+    retained: "State[T] · Ref cmds · ScrollState" color=cyan badge="SYNC"
+    handles: "Window · Flyout · Root · ImageHandle" color=blue badge="HANDLE"
+  }
 }
 
-safe_rec.plain -> ui_rec.frame "copy by value" style=dashed
-safe_rec.retained -> ui_rec.queries "Set / Post" style=signal
-safe_rec.handles -> ui_rec.loop "marshal" style=dashed
+safe_rec.plain::w --> ui_rec.frame::e "copy by value"
+safe_rec.retained::w -> ui_rec.queries::e "Set / Post" style=signal
+safe_rec.handles::w --> ui_rec.loop::e "marshal"
 ```
 
 | Category | Representative Types | Lifetime and Thread Rule |

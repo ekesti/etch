@@ -13,9 +13,9 @@ Transient overlays (`ekesti.dev/etch/kit/overlay`), OS-backed `ui.Flyout` menu w
 Every overlay wraps its lifecycle in [`ui.Presence`](../motion/presence-and-flip.md) and passes `OverlayState` (`Open`, `Entering`, `Exiting`, `Progress`, `InFlyout`, `HasMaterial`) to its renderer.
 
 ```lineform
-title "Portal, Focus Trap & OS Flyout Layer Stack"
-projection iso
-origin [10.5, 17]
+@title "Portal, Focus Trap & OS Flyout Layer Stack"
+@projection iso
+@origin [10.5, 17]
 
 stack dz=3.2 {
   app: plate "App Root" size=[8, 8] fill=solid detail="Host window scene"
@@ -26,9 +26,9 @@ stack dz=3.2 {
   fly: plate "OS Flyout" size=[8, 8] accent detail="OS-backed ui.Flyout window escaping host frame with native shadow/material"
 }
 
-fly -> tip at=[7.2, 1.8] style=dashed
-tip -> toast at=[7.2, 2.8] style=dashed
-toast -> dlg at=[7.2, 3.8] style=dashed
+fly --> tip at=[7.2, 1.8]
+tip --> toast at=[7.2, 2.8]
+toast --> dlg at=[7.2, 3.8]
 dlg -> back at=[7.2, 4.8] style=signal
 back -> app at=[7.2, 5.8] style=signal
 

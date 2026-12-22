@@ -16,9 +16,9 @@ actions = [
 +++
 
 ```lineform
-title "Etch Architecture Layers"
-projection iso
-origin [10, 17]
+@title "Etch Architecture Layers"
+@projection iso
+@origin [10, 17]
 
 stack dz=3 {
   os: plate "Platform" size=[8, 8] fill=solid detail="Windows, input, menus, dialogs, and system services"
@@ -54,35 +54,32 @@ lead = "Build for macOS, Windows, and Linux from any machine, with no C compiler
 +++
 
 ```lineform
-title "Zero-CGO Cross-Compilation & Backend Selection"
+@title "Zero-CGO Cross-Compilation & Backend Selection"
 
 row gap=2.8 align=center {
   col gap=1.6 align=stretch {
-    src: box "main.go" note="your app" detail="Pure Go application source with zero CGo"
-    etch: box "Etch" note="ui · motion · gfx · kit" detail="Pure Go framework and OS bindings"
+    src: box "main.go" sub="your app" detail="Pure Go application source with zero CGo"
+    etch: box "Etch" sub="ui · motion · gfx · kit" detail="Pure Go framework and OS bindings"
   }
-  build: box "go build" note="any OS, any arch" fill=solid detail="Cross-compile macOS, Windows, and Linux from one machine"
-  bin: box "app" note="one static binary" size=[9, 4.4] accent detail="Self-contained native executable with embedded AOT shaders"
-  group gpu "picked at startup" {
+  build: box "go build" sub="any OS, any arch" fill=solid detail="Cross-compile macOS, Windows, and Linux from one machine"
+  bin: box "app" sub="one static binary" size=[9, 4.4] accent detail="Self-contained native executable with embedded AOT shaders"
+  gpu: group "picked at startup" {
     col gap=1 align=stretch {
-      metal: box "Metal 3" note="macOS" detail="TBDR memoryless tile layers & UMA zero-copy"
-      d3d: box "Direct3D 12" note="Windows" detail="DirectComposition & IMR L2 scratch atlas"
-      vk: box "Vulkan 1.3" note="Linux" detail="Wayland wlx, sync2, and partial damage"
-      sw: box "Software" note="anywhere else" fill=hatch detail="Deterministic pure-Go CPU fallback & uitest oracle"
+      metal: box "Metal 3" sub="macOS" detail="TBDR memoryless tile layers & UMA zero-copy"
+      d3d: box "Direct3D 12" sub="Windows" detail="DirectComposition & IMR L2 scratch atlas"
+      vk: box "Vulkan 1.3" sub="Linux" detail="Wayland wlx, sync2, and partial damage"
+      sw: box "Software" sub="anywhere else" fill=hatch detail="Deterministic pure-Go CPU fallback & uitest oracle"
     }
   }
 }
 
-src.e -> build.w
-etch.e -> build.w
-build.e -> bin.w "cross-compile" style=signal
-bin.e -> gpu.metal.w style=signal
-bin.e -> gpu.d3d.w style=signal
-bin.e -> gpu.vk.w style=signal
-bin.e -> gpu.sw.w style=dashed
+[src::e, etch::e] -> build::w
+build::e -> bin::w "cross-compile" style=signal
+bin::e -> [gpu.metal::w, gpu.d3d::w, gpu.vk::w] style=signal
+bin::e --> gpu.sw::w
 
 mark orbit bin r=5.6 accent
-dim bin.w .. bin.e "nothing else to ship" offset=2.2 accent
+dim bin::w .. bin::e "nothing else to ship" offset=2.2 accent
 ```
 
 ::::
@@ -94,39 +91,36 @@ lead = "Springs, scrolling, hover, press, focus, and layout moves run at your sc
 +++
 
 ```lineform
-title "120 Hz Frame Budget & Zero Idle Draw"
+@title "120 Hz Frame Budget & Zero Idle Draw"
 
 lanes {
   phase "8.3 ms at 120 Hz" from=0 to=4 accent
   phase "the next frame" from=4 to=8
   phase "and after" from=8 to=12
 
-  lane input "Input" {
+  input: lane "Input" {
     click: bar "click" from=0.15 to=1.15
     scroll: bar "scroll" from=4.15 to=5.2
   }
-  lane go "Your Go code" {
-    rebuild: bar "rebuild" note="one scope" from=0.95 to=2.65
+  go: lane "Your Go code" {
+    rebuild: bar "rebuild" sub="one scope" from=0.95 to=2.65
     asleep: region "asleep" from=5.3 to=7.85
   }
-  lane comp "Compositor" {
-    springs: bar "springs" note="patch scene" from=2.15 to=3.55 accent
-    scrollStep: bar "scroll, hover" note="hit-test, step" from=5.15 to=6.95 accent
+  comp: lane "Compositor" {
+    springs: bar "springs" sub="patch scene" from=2.15 to=3.55 accent
+    scrollStep: bar "scroll, hover" sub="hit-test, step" from=5.15 to=6.95 accent
   }
-  lane gpu "GPU" {
+  gpu: lane "GPU" {
     draw1: bar "draw" from=3.05 to=3.9 fill=solid
-    draw2: bar "draw" note="damage only" from=6.55 to=7.9 fill=solid
-    trim: bar "frees spare memory" note="after a few idle seconds" from=9.0 to=11.8 fill=hatch
+    draw2: bar "draw" sub="damage only" from=6.55 to=7.9 fill=solid
+    trim: bar "frees spare memory" sub="after a few idle seconds" from=9.0 to=11.8 fill=hatch
   }
 
-  idle: region "settled: nothing runs, nothing is drawn" from=8.2 to=11.95
+  idle: region "settled: nothing runs, nothing is drawn" from=8.2 to=11.95 lanes=[input, go, comp]
 }
 
-input.click -> go.rebuild style=signal
-go.rebuild -> comp.springs style=signal
-comp.springs -> gpu.draw1 style=signal
-input.scroll -> comp.scrollStep style=signal
-comp.scrollStep -> gpu.draw2 style=signal
+input.click -> go.rebuild -> comp.springs -> gpu.draw1 style=signal
+input.scroll -> comp.scrollStep -> gpu.draw2 style=signal
 ```
 
 ::::
@@ -138,40 +132,36 @@ lead = "When state or the environment changes, like toggling dark mode, only the
 +++
 
 ```lineform
-title "Fine-Grained Scope Invalidation"
+@title "Fine-Grained Scope Invalidation"
 
-grid cols=4 colGap=3 rowGap=1.2 align=stretch {
-  root: box "Window" note="root scope" col=1 row=1 rowSpan=5 align=center
+grid cols=4 col_gap=3 row_gap=1.2 align=stretch {
+  root: box "Window" sub="root scope" col=1 row=1 row_span=5 align=center
 
-  side: box "Sidebar" note="memo, skipped" col=2 row=1
-  tool: box "Toolbar" note="reads the theme" col=2 row=2 accent
-  edit: box "Editor" note="left as it is" col=2 row=3 rowSpan=2 align=center
-  stat: box "Status bar" note="left as it is" col=2 row=5
+  side: box "Sidebar" sub="memo, skipped" col=2 row=1
+  tool: box "Toolbar" sub="reads the theme" col=2 row=2 accent
+  edit: box "Editor" sub="left as it is" col=2 row=3 row_span=2 align=center
+  stat: box "Status bar" sub="left as it is" col=2 row=5
 
-  count: box "Counter" note="reads count" col=3 row=3 accent
-  rows: box "10,000 rows" note="keyed list, kept" col=3 row=4 fill=hatch
-  hover: box "Action button" note="L1 Interactive" col=3 row=5 fill=dots
+  count: box "Counter" sub="reads count" col=3 row=3 accent
+  rows: box "10,000 rows" sub="keyed list, kept" col=3 row=4 fill=hatch
+  hover: box "Action button" sub="L1 Interactive" col=3 row=5 fill=dots
 
-  env: box "Dark mode on" note="an environment change" col=4 row=2
-  set: box "count.Set(3)" note="a state change" col=4 row=3
-  leaf: box "Pointer hover" note="L1 GPU lease" col=4 row=5
+  env: box "Dark mode on" sub="an environment change" col=4 row=2
+  set: box "count.Set(3)" sub="a state change" col=4 row=3
+  leaf: box "Pointer hover" sub="L1 GPU lease" col=4 row=5
 }
 
-root.e -> side.w arrow=none
-root.e -> tool.w arrow=none
-root.e -> edit.w arrow=none
-root.e -> stat.w arrow=none
-edit.e -> count.w arrow=none
-edit.e -> rows.w arrow=none
-stat.e -> hover.w arrow=none
+root::e -- [side::w, tool::w, edit::w, stat::w]
+edit::e -- [count::w, rows::w]
+stat::e -- hover::w
 
-env.w -> tool.e "re-runs the scopes that read it" style=signal
-set.w -> count.e "re-runs this scope" style=signal
-leaf.w -> hover.e "GPU spring, no rebuild" style=dashed
+env::w -> tool::e "re-runs the scopes that read it" style=signal
+set::w -> count::e "re-runs this scope" style=signal
+leaf::w --> hover::e "GPU spring, no rebuild"
 
-step "Dark mode toggled" focus=[env, tool] caption="An environment change re-runs only Toolbar; Sidebar, Editor, 10,000 rows, and Status bar stay cached."
-step "count.Set(3)" focus=[set, count] caption="A state mutation re-runs only Counter; the 10,000-row keyed list beside it keeps its layout and GPU segments."
-step "Pointer hover" focus=[leaf, hover] caption="L1 Interactive leases a transient GPU spring on Action button — zero L2 Go rebuilds."
+@step "Dark mode toggled" focus=[env, tool] caption="An environment change re-runs only Toolbar; Sidebar, Editor, 10,000 rows, and Status bar stay cached."
+@step "count.Set(3)" focus=[set, count] caption="A state mutation re-runs only Counter; the 10,000-row keyed list beside it keeps its layout and GPU segments."
+@step "Pointer hover" focus=[leaf, hover] caption="L1 Interactive leases a transient GPU spring on Action button — zero L2 Go rebuilds."
 ```
 
 ::::
@@ -183,23 +173,23 @@ lead = "Live mode keeps the window, GPU, and DevTools in a host process while yo
 +++
 
 ```lineform
-title "Live Mode Hot Reload Timeline"
+@title "Live Mode Hot Reload Timeline"
 
-lanes ticks=[] {
-  lane host "Host" {
-    proc: bar "Host process" note="window, GPU, DevTools and saved state stay up all session" from=0 to=12 fill=solid
+lanes {
+  host: lane "Host" {
+    proc: bar "Host process" sub="window, GPU, DevTools and saved state stay up all session" from=0 to=12 fill=solid
   }
-  lane app "Your app" {
-    v1: bar "Your app" note="keeps running while it builds" from=0 to=5.5
-    v2: bar "New build" note="same window, same state" from=6.5 to=12 accent
+  app: lane "Your app" {
+    v1: bar "Your app" sub="keeps running while it builds" from=0 to=5.5
+    v2: bar "New build" sub="same window, same state" from=6.5 to=12 accent
   }
-  lane build "Build" {
-    go: bar "go build" note="in the background" from=3.1 to=5.9 fill=hatch
+  build: lane "Build" {
+    go: bar "go build" sub="in the background" from=3.1 to=5.9 fill=hatch
   }
-  lane edit "You edit" {
-    val: bar "Change a value" note="padding 8 to 12" from=0.2 to=2.6
-    code: bar "Change the code" note="add a widget" from=3.1 to=5.3
-    theme: bar "Change theme tokens" note="colors, spacing" from=8.2 to=11.0
+  edit: lane "You edit" {
+    val: bar "Change a value" sub="padding 8 to 12" from=0.2 to=2.6
+    code: bar "Change the code" sub="add a widget" from=3.1 to=5.3
+    theme: bar "Change theme tokens" sub="colors, spacing" from=8.2 to=11.0
   }
 }
 
@@ -207,14 +197,14 @@ app.v1 -> host.proc "frames" style=signal
 app.v2 -> host.proc "frames" style=signal
 edit.val -> app.v1 "patched in place" style=signal
 edit.code -> build.go style=signal
-build.go.e -> app.v2.s "swap" style=signal
-app.v1.e -> app.v2.w "state" style=dashed
+build.go::e -> app.v2::s "swap" style=signal
+app.v1::e --> app.v2::w "state"
 edit.theme -> app.v2 "no rebuild" style=signal
 
-step "Value tweak (Tier 0)" focus=[edit.val, app.v1, host.proc] caption="Constant/padding tweaks patch directly into the running app with zero rebuild."
-step "Code edit & background build" focus=[edit.code, build.go, app.v1] caption="Structural edits trigger go build in the background while the old app keeps serving frames."
-step "Hot swap keeping state" focus=[build.go, app.v1, app.v2, host.proc] caption="The new binary swaps in against the same host window, GPU context, and saved state."
-step "Theme tokens hot-apply" focus=[edit.theme, app.v2, host.proc] caption="Design token changes re-skin the live UI immediately with no rebuild."
+@step "Value tweak (Tier 0)" focus=[edit.val, app.v1, host.proc] caption="Constant/padding tweaks patch directly into the running app with zero rebuild."
+@step "Code edit & background build" focus=[edit.code, build.go, app.v1] caption="Structural edits trigger go build in the background while the old app keeps serving frames."
+@step "Hot swap keeping state" focus=[build.go, app.v1, app.v2, host.proc] caption="The new binary swaps in against the same host window, GPU context, and saved state."
+@step "Theme tokens hot-apply" focus=[edit.theme, app.v2, host.proc] caption="Design token changes re-skin the live UI immediately with no rebuild."
 ```
 
 ::::

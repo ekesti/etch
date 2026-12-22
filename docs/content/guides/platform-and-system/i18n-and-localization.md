@@ -9,17 +9,17 @@ description = "Compiled zero-allocation message catalogs (etch i18n), CLDR plura
 Etch ships a zero-allocation localization pipeline :badge[i18n]{variant="tip"} :badge[RTL / BiDi]{variant="info"} (`i18n`, `sys/locale`): compile-time Go message catalogs (`go tool etch i18n`), CLDR pluralization, deterministic pure-Go formatters, OS locale tracking (`sys/locale`), pseudo-localization (`en-XA`, `ar-XB`), and live RTL mirroring.
 
 ```lineform
-title "Zero-Allocation Localization & Live RTL Pipeline"
+@title "Zero-Allocation Localization & Live RTL Pipeline"
 
 col gap=2.4 align=stretch {
-  group build "Build Time (etch i18n gen)" badge="AOT" {
+  build: group "Build Time (etch i18n gen)" badge="AOT" {
     row gap=2.2 align=center {
       json: box "locales/*.json" detail="ICU message source catalogs"
       gen: box "etch i18n gen" fill=solid detail="Parses ICU templates and trims unused plural forms"
       cat: box "catalog_gen.go" accent detail="Static Go tables registered via RegisterCatalog"
     }
   }
-  group run "Runtime (Zero Allocation)" badge="LIVE CASCADE" {
+  run: group "Runtime (Zero Allocation)" badge="LIVE CASCADE" {
     row gap=2 align=center {
       loc: box "sys/locale" detail="OS locale tracking or live etch ctl i18n override"
       pick: box "Catalog Lookup" detail="BCP 47 tag matching and fallback chain"
@@ -31,10 +31,8 @@ col gap=2.4 align=stretch {
 
 build.json -> build.gen
 build.gen -> build.cat style=signal
-build.cat -> run.pick "RegisterCatalog" style=dashed
-run.loc -> run.pick style=signal
-run.pick -> run.plur style=signal
-run.plur -> run.rtl style=signal
+build.cat --> run.pick "RegisterCatalog"
+run.loc -> run.pick -> run.plur -> run.rtl style=signal
 ```
 
 ## 1. Compiled Message Catalogs (`etch i18n` + `i18n`)

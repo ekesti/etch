@@ -19,24 +19,24 @@ Linux is **Wayland-only** (`xdg-shell`, requires `WAYLAND_DISPLAY`). Pure X11 or
 `etch.init()` locks the main goroutine via `runtime.LockOSThread()`. `App.Run()` **must** run on `main()` once; **every other `etch` call is goroutine-safe** and marshals transparently over the FIFO `mainLoop` queue:
 
 ```lineform
-title "Main-Thread Marshaling"
+@title "Main-Thread Marshaling"
 
 row gap=2.4 align=center {
-  bg: box "Goroutine" note="worker / ui.Task"
-  q: bus "mainLoop FIFO" note="lock-safe queue" fill=dots
-  main: box "App.Run()" note="OS main thread" fill=solid
+  bg: box "Goroutine" sub="worker / ui.Task"
+  q: bus "mainLoop FIFO" sub="lock-safe queue" fill=dots
+  main: box "App.Run()" sub="OS main thread" fill=solid
   col gap=1.4 align=stretch {
-    os: box "Native Toolkit" note="AppKit · Win32 · WL"
-    ui: box "ui.Root" note="scopes · layout · emit" accent
+    os: box "Native Toolkit" sub="AppKit · Win32 · WL"
+    ui: box "ui.Root" sub="scopes · layout · emit" accent
   }
 }
 
-bg.e -> q.w "Post / RunOnMain" style=signal
-q.e -> main.w style=signal
-main.e -> os.w style=signal
-main.e -> ui.w style=signal accent
+bg::e -> q::w "Post / RunOnMain" style=signal
+q::e -> main::w style=signal
+main::e -> os::w style=signal
+main::e -> ui::w style=signal accent
 
-note q side=s "State.Set wakes scopes directly"
+note q "State.Set wakes scopes directly" side=s
 ```
 
 ### Startup Ordering (`App.WhenReady`)
@@ -423,29 +423,34 @@ Regular windows (`NewWindow`) are sized by the user or `WindowOptions`. OS-backe
 A graceful quit is triggered by `etch.App.Quit()`, `SIGINT`/`SIGTERM` (a **second** signal exits immediately), the OS application menu Quit action, or closing the last window when no `OnWindowAllClosed` listener is registered:
 
 ```lineform
-title "Graceful Quit Sequence"
+@title "Graceful Quit Sequence"
+
+@style veto {
+  style=dashed
+  color=red
+}
 
 col gap=2.4 align=center {
   row gap=1.8 align=center {
     q: chip "Quit" fill=solid
     bq: diamond "OnBeforeQuit?" detail="Cancelable via e.PreventDefault() unless SessionEnding"
     cl: diamond "Window.OnClose?" detail="Each open window may veto unless SessionEnding"
-    sv: box "Save State" note="WindowState" detail="Flushes debounced WindowStateStore entries"
+    sv: box "Save State" sub="WindowState" detail="Flushes debounced WindowStateStore entries"
     wq: diamond "OnWillQuit?" detail="Final veto gate after all windows close"
     done: chip "Stop · OnQuit" accent detail="Flushes clipboard and exits native event loop"
   }
-  cancel: box "OnQuitCanceled" note="reset isQuitting flag" fill=hatch color=red
+  cancel: box "OnQuitCanceled" sub="reset isQuitting flag" fill=hatch color=red
 }
 
 q -> bq style=signal
-bq.e -> cl.w style=signal
-cl.e -> sv.w style=signal
-sv.e -> wq.w style=signal
-wq.e -> done style=signal accent
+bq::e -> cl::w style=signal
+cl::e -> sv::w style=signal
+sv::e -> wq::w style=signal
+wq::e -> done style=signal accent
 
-bq.s -> cancel.w "Prevent" style=dashed color=red
-cl.s -> cancel.n "Prevent" style=dashed color=red
-wq.s -> cancel.e "Prevent" style=dashed color=red
+bq::s --> cancel::w "Prevent" use=veto
+cl::s --> cancel::n "Prevent" use=veto
+wq::s --> cancel::e "Prevent" use=veto
 ```
 
 - **OS Session Shutdown (`e.SessionEnding == true`):** On Windows (`WM_ENDSESSION`) and macOS (`applicationWillTerminate:`), the OS is logging out or shutting down. Etch fires `OnBeforeQuit`, each window's `OnClose`, `OnWillQuit`, and `OnQuit` with `e.SessionEnding = true`. Calling `e.PreventDefault()` is **ignored**, and all cleanup must complete **synchronously** without opening dialogs or waiting on goroutines. On Linux, logout/shutdown delivers `SIGTERM`, which runs the normal cancelable quit flow.

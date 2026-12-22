@@ -13,25 +13,25 @@ Headless data-display and selection widgets (`ekesti.dev/etch/kit/collection`) :
 Passing `Scroll *ui.ScrollState` and a fixed `ItemHeight` / `RowHeight` switches `Listbox`, `Select`, `Combobox`, `Table`, and `TreeView` to `O(visible)` rendering. Only visible rows plus `Overscan` buffers mount; `refMountSlot` tracks live refs in a bounded map and evicts them on unmount so keyboard jumps (`pendingFocusIdx`) never leak memory.
 
 ```lineform
-title "Virtualized Viewport Windowing (O(visible) Rows)"
+@title "Virtualized Viewport Windowing (O(visible) Rows)"
 
 row gap=3.2 align=center {
-  scroll: record "Virtual Scroll Window" accent fields=[
-    "pre: prefixH · unmounted (0 nodes)",
-    "ov1: Top Overscan · mounted off-screen",
-    "vis: Visible Viewport · Row i..i+k (refMountSlot)",
-    "ov2: Bottom Overscan · mounted off-screen",
-    "suf: suffixH · unmounted (0 nodes)"
-  ] detail="ui.ForN realizes only visible rows + overscan buffers in O(visible) memory"
+  scroll: record "Virtual Scroll Window" accent detail="ui.ForN realizes only visible rows + overscan buffers in O(visible) memory" {
+    pre: "prefixH · unmounted (0 nodes)"
+    ov1: "Top Overscan · mounted off-screen" color=blue
+    vis: "Visible Viewport · Row i..i+k (refMountSlot)" color=cyan badge="LIVE"
+    ov2: "Bottom Overscan · mounted off-screen" color=blue
+    suf: "suffixH · unmounted (0 nodes)"
+  }
   col gap=1.8 align=stretch {
     ctrl: box "RovingController" accent detail="BeginVirtual(N) tracks logical focus in O(1) memory"
     jump: box "pendingFocusIdx" fill=hatch detail="Scrolls target row into view, then applies focus on mount"
   }
 }
 
-ctrl -> scroll.vis "focus" style=signal
-jump -> ctrl "restore" style=dashed
-jump -> scroll.ov2 "scroll into view" style=dashed
+ctrl::w -> scroll.vis::e "focus" style=signal
+jump --> ctrl "restore"
+jump::w --> scroll.ov2::e "scroll into view"
 ```
 
 ## `collection.Listbox[T]`

@@ -10,24 +10,22 @@ collapsed = true
 Foundational packages every Etch app imports: **`etch`** (`ekesti.dev/etch` — process, windows, flyouts, screens) and **`ui`** (`ekesti.dev/etch/ui` — retained-arena roots, scopes, layout, styling, input, text) :badge[L2]{variant="info"}.
 
 ```lineform
-title "Core App & UI Architecture Map"
+@title "Core App & UI Architecture Map"
 
 row gap=2.2 align=center {
-  app: box "etch.App" note="main thread" fill=solid
-  win: box "Window · Flyout" note="Screen metrics"
-  root: box "ui.Root" note="retained arena" accent
+  app: box "etch.App" sub="main thread" fill=solid
+  win: box "Window · Flyout" sub="Screen metrics"
+  root: box "ui.Root" sub="retained arena" accent
   col gap=1 align=stretch {
-    core: box "Scopes · State · Layout" note="L2 reactivity"
-    look: box "Styling · Chrome · Portals" note="materials · z-order"
-    io: box "Input · Focus · DnD · Text" note="IME · a11y · shaping"
+    core: box "Scopes · State · Layout" sub="L2 reactivity"
+    look: box "Styling · Chrome · Portals" sub="materials · z-order"
+    io: box "Input · Focus · DnD · Text" sub="IME · a11y · shaping"
   }
 }
 
-app.e -> win.w style=signal
-win.e -> root.w style=signal
-root.e -> core.w
-root.e -> look.w
-root.e -> io.w
+app::e -> win::w style=signal
+win::e -> root::w style=signal
+root::e -> [core::w, look::w, io::w]
 ```
 
 1. **One main thread, thread-safe everywhere else** — `etch` locks `main()` to the OS main thread and marshals cross-goroutine calls and `ui.State.Set` automatically.

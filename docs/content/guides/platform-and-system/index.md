@@ -10,11 +10,11 @@ collapsed = true
 Etch splits OS integration into three :badge[CGO_ENABLED=0]{variant="accent"} layers—portable system services (`sys/*`), compiled localization (`i18n`), and platform-scoped escape hatches (`native/*`). All three compile on every desktop target and marshal OS callbacks onto the **main thread** automatically.
 
 ```lineform
-title "Zero-CGO Platform Integration Architecture"
+@title "Zero-CGO Platform Integration Architecture"
 
 col gap=2.2 align=center {
   app: box "App & ui.Root" accent detail="Callable from any goroutine; OS callbacks marshal to main thread automatically"
-  group mid "Zero-CGO Platform Layer" badge="CGO_ENABLED=0" {
+  mid: group "Zero-CGO Platform Layer" badge="CGO_ENABLED=0" {
     row gap=2 align=stretch {
       sys: box "sys/*" detail="Portable menus, dialogs, clipboard, shell, paths, and input"
       i18n: box "i18n & sys/locale" detail="Compiled catalogs, CLDR plurals, and live RTL switching"
@@ -24,12 +24,10 @@ col gap=2.2 align=center {
   os: box "Zero-CGO OS Bindings (c0)" fill=solid detail="AppKit/Metal · Win32/D3D12 · Wayland/Vulkan · Software"
 }
 
-app -> mid.sys style=signal
-app -> mid.i18n style=signal
-app -> mid.native style=dashed
-mid.sys -> os
-mid.i18n -> os
-mid.native -> os style=dashed
+app -> [mid.sys, mid.i18n] style=signal
+app --> mid.native
+[mid.sys, mid.i18n] -> os
+mid.native --> os
 ```
 
 ## Guides in This Section

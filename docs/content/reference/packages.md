@@ -11,31 +11,31 @@ Directory of all **34 public packages** in `ekesti.dev/etch` :badge[L3–L0]{var
 ## Semantic-Tier Import DAG
 
 ```lineform
-title "Semantic-Tier Import DAG"
+@title "Semantic-Tier Import DAG"
 
-grid cols=3 colGap=2.8 rowGap=1.2 align=stretch {
-  ex: box "examples/*" note="no native / uitest" col=1 row=1
-  cmd: box "cmd/etch" note="CLI toolchain" col=1 row=2 fill=solid
-  native: box "native/*" note="OS escape hatches" col=1 row=3 fill=hatch
+grid cols=3 col_gap=2.8 row_gap=1.2 align=stretch {
+  ex: box "examples/*" sub="no native / uitest" col=1 row=1
+  cmd: box "cmd/etch" sub="CLI toolchain" col=1 row=2 fill=solid
+  native: box "native/*" sub="OS escape hatches" col=1 row=3 fill=hatch
 
-  l3: box "L3 · kit/*" note="7 headless pkgs · no internal/*" col=2 row=1 fill=dots
-  l2: box "L2 · ui · ui/uitest" note="retained UI & test harness" col=2 row=2 accent
-  core: box "Core · etch · motion · sys/* · i18n" note="app runtime & OS services" col=2 row=3
-  leaf: box "Leaf · gfx/geom · sys/transfer" note="zero module imports" col=2 row=4 fill=solid
+  l3: box "L3 · kit/*" sub="7 headless pkgs · no internal/*" col=2 row=1 fill=dots
+  l2: box "L2 · ui · ui/uitest" sub="retained UI & test harness" col=2 row=2 accent
+  core: box "Core · etch · motion · sys/* · i18n" sub="app runtime & OS services" col=2 row=3
+  leaf: box "Leaf · gfx/geom · sys/transfer" sub="zero module imports" col=2 row=4 fill=solid
 
-  int: box "internal/*" note="rt · gpu · os · devhost (blocked external)" col=3 row=2 fill=hatch color=red
-  gfx: box "gfx/{gpu,svg,text}" note="only gfx/* & internal/gfx/*" col=3 row=3
+  int: box "internal/*" sub="rt · gpu · os · devhost (blocked external)" col=3 row=2 fill=hatch color=red
+  gfx: box "gfx/{gpu,svg,text}" sub="only gfx/* & internal/gfx/*" col=3 row=3
 }
 
-l3.s -> l2.n style=signal
-l2.s -> core.n style=signal
-core.s -> leaf.n
-l2.e -> int.w "whitelisted" style=dashed color=red
-l2.e -> gfx.w
-gfx.s -> leaf.e
-ex.e -> l3.w style=dashed
-cmd.e -> core.w style=dashed
-native.e -> core.w
+l3::s -> l2::n style=signal
+l2::s -> core::n style=signal
+core::s -> leaf::n
+l2::e --> int::w "whitelisted" color=red
+l2::e -> gfx::w
+gfx::s -> leaf::e
+ex::e --> l3::w
+cmd::e --> core::w
+native::e -> core::w
 ```
 
 ## Complete Public Package Index

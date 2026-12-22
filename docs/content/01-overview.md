@@ -48,44 +48,46 @@ Start with [llms.txt](https://github.com/ekesti/etch/blob/main/llms.txt) and the
 Imports flow strictly downward and are enforced on every `go test` by `TestSemanticTierImportDAG` in [`imports_test.go`](https://github.com/ekesti/etch/blob/main/imports_test.go). See [Architecture](/architecture) for the frame lifecycle and [Package Map](./reference/packages.md) for every package rule.
 
 ```lineform
-title "Package Layers & Strict Import DAG"
+@title "Package Layers & Strict Import DAG"
 
-layer tooling "Tooling & Testing" visible=true
+@style tool {
+  layer=tooling
+}
+
+@layer tooling "Tooling & Testing" visible=true
 
 row gap=2.8 align=center {
-  cli: box "cmd/etch" note="dev · ctl · build" layer=tooling detail="CLI runner, hot-reload host, shader compiler, and packager"
-  group core "Imports Point Down (TestSemanticTierImportDAG)" {
+  cli: box "cmd/etch" sub="dev · ctl · build" use=tool detail="CLI runner, hot-reload host, shader compiler, and packager"
+  core: group "Imports Point Down (TestSemanticTierImportDAG)" {
     col gap=1.4 align=stretch {
-      kit: box "L3 · kit/*" note="control · edit · collection · nav · overlay · pane · focus" fill=dots
+      kit: box "L3 · kit/*" sub="control · edit · collection · nav · overlay · pane · focus" fill=dots
       row gap=1.4 align=stretch {
-        etch: box "etch" note="App · Window · Flyout"
-        ui: box "L2 · ui" note="Scope · State · Layout · Canvas" accent
+        etch: box "etch" sub="App · Window · Flyout"
+        ui: box "L2 · ui" sub="Scope · State · Layout · Canvas" accent
       }
       row gap=1.4 align=stretch {
-        sys: box "sys/* · i18n" note="menu · dialog · shell"
-        motion: box "L1 · motion" note="specs · scroll" fill=grid
-        native: box "native/*" note="OS escape hatches"
+        sys: box "sys/* · i18n" sub="menu · dialog · shell"
+        motion: box "L1 · motion" sub="specs · scroll" fill=grid
+        native: box "native/*" sub="OS escape hatches"
       }
       row gap=1.4 align=stretch {
-        gfx: box "L0 · gfx/*" note="geom · gpu · svg · text" fill=hatch
-        gpu: store "GPU / OS" note="Metal · D3D12 · VK · SW" fill=solid
+        gfx: box "L0 · gfx/*" sub="geom · gpu · svg · text" fill=hatch
+        gpu: store "GPU / OS" sub="Metal · D3D12 · VK · SW" fill=solid
       }
     }
   }
-  uitest: box "ui/uitest" note="headless test" accent layer=tooling detail="Deterministic virtual-clock test harness over public APIs"
+  uitest: box "ui/uitest" sub="headless test" accent use=tool detail="Deterministic virtual-clock test harness over public APIs"
 }
 
-cli.e -> core.etch.w "runs" style=dashed layer=tooling
-uitest.w -> core.ui.e "drives" style=signal accent layer=tooling
-core.kit.s -> core.etch.n
-core.kit.s -> core.ui.n
-core.etch.s -> core.sys.n
-core.ui.s -> core.motion.n
-core.sys.s -> core.gfx.n
-core.motion.s -> core.gfx.n
-core.native.s -> core.gpu.n style=dashed
+cli::e --> core.etch::w "runs" use=tool
+uitest::w -> core.ui::e "drives" style=signal accent use=tool
+core.kit::s -> [core.etch::n, core.ui::n]
+core.etch::s -> core.sys::n
+core.ui::s -> core.motion::n
+[core.sys::s, core.motion::s] -> core.gfx::n
+core.native::s --> core.gpu::n
 
-dim core.w .. core.e "no internal/* imports from app or kit/*" offset=1.6 accent
+dim core::w .. core::e "no internal/* imports from app or kit/*" offset=1.6 accent
 ```
 
 ## Feature-to-docs quick finder

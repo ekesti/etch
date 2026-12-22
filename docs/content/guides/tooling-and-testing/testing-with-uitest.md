@@ -11,7 +11,7 @@ description = "Deterministic headless UI testing with ekesti.dev/etch/ui/uitest:
 ## How `TestRoot` Executes
 
 ```lineform
-title "Headless ui/uitest Execution Loop (Zero OS Windows)"
+@title "Headless ui/uitest Execution Loop (Zero OS Windows)"
 
 row gap=2.2 align=center {
   tv: box "TestRoot" detail="Isolated virtual clock starting at t = 0"
@@ -24,15 +24,13 @@ row gap=2.2 align=center {
   asr: box "Assert" accent detail="Find, golden-image, parity, and DevWarning assertions"
 }
 
-tv -> ev style=signal
-ev -> stp style=signal
-stp -> rnd style=signal
-stp -> nop style=dashed
+tv -> ev -> stp -> rnd style=signal
+stp --> nop
 rnd -> asr
-nop -> asr style=dashed
-stp -> ev "Settle()" style=dashed
+nop --> asr
+stp --> ev "Settle()"
 
-dim tv.w .. asr.e "zero OS windows · zero display server · t.Parallel() safe" offset=-1.6 accent
+dim tv::w .. asr::e "zero OS windows · zero display server · t.Parallel() safe" offset=-1.6 accent
 ```
 
 ::callout

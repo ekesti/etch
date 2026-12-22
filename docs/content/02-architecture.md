@@ -17,9 +17,9 @@ Steady-state scrolling, hovering, springing, FLIP transitions, and partial repai
 `TestSemanticTierImportDAG` ([`imports_test.go`](https://github.com/ekesti/etch/blob/main/imports_test.go)) enforces strictly downward imports so higher layers never leak into lower ones:
 
 ```lineform
-title "Six-Tier Semantic Architecture Stack"
-projection iso
-origin [11, 17]
+@title "Six-Tier Semantic Architecture Stack"
+@projection iso
+@origin [11, 17]
 
 stack dz=3.2 {
   os: plate "OS · sys/* · native/*" size=[9, 7] fill=solid detail="etch, sys/*, native/*, i18n, c0/purego/wlx"
@@ -51,7 +51,7 @@ dim [0.2, 7] .. [0.2, 22] "imports only point down" offset=0
 When an input event, reactive `State.Set`, or VSync tick arrives, Etch runs only the exact stages needed for that change:
 
 ```lineform
-title "End-to-End Frame Lifecycle"
+@title "End-to-End Frame Lifecycle"
 
 sequence gap=2.4 {
   os: box "OS / VSync"
@@ -69,12 +69,12 @@ sequence gap=2.4 {
     l2 -> l1 "CommitScene"
   }
   alt "Idle" {
-    l1 -> os "IdleSkip" style=dashed
+    l1 --> os "IdleSkip"
   } else "Dirty" {
     l1 -> rdg "damage & cull"
     rdg -> rdg "compile plan"
     rdg -> gpu "Render"
-    gpu -> os "Present" style=dashed
+    gpu --> os "Present"
   }
 }
 ```
@@ -88,20 +88,31 @@ Unlike immediate-mode frameworks that allocate a fresh widget tree every frame�
 - **Sparse feature maps:** `borders`, `shadows`, `brushes`, `transforms`, `filters`, `grids`, `draws`, `images`, `svgs`, `scrolls`, `materials`, `portals`, `unmounts`, `accesses`—paid for only on nodes that opt into them.
 
 ```lineform
-title "ui.Root Structure-of-Arrays Arena & 16-Byte Value Handle"
+@title "ui.Root Structure-of-Arrays Arena & 16-Byte Value Handle"
 
 row gap=2.8 align=center {
-  handle: packet "ui.Node (16 B · pointer-free)" fields=["*Ctx:64", "NodeID:32", "gen:32"] accent detail="Value handle passed through builders with zero heap allocation"
-  dense: cards "Paged Dense Slabs (256/page)" note="headers · styles · boxes · visuals · caches" fill=grid detail="Contiguous SoA slabs indexed directly by NodeID"
+  handle: packet "ui.Node (16 B · pointer-free)" accent detail="Value handle passed through builders with zero heap allocation" {
+    "*Ctx": 64 color=cyan
+    NodeID: 32 color=blue
+    gen: 32 color=yellow
+  }
+  dense: cards "Paged Dense Slabs (256/page)" sub="headers · styles · boxes · visuals · caches" fill=grid detail="Contiguous SoA slabs indexed directly by NodeID"
   col gap=1.4 align=stretch {
-    pooled: record "Pooled Tables" fields=["textPool: free-list", "interactPool: free-list"] detail="Allocated only for text or interactive nodes"
-    sparse: record "Sparse Facet Maps" fields=["borders / shadows: SparseMask", "transforms / clips: SparseMask", "scrolls / materials: SparseMask"] fill=hatch detail="Paid for only on nodes that opt in; O(facets) unmount"
+    pooled: record "Pooled Tables" detail="Allocated only for text or interactive nodes" {
+      textPool: "free-list" badge="OPT"
+      interactPool: "free-list" badge="OPT"
+    }
+    sparse: record "Sparse Facet Maps" fill=hatch detail="Paid for only on nodes that opt in; O(facets) unmount" {
+      "borders / shadows": "SparseMask"
+      "transforms / clips": "SparseMask"
+      "scrolls / materials": "SparseMask"
+    }
   }
 }
 
-handle.e -> dense.w "index" style=signal
-dense.e -> pooled.w "opt-in" style=dashed
-dense.e -> sparse.w "SparseMask" style=dashed
+handle::e -> dense::w "index" style=signal
+dense::e --> pooled::w "opt-in"
+dense::e --> sparse::w "SparseMask"
 ```
 
 ### Value Nodes and Fine-Grained Scopes
@@ -165,28 +176,28 @@ L2 emits into L1 `SceneStore` using a **unified retained-segment model** (`emit_
 Every frame, `gpu.RDGCompiler.Compile` lowers `GPUScene` into a zero-allocation `RDGPlan` tailored to `gpu.Caps`:
 
 ```lineform
-title "RDGCompiler Lowering Paths"
+@title "RDGCompiler Lowering Paths"
 
 row gap=2.4 align=center {
-  scene: store "GPUScene" note="pointer-free pools" fill=solid detail="Single-authority CPU pools uploaded by PoolEpoch dirty ranges"
-  caps: diamond "gpu.Caps" note="lower by arch" detail="Selects TBDR Memoryless or IMR L2 Scratch per GPU capabilities"
+  scene: store "GPUScene" sub="pointer-free pools" fill=solid detail="Single-authority CPU pools uploaded by PoolEpoch dirty ranges"
+  caps: diamond "gpu.Caps" sub="lower by arch" detail="Selects TBDR Memoryless or IMR L2 Scratch per GPU capabilities"
   col gap=1.6 align=stretch {
-    tbdr: box "TBDR Memoryless" note="Tile SRAM · depth ≤ 4" accent detail="Apple Silicon & TBDR Vulkan: zero offscreen DRAM traffic"
-    imr: box "IMR L2 Scratch" note="2 MiB atlas · hoist" fill=hatch detail="D3D12 & desktop Vulkan: shelf-packed 2048² L2 scratch + pre-pass hoist"
+    tbdr: box "TBDR Memoryless" sub="Tile SRAM · depth ≤ 4" accent detail="Apple Silicon & TBDR Vulkan: zero offscreen DRAM traffic"
+    imr: box "IMR L2 Scratch" sub="2 MiB atlas · hoist" fill=hatch detail="D3D12 & desktop Vulkan: shelf-packed 2048² L2 scratch + pre-pass hoist"
   }
-  blur: chip "ROI Blur" note="compute pass" detail="Pixel-snapped CopyROI compute blur (zero subpixel shimmer)"
-  main: box "RDGPlan" note="zero steady allocs" accent detail="Linear pass plan executed into backend command buffers"
+  blur: chip "ROI Blur" sub="compute pass" detail="Pixel-snapped CopyROI compute blur (zero subpixel shimmer)"
+  main: box "RDGPlan" sub="zero steady allocs" accent detail="Linear pass plan executed into backend command buffers"
 }
 
-scene.e -> caps.w style=signal
-caps.n -> tbdr.w "TBDR / UMA" style=signal accent
-caps.s -> imr.w "Desktop IMR"
-tbdr.e -> blur.w style=signal accent
-imr.e -> blur.w
-blur.e -> main.w style=signal
+scene::e -> caps::w style=signal
+caps::n -> tbdr::w "TBDR / UMA" style=signal accent
+caps::s -> imr::w "Desktop IMR"
+tbdr::e -> blur::w style=signal accent
+imr::e -> blur::w
+blur::e -> main::w style=signal
 
-step "TBDR Memoryless (Apple Silicon)" focus=[scene, caps, tbdr, blur, main] caption="On UMA/TBDR GPUs, isolated layers up to depth 4 stay in on-chip Tile SRAM with zero DRAM Store/Load."
-step "IMR L2 Scratch (D3D12 / Vulkan)" focus=[scene, caps, imr, blur, main] caption="On desktop IMRs, scratch passes coalesce and hoist ahead of MainRender inside a 2 MiB L2 atlas."
+@step "TBDR Memoryless (Apple Silicon)" focus=[scene, caps, tbdr, blur, main] caption="On UMA/TBDR GPUs, isolated layers up to depth 4 stay in on-chip Tile SRAM with zero DRAM Store/Load."
+@step "IMR L2 Scratch (D3D12 / Vulkan)" focus=[scene, caps, imr, blur, main] caption="On desktop IMRs, scratch passes coalesce and hoist ahead of MainRender inside a 2 MiB L2 atlas."
 ```
 
 - **TBDR Memoryless path (`RDGLowerTBDRMemoryless`):** On Apple Silicon (Metal UMA) and TBDR Vulkan GPUs supporting lazily allocated attachments + dynamic rendering local read, up to `4` nested opacity/blend layers stay entirely inside on-chip Tile-SRAM with zero offscreen texture allocations or DRAM store/load round-trips. No-op opacity-`1.0` `LayerOpPush` wrappers (with no blend/filter/clip needing an offscreen target) are elided by `RDGCompiler` so settled `Presence`/`Interactive`/`Animate` nodes keep partial-damage rendering active.

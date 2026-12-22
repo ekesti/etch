@@ -77,11 +77,11 @@ ui.Box(c).
 - **`ui.Spacer(c)`** is a leaf with `Size(ui.Fill, ui.Fill)` that pushes siblings apart.
 
 ```lineform
-title "Border-Box Geometry & Flex Row / Col Axes"
+@title "Border-Box Geometry & Flex Row / Col Axes"
 
 row gap=3 align=stretch {
-  group rowbox "ui.Row · border-box" badge="MAIN →" {
-    group content "content box (W − BorderInside − Pad)" {
+  rowbox: group "ui.Row · border-box" badge="MAIN →" {
+    content: group "content box (W − BorderInside − Pad)" {
       row gap=1.2 align=center {
         a: box "A" detail="Auto / Px fixed main-axis size"
         b: box "B" detail="Opt-in Shrink(1) yields space when constrained"
@@ -90,7 +90,7 @@ row gap=3 align=stretch {
       }
     }
   }
-  group colbox "ui.Col · main ↓" badge="CROSS" {
+  colbox: group "ui.Col · main ↓" badge="CROSS" {
     col gap=1.2 align=stretch {
       hdr: box "Header · Px(40)" detail="Fixed cross-stretched header band"
       body: box "Flex(1) + Scroll" accent fill=dots detail="Bounded viewport taking remaining column height"
@@ -98,7 +98,7 @@ row gap=3 align=stretch {
   }
 }
 
-dim rowbox.w .. rowbox.e "Justify · main axis (W includes border + pad)" offset=-1.6
+dim rowbox::w .. rowbox::e "Justify · main axis (W includes border + pad)" offset=-1.6
 ```
 
 ### Alignment and Spacing

@@ -25,34 +25,33 @@ If `RegisterTexture` or `UpdateTexture` fails (invalid size, undersized CPU plan
 ### Zero-Copy Import and Fence-Gated Retirement Timeline
 
 ```lineform
-title "Zero-Copy Import & Fence-Gated Retirement Timeline"
+@title "Zero-Copy Import & Fence-Gated Retirement Timeline"
 
-lanes ticks=[] {
+lanes {
   phase "Frame N (Import & Sample)" from=0 to=4.6 accent
   phase "Frame N+1 (Swap & Retire)" from=4.6 to=10.0
 
-  lane prod "Producer" {
+  prod: lane "Producer" {
     p1: bar "Update N" from=0 to=2.2 detail="Publishes native handle + sync fence"
     p2: bar "Update N+1" from=4.6 to=6.8 detail="Swaps descriptor without stalling GPU"
     p3: bar "OnRelease N" from=8.0 to=10.0 accent detail="Recycles buffer N strictly after CompleteFence"
   }
-  lane reg "TextureRegistry" {
+  reg: lane "TextureRegistry" {
     r1: bar "gen + 1" from=1.6 to=3.4 detail="Slot bound with generation counter"
     r2: bar "gen + 2" from=5.2 to=7.0 detail="Slot updated; stale handles fail safely"
   }
-  lane gpu "GPU Backend" {
+  gpu: lane "GPU Backend" {
     g1: bar "Wait fence & sample N" from=2.6 to=6.2 fill=solid detail="RetireOnFence(id, f) tracks in-flight use"
     g2: bar "CompleteFence" from=6.8 to=8.6 fill=solid detail="GPU finishes reading frame N"
   }
-  lane ring "Retire Ring" {
+  ring: lane "Retire Ring" {
     ret: region "Hold N until fence (or 3 frames)" from=5.0 to=8.2 detail="Buffer N stays live until GPU retires fence"
   }
 }
 
-prod.p1 -> reg.r1 style=signal
-reg.r1 -> gpu.g1 style=signal
+prod.p1 -> reg.r1 -> gpu.g1 style=signal
 prod.p2 -> reg.r2
-gpu.g1 -> ring.ret style=dashed
+gpu.g1 --> ring.ret
 gpu.g2 -> prod.p3 style=signal
 ```
 

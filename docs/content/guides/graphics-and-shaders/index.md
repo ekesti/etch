@@ -10,7 +10,11 @@ collapsed = true
 Declarative UI nodes, vector paths, decoded bitmaps, external video/GPU textures, and custom WGSL fragment shaders all flow through one retained GPU scene pipeline :badge[L0]{variant="important"} :badge[CGO_ENABLED=0]{variant="accent"}. Application code stays backend-agnostic.
 
 ```lineform
-title "Unified L0 Graphics Pipeline (CGO_ENABLED=0)"
+@title "Unified L0 Graphics Pipeline (CGO_ENABLED=0)"
+
+@style gpu_backend {
+  fill=solid
+}
 
 row gap=2.5 align=center {
   col gap=1.5 align=stretch {
@@ -20,24 +24,20 @@ row gap=2.5 align=center {
   }
   scene: box "GPUScene" fill=grid detail="Retained GPU scene with incremental dirty-range deltas"
   rdg: box "RDG Compiler" accent detail="Render Dependency Graph pass lowering and transient aliasing"
-  group backends "Backends" badge="4 TARGETS" {
+  backends: group "Backends" badge="4 TARGETS" {
     col gap=1 align=stretch {
-      mtl: box "Metal 3" fill=solid detail="macOS · TBDR"
-      d3d: box "Direct3D 12" fill=solid detail="Windows · IMR"
-      vk: box "Vulkan 1.3" fill=solid detail="Linux · IMR / TBDR"
+      mtl: box "Metal 3" use=gpu_backend detail="macOS · TBDR"
+      d3d: box "Direct3D 12" use=gpu_backend detail="Windows · IMR"
+      vk: box "Vulkan 1.3" use=gpu_backend detail="Linux · IMR / TBDR"
       sw: box "Software" fill=hatch detail="Deterministic pure-Go CPU rasterizer"
     }
   }
 }
 
-ui -> scene
-gfx -> scene
-wgsl -> scene style=signal
-scene -> rdg style=signal
-rdg -> backends.mtl style=signal
-rdg -> backends.d3d style=signal
-rdg -> backends.vk style=signal
-rdg -> backends.sw style=dashed
+[ui, gfx] -> scene
+wgsl -> scene -> rdg style=signal
+rdg -> [backends.mtl, backends.d3d, backends.vk] style=signal
+rdg --> backends.sw
 ```
 
 ## Guides in This Section

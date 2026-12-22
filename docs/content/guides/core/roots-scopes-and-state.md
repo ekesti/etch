@@ -22,18 +22,18 @@ Everything runs across **two clean execution tiers**:
 2. **L1 `ChannelBank` (`Node.Animate`, `Node.Interactive`, `ui.Presence`, `Node.Bind`):** All 60–120 Hz springs, implicit visual/FLIP property transitions, hover/press/focus leases, scroll inertia, and continuous GPU curves—zero L2 Go rebuilds and zero idle channels.
 
 ```lineform
-title "Two-Tier Execution: L2 Reactive Scopes & L1 ChannelBank"
+@title "Two-Tier Execution: L2 Reactive Scopes & L1 ChannelBank"
 
 row gap=3 align=center {
   col gap=2 align=stretch {
-    group l2 "L2 Reactive Scopes (Go Build)" {
+    l2: group "L2 Reactive Scopes (Go Build)" {
       row gap=2 align=center {
         set: box "State.Set(v)" fill=solid detail="Goroutine-safe state mutation"
         scope: box "Dirty Scope" detail="Reconciles only subscribed scopes and lays out changed subtrees"
         seg: cards "Retained Segments" detail="Emits changed GPU segments while reusing clean subtrees"
       }
     }
-    group l1 "L1 Compositor & Motion (60–120 Hz)" {
+    l1: group "L1 Compositor & Motion (60–120 Hz)" {
       row gap=2 align=center {
         input: box "Motion & Input" fill=dots detail="Animate, Interactive, Presence, Bind, and Scroll impulses"
         bank: bus "ChannelBank" accent fill=hatch detail="Pointer-free channel bus stepped on vsync with zero L2 Go rebuilds"
@@ -43,14 +43,12 @@ row gap=3 align=center {
   gpu: store "GPUScene" accent fill=solid detail="Commits only dirty draw ranges to L0 render graph"
 }
 
-l2.set -> l2.scope "Get(c)"
-l2.scope -> l2.seg
-l2.seg -> gpu "commit"
+l2.set -> l2.scope "Get(c)" -> l2.seg -> gpu "commit"
 l1.input -> l1.bank style=signal
 l1.bank -> gpu "patch" style=signal accent
 
-step "L2 state or structure change" focus=[l2.set, l2.scope, l2.seg, gpu] caption="Only subscribed scopes rebuild and emit updated retained segments; clean subtrees stay untouched."
-step "L1 120 Hz motion & hover" focus=[l1.input, l1.bank, gpu] caption="Springs, FLIP, hover leases, and scroll inertia patch GPUScene in place on vsync with zero L2 Go code."
+@step "L2 state or structure change" focus=[l2.set, l2.scope, l2.seg, gpu] caption="Only subscribed scopes rebuild and emit updated retained segments; clean subtrees stay untouched."
+@step "L1 120 Hz motion & hover" focus=[l1.input, l1.bank, gpu] caption="Springs, FLIP, hover leases, and scroll inertia patch GPUScene in place on vsync with zero L2 Go code."
 ```
 
 ### One Call-Signature Rule Across L2

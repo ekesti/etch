@@ -9,13 +9,13 @@ description = "Handle pointer, wheel, and keyboard routing, hit-testing, shortcu
 Unified pointer, keyboard, focus, IME, drag-and-drop, and assistive tree handling inside `ui.Root` :badge[L2]{variant="info"} and `rt.Surface` :badge[L1]{variant="tip"}, over `sys/input` and `sys/transfer`.
 
 ```lineform
-title "Input Dispatch Flow (L1 HitIndex → L2 ui.Root)"
+@title "Input Dispatch Flow (L1 HitIndex → L2 ui.Root)"
 
 row gap=2.5 align=center {
   ev: box "OS Event" fill=solid detail="Pointer, keyboard, wheel, or pinch event from sys/input"
   hit: box "L1 HitIndex" accent detail="Evaluates ModalScope, Clip, HitSlop, Opaque, and PassThrough"
   col gap=2 align=stretch {
-    group phases "L2 ui.Root Phases" badge="TREE" {
+    phases: group "L2 ui.Root Phases" badge="TREE" {
       row gap=1.5 {
         cap: box "PhaseCapture" detail="Walks root → target before target handler"
         tgt: box "PhaseTarget" accent detail="Invokes handlers on hit or focused node"
@@ -29,12 +29,9 @@ row gap=2.5 align=center {
   }
 }
 
-ev -> hit style=signal
-hit -> phases.cap style=signal
-phases.cap -> phases.tgt style=signal
-phases.tgt -> phases.bub style=signal
-hit -> ptr "dragging" style=dashed
-phases.tgt -> trap "Tab" style=dashed
+ev -> hit -> phases.cap -> phases.tgt -> phases.bub style=signal
+hit --> ptr "dragging"
+phases.tgt --> trap "Tab"
 ```
 
 ## Pointer, Wheel, and Keyboard Handlers on `ui.Node`

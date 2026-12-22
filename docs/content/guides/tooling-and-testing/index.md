@@ -25,7 +25,7 @@ Etch ships a pure-Go CLI (`cmd/etch`), a two-process `--live` host with a GPU-re
 ## Toolchain Flow
 
 ```lineform
-title "Etch CLI Toolchain Flow (Dev, Probe, Test & Release)"
+@title "Etch CLI Toolchain Flow (Dev, Probe, Test & Release)"
 
 row gap=2.6 align=center {
   src: box "Source" detail="*.go, *.etch.wgsl, locales/*.json"
@@ -45,15 +45,11 @@ row gap=2.6 align=center {
   }
 }
 
-src -> dev style=signal
-src -> ctl
-src -> bld
-dev -> app "SHM + IPC" style=signal
-app -> ctl style=dashed
-ctl -> trc "trace"
-trc -> tst
-bld -> shp style=signal
-shp -> rel style=signal
+src -> dev -> app "SHM + IPC" style=signal
+src -> [ctl, bld]
+app --> ctl
+ctl -> trc "trace" -> tst
+bld -> shp -> rel style=signal
 ```
 
 ## Common Workflows

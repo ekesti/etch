@@ -117,30 +117,30 @@ These compile cleanly yet silently misbehave or deadlock if violated:
 
 | Context | Safe Directly | Marshal / Forbidden |
 | :--- | :--- | :--- |
-| Background goroutine | `(*ui.State[T]).Peek`/`Set`/`Touch`, `(*ui.Ref).Focus`/`Blur`/`ScrollIntoView`/`RequestDraw`, `(*ui.ScrollState).Offset`/`ScrollTo`/`AnimateTo`/`ScrollBy`/`ApplyScroll`/`ContentSize`/`ViewportSize`, `(*ui.Root).Post`/`RequestFrame`/`UploadImage*`/`DeleteImage`/`Register*`/`Update*`/`Delete*`/`UseShader`/`ActiveTasks`/`WaitTasks`, `(*text.System).*`, `etch.RunOnMain`, `sys/*` | `*ui.Ctx`, `ui.Node`, `ui.Channel`, reactive `ui.Color`, `*ui.Canvas`, any method taking `c *ui.Ctx` (`State.Get(c)`, `Ref.IsFocused(c)`/`IsFocusVisible(c)`/`FocusWithin(c)`), `(*ui.Ref).Bounds`/`Key`, `(*ui.Root).Blur`/`FocusedKey`/`SyncTextInput` |
+| Background goroutine | `(*ui.State[T]).Peek`/`Set`/`Update`/`Touch`, `(*ui.Ref).Focus`/`Blur`/`ScrollIntoView`/`RequestDraw`, `(*ui.ScrollState).Offset`/`ScrollTo`/`AnimateTo`/`ScrollBy`/`ApplyScroll`/`ContentSize`/`ViewportSize`, `(*ui.Root).Post`/`RequestFrame`/`UploadImage*`/`DeleteImage`/`Register*`/`Update*`/`Delete*`/`UseShader`/`ActiveTasks`/`WaitTasks`, `(*text.System).*`, `etch.RunOnMain`, `sys/*` | `*ui.Ctx`, `ui.Node`, `ui.Channel`, reactive `ui.Color`, `*ui.Canvas`, any method taking `c *ui.Ctx` (`State.Get(c)`, `Ref.IsFocused(c)`/`IsFocusVisible(c)`/`FocusWithin(c)`), re-entering `s` inside `(*ui.State[T]).Update(fn)`, `(*ui.Ref).Bounds`/`Key`, `(*ui.Root).Blur`/`FocusedKey`/`SyncTextInput` |
 | Before `etch.App.Run()` | `etch.App.SetName`, `etch.App.WhenReady`, `ui.New`, `ui.NewState`, `menu.SetAppMenu`, `log.SetOutput` | `etch.NewWindow` (use `WhenReady`), `root.UploadImage` before attaching `root.Content()` (`errViewNotAttached`) |
 
 ## 4. Autonomous Verification Loop
 
 ```lineform
-title "Autonomous Verification Loop"
+@title "Autonomous Verification Loop"
 
 row gap=2.4 align=center {
-  edit: box "Edit" note="go · wgsl · json" detail="Edit Go UI code, WGSL shaders, or i18n catalogs"
-  s1: box "Codegen & Build" note="CGO_ENABLED=0" fill=hatch detail="go tool etch shaders, i18n gen, and pure-Go build"
-  s2: box "ui/uitest" note="Noop · SW · -race" accent detail="Headless logic, layout, golden, and race tests"
-  s3: box "etch ctl" note="audit · warnings" fill=grid detail="Live inspection, pixel probes, and DevWarning audit"
+  edit: box "Edit" sub="go · wgsl · json" detail="Edit Go UI code, WGSL shaders, or i18n catalogs"
+  s1: box "Codegen & Build" sub="CGO_ENABLED=0" fill=hatch detail="go tool etch shaders, i18n gen, and pure-Go build"
+  s2: box "ui/uitest" sub="Noop · SW · -race" accent detail="Headless logic, layout, golden, and race tests"
+  s3: box "etch ctl" sub="audit · warnings" fill=grid detail="Live inspection, pixel probes, and DevWarning audit"
   done: chip "Ship" accent detail="Verified build, tests, and live probes pass"
 }
 
-edit.e -> s1.w style=signal
-s1.e -> s2.w style=signal
-s2.e -> s3.w style=signal
-s3.e -> done.w style=signal
+edit::e -> s1::w style=signal
+s1::e -> s2::w style=signal
+s2::e -> s3::w style=signal
+s3::e -> done::w style=signal
 
-s1.s -> edit.s "compile / codegen" style=dashed curve=smooth
-s2.s -> edit.s "assert / race" style=dashed color=red curve=smooth
-s3.s -> edit.s "layout / pixel / jank" style=dashed curve=smooth
+s1::s --> edit::s "compile / codegen" curve=smooth
+s2::s --> edit::s "assert / race" color=red curve=smooth
+s3::s --> edit::s "layout / pixel / jank" curve=smooth
 ```
 
 ::::steps

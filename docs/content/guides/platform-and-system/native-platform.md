@@ -17,42 +17,47 @@ All three `native/*` packages compile cleanly on macOS, Windows, and Linux witho
 ::
 
 ```lineform
-title "Portable sys/* vs. OS-Scoped native/* (No //go:build Tags Needed)"
+@title "Portable sys/* vs. OS-Scoped native/* (No //go:build Tags Needed)"
+
+@style os_hatch {
+  fill=dots
+}
+@style native_rt {
+  fill=solid
+}
 
 col gap=2.2 align=center {
   app: box "Your App" accent detail="Imports sys/* and native/* directly without //go:build tags"
   row gap=2.8 align=stretch {
     col gap=1.8 align=stretch {
-      group sys_zone "sys/* · Portable" badge="ALL OS" {
+      sys_zone: group "sys/* · Portable" badge="ALL OS" {
         col gap=1 align=stretch {
           sys_ui: box "menu · dialog · clipboard"
           sys_os: box "shell · theme · locale · input"
         }
       }
-      b_all: box "All Desktop OSes" fill=solid detail="Full portable implementation across macOS, Windows, and Linux"
+      b_all: box "All Desktop OSes" use=native_rt detail="Full portable implementation across macOS, Windows, and Linux"
     }
     col gap=1.8 align=stretch {
-      group nat_zone "native/* · OS-Scoped" badge="NO-OP OFF-TARGET" {
+      nat_zone: group "native/* · OS-Scoped" badge="NO-OP OFF-TARGET" {
         row gap=1.4 align=stretch {
-          mac: box "macos" fill=dots detail="Vibrancy, Liquid Glass, Dock, Metal/IOSurface"
-          win: box "windows" fill=dots detail="Mica, Acrylic, JumpLists, D3D12/DXGI"
-          lin: box "linux" fill=dots detail="Vulkan/DMA-BUF interop"
+          mac: box "macos" use=os_hatch detail="Vibrancy, Liquid Glass, Dock, Metal/IOSurface"
+          win: box "windows" use=os_hatch detail="Mica, Acrylic, JumpLists, D3D12/DXGI"
+          lin: box "linux" use=os_hatch detail="Vulkan/DMA-BUF interop"
         }
       }
       row gap=1.4 align=stretch {
-        b_mac: box "AppKit / Metal" fill=solid
-        b_win: box "DWM / Win32" fill=solid
-        b_lin: box "VkQueue / FD" fill=solid
+        b_mac: box "AppKit / Metal" use=native_rt
+        b_win: box "DWM / Win32" use=native_rt
+        b_lin: box "VkQueue / FD" use=native_rt
       }
     }
   }
 }
 
-app -> sys_zone.sys_ui style=signal
-app -> sys_zone.sys_os style=signal
-app -> nat_zone style=dashed
-sys_zone.sys_ui -> b_all
-sys_zone.sys_os -> b_all
+app -> [sys_zone.sys_ui, sys_zone.sys_os] style=signal
+app --> nat_zone
+[sys_zone.sys_ui, sys_zone.sys_os] -> b_all
 nat_zone.mac -> b_mac style=signal
 nat_zone.win -> b_win style=signal
 nat_zone.lin -> b_lin style=signal

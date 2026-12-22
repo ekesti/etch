@@ -12,9 +12,9 @@ Floating UI :badge[L2]{variant="info"} comes in two forms:
 2. **In-window Portals** (`Node.Portal`, `PortalOpts.AnchorRef`) — Retained subtrees inside the existing `ui.Root` that break out of clipping/scroll containers and join a managed z-order and modal stack.
 
 ```lineform
-title "Overlay Z-Order Stack"
-projection iso
-origin [12, 16]
+@title "Overlay Z-Order Stack"
+@projection iso
+@origin [12, 16]
 
 stack dz=3 {
   app: plate "App Root" size=[9, 6.5] fill=solid
@@ -25,9 +25,9 @@ stack dz=3 {
   flyout: plate "OS Flyout Window" size=[9, 6.5] accent
 }
 
-flyout -> tip at=[7.8, 1.6] style=dashed
-tip -> toast at=[7.8, 2.6] style=dashed
-toast -> modal at=[7.8, 3.6] style=dashed
+flyout --> tip at=[7.8, 1.6]
+tip --> toast at=[7.8, 2.6]
+toast --> modal at=[7.8, 3.6]
 modal -> portal at=[7.8, 4.6] style=signal
 portal -> app at=[7.8, 5.6] style=signal
 

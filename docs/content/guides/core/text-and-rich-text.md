@@ -9,7 +9,7 @@ description = "Render native-shaped typography with ui.Text, incremental ui.Text
 Two layers: declarative `ui` primitives (`ui.Text`, `ui.TextSource`, `ui.RichText`, `Node.Selectable`) over pure-Go `gfx/text` bindings to **CoreText** (macOS), **DirectWrite** (Windows), and **Pango** (Linux) :badge[CGO_ENABLED=0]{variant="accent"}.
 
 ```lineform
-title "Pure-Go Native Typography Pipeline (CGO_ENABLED=0)"
+@title "Pure-Go Native Typography Pipeline (CGO_ENABLED=0)"
 
 row gap=2.5 align=center {
   src: box "ui.Text / Source" fill=solid detail="Text, TextSource rope, or RichText inline spans"
@@ -21,8 +21,7 @@ row gap=2.5 align=center {
   }
 }
 
-src -> shape style=signal
-shape -> wrap style=signal
+src -> shape -> wrap style=signal
 wrap -> atlas "body" style=signal
 wrap -> vec "large / rot"
 ```

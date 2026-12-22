@@ -11,7 +11,7 @@ description = "etch ctl live control-plane reference: sessions, UI tree inspecti
 ## Architecture
 
 ```lineform
-title "etch ctl & DevTools Local JSON IPC Architecture"
+@title "etch ctl & DevTools Local JSON IPC Architecture"
 
 row gap=2.6 align=center {
   col gap=1.8 align=stretch {
@@ -20,7 +20,7 @@ row gap=2.6 align=center {
   }
   ipc: bus "Local JSON IPC" accent detail="Unix domain socket or loopback 127.0.0.1 TCP (non-loopback refused)"
   srv: box "ctl Server" fill=solid detail="Zero goroutines and zero allocations when ETCH_PROBE_ADDR is unset"
-  group app "Running App" badge="LOCAL ONLY" {
+  app: group "Running App" badge="LOCAL ONLY" {
     col gap=1 align=stretch {
       tree: box "UI Tree & Hit" detail="tree, pick, pixel inspection and synthetic input"
       probe: box "Probe & Motion" detail="jank telemetry, audit rules, and motion clock"
@@ -30,13 +30,9 @@ row gap=2.6 align=center {
   }
 }
 
-cli -> ipc style=signal
-dt -> ipc style=dashed
-ipc -> srv style=signal
-srv -> app.tree style=signal
-srv -> app.probe style=signal
-srv -> app.shot style=signal
-srv -> app.vault style=signal
+cli -> ipc -> srv style=signal
+dt --> ipc
+srv -> [app.tree, app.probe, app.shot, app.vault] style=signal
 ```
 
 ## Connecting and Persistent Flags

@@ -60,7 +60,7 @@ RDG, `Caps`, `DirtyGrid`, `AtlasSync`, `PagedAtlas`, and `SceneUploadTracker` ar
 `RDGCompiler.Compile` lowers `GPUScene` into a linear `RDGPlan` with zero steady-state allocations:
 
 ```lineform
-title "RDG Compiler Lowering Pipeline (Zero Steady-State Allocs)"
+@title "RDG Compiler Lowering Pipeline (Zero Steady-State Allocs)"
 
 row gap=2.6 align=center {
   scene: box "GPUScene" fill=grid detail="Retained GPU scene operations and dirty ranges"
@@ -72,10 +72,8 @@ row gap=2.6 align=center {
   exec: box "Executor" fill=solid detail="Encodes linear RDGPlan into backend GPU command buffer"
 }
 
-scene -> tbdr style=signal
-scene -> imr style=signal
-tbdr -> coal style=signal
-imr -> coal style=signal
+scene -> [tbdr, imr] style=signal
+[tbdr, imr] -> coal style=signal
 coal -> exec style=signal
 ```
 
@@ -88,19 +86,19 @@ Key passes:
 ### 120 Hz Frame Budget and Damage-Rect Pipeline
 
 ```lineform
-title "120 Hz (8.33 ms) Frame Budget"
+@title "120 Hz (8.33 ms) Frame Budget"
 
 lanes ticks=["0 ms", "2.1 ms", "4.2 ms", "6.2 ms", "8.33 ms"] {
   phase "CPU (< 4 ms)" from=0 to=4.0 accent
   phase "GPU (< 3 ms)" from=4.0 to=7.0
   phase "Headroom" from=7.0 to=8.33
 
-  lane cpu "CPU Thread" {
+  cpu: lane "CPU Thread" {
     inp: bar "Input & L1" from=0 to=1.1 accent detail="HitIndex dispatch + L1 ChannelBank step"
     bld: bar "Build & Layout" from=1.1 to=2.8 detail="Dirty L2 scope reconcile and flex/grid layout"
     cmp: bar "RDG Compile" from=2.8 to=3.8 detail="Zero-alloc pass lowering"
   }
-  lane gpu "GPU Queue" {
+  gpu: lane "GPU Queue" {
     enc: bar "gpu_encode" from=3.8 to=5.4 fill=solid detail="Command buffer encoding"
     prs: bar "gpu_present" from=5.4 to=6.9 fill=solid detail="Swapchain presentation"
   }
@@ -113,7 +111,7 @@ cpu.cmp -> gpu.enc style=signal
 ### Partial Dirty Rects (`DirtyGrid`)
 
 ```lineform
-title "DirtyGrid Partial-Damage Decision"
+@title "DirtyGrid Partial-Damage Decision"
 
 row gap=2.6 align=center {
   in: box "Dirty Rects" detail="Inflates 1 DIP and merges within 16 DIP pad into ≤ 4 disjoint rects"
@@ -125,8 +123,8 @@ row gap=2.6 align=center {
 }
 
 in -> gate style=signal
-gate.e -> part.w "yes" style=signal accent
-gate.s -> full.w "no" style=dashed
+gate::e -> part::w "yes" style=signal accent
+gate::s --> full::w "no"
 ```
 
 - **4-rect disjoint grid:** Inflates dirty rects by 1 DIP, clamps to viewport, merges rects within `dirtyMergePadDIP = 16.0` DIPs into at most `maxDirtyRects = 4` disjoint rects (merging minimum-area-waste pair on overflow).
@@ -235,7 +233,12 @@ There is no `ETCH_BACKEND` / `ETCH_SOFTWARE` env var for desktop windows. Explic
 ::
 
 ```lineform
-title "GPU Startup, Device-Lost Recovery & Software Fallback"
+@title "GPU Startup, Device-Lost Recovery & Software Fallback"
+
+@style err {
+  style=dashed
+  color=red
+}
 
 row gap=3.4 align=center {
   col gap=1.8 align=center {
@@ -248,12 +251,12 @@ row gap=3.4 align=center {
 }
 
 init -> probe style=signal
-probe.s -> active.n "OK" style=signal accent
-active.s -> retry.n "ErrDeviceLost" style=dashed color=red
-retry.w -> active.w "recreate OK" style=signal
-probe.e -> sw.w "init failed" style=dashed color=red
-active.e -> sw.w "early error" style=dashed color=red
-retry.e -> sw.w "retry failed" style=dashed color=red
+probe::s -> active::n "OK" style=signal accent
+active::s --> retry::n "ErrDeviceLost" use=err
+retry::w -> active::w "recreate OK" style=signal
+probe::e --> sw::w "init failed" use=err
+active::e --> sw::w "early error" use=err
+retry::e --> sw::w "retry failed" use=err
 ```
 
 - **First-frame safety net:** Any non-skipped GPU error before `firstPresented` switches that surface permanently to Software.

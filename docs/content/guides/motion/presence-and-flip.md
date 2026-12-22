@@ -20,24 +20,24 @@ func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceSta
 When `visible` becomes `false`, L1 animates `Progress` from `1 -> 0` while keeping `fn` mounted. On settle, `Presence` marks its scope dirty once, unmounts `fn`, and releases the channel — idle hidden blocks hold **zero active channels and zero child nodes**.
 
 ```lineform
-title "ui.Presence Lifecycle Timeline"
+@title "ui.Presence Lifecycle Timeline"
 
-lanes ticks=[] {
+lanes {
   phase "Enter" from=0 to=2.2 accent
   phase "Visible" from=2.2 to=4.2
   phase "Exit (L1)" from=4.2 to=7.2
   phase "Settled" from=7.2 to=10.0
 
-  lane vis "visible" {
+  vis: lane "visible" {
     v_on: bar "true" from=0 to=4.2 accent detail="visible == true keeps subtree active"
     v_off: region "false" from=4.2 to=7.2 detail="visible flips false; re-entry cancels unmount"
   }
-  lane cb "ChannelBank" {
+  cb: lane "ChannelBank" {
     c_en: bar "enter 0→1" from=0 to=2.2 accent detail="Spring or transition drives Progress 0 → 1"
     c_st: bar "present (1)" from=2.2 to=4.2 detail="Settled at Progress = 1"
     c_ex: bar "exit 1→0" from=4.2 to=7.2 fill=dots detail="Zero L2 runs while exiting on L1"
   }
-  lane sub "Subtree" {
+  sub: lane "Subtree" {
     m_on: bar "mounted" from=0 to=4.2 detail="Interactive mounted subtree"
     m_ex: bar "exiting guard" from=4.2 to=7.2 fill=hatch detail="exitingDepth > 0 prevents focus/click races"
   }
@@ -185,19 +185,19 @@ On each commit, `ChannelBank` snapshots previous vs. current committed propertie
 When `Props` includes `ui.AnimPos` and/or `ui.AnimSize`, L1 also tracks parent-relative bounds `(X, Y, W, H)`. When a sibling shifts by `> 0.5` DIP under the same parent, L1 computes the inverse delta `(dx, dy, dw, dh) = prev - curr` and plays up to four pointer-free FLIP springs (or transitions) decaying back to `0`.
 
 ```lineform
-title "FLIP Measure, Invert, and Play Pipeline (L1 ChannelBank)"
+@title "FLIP Measure, Invert, and Play Pipeline (L1 ChannelBank)"
 
 row gap=2.5 align=stretch {
-  group s1 "1 · First" badge="PREV" {
+  s1: group "1 · First" badge="PREV" {
     prev: box "card (key=42)" fill=dots detail="Previous committed bounds (x0, y0, w0, h0)"
   }
-  group s2 "2 · Last + Invert" badge="DELTA" {
+  s2: group "2 · Last + Invert" badge="DELTA" {
     col gap=1.8 align=stretch {
       ghost: box "prev rect" border=dashed detail="Snapshot from previous commit"
       curr: box "new rect" accent detail="Current bounds (x1, y1, w1, h1); triggers when Δ > 0.5 DIP"
     }
   }
-  group s3 "3 · Play" badge="L1 VSYNC" {
+  s3: group "3 · Play" badge="L1 VSYNC" {
     col gap=1.8 align=stretch {
       play: box "Transform2D += Δ" accent detail="Decays up to 4 pointer-free springs back to 0"
       mid: box "retarget" fill=hatch detail="OffsetValue(new Δ) preserves velocity mid-flight"
@@ -205,10 +205,9 @@ row gap=2.5 align=stretch {
   }
 }
 
-s1.prev -> s2.ghost style=dashed
-s2.ghost -> s2.curr "Δ = prev − curr" style=signal
-s2.curr -> s3.play "spawn ≤ 4" style=signal
-s3.mid -> s3.play "mid-flight" style=dashed
+s1.prev --> s2.ghost
+s2.ghost -> s2.curr "Δ = prev − curr" -> s3.play "spawn ≤ 4" style=signal
+s3.mid --> s3.play "mid-flight"
 ```
 
 ### `ui.Anim`
