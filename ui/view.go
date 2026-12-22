@@ -581,7 +581,7 @@ func currentGoroutineID() uint64 {
 }
 
 func (v *Root) recordUIThread() {
-	if v != nil && (v.surf == nil || !v.surf.HasConn()) && v.uiThreadGID.Load() == 0 {
+	if v != nil && (v.surf == nil || !v.surf.HasConn() || host.Initialized == nil || !host.Initialized()) && v.uiThreadGID.Load() == 0 {
 		v.uiThreadGID.Store(currentGoroutineID())
 	}
 }
@@ -590,7 +590,7 @@ func (v *Root) isUIThread() bool {
 	if v == nil {
 		return false
 	}
-	if v.surf != nil && v.surf.HasConn() {
+	if v.surf != nil && v.surf.HasConn() && host.Initialized != nil && host.Initialized() {
 		if host.IsMainThread != nil {
 			return host.IsMainThread()
 		}
@@ -625,6 +625,9 @@ func (v *Root) rebuildFrame() {
 		if v.rebuildDirtyScopesInPlace() {
 			v.layoutPass()
 			v.reportFitContentSize()
+			v.reconcileFocusState()
+			v.flushPendingFocus()
+			v.resolvePendingFocusAndScroll()
 		}
 		v.emitSnapshot()
 		v.syncPostFrameLifecycle()

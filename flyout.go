@@ -239,6 +239,20 @@ func (o *FlyoutOptions) platform() (*driver.Flyout, error) {
 // IsFlyout reports whether NewFlyout created the window.
 func (w *Window) IsFlyout() bool { return w.flyout != nil }
 
+// canRepositionFlyout reports whether SetAnchor can move this flyout in place
+// on the active backend.
+func (w *Window) canRepositionFlyout() bool {
+	return onMainValue(func() bool {
+		if w.flyout == nil || w.native == nil {
+			return false
+		}
+		if cap, ok := w.native.(driver.FlyoutRepositionCap); ok {
+			return cap.CanRepositionFlyout()
+		}
+		return true
+	})
+}
+
 // SetAnchor places a flyout against another rectangle of its parent, in
 // DIPs relative to the parent's content area, as FlyoutOptions.Anchor. It
 // does nothing for other windows.
@@ -248,6 +262,10 @@ func (w *Window) SetAnchor(anchor Rectangle) {
 			return
 		}
 		w.flyout.Anchor = driver.Rect(anchor)
+		if w.fit != nil && w.invalidating.Load() {
+			w.fitAndPlaceFlyout()
+			return
+		}
 		w.placeFlyout()
 	})
 }

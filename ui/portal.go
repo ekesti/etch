@@ -404,6 +404,24 @@ func (h *Flyout) OnClosed(fn func()) (off func()) {
 		h.mu.Unlock()
 	}
 }
+// CanSetAnchor reports whether SetAnchor can reposition this flyout in place
+// on the active platform (false when closed or on Wayland compositors lacking
+// xdg_popup v3 reposition support).
+func (h *Flyout) CanSetAnchor() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	closed := h.closed
+	h.mu.Unlock()
+	if closed || h.f == nil {
+		return false
+	}
+	if cap, ok := h.f.(interface{ CanSetAnchor() bool }); ok {
+		return cap.CanSetAnchor()
+	}
+	return true
+}
 func (h *Flyout) SetAnchor(a geom.RectF) {
 	h.with(func(f rt.Flyout) { f.SetAnchor([4]float64{a.X, a.Y, a.W, a.H}) })
 }

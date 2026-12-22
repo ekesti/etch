@@ -112,6 +112,34 @@ func (w *Window) fitBeforeShow() {
 	}
 }
 
+// fitAndPlaceFlyout flushes a pending content invalidation, measures the new
+// FitContent dimensions against the updated anchor's work area, and calls
+// placeFlyout once with both the new anchor and the new size so re-anchored
+// flyouts move and resize atomically without a 1-frame size or flip jump.
+// Main thread only.
+func (w *Window) fitAndPlaceFlyout() {
+	c := w.conn.Load()
+	if c != nil && c.Fit != nil {
+		if w.invalidating.Swap(false) {
+			w.contentChanged()
+		}
+		if c.Fit() {
+			if f := w.fit; f != nil && f.measured {
+				f.measured = false
+				maxW, maxH := w.fitWorkArea()
+				if s, ok := f.fit(f.width, f.height, maxH); ok {
+					if maxW > 0 {
+						s.Width = min(s.Width, maxW)
+					}
+					f.size = s
+					w.flyoutSize = driver.Size{Width: max(s.Width, 1), Height: max(s.Height, 1)}
+				}
+			}
+		}
+	}
+	w.placeFlyout()
+}
+
 // fitWidths returns the least and the most width native UI that takes its
 // content's size may take, in DIPs, 0 for no bound: its limits, and the
 // work area its flyout goes to. Main thread only.

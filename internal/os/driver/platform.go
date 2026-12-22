@@ -611,6 +611,14 @@ type GlassWindow interface {
 	SetVibrancyInteractive(interactive bool)
 }
 
+// FlyoutRepositionCap is an optional Window extension implemented by backends
+// whose live flyout windows may not support in-place repositioning (for example
+// Wayland compositors exposing xdg_popup below v3). Backends that do not
+// implement it support PlaceFlyout on all live flyouts.
+type FlyoutRepositionCap interface {
+	CanRepositionFlyout() bool
+}
+
 // EmbeddedView is an embedded platform or plugin view in a window showing
 // a Surface (ViewSurface.EmbedView), under
 // the surface, which shows it where its frames are transparent.

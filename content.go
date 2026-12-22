@@ -239,7 +239,8 @@ func (f *flyoutOfContent) Show(focus bool) {
 		f.w.ShowInactive()
 	}
 }
-func (f *flyoutOfContent) Focus() { f.w.Focus() }
+func (f *flyoutOfContent) Focus()             { f.w.Focus() }
+func (f *flyoutOfContent) CanSetAnchor() bool { return f.w.canRepositionFlyout() }
 func (f *flyoutOfContent) SetAnchor(a [4]float64) {
 	f.w.SetAnchor(Rectangle{
 		X: int(math.Round(a[0])), Y: int(math.Round(a[1])),
@@ -278,8 +279,9 @@ func (w *Window) scheduleInvalidate() {
 		return
 	}
 	PostOnMain(func() {
-		w.invalidating.Store(false)
-		w.contentChanged()
+		if w.invalidating.Swap(false) {
+			w.contentChanged()
+		}
 	})
 }
 

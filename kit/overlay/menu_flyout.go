@@ -22,6 +22,8 @@ type menuFlyoutSession struct {
 
 type menuFlyoutLevel struct {
 	subIdx          int
+	gen             uint64
+	side            ui.AnchorSide
 	pendingFocusDir int
 	needsFocus      bool
 	state           *menuLevelState
@@ -114,6 +116,7 @@ func (s *menuFlyoutSession) mountLevel(subIdx, initFocusDir int, takeFocus bool,
 	}
 	lv := &menuFlyoutLevel{
 		subIdx:          subIdx,
+		side:            spec.Side,
 		pendingFocusDir: initFocusDir,
 		needsFocus:      takeFocus,
 		state:           newMenuLevelState(s.cfg.loop, s.cfg.typeaheadReset),
@@ -173,8 +176,6 @@ func (s *menuFlyoutSession) openSubmenu(parentLevelIdx, itemIdx int, takeFocus b
 		}
 		return true
 	}
-	s.closeFrom(parentLevelIdx + 1)
-
 	above := s.levels[parentLevelIdx]
 	var row geom.RectF
 	if itemIdx >= 0 && itemIdx < len(above.state.itemBounds) {
@@ -190,9 +191,33 @@ func (s *menuFlyoutSession) openSubmenu(parentLevelIdx, itemIdx int, takeFocus b
 	if s.cfg.submenuSide == ui.AnchorLeft || (s.cfg.submenuSide == 0 && s.rtl) {
 		side = ui.AnchorLeft
 	}
+	anchor := geom.RectF{X: row.X, Y: row.Y - pad, W: row.W, H: row.H + 2*pad}
+
+	if next := parentLevelIdx + 1; next < len(s.levels) {
+		subLv := s.levels[next]
+		if subLv.handle != nil && subLv.side == side && subLv.handle.CanSetAnchor() {
+			// Reuse the open submenu flyout window in place: close only deeper levels,
+			// reset submenu state, invalidate content, then re-anchor atomically.
+			s.closeFrom(next + 1)
+			above.state.hoverSubPanel = false
+			subLv.subIdx = itemIdx
+			subLv.gen++
+			subLv.pendingFocusDir = initFocusDir
+			subLv.needsFocus = takeFocus
+			subLv.state = newMenuLevelState(s.cfg.loop, s.cfg.typeaheadReset)
+			subLv.handle.Invalidate()
+			subLv.handle.SetAnchor(anchor)
+			if takeFocus {
+				subLv.handle.Focus()
+			}
+			return true
+		}
+	}
+
+	s.closeFrom(parentLevelIdx + 1)
 	return s.mountLevel(itemIdx, initFocusDir, takeFocus, ui.FlyoutSpec{
 		Parent: above.handle,
-		Anchor: geom.RectF{X: row.X, Y: row.Y - pad, W: row.W, H: row.H + 2*pad},
+		Anchor: anchor,
 		Side:   side,
 		Align:  ui.AnchorStart,
 	})
@@ -303,65 +328,66 @@ func (s *menuFlyoutSession) buildLevel(fc *ui.Ctx, lv *menuFlyoutLevel) {
 	if !ok {
 		return
 	}
-	initDir := 0
-	needsFocus := lv.needsFocus
-	if needsFocus {
-		initDir, lv.needsFocus, lv.pendingFocusDir = lv.pendingFocusDir, false, 0
-	}
-
 	runOverlayTransition(fc, true, s.cfg.transition, func(fc *ui.Ctx, st OverlayState) {
+		initDir := 0
+		needsFocus := lv.needsFocus
+		if needsFocus {
+			initDir, lv.needsFocus, lv.pendingFocusDir = lv.pendingFocusDir, false, 0
+		}
 		st.InFlyout = true
 		st.HasMaterial = fc.Env().ShowsMaterial
-		renderMenuLevelBody(fc, items, lv.state, menuLevelHost{
-			cfg:          s.cfg,
-			label:        label,
-			active:       true,
-			isSubmenu:    k > 0,
-			overlayState: st,
-			initFocusDir: initDir,
-			needsFocus:   needsFocus,
-			recordBounds: true,
-			configurePanel: func(panel ui.Node) ui.Node {
-				return panel.Focusable().TabIndex(-1)
-			},
-			invalidate: func() {
-				if lv.handle != nil {
-					lv.handle.Invalidate()
-				}
-			},
-			onPanelHover: func(entered bool) {
-				if idx := slices.Index(s.levels, lv); idx > 0 {
-					parent := s.levels[idx-1]
-					parent.state.hoverSubPanel = entered
-					if entered {
-						parent.state.clearPendingSubClose()
+		ui.Key(fc, lv.gen, func() {
+			renderMenuLevelBody(fc, items, lv.state, menuLevelHost{
+				cfg:          s.cfg,
+				label:        label,
+				active:       true,
+				isSubmenu:    k > 0,
+				overlayState: st,
+				initFocusDir: initDir,
+				needsFocus:   needsFocus,
+				recordBounds: true,
+				configurePanel: func(panel ui.Node) ui.Node {
+					return panel.Focusable().TabIndex(-1)
+				},
+				invalidate: func() {
+					if lv.handle != nil {
+						lv.handle.Invalidate()
 					}
-				}
-			},
-			onItemHover: func() {
-				if slices.Index(s.levels, lv) > 0 && lv.handle != nil {
-					lv.handle.Focus()
-				}
-			},
-			onOpenSubmenu: func(idx int, takeFocus bool, initFocusDir int) {
-				s.openSubmenu(slices.Index(s.levels, lv), idx, takeFocus, initFocusDir)
-			},
-			onCloseSubmenu: func() { s.closeFromIndex(lv, 1) },
-			onCloseSelf: func(r focus.DismissReason) {
-				if idx := slices.Index(s.levels, lv); idx > 0 {
-					s.closeFrom(idx)
-					s.resetParent(idx-1, true)
-				} else {
-					s.dismissAll(r)
-				}
-			},
-			onDismissAll: s.dismissAll,
-			onAfterSelect: func(closed bool) {
-				if !closed {
-					s.rev.Set(s.rev.Peek() + 1)
-					s.syncAndInvalidate()
-				}
-			},
+				},
+				onPanelHover: func(entered bool) {
+					if idx := slices.Index(s.levels, lv); idx > 0 {
+						parent := s.levels[idx-1]
+						parent.state.hoverSubPanel = entered
+						if entered {
+							parent.state.clearPendingSubClose()
+						}
+					}
+				},
+				onItemHover: func() {
+					if slices.Index(s.levels, lv) > 0 && lv.handle != nil {
+						lv.handle.Focus()
+					}
+				},
+				onOpenSubmenu: func(idx int, takeFocus bool, initFocusDir int) {
+					s.openSubmenu(slices.Index(s.levels, lv), idx, takeFocus, initFocusDir)
+				},
+				onCloseSubmenu: func() { s.closeFromIndex(lv, 1) },
+				onCloseSelf: func(r focus.DismissReason) {
+					if idx := slices.Index(s.levels, lv); idx > 0 {
+						s.closeFrom(idx)
+						s.resetParent(idx-1, true)
+					} else {
+						s.dismissAll(r)
+					}
+				},
+				onDismissAll: s.dismissAll,
+				onAfterSelect: func(closed bool) {
+					if !closed {
+						s.rev.Set(s.rev.Peek() + 1)
+						s.syncAndInvalidate()
+					}
+				},
+			})
 		})
 	})
 }

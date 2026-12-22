@@ -467,6 +467,62 @@ func TestContentFlyoutExtendedSpecAndSetAnchor(t *testing.T) {
 	}
 }
 
+func TestContentFlyoutSetAnchorFitsPendingInvalidationAtomically(t *testing.T) {
+	parentCt := &hostTestContent{}
+	_, _ = testWindow(t, WindowOptions{Hidden: true, Content: Content{attach: parentCt.AttachContent}})
+
+	curW, curH := 140.0, 60.0
+	changedCalls := 0
+	fitCalls := 0
+	flyCt := &hostTestContent{}
+	var fly content.Flyout
+	var flyWin *Window
+	var moves []Rectangle
+
+	onMain(func() {
+		fly = parentCt.conn.Flyout(content.FlyoutSpec{
+			Anchor: [4]float64{10, 20, 120, 24},
+			Side:   uint8(AnchorRight),
+			Align:  uint8(AnchorStart),
+		}, flyCt)
+		flyCt.conn.Changed = func() { changedCalls++ }
+		flyCt.conn.Fit = func() bool {
+			fitCalls++
+			flyCt.conn.ContentSize(curW, curH)
+			return true
+		}
+		flyWin = fly.(*flyoutOfContent).w
+		fly.Show(false)
+		flyWin.OnMove(func() {
+			x, y := flyWin.Position()
+			w, h := flyWin.Size()
+			moves = append(moves, Rectangle{X: x, Y: y, Width: w, Height: h})
+		})
+
+		// Switch to a larger submenu: Invalidate() followed by SetAnchor() must
+		// fit the new size and place the flyout once at the new anchor + new size.
+		curW, curH = 220, 180
+		fly.Invalidate()
+		fly.SetAnchor([4]float64{10, 68, 120, 24})
+	})
+	// Drain any coalesced PostOnMain callbacks from Invalidate/fitNative to verify no duplicate moves.
+	onMain(func() {})
+	onMain(func() { fly.Close() })
+
+	if changedCalls != 1 {
+		t.Fatalf("Changed calls = %d, want 1", changedCalls)
+	}
+	if fitCalls != 2 { // once in Show(fitBeforeShow), once in SetAnchor(fitAndPlaceFlyout)
+		t.Fatalf("Fit calls = %d, want 2", fitCalls)
+	}
+	if len(moves) != 1 {
+		t.Fatalf("expected exactly 1 PlaceFlyout move on Invalidate+SetAnchor, got %d (%+v)", len(moves), moves)
+	}
+	if moves[0].Width != 220 || moves[0].Height != 180 {
+		t.Fatalf("expected atomic new size 220x180, got %+v", moves[0])
+	}
+}
+
 func TestFlyoutOptionsUnifiedSideAlignCallbacks(t *testing.T) {
 	parent, _ := testWindow(t, WindowOptions{Hidden: true})
 	var beforeCalls, closedCalls int

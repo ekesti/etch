@@ -410,6 +410,10 @@ func (b *Backend) buildPositioner(f driver.Flyout, width, height int) (wlxdg.Pos
 	return pos, nil
 }
 
+func (w *window) CanRepositionFlyout() bool {
+	return !w.closed && !w.xdgPopup.IsZero() && w.xdgPopup.Version() >= xdgPopupRepositionMinVersion
+}
+
 func (w *window) PlaceFlyout(f driver.Flyout, size driver.Size) {
 	if w.closed || w.xdgPopup.IsZero() || w.xdgPopup.Version() < xdgPopupRepositionMinVersion {
 		return
