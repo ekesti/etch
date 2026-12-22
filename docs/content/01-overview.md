@@ -47,47 +47,6 @@ Start with [`llms.txt`](https://github.com/ekesti/etch/blob/main/llms.txt), the 
 
 Imports flow strictly downward and are enforced on every `go test` by `TestSemanticTierImportDAG` in [`imports_test.go`](https://github.com/ekesti/etch/blob/main/imports_test.go). Note that `kit/*` imports public packages only and **never** imports root `etch` or `internal/*`, while root `etch` sits above L1 `internal/rt`. See [Architecture](/architecture) for the frame lifecycle and [Package Map](/reference/packages) for every package rule.
 
-```lineform
-@title "Package Layers and Enforced Import DAG"
-
-@style tool {
-  layer=tooling
-}
-
-@layer tooling "Tooling and Testing" visible=true
-
-row gap=1.3 align=center {
-  uitest: box "ui/uitest" sub="Headless\nharness" accent use=tool detail="Deterministic virtual-clock test harness; forbids root etch, kit/*, native/*"
-  core: group "Imports Point Down (TestSemanticTierImportDAG)" padding=0.7 {
-    col gap=1.0 align=stretch {
-      row gap=1.2 align=stretch {
-        kit: box "L3 · kit/* (7 pkgs)" sub="Public only · no etch" color=accent fill=dots detail="control, edit, collection, nav, overlay, pane, focus — never imports root etch or internal/*"
-        nat: box "Host Services & Native" sub="sys/{dialog,menu,shell}\nnative/{macos,windows}" detail="Whitelisted root etch importers; native/linux omits etch"
-      }
-      row gap=1.2 align=stretch {
-        ui: box "L2 · ui" sub="Scope · State · Layout" color=blue accent detail="Retained arena, scopes, ui/layout*.go, Canvas"
-        etch: box "Root · etch" sub="App · Window · Flyout" color=cyan detail="Sits above L1: imports internal/rt, internal/os/*, gfx/*, sys/*"
-      }
-      row gap=1.2 align=stretch {
-        sys: box "sys/* · i18n" sub="input · theme · locale" detail="Cross-platform zero-CGO services; sys/transfer is a 0-import leaf"
-        motion: box "L1 · motion · rt" sub="ChannelBank · Hit · Dirty" fill=grid detail="motion imports only gfx/geom & sys/input; internal/rt owns compositor"
-      }
-      gfx: box "L0 · gfx/* · GPU Backends · OS Substrate (c0)" sub="geom · gpu · svg · text\nMetal · D3D12 · Vulkan 1.3 · Software" fill=hatch detail="gfx/geom is a 0-import leaf; internal/gpu/* imports internal/os/driver"
-    }
-  }
-  cli: box "cmd/etch" sub="13 CLI\ncommands" use=tool detail="dev, ctl, trace, build, keygen, shaders, icon, sign, notarize, package, i18n, version, completion"
-}
-
-uitest#e -> core.ui#w "drives" style=signal accent use=tool
-cli#w -> core.etch#e "runs" style=dashed use=tool
-core.kit#s -> core.ui#n "public only" style=signal accent
-core.nat#s -> core.etch#n "etch hooks"
-core.ui#e -> core.etch#w
-core.ui#s -> core.sys#n
-core.etch#s -> core.motion#n style=signal
-[core.sys#s, core.motion#s] -> core.gfx#n
-```
-
 ## Feature-to-docs quick finder
 
 | Task or Goal | Human Guide | Agent API Reference |

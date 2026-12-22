@@ -39,42 +39,9 @@ For conceptual walkthroughs and runnable recipes, see the [Platform and System G
 | macOS Glass/Dock/Metal, Windows Mica/JumpList/ThumbBar/D3D12, Linux Vulkan/DMA-BUF | `native/macos`, `native/windows`, `native/linux` | :badge[native/*]{variant="warning"} (`macos`/`windows` import `etch`; `linux` cannot) | Compiles on every OS with zero `//go:build` tags; off-target calls return no-ops / `0` / `false` / `ErrUnsupported`. |
 | Styled in-window menus, dialogs, or popovers with identical Linux parity | [`kit/overlay`](/reference/kit/overlay) | :badge[L3]{variant="accent"} (forbids `etch` & `native/*`) | Set `Flyout: true` for OS-backed edge escape; fully testable in headless `ui/uitest`. |
 
-## Pre-`Run` Safety & Capability Probe Flow
+## Pre-`Run` Safety & Capability Probes
 
 Most OS-backed functions call an internal `NeedsApp` gate (`app.go`). Before `etch.App.Run()` initializes the OS loop, calling a gated API **panics on the main thread** and blocks until `Run()` from a background goroutine. Always check lifecycle phase and runtime capability probes before invoking conditional desktop features.
-
-```lineform
-@title "Pre-Run Safety & Capability Probe Flow"
-
-col gap=1.8 align=center {
-  row gap=1.8 align=center {
-    start: chip "Platform API Call" accent detail="Any sys/*, i18n, or native/* call from main() or goroutine"
-    ready: diamond "App.Run()\ninitialized?" detail="Checks App.initialized (and IsReady for NewTray)"
-  }
-  row gap=2.2 align=stretch {
-    pre: group "Before App.Run()" badge="PRE-RUN" border=dashed padding=0.7 {
-      col gap=1.1 align=stretch {
-        safe: box "Pre-Run Safe / Queued" color=green sub="paths · i18n\nwatch · proxy" detail="Immediate (paths, i18n, watch, proxy, spelling.Available, theme.SystemIsDark) or deferred (menu.SetAppMenu, Dock.SetMenu, Watch, SetSource)"
-        gate: box "NeedsApp Gate" color=red sub="Main: PANIC\nGoroutine: WAIT" detail="Calling gated OS APIs on main() before Run panics; background goroutines block on OnMain/WaitReady"
-      }
-    }
-    post: group "Inside WhenReady / Running" badge="ACTIVE LOOP" dir=lr gap=1.8 padding=0.7 align=center {
-      probe: diamond "Runtime Probe\n*Supported()?" detail="shell.*Supported(), clipboard.WatchSupported(), windows.JumpList.Supported(), linux.SupportsDMABuf(), updater.Availability()"
-      col gap=1.1 align=stretch {
-        ok: box "Invoke OS Service" color=cyan sub="Callbacks ->\nMain Thread" detail="Native handlers marshal back to main thread automatically"
-        fb: box "Graceful Fallback" color=yellow sub="No-op · kit/overlay\nErrUnsupported" detail="Hide UI affordance or fall back to in-window kit/overlay"
-      }
-    }
-  }
-}
-
-start#e -> ready#w style=signal
-ready#s:0.5 -> pre.safe#n "no (exempt)"
-ready#s:0.5 -> pre.gate#e "no (gated)" style=dashed color=red
-ready#e -> post.probe#n "yes" style=signal
-post.probe#e:0.5 -> post.ok#w "true" color=cyan
-post.probe#s:0.5 -> post.fb#w "false" style=dashed color=yellow
-```
 
 ### Pre-`Run` Lifecycle Classification
 

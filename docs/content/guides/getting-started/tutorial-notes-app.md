@@ -79,34 +79,43 @@ See the [CLI Reference](/reference/tooling/cli) for the full `etch.json` schema.
 
 Design the model so **fine-grained mutations only wake the scopes that depend on them**:
 
-```lineform
+```lineform inspector
 @title "Fine-Grained Store & Note State Graph"
 
-row gap=2.4 align=center {
-  st: record "Store (Shared Cells)" {
+row gap=1.8 align=center {
+  st: record "Store (*ui.State Cells)" color=cyan detail="Shared list, selection, filter query, split ratio, and toast state" {
     notes: "Notes []*Note" color=cyan
-    sel: "SelectedID int" color=cyan
     query: "Query string" color=cyan
+    sel: "SelectedID int" color=cyan
     ratio: "SplitRatio float32" color=blue
     toast: "ToastText · ToastRev" color=yellow
   }
   scopes: group "Subscribed UI Scopes" badge="ISOLATED" gap=1.0 {
-    list: box "Sidebar ui.For" sub="Notes · Query · SelectedID"
-    tst_u: box "Toast Scope" sub="ToastText · ToastRev" fill=dots
-    row_u: box "Single NoteRow" sub="Title · Body · Pinned" accent
-    ed_u: box "Editor & Metrics" sub="Selected · Body only" accent
+    list: box "Sidebar ui.For" sub="Notes · Query · Count" color=cyan detail="Rebuilds only when list membership or search query changes"
+    row_u: box "Single NoteRow" sub="Title · Body · Pinned" accent detail="Only the edited note row updates; sibling rows never rebuild"
+    ed_u: box "Editor & Metrics" sub="SelectedID · Body" color=green detail="Isolated TextArea and 3-col Words/Chars/Lines footer scope"
+    tst_u: box "Toast Scope" sub="ToastText · ToastRev" fill=dots color=yellow detail="Resets c.WakeAfter(2.4s) and drives ui.Presence enter/exit"
   }
-  note: record "Per-Note Cells" accent {
+  note: record "Per-Note *ui.State Cells" color=green accent detail="Each *Note owns independent *ui.State cells for zero sibling fan-out" {
+    pin: "Pinned bool" color=magenta
     title: "Title string" color=green
     body: "Body string" color=green
-    pin: "Pinned bool" color=green
   }
 }
 
-st.notes#e -> scopes.list#w style=signal
-st.toast#e -> scopes.tst_u#w style=signal
-note.title#w -> scopes.row_u#e style=signal accent
-note.body#w -> scopes.ed_u#e style=signal accent
+st.notes#e -> scopes.list#w style=signal color=cyan
+st.query#e -> scopes.list#w style=dashed color=cyan
+st.sel#e -> scopes.ed_u#w style=dashed color=cyan
+st.toast#e -> scopes.tst_u#w style=signal color=yellow
+note.pin#w -> scopes.row_u#e style=dashed color=magenta
+note.title#w -> scopes.row_u#e style=signal color=green
+note.body#w -> scopes.ed_u#e style=signal color=green
+
+note scopes "Sibling NoteRows never rebuild on edits" side=s n=1
+
+@step "1. Typing in Editor" focus=[note, scopes.row_u, scopes.ed_u] wires=[note.title->scopes.row_u, note.body->scopes.ed_u] caption="Editing Title or Body wakes only the active NoteRow and Editor/Metrics scopes — sibling rows stay untouched."
+@step "2. Pinning & Filtering" focus=[st, note, scopes.list, scopes.row_u] wires=[st.notes->scopes.list, st.query->scopes.list, note.pin->scopes.row_u] caption="TogglePin sorts Notes and toggles Pinned; keyed ui.For reuses NoteRows and FLIP-animates on L1."
+@step "3. Toast Notification" focus=[st, scopes.tst_u] wires=[st.toast->scopes.tst_u] caption="ShowToast bumps ToastRev, waking only the isolated Toast ui.Scope and re-arming c.WakeAfter(2.4s)."
 ```
 
 - Each `Note` holds its own `Title *ui.State[string]`, `Body *ui.State[string]`, and `Pinned *ui.State[bool]`. Typing in the editor updates only the active note's `Body` and its sidebar row preview—never rebuilding sibling rows.
@@ -251,64 +260,50 @@ See [Roots, Scopes, and State](/guides/core/roots-scopes-and-state) ([Reference]
 
 Folio composes L2 layout primitives (`ZStack`, `Col`, `Row`, `Grid`, `ui.For`, `ui.Presence`) with L3 headless `kit/*` widgets (`pane.SplitPane`, `pane.ScrollArea`, `edit.TextInput`, `edit.TextArea`, `control.Button`):
 
-```lineform
-@title "Folio Multi-Pane Component Tree"
+```lineform inspector
+@title "Folio Multi-Pane Window Wireframe (ZStack + SplitPane)"
 
-col gap=1.4 align=center {
-  z: box "ui.ZStack (notes.Root)" sub="Provide(themeCtx)" fill=solid
-  row gap=2.0 align=start {
-    col gap=1.4 align=center {
-      sp: box "pane.SplitPane" sub="store.SplitRatio"
-      row gap=1.6 align=stretch {
-        side: group "Sidebar Pane" gap=0.9 {
-          s1: box "edit.TextInput" sub="Filter notes"
-          s2: box "ScrollArea + ui.For" sub="keyed FLIP rows" accent
+manual {
+  win: group "ui.ZStack (notes.Root) · Provide(themeCtx)" border=solid padding=0.9 {
+    row gap=0.6 align=stretch {
+      side: group "Sidebar · 30%" fill=dots color=cyan padding=0.7 {
+        col gap=0.55 align=stretch {
+          hdr: box "Folio Notes  [+ New]" color=cyan size=[10.2, 1.9] detail="Header row with app title and control.Button (+ New Note)"
+          search: box "edit.TextInput" sub="Filter notes…" size=[10.2, 2.3] detail="Bound to store.Query for live filtering"
+          list: group "ScrollArea + ui.For" border=dashed color=blue padding=0.5 {
+            col gap=0.45 align=stretch {
+              r1: box "Welcome to Etch" sub="★ pinned · FLIP" accent size=[9.0, 2.3] detail="Keyed by note.ID with AnimVisual | AnimPos FLIP spring"
+              r2: region "Architecture Notes" sub="keyed NoteRow" size=[9.0, 2.1] detail="Each row subscribes only to its own Note cells"
+            }
+          }
+          foot: region "ui.Scope · 2 notes" size=[10.2, 1.7] detail="Isolated note count scope (store.Notes)"
         }
-        ed: group "Editor Pane" gap=0.9 {
-          e1: box "Title + Toolbar" sub="Pin · Export · Delete"
-          e2: box "TextArea + ui.Grid" sub="Words · Chars · Lines" accent
+      }
+      sash: region "Sash" sub="4dp" fill=accent accent size=[2.0, 16.4] detail="Keyboard + pointer draggable SplitPane divider (store.SplitRatio)"
+      ed: group "Editor Pane · 70%" border=solid color=blue padding=0.7 {
+        col gap=0.55 align=stretch {
+          bar: box "Title Input · Pin · Export · Delete" sub="56dp toolbar · control.Button" color=blue size=[17.0, 2.4] detail="edit.TextInput title plus Pin (SpringBouncy scale), Export, Delete buttons"
+          body: region "edit.TextArea · Fill × Flex(1)" sub="Multiline note body (EditorScroll)" fill=hatch color=blue size=[17.0, 9.6] detail="Scrollable multiline editor bound to note.Body"
+          grid cols=3 col_gap=0.45 {
+            m1: region "Words" fill=dots color=green size=[5.35, 1.9] detail="ui.Grid TrackFr(1) footer metric"
+            m2: region "Chars" fill=dots color=green size=[5.35, 1.9] detail="ui.Grid TrackFr(1) footer metric"
+            m3: region "Lines" fill=dots color=green size=[5.35, 1.9] detail="ui.Grid TrackFr(1) footer metric"
+          }
         }
       }
     }
-    toast: group "Overlay Layer" badge="ABSOLUTE" gap=0.9 {
-      t1: box "ui.Presence Toast" sub="c.WakeAfter 2.4s\nFrom Opacity(0) + Y(16)" fill=hatch
-    }
   }
+  toast: box "ui.Presence Toast" sub="WakeAfter 2.4s · Y+16" at=[23.2, 13.7] size=[10.7, 2.5] fill=solid color=magenta accent detail="Out-of-flow ZStack overlay: Absolute · InsetBottom(20) · InsetRight(20)"
 }
 
-z#s -> [sp#n, toast.t1#n] style=signal
-sp#s -> [side.s1#n, ed.e1#n] style=signal accent
-side.s1#s -> side.s2#n style=dashed
-ed.e1#s -> ed.e2#n style=dashed
+dim win.side#s:0 .. win.side#s:1 "MinFirst 220dp (30%)" offset=1.8 color=cyan
+dim win.ed#s:0 .. win.ed#s:1 "MinSecond 360dp (70%)" offset=1.8 color=blue
+mark target toast#s:1 r=0.45 color=magenta
+note win.sash "store.SplitRatio (0.30)" side=n n=1
+note toast "Absolute · Inset(20)" side=e n=2
 ```
 
-Both animations in Folio run in **L1 `ChannelBank` with zero L2 Go rebuilds** while in flight:
-
-```lineform
-@title "ui.For FLIP Reorder & ui.Presence Toast Lifecycle"
-
-row gap=2.2 align=stretch {
-  flip: group "Pin Reorder (ui.For FLIP)" badge="L1 MOTION" {
-    col gap=0.9 align=stretch {
-      f1: box "TogglePin(id)" sub="sorts slice; keys stay" fill=solid
-      f2: box "ui.For Reconcile" sub="reuses keyed NoteRow"
-      f3: box "Node.Animate" sub="AnimVisual | AnimPos" accent
-      f4: box "L1 FLIP Spring" sub="0 L2 rebuilds in flight" fill=dots
-    }
-  }
-  pres: group "Toast Banner (ui.Presence)" badge="WAKEAFTER" {
-    col gap=0.9 align=stretch {
-      p1: box "ShowToast(msg)" sub="ToastRev.Update(+1)" fill=solid
-      p2: box "c.WakeAfter(2.4s)" sub="resets single deadline"
-      p3: box "Presence Exit" sub="From Opacity(0) + Y(16)" accent
-      p4: box "Unmount on Settle" sub="0 idle channels" fill=dots
-    }
-  }
-}
-
-flip.f1#s -> flip.f2#n -> flip.f3#n -> flip.f4#n style=signal
-pres.p1#s -> pres.p2#n -> pres.p3#n -> pres.p4#n style=signal accent
-```
+Both animations in Folio run in **L1 `ChannelBank` with zero L2 Go rebuilds** while in flight.
 
 - **`ui.Provide` + `themeCtx`:** Pushes the Light/Dark palette down from the root scope so every descendant `ui.Scope` and `ui.For` row invalidates cleanly on theme toggles.
 - **`pane.SplitPane` + `pane.ScrollArea`:** Resizable two-pane layout with keyboard/mouse sash control and GPU-accelerated overlay scrollbars ([Kit Pane Reference](/reference/kit/pane)).

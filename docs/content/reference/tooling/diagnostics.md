@@ -12,20 +12,32 @@ Single source of truth for Etch's programmatic diagnostics (`(*ui.Root).Dev()`),
 
 ## Frame Phases and `DevWarning` Provenance Map
 
-```lineform
+```lineform inspector
 @title "Frame Phases & DevWarning Provenance Map"
+@port_labels
 
-row gap=1.8 align=start {
-  ph: group "Frame Pipeline (8 Phases)" badge="ORDER" gap=0.9 {
+@style pipe { color=cyan style=signal }
+@style prov { color=yellow style=dashed }
+
+row gap=2.6 align=start {
+  ph: group "Frame Pipeline (8 Phases)" badge="ORDER" gap=0.75 align=stretch {
     in: box "1. Input" sub="PhaseInput" detail="Pointer/key hit-test in L1 Router; wakes L2 only on NeedsL2"
-    bld: box "2. Build (L2)" accent sub="PhaseBuild" detail="Runs dirty ui.Scope/Memo/For builders and reconciles arena nodes"
-    lay: box "3. Layout (L2)" accent sub="PhaseLayout" detail="Measure/Arrange with scope-local relayout and up to 3 OnLayout passes"
-    anim: box "4. Animate (L1)" color=cyan sub="PhaseAnimate" detail="Steps ChannelBank springs/transitions/tweens/scrolls and hover leases"
+    bld: box "2. Build (L2)" accent sub="PhaseBuild" ports=[
+      { id="warn", side=e, label="5 warns", along=0.5 }
+    ] detail="Runs dirty ui.Scope/Memo/For builders and reconciles arena nodes"
+    lay: box "3. Layout (L2)" accent sub="PhaseLayout" ports=[
+      { id="warn", side=e, label="audit", along=0.5 }
+    ] detail="Measure/Arrange with scope-local relayout and up to 3 OnLayout passes"
+    anim: box "4. Animate (L1)" color=cyan sub="PhaseAnimate" ports=[
+      { id="warn", side=e, label="guard", along=0.5 }
+    ] detail="Steps ChannelBank springs/transitions/tweens/scrolls and hover leases"
     cmp: box "5. Compile (L0)" color=blue sub="PhaseCompile" detail="DirtyGrid resolve, CPU/GPU cull mode, and RDGCompiler plan"
-    gpu: box "6–7. GPU Render" color=blue sub="Encode + Present" detail="Exposed as phase.gpu_encode_ms, gpu_present_ms, and phase.render_ms"
+    gpu: box "6–7. GPU Render" color=blue sub="Encode + Present" ports=[
+      { id="warn", side=e, label="parity", along=0.5 }
+    ] detail="Exposed as phase.gpu_encode_ms, gpu_present_ms, and phase.render_ms"
     ax: box "8. Access" color=green sub="PhaseAccess" detail="Throttled 100ms accessibility tree flush during continuous motion"
   }
-  diag: group "Diagnostics & Audit Provenance" badge="DEV / UITEST" gap=1.1 {
+  diag: group "Diagnostics & Audit Provenance" badge="DEV / UITEST" gap=0.9 align=stretch {
     w_bld: record "Build DevWarnings (5)" color=yellow detail="Emitted during L2 builder execution and reconciliation" {
       duplicate_ref: "ui/ref.go"
       duplicate_use_key: "ui/scope.go"
@@ -49,11 +61,16 @@ row gap=1.8 align=start {
   }
 }
 
-ph.in -> ph.bld -> ph.lay -> ph.anim -> ph.cmp -> ph.gpu -> ph.ax style=signal
-ph.bld#e --> diag.w_bld#w
-ph.lay#e --> diag.w_lay#w
-ph.anim#e --> diag.w_anim#w
-ph.gpu#e --> diag.w_gpu#w
+ph.in -> ph.bld -> ph.lay -> ph.anim -> ph.cmp -> ph.gpu -> ph.ax use=pipe
+ph.bld.warn --> diag.w_bld#w use=prov
+ph.lay.warn --> diag.w_lay#w use=prov
+ph.anim.warn --> diag.w_anim#w color=cyan style=dashed
+ph.gpu.warn --> diag.w_gpu#w color=blue style=dashed
+
+@step "1. Build DevWarnings (5)" focus=[ph.in, ph.bld, diag.w_bld] wires=[ph.in->ph.bld, ph.bld.warn->diag.w_bld] caption="L2 build & reconciliation emit duplicate_ref, duplicate_use_key, hook_type_mismatch, duplicate_key, and frequent_root_rebuild."
+@step "2. Layout Warnings & Audit" focus=[ph.lay, diag.w_lay] wires=[ph.bld->ph.lay, ph.lay.warn->diag.w_lay] caption="Layout flags layout_cycle (>3 OnLayout passes), constraint_conflict (Min>Max or NaN), and 4 ctl audit layout issue kinds."
+@step "3. Motion Guard & Idle Audit" focus=[ph.anim, diag.w_anim] wires=[ph.lay->ph.anim, ph.anim.warn->diag.w_anim] caption="L1 animation stepping catches l2_anim_heavy_scope from Channel.Observe abuse and tracks 5 audit idle blocker kinds."
+@step "4. GPU Parity & Live Probes" focus=[ph.cmp, ph.gpu, ph.ax, diag.w_gpu] wires=[ph.cmp->ph.gpu, ph.gpu->ph.ax, ph.gpu.warn->diag.w_gpu] caption="L0 render & present feed audit parity (GPU vs Software) alongside live jank, xray, and pixel probes."
 ```
 
 ## Choosing a Diagnostic Surface

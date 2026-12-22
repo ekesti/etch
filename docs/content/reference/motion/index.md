@@ -24,41 +24,6 @@ Conceptual walkthroughs: [Motion and L1 ChannelBank](/guides/motion/motion), [Pr
 ::
 :::
 
-## L1 vs L2 Motion Tier Chooser
-
-```lineform
-@title "L1 vs L2 Motion Tier Chooser"
-
-col gap=1.8 align=center {
-  q: diamond "Needs Go layout,\ntext, or Draw?" accent detail="Does each animation frame require Go-side Flexbox reflow, formatted text, or Canvas.Draw?"
-  row gap=2.4 align=start {
-    l1: group "L1 ChannelBank (Default)" badge="0 L2 REBUILDS" {
-      col gap=1.2 align=stretch {
-        inter: box "Interactive / Animate" accent sub="0 idle slots · FLIP" detail="Node.Interactive (Hover/Press/Focus) and Node.Animate (AnimProp bitmask + 2D FLIP)"
-        chan: box "Channel + Bind / Mix" sub="Spring · Transition · Tween" detail="ui.Spring, ui.Transition, ui.Tween + ChanExpr -> Node.Bind(), ui.Mix, Shader UniformChannels"
-        life: box "Presence · Scroll · Sticky" sub="Settle-only L2 wake" detail="ui.Presence unmounts on OnSettle; Node.Scroll & Node.Sticky patch L0 transforms directly"
-      }
-    }
-    l2: group "L2 Leaf Bridge (Opt-In)" badge="TINY SCOPE ONLY" border=dashed {
-      col gap=1.2 align=stretch {
-        obs_txt: box "control.ObservedText" sub="1-node formatted text" detail="Wraps Channel.Observe(c) in a 1-node ui.Scope for live counters and percentages"
-        obs_leaf: box "Channel.Observe(c)" sub="<= 20-node leaf Scope" detail="Use only for layout height folds or Canvas.Draw; isolate inner subtree with ui.Memo"
-        guard: chip "l2_anim_heavy_scope" color=yellow detail="DevWarning if root > 20 nodes or child > 32 nodes / > 500us for >= 3 animated frames"
-      }
-    }
-  }
-  gpu: box "L0 GPU Scene Patch" fill=solid sub="In-place pool patch · DirtyGrid" detail="Updates Transform2D, LayerOp opacity, Item color/size/radius, and Shader uniforms in place"
-}
-
-q#w -> l1.inter#n "No · visuals" style=signal
-q#e -> l2.obs_txt#n "Yes · leaf only"
-l1.inter -> l1.chan -> l1.life
-l1.life#s -> gpu#w "0 L2 cost" style=signal
-l2.obs_txt -> l2.obs_leaf
-l2.obs_leaf --> l2.guard "heavy scope"
-l2.obs_leaf#s -> gpu#e "leaf rebuild"
-```
-
 ## Decision Matrix
 
 | Motion Need | Canonical API | L2 Rebuilds | Idle Slot Cost | Sharp Corner / Rule |

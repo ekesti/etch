@@ -38,23 +38,40 @@ func PresenceTransition(spec TransitionSpec) PresenceSpec
 
 ### `ui.Presence` State Machine
 
-```lineform
+```lineform inspector
 @title "ui.Presence Lifecycle & KeepMounted State Machine"
 
+@style flow { color=cyan style=signal }
+@style reenter { color=magenta style=dashed }
+
 col gap=1.8 align=center {
-  unm: box "Unmounted / Closed" sub="0 channels · 0 idle slots · KeepMounted -> Closed=true" detail="Initial hidden state, or KeepMounted settled state (Closed=true, Progress=ConstChannel(0))"
+  unm: box "Unmounted / Closed" sub="0 channels · 0 idle slots · KeepMounted -> Closed=true" ports=[
+    { id="mount", side=w, along=0.5 },
+    { id="settle", side=e, along=0.5 }
+  ] detail="Initial hidden state, or KeepMounted settled state (Closed=true, Progress=ConstChannel(0))"
   active: group "Active L1 Channel" badge="L1 IN FLIGHT" dir=lr gap=2.2 padding=0.8 {
-    ent: box "Entering" accent sub="Progress: 0 -> 1" detail="visible=true; L1 animates Enter spring or EnterTransition (SkipInitialEnter snaps to 1)"
-    pres: box "Visible (Present)" fill=solid sub="Progress == 1" detail="Mounted and interactive; zero L2 rebuilds once settled"
-    ex: box "Exiting (L1)" fill=dots sub="Progress: 1 -> 0\nnodeFlagExiting" detail="visible=false; blocks focus/click races; visible=true mid-exit cancels unmount cleanly"
+    ent: box "Entering" accent sub="Progress: 0 -> 1" ports=[
+      { id="in", side=n, along=0.5 },
+      { id="out", side=e, along=0.5 },
+      { id="re", side=s, along=0.5 }
+    ] detail="visible=true; L1 animates Enter spring or EnterTransition (SkipInitialEnter snaps to 1)"
+    pres: box "Visible (Present)" fill=solid sub="Progress == 1" ports=[
+      { id="in", side=w, along=0.5 },
+      { id="out", side=e, along=0.5 }
+    ] detail="Mounted and interactive; zero L2 rebuilds once settled"
+    ex: box "Exiting (L1)" fill=dots color=yellow sub="Progress: 1 -> 0\nnodeFlagExiting" ports=[
+      { id="in", side=w, along=0.5 },
+      { id="done", side=n, along=0.5 },
+      { id="re", side=s, along=0.5 }
+    ] detail="visible=false; blocks focus/click races; visible=true mid-exit cancels unmount cleanly"
   }
 }
 
-unm#w -> active.ent#n "visible=true" style=signal
-active.ent#e -> active.pres#w "settle (1)" style=signal
-active.pres#e -> active.ex#w "visible=false" style=signal
-active.ex#s -> active.ent#s "re-enter (cancel unmount)" curve=smooth style=dashed
-active.ex#n -> unm#e "OnSettle (0) -> unmount / Closed" style=signal
+unm.mount -> active.ent.in "visible=true" use=flow
+active.ent.out -> active.pres.in "settle (1)" use=flow
+active.pres.out -> active.ex.in "visible=false" use=flow
+active.ex.re -> active.ent.re "re-enter (cancel unmount)" curve=smooth use=reenter
+active.ex.done -> unm.settle "OnSettle(0) -> unmount / Closed" use=flow
 ```
 
 ### `ui.PresenceSpec` Fields

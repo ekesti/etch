@@ -21,37 +21,6 @@ Two overlay architectures: OS-backed frameless child flyout windows (`etch.NewFl
 | **Zero-latency L1 animations & headless `uitest`?** | Requires `tv.EnableFlyouts()` (`MockFlyoutHost`) | OS window boundary | **Yes** (instant mount, `Presence`, direct hit-test) |
 | **Best for** | Context menus, select dropdowns, cascading submenus, hover cards escaping toolbars | Menu-bar / system-tray popovers managed outside a `ui.Root` | Modal dialogs, sheets, drawers, command palettes, toasts, in-window tooltips |
 
-### Flyout vs. Portal & Z-Order Contract
-
-```lineform
-@title "Flyout vs Portal & Z-Order Contract"
-
-row gap=1.8 align=stretch {
-  portals: group "In-Window Portals" badge="VIEWPORT" {
-    col gap=0.8 align=stretch {
-      drag: box "Drag · 1,000,000" sub="PassThroughSubtree" fill=dots
-      tip: box "Tooltip · 20,000" sub="ModalExempt" fill=hatch
-      toast: box "Toaster · 10,000" sub="ModalExempt" fill=hatch
-      modal: box "Modal Portal" sub="ModalScope + Trap" accent
-      auto: box "Portal · 1000+seq" sub="AnchorRef / Inset"
-      base: box "App Root · Z=0" sub="flow & scroll clips" fill=solid
-    }
-  }
-  flyouts: group "OS Flyout Window" badge="WORKAREA" {
-    col gap=1.1 align=stretch {
-      anchor: box "Anchor or Tray" sub="Parent / TrayAnchor" fill=solid
-      place: box "WorkArea Fallback" sub="Place·Flip·Slide·Shrink" accent
-      fit: box "FitContent & Chrome" sub="fitBeforeShow · Popover"
-      child: box "Child ui.Root" sub="Shared Text·GPU·Env" fill=dots
-    }
-  }
-}
-
-portals.base#e -> flyouts.anchor#w "OpenFlyout" style=signal accent
-flyouts.anchor#s -> flyouts.place#n -> flyouts.fit#n -> flyouts.child#n style=signal
-portals.drag#s -- portals.tip#n -- portals.toast#n -- portals.modal#n -- portals.auto#n -- portals.base#n style=dashed
-```
-
 ## Part 1: OS-Backed Flyouts (`etch.NewFlyout` & `c.OpenFlyout`)
 
 ### Shared Anchor Enums & `etch.NewFlyout`

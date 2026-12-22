@@ -30,30 +30,6 @@ Retained-arena UI tree (`*ui.Root`), build context (`*ui.Ctx`), scope boundaries
 | **`c.WakeAfter(delay)`** | Single per-root min-heap (integrated with `uitest` virtual clock) | Auto-disarmed when scope stops calling it or unmounts | Conditional-safe debounces, countdowns, toast expiry, periodic ticks (no positional hook slot!). |
 | **`c.RequestFrame()`** | Next-frame dirty wake on active scope (or root via `r.RequestFrame()`) | Single-shot next frame | Manual next-frame step when interfacing with external frame sources. |
 
-### Build-Pass Ownership & Lifetime Contract
-
-```lineform
-@title "Build-Pass Ownership & Lifetime Contract"
-
-col gap=1.8 align=stretch {
-  persist: record "Cross-Frame & Goroutine-Safe (Retained / Value)" {
-    vals: "Size · literal Color · Edge · Specs" color=green badge="VALUE"
-    state: "*State[T] (Peek / Set / Update / Touch)" color=green badge="SYNC"
-    refs: "*Ref (Focus / Blur / Scroll / Draw)" color=cyan badge="AUTO-POST"
-    hooks: "ui.Use[T] · *ScrollState · Resources" color=blue badge="LIFO"
-  }
-  scratch: record "UI Thread Only (Build / Draw Scratch Arena)" accent {
-    ephem: "*Ctx · Node · Channel · *Canvas" color=yellow badge="SCRATCH"
-    reads: "State.Get(c) · EnvKey.Get(c) · Ref.IsFocused(c)" color=yellow badge="SUBSCRIBES"
-    ui_only: "Ref.Bounds() · ContentBounds() · SyncTextInput()" color=red badge="UI THREAD"
-  }
-}
-
-persist.vals#e --> scratch.ephem#e "copy"
-persist.state#w -> scratch.reads#w "Set wakes" style=signal accent
-persist#s -> scratch#n "Root.Post / Ref" style=dashed
-```
-
 ## `ui.Root`, `RootOpts`, `*ui.Ctx` & `Resources`
 
 ### `RootOpts` & `ui.New`

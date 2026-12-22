@@ -10,27 +10,6 @@ Pure-Go desktop UI :badge[CGO_ENABLED=0]{variant="accent"} :badge[Go 1.27.3+]{va
 
 Etch is an **agent-first framework**: these Getting Started guides give humans a clear mental model and runnable apps, while coding agents can pair them with the [Agent Guide](/agent-guide) and the nested [API Reference](/reference) to build and verify desktop software autonomously.
 
-```lineform
-@title "Etch Onboarding Path"
-
-col gap=1.4 align=center {
-  row gap=1.8 align=center {
-    inst: box "1. Installation" sub="Go 1.27.3 · CGO=0" fill=solid
-    qs: box "2. Quickstart" sub="25-line Counter"
-  }
-  tut: box "3. Folio Notes Tutorial" sub="SplitPane · ui.For FLIP · Presence · uitest" accent
-  row gap=1.5 align=stretch {
-    guides: box "Conceptual Guides" sub="Core · Motion · Kit · Gfx" fill=dots
-    ref: box "API Reference" sub="/reference/* (34 pkgs)" fill=dots accent
-    agent: box "Agent Guide" sub="Invariants · ctl · uitest" fill=hatch
-  }
-}
-
-inst#e -> qs#w style=signal
-qs#s -> tut#n style=signal accent
-tut#s -> [guides#n, ref#n, agent#n] style=signal
-```
-
 ## Learning Path
 
 :::cards{cols=2}

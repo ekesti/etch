@@ -41,30 +41,6 @@ Enforced at test time by `TestSemanticTierImportDAG` (`imports_test.go`), every 
 | `ekesti.dev/etch` (root) | **Forbidden** | `kit/*` never imports `etch.App`, `etch.Window`, or `etch.NewFlyout` directly; OS flyouts use `c.OpenFlyout` and popups use `c.PopupMenu` on `*ui.Ctx`. |
 | `ui/uitest` | **Forbidden** | Test harness imports live in `*_test.go` only. |
 
-## Widget & Composition Pattern Selector
-
-```lineform
-@title "Kit Widget & Composition Pattern Selector"
-
-col gap=1.6 align=center {
-  entry: box "Headless L3 Widget" accent sub="Zero theme · WAI-ARIA · caller styles 100%" detail="Every kit/* widget owns state, keyboarding, and ARIA while the caller owns 100% of visual styling"
-  pats: group "Four Composition Patterns" dir=lr gap=1.1 padding=0.7 {
-    direct: box "1. Direct Node" color=blue sub="Returns ui.Node\nRoot first · ui.Key" detail="Button, Link, Progress, Meter, Breadcrumb, Toolbar, TextInput, TextArea, ScrollArea"
-    scoped: box "2. Scoped Callback" color=cyan sub="Inner ui.Scope\nIsolates reads" detail="Toggle, Switch, Checkbox, RadioGroup, Listbox, TreeView, Tabs, Disclosure"
-    parts: box "3. Lazy *Parts" color=green sub="Idempotent slots\nOmitted = 0 nodes" detail="Slider, RangeSlider, ColorPicker, FormField, NumberInput, Segmented"
-    attach: box "4. Attach* Overlay" color=magenta sub="Wires existing Node\nMerges Access" detail="AttachPopover, AttachMenu, AttachTooltip, AttachContextMenu, AttachHoverCard"
-  }
-  row gap=2.4 align=stretch {
-    focus: box "Shared Identity & Focus" color=cyan sub="ItemKey / RowKey · kit/focus primitives" detail="RovingController, SelectionModel[T], Typeahead, HoverDelayGroup, DismissReason"
-    pub: box "Public API Boundary" fill=dots sub="ui · motion · gfx/* · sys/* · no internal/* or root etch" detail="Enforced by TestSemanticTierImportDAG — kit/* never uses private engine hooks"
-  }
-}
-
-entry#s -> [pats.direct#n, pats.scoped#n, pats.parts#n, pats.attach#n]
-pats#s -> [focus#n, pub#n]
-focus#e -> pub#w style=signal
-```
-
 ## The Four Composition Patterns
 
 Every widget in `kit/*` follows one of four predictable signatures so callers know where to apply layout/visual modifiers, how `ui.Key` binds, and where scope boundaries sit:

@@ -30,32 +30,7 @@ go env CGO_ENABLED GOOS GOARCH
 
 ## 2. Platform Runtime Requirements and GPU Probing
 
-Building requires only Go, while **running** an Etch desktop app dynamically loads native windowing and GPU libraries at startup. On startup (`internal/rt/renderer.go`), Etch asynchronously prewarms the host's primary GPU device (macOS Metal, Windows D3D12, or Linux Vulkan — disable with `ETCH_NO_GPU_PREWARM=1`) and falls back automatically to the deterministic **CPU Software renderer** if no hardware GPU initializes or if repeated device loss occurs:
-
-```lineform
-@title "Per-OS Startup GPU Backend Probe Order"
-
-row gap=2.2 align=center {
-  col gap=1.1 align=stretch {
-    mac: group "macOS (AppKit)" dir=lr gap=1.3 {
-      m1: box "Metal 3.0+" sub="primary · TBDR" accent
-      m2: box "Vulkan 1.3" sub="MoltenVK fallback"
-    }
-    win: group "Windows (Win32)" dir=lr gap=1.3 {
-      w1: box "Direct3D 12" sub="SM 5.1 · primary" accent
-    }
-    lin: group "Linux (Wayland)" dir=lr gap=1.3 {
-      l1: box "Vulkan 1.3" sub="sync2 + dyn render" accent
-    }
-  }
-  sw: box "CPU Software" sub="automatic fallback\n& device-loss recovery" fill=hatch
-}
-
-mac.m1#e -> mac.m2#w "unavail" style=dashed
-mac.m2#e -> sw#w style=dashed
-win.w1#e -> sw#w style=dashed
-lin.l1#e -> sw#w style=dashed
-```
+Building requires only Go, while **running** an Etch desktop app dynamically loads native windowing and GPU libraries at startup. On startup (`internal/rt/renderer.go`), Etch asynchronously prewarms the host's primary GPU device (macOS Metal, Windows D3D12, or Linux Vulkan — disable with `ETCH_NO_GPU_PREWARM=1`) and falls back automatically to the deterministic **CPU Software renderer** if no hardware GPU initializes or if repeated device loss occurs.
 
 :::tabs{group="os" label="Platform"}
 ::tab{label="macOS" value="macos" badge="Metal 3.0+"}
@@ -167,23 +142,6 @@ CGO_ENABLED=0 go test ./...
 ## 5. Pure-Go Cross-Compilation
 
 Because Etch compiles with `CGO_ENABLED=0` and AOT-generates build-tagged shader files (`shaders_darwin_gen.go`, `shaders_linux_gen.go`, `shaders_windows_gen.go`), any host OS can cross-compile native bundles for macOS (including Universal fat Mach-O binaries), Windows, and Linux:
-
-```lineform
-@title "Pure-Go Cross-Compilation Matrix (CGO_ENABLED=0)"
-
-row gap=2.2 align=center {
-  host: box "Any Host OS" sub="macOS · Win · Linux" fill=solid
-  cli: box "go tool etch build" sub="CGO_ENABLED=0\nNaga AOT · i18n" accent
-  targets: group "Target Bundles" badge="PURE GO" gap=1.0 {
-    mac: box "darwin/universal" sub=".app fat Mach-O · Metal / SW" fill=dots
-    win: box "windows/{amd64,arm64}" sub=".exe + .syso · D3D12 / SW" fill=dots
-    lin: box "linux/{amd64,arm64}" sub=".AppDir · Vulkan 1.3 / SW" fill=dots
-  }
-}
-
-host#e -> cli#w style=signal
-cli#e -> [targets.mac#w, targets.win#w, targets.lin#w] style=signal accent
-```
 
 ```sh [cross-compile.sh]
 # Universal macOS .app bundle (builds arm64 + amd64 and links fat Mach-O in pure Go)

@@ -22,43 +22,7 @@ Process lifecycle singleton (`etch.App`), native OS windows (`*etch.Window`), ch
 | Launcher / quick-entry panel | `WindowOptions{Panel: true}` | Floats over all Spaces/virtual desktops and fullscreen apps; skips Dock/taskbar; takes keyboard without activating app on macOS | Spotlight/Raycast-style command launchers, quick-capture bars. |
 | OS-backed flyout | `c.OpenFlyout(...)` or `etch.NewFlyout(...)` | Frameless `WorkArea`-clamped popover/menu window with `FitContent` | Context menus, tray popovers, dropdowns escaping parent window bounds. |
 
-### Main-Thread Dispatch Choice Flow
-
-```lineform
-@title "Main-Thread Dispatch Choice Flow"
-
-row gap=2.2 align=center {
-  caller: box "Off-Main\nGoroutine" sub="worker / ui.Task" fill=solid
-  col gap=1.2 align=stretch {
-    row gap=1.6 align=center {
-      n1: box "Reactive\nUI Data" sub="preferred"
-      a1: box "State.Set\nUpdate / Touch" accent
-      r1: box "Subscribed\nScopes Only" fill=dots
-    }
-    row gap=1.6 align=center {
-      n2: box "UI-Thread\nQuery" sub="Bounds / Sync"
-      a2: box "Root.Post(fn)" sub="async UI thread"
-      r2: box "Zero Root\nRebuild" fill=dots
-    }
-    row gap=1.6 align=center {
-      n3: box "Plain Go\nStruct" sub="non-reactive"
-      a3: box "Win.Update\n/ Invalidate"
-      r3: box "Full Root\nRebuild" fill=hatch color=yellow
-    }
-    row gap=1.6 align=center {
-      n4: box "Native OS\nHandle" sub="no UI rebuild"
-      a4: box "RunOnMain\n/ PostOnMain"
-      r4: box "OS Main\nLoop Only" fill=solid
-    }
-  }
-}
-
-caller#e -> [n1#w, n2#w, n3#w, n4#w] style=signal
-n1#e -> a1#w -> r1#w style=signal accent
-n2#e -> a2#w -> r2#w style=signal
-n3#e -> a3#w -> r3#w style=signal
-n4#e -> a4#w -> r4#w style=signal
-```
+### Main-Thread Dispatch Chooser
 
 | Primitive | Blocking? | Triggers L2 Rebuild? | Post-Quit Behavior | Notes |
 | :--- | :---: | :--- | :--- | :--- |

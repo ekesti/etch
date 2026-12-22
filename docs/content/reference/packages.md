@@ -10,45 +10,65 @@ Directory of all **34 public packages** in `ekesti.dev/etch` :badge[L3–L0]{var
 
 ## Semantic-Tier Import DAG
 
-```lineform
+```lineform inspector
 @title "Semantic-Tier Import DAG (TestSemanticTierImportDAG)"
+@port_labels
 
-grid cols=3 col_gap=1.8 row_gap=1.6 align=stretch {
-  ex: box "examples/*" sub="public only · no native" col=1 row=1 detail="Public cross-platform APIs only; forbids internal/*, native/*, and ui/uitest (tests forbid internal/* and native/*)"
-  l3: box "L3 · kit/*" sub="7 pkgs · no etch/internal" col=2 row=1 fill=dots detail="Public packages only (ui, motion, gfx/*, sys/*, i18n, kit/*); forbids internal/*, ui/uitest, and root etch"
-  uitest: box "ui/uitest" sub="ui · int* · no etch/kit" col=3 row=1 accent detail="Headless test harness; allows whitelisted ui internal bridges, forbids root etch, kit/*, native/*, and cmd/*"
+@style pub { color=cyan style=signal }
+@style host { color=blue style=signal }
+@style priv { color=red style=dashed }
 
-  nat: box "native/macos · win · linux" sub="macos/win +etch · linux no etch" col=1 row=2 fill=hatch detail="OS escape hatches: all bridge internal/gpu/* and internal/os/{driver,host}; macos and windows may import root etch, linux may not"
-  ui: box "L2 · ui" sub="etch · motion · gfx · sys" col=2 row=2 accent detail="Retained arena UI importing etch, motion, gfx/*, sys/*, i18n, and whitelisted internal/{gfx,rt,probe,uibridge,os/input,os/host}"
+grid cols=3 col_gap=2.2 row_gap=1.6 align=stretch {
+  ex: box "examples/*" sub="public APIs · no native" col=1 row=1 detail="Public cross-platform APIs only; forbids internal/*, native/*, and ui/uitest (tests forbid internal/* and native/*)"
+  l3: box "L3 · kit/*" sub="7 pkgs · no etch / int*" col=2 row=1 fill=dots color=cyan detail="Public packages only (ui, motion, gfx/*, sys/*, i18n, kit/*); forbids internal/*, ui/uitest, and root etch"
+  uitest: box "ui/uitest" sub="no etch · kit · native" col=3 row=1 color=blue detail="Headless test harness; allows whitelisted ui internal bridges, forbids root etch, kit/*, native/*, and cmd/*"
+
+  nat: box "native/macos · win · linux" sub="mac/win +etch · linux no" col=1 row=2 fill=hatch color=yellow detail="OS escape hatches bridging internal/gpu/* and internal/os/{driver,host}; macos and windows may import root etch, linux may not"
+  ui: box "L2 · ui" sub="etch · motion · gfx · sys" col=2 row=2 accent ports=[
+    { id="kit", side=n, label="kit", along=0.5 },
+    { id="test", side=e, label="test", along=0.35 }
+  ] detail="Retained arena UI importing etch, motion, gfx/*, sys/*, i18n, and whitelisted internal/{gfx,rt,probe,uibridge,os/input,os/host}"
   cmd: box "cmd/etch" sub="13 CLI subcommands" col=3 row=2 fill=solid detail="Pure-Go developer CLI, live host, shader/i18n codegen, and packager"
 
-  sys_e: box "sys/dialog · menu · shell" sub="imports root etch" col=1 row=3 detail="System packages permitted by isAllowedRootEtchImporter to import root etch"
-  etch: box "etch (Root Host)" sub="rt · os/host · gfx · sys" col=2 row=3 fill=solid detail="Root app/window host importing internal/rt, internal/os/{bootstrap,content,driver,host}, devhost/{client,devparam}, gfx/*, and sys/* (never internal/gpu or OS backends)"
-  sys_o: box "sys/* (other) · i18n" sub="no etch · rt · gpu" col=3 row=3 detail="Other sys/* packages and i18n — forbidden from importing root etch, ui, kit, native, internal/rt, or internal/gpu"
+  sys_e: box "sys/dialog · menu · shell" sub="whitelisted +etch" col=1 row=3 color=cyan detail="System packages permitted by isAllowedRootEtchImporter to import root etch"
+  etch: box "etch (Root Host)" sub="rt · os/host · gfx · sys" col=2 row=3 accent fill=solid ports=[
+    { id="ui", side=n, label="ui", along=0.5 },
+    { id="nat", side=w, label="mac/win", along=0.25 },
+    { id="sys_in", side=w, label="sys", along=0.75 },
+    { id="sys_o", side=e, label="sys", along=0.5 },
+    { id="os", side=s, label="host", along=0.18 },
+    { id="l1", side=s, label="rt", along=0.5 },
+    { id="l0", side=s, label="gfx", along=0.82 }
+  ] detail="Root app/window host importing internal/rt, internal/os/{bootstrap,content,driver,host}, devhost/{client,devparam}, gfx/*, and sys/* (never internal/gpu or OS backends)"
+  sys_o: box "sys/* (other) · i18n" sub="no etch · rt · gpu" col=3 row=3 color=blue detail="Other sys/* packages and i18n — forbidden from importing root etch, ui, kit, native, internal/rt, or internal/gpu"
 
-  l1: box "L1 · motion · rt" sub="motion: geom + input" col=1 row=4 fill=grid detail="motion imports only gfx/geom & sys/input; internal/rt imports motion, gfx/*, internal/{gfx,gpu,os/{driver,host,input}}"
-  l0: box "L0 · gfx/gpu · svg · text" sub="gfx/* & internal/gfx/*" col=2 row=4 fill=hatch detail="Graphics packages restricted to gfx/* and internal/gfx/* only"
-  int: box "internal/gpu · os" sub="blocked external" col=3 row=4 color=red fill=hatch detail="internal/gpu/* (Metal/D3D12/Vulkan/Software) and internal/os/* — external imports blocked by Go and TestSemanticTierImportDAG"
+  int: box "internal/gpu · os" sub="blocked external" col=1 row=4 color=red fill=hatch detail="internal/gpu/* (Metal/D3D12/Vulkan/Software) and internal/os/* — external imports blocked by Go and TestSemanticTierImportDAG"
+  l1: box "L1 · motion · rt" sub="motion: geom + input" col=2 row=4 fill=grid color=cyan detail="motion imports only gfx/geom and sys/input; internal/rt imports motion, gfx/*, internal/{gfx,gpu,os/{driver,host,input}}"
+  l0: box "L0 · gfx/gpu · svg · text" sub="gfx/* & internal/gfx/*" col=3 row=4 fill=hatch color=green detail="Graphics packages restricted to gfx/* and internal/gfx/* only"
 
   leaf: box "Leaf · gfx/geom · sys/transfer" sub="zero module imports (stdlib only)" col=1 row=5 col_span=3 fill=solid detail="Zero ekesti.dev/etch/* imports; safe dependency floor for every tier"
 }
 
 ex#e -> l3#w style=dashed
-l3#s -> ui#n style=signal
-uitest#w -> ui#n:0.8 style=signal
+l3#s -> ui.kit use=pub
+uitest#w -> ui.test use=pub
 cmd#s -> sys_o#n style=dashed
-nat#e -> etch#n:0.2 style=signal
-sys_e#e -> etch#w style=signal
-ui#s -> etch#n style=signal
-etch#e -> sys_o#w style=signal
-etch#s:0.25 -> l1#n:0.75 style=signal
-etch#s:0.5 -> l0#n style=signal
-etch#s:0.75 -> int#n:0.25 "os/host" color=red style=dashed
-l1#e -> l0#w style=signal
-sys_o#s -> l0#n:0.8
-l1#s -> leaf#n:0.17 style=signal
-l0#s -> leaf#n:0.5 style=signal
-int#s -> leaf#n:0.83 "geom" style=dashed color=red
+nat#e -> etch.nat use=host
+sys_e#e -> etch.sys_in use=host
+ui#s -> etch.ui use=host
+etch.sys_o -> sys_o#w use=host
+etch.os -> int#n:0.75 use=priv
+etch.l1 -> l1#n use=pub
+etch.l0 -> l0#n:0.25 use=pub
+l1#e -> l0#w use=pub
+sys_o#s -> l0#n:0.75 color=blue
+int#s -> leaf#n:0.16 "geom" use=priv
+l1#s -> leaf#n:0.5 use=pub
+l0#s -> leaf#n:0.84 use=pub
+
+@step "1. Public App & L3 Tiers" focus=[ex, l3, uitest, ui] wires=[ex->l3, l3->ui.kit, uitest->ui.test] caption="examples/*, L3 kit/*, and ui/uitest build on public ui; neither kit/* nor ui/uitest may import root etch."
+@step "2. Whitelisted Root etch Boundary" focus=[ui, nat, sys_e, etch, sys_o, cmd] wires=[ui->etch.ui, nat->etch.nat, sys_e->etch.sys_in, etch.sys_o->sys_o, cmd->sys_o] caption="Only ui, sys/{dialog,menu,shell}, native/{macos,windows} (never native/linux), devhost/*, and examples/* pass isAllowedRootEtchImporter."
+@step "3. L1 / L0 & Zero-Dep Leaf Floor" focus=[etch, sys_o, int, l1, l0, leaf] wires=[etch.os->int, etch.l1->l1, etch.l0->l0, l1->l0, sys_o->l0, int->leaf, l1->leaf, l0->leaf] caption="Root etch bridges internal/os/host and internal/rt; internal, L1, and L0 tiers bottom out on stdlib-only Leaf packages."
 ```
 
 ## Complete Public Package Index

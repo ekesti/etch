@@ -16,34 +16,6 @@ Every Etch application follows the same three-part structure:
 2. **Retained root (`ui.New`):** Pass a root builder `func(c *ui.Ctx)` to `ui.New` and attach `root.Content()` to `etch.WindowOptions.Content`.
 3. **Reactive state (`ui.State[T]`):** Read inside builders with `st.Get(c)` to subscribe only the enclosing `ui.Scope`; mutate from any event handler or goroutine with atomic `st.Update(fn)` or `st.Set(v)`.
 
-```lineform
-@title "3-Part Etch App Anatomy"
-
-row gap=2.2 align=stretch {
-  host: group "1. etch.App" badge="HOST" {
-    col gap=1.0 align=stretch {
-      ready: box "App.WhenReady" sub="register startup callback" fill=solid
-      win: box "etch.NewWindow" sub="attaches root.Content()"
-      run: box "App.Run()" sub="drives OS event loop" fill=dots
-    }
-  }
-  ui_g: group "2. ui.Root & 3. ui.State[T]" badge="L2" {
-    col gap=1.0 align=stretch {
-      root: box "2. ui.Root (ui.New)" sub="func(c *ui.Ctx) -> Content()" accent
-      state: box "3. ui.State[T]" sub="Get(c) subscribes scope" fill=dots
-      mut: box "Update(fn) / Set(v)" sub="handlers & goroutines"
-    }
-  }
-}
-
-host.ready#s -> host.win#n style=signal
-host.win#s -> host.run#n style=signal
-host.win#e -> ui_g.root#w "attaches Content" style=signal
-ui_g.root#s -> ui_g.state#n "Get(c)" style=signal accent
-ui_g.mut#n -> ui_g.state#s "mutate" style=signal
-ui_g.state#e -> ui_g.root#e "wakes scope" style=dashed
-```
-
 ::::steps
 :::step{title="Create the Module"}
 Create a new directory and add `ekesti.dev/etch` along with the project-scoped `etch` CLI tool:
@@ -99,30 +71,6 @@ You now have a native, GPU-rendered desktop window that responds to clicks and h
 :::
 :::step{title="Upgrade to Production Polish"}
 Now upgrade `main.go` to demonstrate how Etch separates **L2 reactive scope updates** from **L1 GPU motion**:
-
-```lineform
-@title "Counter Fine-Grained Scope & L1 Hover Isolation"
-
-row gap=2.2 align=stretch {
-  l2: group "Click Path (L2 Leaf)" badge="ON CLICK" {
-    col gap=1.0 align=stretch {
-      c_ev: box "Button OnClick" sub="count.Update(+1)" fill=solid
-      c_sc: box "Inner ui.Scope" sub="rebuilds ui.Textf only" accent
-      c_seg: box "Retained Segment" sub="outer card untouched" fill=dots
-    }
-  }
-  l1: group "Hover Path (L1 Only)" badge="ON HOVER" {
-    col gap=1.0 align=stretch {
-      h_ev: box "Pointer Enter" sub="L1 hit.Router" fill=solid
-      h_int: box "Node.Interactive" sub="SpringSnappy lease" accent
-      h_gpu: box "GPUScene Patch" sub="0 L2 Go rebuilds" fill=dots
-    }
-  }
-}
-
-l2.c_ev#s -> l2.c_sc#n -> l2.c_seg#n style=signal
-l1.h_ev#s -> l1.h_int#n -> l1.h_gpu#n style=signal accent
-```
 
 - **Automatic Light/Dark theming** (`c.Env().Dark` + `BackgroundColor: "light-dark(...)"` to eliminate startup flash)
 - **Fine-grained rebuild isolation** (`ui.Scope` so clicking `+` updates only `ui.Textf`, never the outer card)

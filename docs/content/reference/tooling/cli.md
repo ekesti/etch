@@ -68,46 +68,6 @@ title = "No top-level release subcommand"
 Release packaging is enabled via `go tool etch build --release` (not `etch release`).
 ::
 
-## Build, Sign, Notarize, and Package Artifact Flow
-
-```lineform
-@title "Build, Sign, Notarize & Package Artifact Flow"
-
-col gap=1.6 align=center {
-  row gap=1.8 align=center {
-    src: box "Source & Manifest" sub="etch.json · *.go" detail="Application Go packages, *.etch.wgsl shaders, locales/*.json, and resources/"
-    gen: box "AOT Codegen" sub="shaders · i18n · icon" detail="Pure-Go gogpu/naga shaders, ICU catalog_gen.go, and icon conversion"
-    bld: box "etch build" accent sub="CGO_ENABLED=0" detail="Pure-Go cross-compilation and OS bundle staging from any host OS"
-  }
-  row gap=1.4 align=stretch {
-    mac: group "macOS" badge="Metal" gap=1.0 {
-      app: box ".app Bundle" sub="arm64 / universal" detail="Pure-Go Mach-O fat binary, Info.plist, Assets.car/.icns, *.lproj"
-      msign: box "etch sign" color=yellow sub="codesign (macOS)" detail="Bottom-up nested signing, hardened runtime, entitlements"
-      notar: box "etch notarize" color=yellow sub="notarytool + staple" detail="Apple notary submission and ticket stapling"
-      dmg: box ".dmg / .tar.zst" accent sub="hdiutil (macOS)" detail="Signed disk image and signed update archive"
-    }
-    win: group "Windows" badge="D3D12" gap=1.0 {
-      exe: box ".exe + .syso" sub="windowsgui" detail="Embedded multi-size .ico, DPI manifest, version info, resources"
-      wsign: box "etch sign" color=yellow sub="signtool (Windows)" detail="Authenticode .pfx signing with RFC 3161 timestamp"
-      wzip: box ".zip / NSIS" accent sub="setup.exe · install.ps1" detail="Distributable archive, NSIS installer, and PowerShell script"
-    }
-    lin: group "Linux" badge="Wayland" gap=1.0 {
-      appdir: box ".AppDir" sub=".desktop + icons" detail="AppRun, StartupWMClass, MIME/URL handlers, hicolor icons"
-      lpkg: box ".deb / .rpm / .tar.gz" color=green sub="pure Go (Any OS)" detail="Pure-Go ar/RPM/gzip writers with zero dpkg-deb dependency"
-      lsh: box "install.sh" accent sub="signed .tar.zst" detail="Posix installer script and signed update payload"
-    }
-  }
-  rel: box "Release Deliverables" accent fill=solid sub="SHA256SUMS · Ed25519 · .delta · update-<target>.json" detail="Signed manifests, history, VCDIFF deltas, and checksum verification"
-}
-
-src -> gen -> bld style=signal
-bld#s -> [mac.app#n, win.exe#n, lin.appdir#n]
-mac.app -> mac.msign -> mac.notar -> mac.dmg style=signal
-win.exe -> win.wsign -> win.wzip style=signal
-lin.appdir -> lin.lpkg -> lin.lsh style=signal
-[mac.dmg#s, win.wzip#s, lin.lsh#s] -> rel#n style=signal
-```
-
 ## Project Manifest (`etch.json`)
 
 Read from the working directory (or `--config <path>`) by `dev`, `build`, `icon`, `sign`, `package`, `i18n`, and `completion`. Parsed with `json.RejectUnknownMembers(true)` — **unknown fields fail validation**.

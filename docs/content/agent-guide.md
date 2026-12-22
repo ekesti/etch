@@ -68,26 +68,11 @@ Use `ui.TextStyle` instead of importing `gfx/text` in ordinary UI code. Remember
 
 Before writing UI or motion code, pick the lowest execution tier that solves the problem so animations never wake L2 unnecessarily and static surfaces reuse cached GPU work:
 
-```lineform
-@title "L1 vs. L2 vs. L0 Execution Tier Decision Flow"
-
-col gap=1.3 align=center {
-  q1: diamond "Hover, press, focus ring,\nFLIP, scroll, or GPU prop?"
-  row gap=2.0 align=stretch {
-    l1: box "L1 · ChannelBank (0 L2 rebuilds)" sub="Interactive · Animate · Bind · Scroll" color=green accent detail="Runs at display refresh rate in internal/rt; zero idle channels for Interactive/Animate"
-    q2: diamond "Static complex subtree,\nshader, or video surface?"
-  }
-  row gap=2.0 align=stretch {
-    l2: box "L2 · ui.Scope / Memo / State" sub="State.Get · ObservedText · <=20-node leaf" color=blue detail="Rebuilds only subscribed scopes; never call Channel.Observe in root or >20-node scopes"
-    l0: box "L0 · Cache / WGSL / Texture" sub="CacheLayer · CacheScaled · *.etch.wgsl" color=magenta fill=hatch detail="64-entry LRU cache ([0.5x, 2.0x] CacheScaled); AOT WGSL; zero-copy GPU textures"
-  }
-}
-
-q1#w -> l1#n "yes" style=signal color=green
-q1#e -> q2#n "no"
-q2#w -> l2#n "no (data / layout)" style=signal color=blue
-q2#e -> l0#n "yes (pixels / GPU)" style=signal color=magenta
-```
+| Tier | Use When | Primary APIs & Invariants |
+| :--- | :--- | :--- |
+| **L1 · `ChannelBank`** *(0 L2 rebuilds)* | Hover, press, focus ring, FLIP, inertial scroll, or GPU-animated properties | `Interactive`, `Animate`, `Bind`, `ui.Spring`/`Tween`/`Transition`, `ScrollState`; steps at display refresh rate in `internal/rt` with zero idle channels for `Interactive`/`Animate`. |
+| **L2 · `ui.Scope` / `Memo` / `State`** | Data mutations, text updates, conditional subtrees, or layout changes | `State.Get(c)`, `control.ObservedText`, narrow `<= 20`-node leaf scopes; rebuilds only subscribed scopes — never call `Channel.Observe(c)` in root or `> 20`-node scopes. |
+| **L0 · Cache / WGSL / Texture** | Static complex subtrees, custom pixel shaders, or video/external GPU surfaces | `CacheLayer`, `CacheScaled` (64-entry LRU, `[0.5x, 2.0x]` reuse), AOT `*.etch.wgsl` (`ui.Shader`), zero-copy `ExternalTextureDesc` (`ui.Texture`). |
 
 See [Motion Reference](/reference/motion), [Roots and State Reference](/reference/core/roots-scopes-and-state), and [External Textures and Backends Reference](/reference/graphics/external-textures-and-backends) for exact thresholds.
 
@@ -144,58 +129,53 @@ These compile cleanly yet silently misbehave, warn, or deadlock if violated:
 
 Every `ui.Node` is a 16-byte stack handle holding a transient `*ui.Ctx` pointer — never capture `*ui.Ctx`, `ui.Node`, `ui.Channel`, reactive `ui.Color`, or `*ui.Canvas` outside the synchronous build pass. Cross-thread interaction flows exclusively through thread-safe retained controllers or explicit main-thread marshaling (see [API Reference Conventions](/reference)):
 
-```lineform
+```lineform inspector
 @title "Build-Pass Scratch vs. Goroutine-Safe Boundary"
+@port_labels
 
 col gap=2.8 align=center {
-  row gap=1.6 align=stretch {
-    bg: record "Any Goroutine (Thread-Safe)" color=green detail="Retained controllers safe to call from background workers" {
-      "*ui.State[T]": "Peek, Set, Update, Touch" badge="SYNC"
-      "*ui.Ref": "Focus, Blur, Scroll, Draw" badge="POST"
-      "*ui.ScrollState": "Offset, ScrollTo, AnimateTo" badge="SYNC"
-      "*ui.Root / etch": "Post, RunOnMain" badge="POST"
-      "sys/*": "Thread-safe OS APIs" badge="SAFE"
+  row gap=7.8 align=stretch {
+    bg: record "Any Goroutine (Thread-Safe)" color=green detail="Retained controllers safe to call from any background worker goroutine" {
+      State: "Set · Update · Touch" badge="SYNC" color=green
+      Ref: "Focus · Scroll · Draw" badge="POST" color=cyan
+      Scroll: "Offset · AnimateTo" badge="SYNC" color=green
+      Root: "Post · RunOnMain" badge="POST" color=cyan
+      Sys: "sys/* · OS APIs" badge="SAFE" color=blue
     }
-    ephem: record "UI Build Pass Only (Scratch)" color=yellow fill=hatch detail="Stack/build-pass values — invalid as soon as the build callback returns" {
-      "*ui.Ctx, ui.Node": "16 B handle (no store)" badge="TEMP"
-      "ui.Channel": "Active build only" badge="TEMP"
-      "Reactive Color": "20-bit colorExprs" badge="TEMP"
-      "Get(c), IsFocused(c)": "Subscribes Scope" badge="UI"
-      "*ui.Canvas": "Draw / DrawOver only" badge="UI"
+    ephem: record "UI Build Pass Only (Scratch)" color=yellow fill=hatch detail="Transient build-pass values — invalid as soon as the build callback returns" {
+      Ctx: "*ui.Ctx · ui.Node (16B)" badge="TEMP" color=yellow
+      Chan: "ui.Channel (active)" badge="TEMP" color=yellow
+      Color: "Reactive (20-bit expr)" badge="TEMP" color=yellow
+      Sub: "Get(c) · IsFocused(c)" badge="UI" color=blue
+      Canvas: "*ui.Canvas (Draw)" badge="UI" color=blue
     }
   }
-  bridge: box "Main-Thread Event Loop (runtime.LockOSThread)" sub="Drains asyncDirtyScopes, Root.Post, and RunOnMain\nbefore running synchronous buildDirty()" size=[34, 4.4] accent
+  loop: bus "Main-Thread Event Loop (runtime.LockOSThread)" size=[43, 2.2] accent ports=[
+    { id="dirty", side=n, label="dirty", along=0.025 },
+    { id="post", side=n, label="post", along=0.42 },
+    { id="main", side=n, label="main", along=0.485 },
+    { id="build", side=n, label="build", along=0.56 },
+    { id="sub", side=n, label="sub", along=0.965 }
+  ] detail="Drains asyncDirtyScopes, Root.Post, and RunOnMain queues before running synchronous buildDirty()"
 }
 
-bg#s -> bridge#w "enqueue / post\n(goroutine-safe)" style=signal color=green
-bridge#e -> ephem#s "synchronous\nbuildDirty()" style=signal accent
+bg.State#w -> loop.dirty style=signal color=green
+bg.Ref#e -> loop.post style=signal color=cyan
+bg.Root#e -> loop.main style=dashed color=cyan
+loop.build -> ephem.Ctx#w style=signal accent
+loop.sub -> ephem.Sub#e style=dashed color=blue
+
+dim bg#w .. bg#e "Safe from any goroutine" offset=-1.3 color=green
+dim ephem#w .. ephem#e "Never store past build callback" offset=-1.3 color=yellow
+note loop "Drains asyncDirtyScopes, Root.Post & RunOnMain" side=s n=1
+
+@step "1. Thread-Safe Mutation" focus=[bg, loop] wires=[bg.State->loop.dirty, bg.Ref->loop.post, bg.Root->loop.main] caption="Background goroutines mutate *ui.State[T] or post commands into the main-thread queue."
+@step "2. Synchronous Build Pass" focus=[loop, ephem] wires=[loop.build->ephem.Ctx, loop.sub->ephem.Sub] caption="The OS-locked main thread drains queues and runs buildDirty() with ephemeral scratch handles."
 ```
 
 ## 5. Autonomous Verification Loop
 
-Never claim a UI change works without running headless tests and live inspection. The loop below verifies pure-Go compilation, layout/parity/warnings under `ui/uitest`, and live GPU/idle probes via `go tool etch ctl --json`:
-
-```lineform
-@title "Autonomous Verification Loop"
-
-row gap=1.6 align=center {
-  loop: group "Autonomous Edit-Verify Loop" border=dashed padding=1.0 {
-    grid cols=2 col_gap=1.6 row_gap=3.2 align=stretch {
-      edit: box "1. Edit" row=1 col=1 sub="Go · WGSL · i18n\nsource edits" size=[9.2, 3.8] detail="Modify Go UI code, *.etch.wgsl shaders, or locales/*.json"
-      s3: box "4. etch ctl --json" row=1 col=2 sub="wait-idle · audit\nwarnings · probes" size=[9.2, 3.8] fill=grid detail="Live inspection, interactive_leases check, pixel probes, and screenshots"
-      s1: box "2. Codegen & Build" row=2 col=1 sub="CGO_ENABLED=0\nshaders · i18n gen" size=[9.2, 3.8] fill=hatch detail="go tool etch shaders, i18n gen, and pure-Go build"
-      s2: box "3. ui/uitest" row=2 col=2 sub="BackendNoop · SW\ngo test -race" size=[9.2, 3.8] accent detail="Headless logic, layout, DevWarnings, golden, and race tests"
-    }
-  }
-  done: chip "5. Ship" sub="0 warnings · parity\nclean live probes" size=[8.8, 4.0] color=green accent detail="Verified build, tests, zero warnings, and clean live probes"
-}
-
-loop.edit#s -> loop.s1#n style=signal
-loop.s1#e -> loop.s2#w style=signal
-loop.s2#n -> loop.s3#s style=signal accent
-loop.s3#w -> loop.edit#e "fail / jank" color=red style=dashed
-loop.s3#e -> done#w "0 warnings" style=signal color=green
-```
+Never claim a UI change works without running headless tests and live inspection. Verify pure-Go compilation, layout/parity/warnings under `ui/uitest`, and live GPU/idle probes via `go tool etch ctl --json` in three stages:
 
 ::::steps
 :::step{title="Stage 1: Codegen and Pure-Go Compile"}

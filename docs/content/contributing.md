@@ -22,33 +22,6 @@ direnv allow
 
 Run the full verification gate pipeline before opening a pull request — Linux testing is Wayland-only (use headless `ui/uitest` in `go test`, never `Xvfb`):
 
-```lineform
-@title "Contributor Verification Gate Pipeline"
-
-row gap=2.2 align=stretch {
-  local: group "Pure-Go Local Gates (CGO_ENABLED=0)" padding=0.9 {
-    col gap=1.2 align=stretch {
-      g1: box "1. Codegen" sub="go tool etch shaders · i18n gen" detail="Regenerate AOT *.etch.wgsl shaders and i18n catalogs when sources change"
-      g2: box "2. Build & Vet" sub="CGO_ENABLED=0 go build && go vet" fill=hatch detail="Pure-Go compile and static analysis across all packages"
-      g3: box "3. ui/uitest & DAG" sub="go test -count=1 (imports_test.go)" accent detail="Headless Noop/Software tests plus TestSemanticTierImportDAG"
-    }
-  }
-  ci: group "Concurrency, Matrix & Docs Gates" padding=0.9 {
-    col gap=1.2 align=stretch {
-      g4: box "4. Race Detector" sub="CGO_ENABLED=1 go test -race" color=blue detail="Concurrent safety across ui, kit, internal/rt, sys, examples, cmd/etch"
-      g5: box "5. Cross-Compile" sub="GOOS=darwin · windows · linux" color=cyan detail="CGO_ENABLED=0 go build and go vet across all three target OSes"
-      g6: chip "6. Docs Check" sub="prophecy check --strict + build" color=green detail="bun run check (prophecy check --strict) and bun run build"
-    }
-  }
-}
-
-local.g1#s -> local.g2#n style=signal
-local.g2#s -> local.g3#n style=signal
-local.g3#e -> ci.g4#w style=signal accent
-ci.g4#s -> ci.g5#n style=signal
-ci.g5#s -> ci.g6#n style=signal color=green
-```
-
 ```sh [verify.sh]
 # 1. Regenerate AOT shaders and i18n catalogs when *.etch.wgsl or locales/*.json changed
 go tool etch shaders && go tool etch i18n gen

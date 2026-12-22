@@ -33,31 +33,6 @@ For human-first mental models, walkthroughs, and visual architecture guides, sta
 
 ### Ownership, Lifetimes, and Thread Boundary
 
-```lineform
-@title "Value Lifetimes & Thread-Safety Boundary"
-
-row gap=2.8 align=center {
-  safe: group "Cross-Frame & Goroutine-Safe" padding=0.8 detail="Safe to hold across frames or call from any goroutine" {
-    col gap=1.2 align=stretch {
-      plain: box "Plain Values" badge="VALUE" color=green sub="Size · Color\nRectF · Spec"
-      retained: box "Retained Controllers" badge="SYNC" color=cyan sub="State[T] · Ref cmds\nScrollState"
-      handles: box "OS & GPU Handles" badge="HANDLE" color=blue sub="Window · Flyout\nRoot · ImageHandle"
-    }
-  }
-  ui_g: group "UI Thread Only (Build & Draw)" accent padding=0.8 detail="Scratch-arena backed values valid only during synchronous build or Draw" {
-    col gap=1.2 align=stretch {
-      frame: box "Per-Frame Scratch" badge="SCRATCH" color=yellow sub="*Ctx · Node\nChannel · *Canvas"
-      queries: box "Reactive & Geometry" color=yellow sub="State.Get(c)\nRef.Bounds / ContentBounds"
-      loop: box "Main Event Loop" badge="MAIN" sub="etch.App.Run()\non main()"
-    }
-  }
-}
-
-safe.plain#e -> ui_g.frame#w "copy value" style=dashed
-safe.retained#e -> ui_g.queries#w "Set / Update / Post" style=signal accent
-safe.handles#e -> ui_g.loop#w "marshal to main" style=dashed
-```
-
 | Category | Representative Types | Lifetime and Thread Rule |
 | :--- | :--- | :--- |
 | Per-frame build values | `*ui.Ctx`, `ui.Node`, reactive `ui.Channel` / `ui.Color`, `*ui.Canvas` | Backed by frame scratch arenas; valid **only during active build or `Draw`**. Never store across frames or goroutines. |

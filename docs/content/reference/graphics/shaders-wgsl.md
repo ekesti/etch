@@ -98,34 +98,51 @@ Automatic `_etch_custom_fs` wrapper responsibilities:
 
 When your entry function accepts a second parameter of a named WGSL struct (conventionally `struct Params`), `etch shaders` reflects every member sequentially into the **12-float (48-byte)** uniform bank (`[3][4]float32`) with **zero std140 alignment padding** — vectors may straddle `u0`→`u1` or `u1`→`u2` boundaries cleanly.
 
-```lineform
-@title "12-Float struct Params ABI & L1 UniformChannels Patching"
+```lineform inspector
+@title "12-Float struct Params ABI (48B) & L1 UniformChannels"
 
-col gap=1.8 align=center {
-  row gap=1.6 align=center {
-    wgsl: record "struct Params (<= 12 floats)" accent detail="Packed sequentially with zero std140 alignment padding" {
-      f0: "tint: vec4f -> [0..3]" color=cyan
-      f1: "uv_offset: vec2f -> [4..5]" color=blue
-      f2: "gain: f32 -> [6]" color=green badge="L1 CH"
-      f3: "seed: u32 -> [7]" color=yellow badge="BITCAST"
-      f4: "mode: i32 -> [8]" color=yellow badge="BITCAST"
-      f5: "rgb_bias: vec3f -> [9..11]" color=magenta
-    }
-    row gap=1.4 align=stretch {
-      gen: box "Params.Uniforms()" sub="[3][4]float32\nstatic pack" detail="Generated helper packs Go struct fields into 3x4 float32 rows"
-      l1: box "UniformChannels" color=green sub="[3][4]ui.Channel\n0 L2 rebuilds" detail="Non-zero Channel overrides slot r*4+k in L1 ChannelBank (0 L2 rebuilds)"
-    }
+@style pack { color=cyan style=signal }
+@style l1patch { color=green style=dashed }
+
+col gap=1.6 align=center {
+  pkt: packet "48-Byte Sequential Packing (384 bits · Zero std140 Padding)" color=cyan badge="12 x f32" {
+    gain: 32 color=green detail="slot [0] (u0.x): f32 — patchable via UniformChannels[0][0]"
+    tint: 128 color=cyan badge="u0->u1" detail="slots [1..4] (u0.yzw + u1.x): vec4f straddling u0->u1"
+    uv_off: 64 color=blue detail="slots [5..6] (u1.yz): vec2f"
+    bias: 96 color=magenta badge="u1->u2" detail="slots [7..9] (u1.w + u2.xy): vec3f straddling u1->u2"
+    seed: 32 color=yellow detail="slot [10] (u2.z): u32 via math.Float32frombits / bitcast<u32>"
+    mode: 32 color=yellow detail="slot [11] (u2.w): i32 via math.Float32frombits / bitcast<i32>"
   }
-  bank: record "48-Byte GPU Uniform Bank (in.u0 .. in.u2)" detail="Exact GPUScene backing storage patched by L1 ChannelBank" {
-    u0: "in.u0.xyzw [0..3] · DrawItem inline" color=cyan badge="ITEM"
-    u1: "in.u1.xyzw [4..7] · ParamEntry.Color" color=blue badge="PARAM"
-    u2: "in.u2.xyzw [8..11] · ParamEntry.Scalars" color=magenta badge="PARAM"
+  row gap=2.2 align=start {
+    col gap=1.2 align=stretch {
+      wgsl: record "WGSL struct Params (<= 12)" accent detail="Reflected by go tool etch shaders into <Name>Params.Uniforms()" {
+        f0: "gain: f32 [0]" color=green badge="L1 CH"
+        f1: "tint: vec4f [1..4]" color=cyan badge="u0->u1"
+        f2: "uv_off: vec2f [5..6]" color=blue
+        f3: "bias: vec3f [7..9]" color=magenta badge="u1->u2"
+        f4: "seed/mode: u32,i32 [10..11]" color=yellow badge="BITCAST"
+      }
+      l1: box "UniformChannels [3][4]ui.Channel" color=green sub="Patches L1 ChannelBank · 0 L2 rebuilds" detail="Non-zero Channel at [r][k] patches slot r*4+k in L1 with zero allocations"
+    }
+    bank: record "GPUScene 48B Uniform Bank" color=blue badge="in.u0..u2" detail="Exact backing storage read by _etch_custom_fs wrapper" {
+      u0: "in.u0 [0..3] · DrawItem inline" color=cyan badge="16B"
+      u1: "in.u1 [4..7] · ParamEntry.Color" color=blue badge="16B"
+      u2: "in.u2 [8..11] · ParamEntry.Scalars" color=magenta badge="16B"
+    }
   }
 }
 
-wgsl#e -> gen#w "etch shaders"
-gen#s -> bank#n:0.55 "static pack" style=signal
-l1#s -> bank#n:0.85 "L1 patch" style=dashed color=green
+pkt#s -> wgsl#n "etch shaders" id=w_gen use=pack
+wgsl.f0#e -> bank.u0#w "Uniforms()" id=w_u0 use=pack
+wgsl.f1#e -> bank.u1#w "u0->u1" id=w_u1 color=cyan style=dashed
+wgsl.f3#e -> bank.u2#w "u1->u2" id=w_u2 color=magenta style=dashed
+l1#e -> bank#s "L1 slot r*4+k" id=w_l1 use=l1patch
+
+note pkt "Vectors straddle 128b rows cleanly; u32/i32 use IEEE-754 bitcast" side=n n=1
+
+@step "1. Sequential 48B Packing" focus=[pkt, wgsl] wires=[w_gen] caption="go tool etch shaders reflects struct Params into 12 contiguous float32 slots with zero std140 alignment padding."
+@step "2. Cross-Row Straddle & Bitcast" focus=[wgsl, bank] wires=[w_u0, w_u1, w_u2] caption="tint (u0->u1) and bias (u1->u2) straddle 128-bit vector boundaries; u32/i32 pass via IEEE-754 bitcast."
+@step "3. L1 UniformChannels Override" focus=[l1, bank] wires=[w_l1] caption="Non-zero UniformChannels[r][k] entries patch slot r*4+k directly in L1 ChannelBank with zero L2 rebuilds."
 ```
 
 | WGSL Type | Generated Go Type | Float Slots (Bytes) | Encoding / Unpack Mechanism |
