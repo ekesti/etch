@@ -16,71 +16,12 @@ Headless UTF-16 IME text and numeric editors (`ekesti.dev/etch/kit/edit`) :badge
 - **L1 sparse caret blink (`530ms`):** Caret opacity runs on an L1 repeating `CurveStep` tween (`Duration: 2 * 530ms`, exposed as `CaretOpacity ui.Channel`) with sparse `NextWake` scheduling — **0 Elem churn, 0 scene-item churn, and 0 offscreen layers** between blinks. Blinking pauses solid during active selection, pointer drag, blur, or `ReduceMotion`, and resets solid for `530ms` on every edit.
 - **Automatic large-document promotion:** Unmasked multiline `TextArea` buffers scale transparently without changing APIs: small documents shape via `ui.Text` + `*text.Layout`; at **`>= 4096` UTF-16 units** rendering promotes to incremental rope-backed `ui.TextSource`; at **`>= 16 KB`** with newlines hit-testing and line metrics promote to paragraph-cached `text.DocLayout`.
 
-```lineform
-@title "TextBuffer IME, L1 Sparse Caret Blink and Large-Doc Promotion"
-
-col gap=1.3 align=center {
-  row gap=2.4 align=center {
-    in: box "Keys · Pointer · OS IME" fill=solid sub="UTF-16 TextInputClient" detail="Typing, selection drags, clipboard, and CJK/dead-key IME composition"
-    buf: box "edit.TextBuffer" accent sub="Undo coalescing · Filter\nui.State[string] sync" detail="Single source of truth for text, UTF-16/rune selection, and marked ranges"
-  }
-  row gap=1.6 align=stretch {
-    blink: group "L1 Sparse Caret Blink" badge="0 L2 CHURN" {
-      col gap=1.0 align=stretch {
-        tw: box "ui.Tween (CurveStep)" color=cyan sub="530ms on / 530ms off" detail="Sparse NextWake timer; pauses solid on select, drag, or ReduceMotion"
-        op: box "CaretOpacity" fill=dots sub="Bind().Opacity()" detail="Patched in L1 GPU pool with zero Elem or scene-item churn"
-      }
-    }
-    scale: group "Multiline Scaling Tiers" badge="AUTO-PROMOTE" {
-      col gap=1.0 align=stretch {
-        t1: box "< 4096 UTF-16" color=blue sub="ui.Text + text.Layout" detail="Fast single-layout path for ordinary fields and notes"
-        t2: box ">= 4096 UTF-16" color=green sub="ui.TextSource (rope)" detail="Incremental rope rendering for unmasked multiline TextArea"
-        t3: box ">= 16 KB (+ newlines)" color=magenta sub="text.DocLayout" detail="Paragraph-cached shaping, BoundsForRange, and LineBoxes"
-      }
-    }
-  }
-}
-
-in#e -> buf#w "edits" style=signal
-buf#s -> blink.tw#n "reset seq"
-blink.tw#s -> blink.op#n
-buf#s -> scale.t1#n "shape" style=signal
-scale.t1#s -> scale.t2#n ">=4096"
-scale.t2#s -> scale.t3#n ">=16KB"
-```
-
 ## `TextInput`, `TextArea` and `NumberInput`
 
 Both `TextInput` (root `ui.Row`, submits on :kbd[Enter]) and `TextArea` (root `ui.Box`, submits on :kbd[⌘]/:kbd[Ctrl]+:kbd[Enter]) allocate their root node first for `ui.Key` stability and isolate `value.Get(c)` inside an inner `ui.Scope` so steady typing never rebuilds parent scopes.
 
 - **Choose `RenderText` over `Render` on `TextInput` whenever possible:** `RenderText` replaces **only** the text node (for example, `ui.RichText` search highlighting or `RoleComboBox` access overrides) while automatically preserving selection rectangles, IME underlines, `TranslateX(-ScrollX)`, `CaretOpacity`, and `OnTextLayout`. Reach for `Render` only when you need custom interior chrome — and always attach `st.OnTextLayout` to your text node's `.OnLayout`.
 - **`NumberInput`** follows the lazy `*Parts` pattern (`Input()`, `IncrementBtn()`, `DecrementBtn()`, `ScrubHandle()`) with `RoleStepper` accessibility, optional mouse-wheel stepping (`AllowWheel`), horizontal drag scrubbing (`AllowScrub`, `ScrubSensitivity` default `4` DIPs/step, :kbd[Shift] for `LargeStep`, :kbd[Alt] for `0.1*Step`), and blur clamping (disable via `NoClampOnBlur`).
-
-```lineform
-@title "TextInput RenderText vs Render Layering and NumberInput Flow"
-
-row gap=1.8 align=stretch {
-  ti: group "TextInput Customization" badge="PREFER RenderText" {
-    col gap=1.1 align=stretch {
-      rt: box "RenderText Hook" color=green sub="Swaps text leaf only\n(RichText / ComboBox)" detail="Keeps selection rects, IME underlines, ScrollX, CaretOpacity, OnTextLayout"
-      rd: box "Full Render Hook" color=yellow sub="Caller owns inner tree\nMust wire OnTextLayout" detail="Full custom layout; caller binds CaretOpacity and selection rects manually"
-      chrome: box "Built-in Editing Chrome" fill=dots sub="Selection · IME · Blink" detail="Maintained automatically by TextInput unless full Render overrides it"
-    }
-  }
-  ni: group "NumberInput (*Parts)" badge="LAZY SLOTS" {
-    col gap=1.1 align=stretch {
-      scrub: box "ScrubHandle() / Wheel" color=cyan sub="OnPan · Shift/Alt step" detail="Horizontal drag scrub (4 DIPs/step) and focused wheel stepping"
-      step: box "Input() · +/- Btns" color=blue sub="RoleStepper · Up/Down" detail="Editable text field plus accessible increment and decrement buttons"
-      clamp: box "Parse → Clamp → Format" accent sub="HasMin/Max/Precision" detail="Commits on Enter or blur (unless NoClampOnBlur) into State[float64]"
-    }
-  }
-}
-
-ti.rt#s -> ti.chrome#n "keeps" style=signal
-ti.rd#s --> ti.chrome#n "replaces"
-ni.scrub#s -> ni.step#n "delta"
-ni.step#s -> ni.clamp#n "commit" style=signal
-```
 
 ### Styling Recipes
 

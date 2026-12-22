@@ -19,27 +19,6 @@ Desktop navigation widgets should feel crisp under keyboard navigation without f
 
 `nav.Tabs[T]` pairs an isolated `ui.Scope` with `RoleTabList` / `RoleTab` / `RoleTabPanel`, automatic `AddControls` linkage between each tab and its panel, `TabAutomatic` (default) vs. `TabManual` activation, and [`ui.Presence`](/guides/motion/presence-and-flip) panel transitions (`SkipInitialEnter: true`, optional `KeepMounted` + `.Collapsed()`).
 
-```lineform
-@title "Tabs TabList, Presence Panel & Quiet Pointer Focus"
-
-col gap=1.6 align=center {
-  row gap=2 align=stretch {
-    ptr: box "Pointer Click" sub="roving.SetActive(i)\nFocusVisible = false" color=cyan fill=dots detail="Updates active tab quietly; .PreserveFocus() keeps editor focus intact"
-    kbd: box "Arrows / Home / End\n& AccessPress" sub="roving.FocusItem(i)\nFocusVisible = true" color=green fill=solid detail="Honors Orientation, Loop, and RTL via DirAuto"
-  }
-  tabs: group "nav.Tabs[T] (Isolated ui.Scope)" accent {
-    row gap=2 align=center {
-      list: box "api.TabList" sub="RoleTabList · TabIndex(0/-1)\nAutomatic vs. Manual" detail="TabAutomatic activates on arrow move; TabManual waits for Enter/Space"
-      pan: box "api.Panel" sub="RoleTabPanel · ui.Presence\nKeepMounted -> .Collapsed()" fill=hatch detail="Linked via AddControls; binds Opacity/Transform to st.Progress in L1"
-    }
-  }
-}
-
-ptr -> tabs.list "quiet / PreserveFocus"
-kbd -> tabs.list "visible focus" style=signal accent
-tabs.list -> tabs.pan "AddControls & active state" style=signal
-```
-
 ```go [settings_tabs.go]
 tab := ui.UseState(c, "general")
 tabs := []string{"general", "editor", "shortcuts"}
@@ -75,32 +54,6 @@ nav.Tabs(c, tab, tabs, func(c *ui.Ctx, api nav.TabsAPI[string]) {
 ## `nav.Segmented` and `nav.Toolbar`
 
 `nav.Segmented[T]` uses the lazy `*Parts` pattern (`RoleRadioGroup` + `AccessSegment`) with a zero-rebuild L1 spring indicator (`SegmentedOpts.Spring` is adjusted with `.ForDIP()` automatically). `nav.Toolbar` (`RoleToolbar`) provides its `*ToolbarScope` down the tree through `ui.Provide` and manages roving `TabIndex` inside an inner `ui.Scope` so arrowing through toolbar buttons never rebuilds the parent scope.
-
-```lineform
-@title "Segmented L1 Spring Indicator & Toolbar ui.Provide Registration"
-
-col gap=1.5 align=stretch {
-  seg: group "nav.Segmented[T] (L1 Spring)" badge="0 L2 REBUILDS" {
-    row gap=1.4 align=stretch {
-      meas: box "Active Item Rect" sub="Measured\nx, y, w, h" fill=solid detail="Captured from the selected segment's layout box"
-      spr: box "Spring.ForDIP()" sub="L1 ChannelBank\n0 L2 rebuilds" accent fill=hatch detail="Pixel-threshold spring settles cleanly across DIP distances"
-      ind: box "p.Indicator()" sub="Call BEFORE\nRenderItems" color=cyan detail="Lazy pass-through box bound via Translate + Size; omitted = 0 nodes"
-    }
-  }
-  tb: group "nav.Toolbar (ui.Provide)" badge="ISOLATED SCOPE" {
-    row gap=1.4 align=stretch {
-      prov: box "Toolbar Root" sub="RoleToolbar\nui.Provide" fill=solid detail="Publishes *ToolbarScope via ui.Provide so helpers never thread tb"
-      reg: box "RegisterToolbarItem" sub="Safe no-op\noutside bar" color=green detail="Preserves Disabled/PreserveFocus; also via nav.CurrentToolbar(c)"
-      sc: box "Inner Roving Scope" sub="TabIndex(0/-1)\nisolated" fill=dots detail="Arrow, Home, and End navigation never rebuilds parent scope"
-    }
-  }
-}
-
-seg.meas#e -> seg.spr#w "target DIPs" style=signal accent
-seg.spr#e -> seg.ind#w "L1 bind" style=signal accent
-tb.prov#e -> tb.reg#w "CurrentToolbar(c)"
-tb.reg#e -> tb.sc#w "roving arrows"
-```
 
 ::callout{type="important" title="Call p.Indicator() before p.RenderItems(...)"}
 `p.Indicator()` inserts a floating pass-through `ui.Box` into `p.Root` at call time. Calling it before `p.RenderItems(...)` ensures the sliding pill paints underneath the segment labels instead of covering them.

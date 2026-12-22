@@ -12,7 +12,7 @@ Transient surfaces (`ekesti.dev/etch/kit/overlay`) and standalone WAI-ARIA focus
 
 Every overlay in `kit/overlay` wraps its lifecycle in [`ui.Presence`](/guides/motion/presence-and-flip) and passes `OverlayState` (`Open`, `Entering`, `Exiting`, `Progress`, `InFlyout`, `HasMaterial`) to its renderer. Bind enter/exit visuals directly to `st.Progress` with `.Bind()` or `ui.Mix` for zero L2 rebuilds during motion; while `st.Exiting` is true, `nodeFlagExiting` and overlay guards block late clicks and focus races until L1 settles and unmounts the subtree.
 
-```lineform
+```lineform inspector
 @title "Portal, Focus Trap & OS Flyout Layer Stack"
 @projection iso
 @origin [10.5, 17]
@@ -53,29 +53,32 @@ Three lifecycle safeguards prevent subtle modal bugs automatically:
 ```lineform
 @title "Dialog Dismissal, OnBeforeDismiss Veto & 1-Frame Focus Restore"
 
-col gap=1.5 align=center {
-  row gap=1.8 align=center {
-    ev: box "Close / Esc / Backdrop" sub="d.Close() or d.Dismiss(r)" fill=solid detail="DismissEscape, DismissOutside, or DismissProgrammatic"
-    veto: diamond "OnBeforeDismiss\nreturns true?" detail="Synchronous veto hook before open state changes"
-    stay: box "Vetoed (Stay Open)" sub="Dialog remains active" color=yellow fill=dots detail="Returning false cancels dismissal cleanly"
-  }
-  exit: group "Committed Dismissal + OnDismiss(reason)" accent {
-    col gap=1.4 align=center {
-      row gap=1.8 align=stretch {
-        trans: box "With Transition" sub="ui.Presence exit\nnodeFlagExiting blocks input" color=cyan detail="Animates Progress -> 0 in L1 while rejecting stray clicks/focus"
-        inst: box "Instant (0ms)" sub="1-frame invisible hold\nuntraps before unmount" color=green fill=hatch detail="Gives focus trap 1 clean frame to restore trigger focus"
-      }
-      rest: box "Focus Restored & Unmounted" sub="ReturnFocus or prior trigger (only if focus stayed inside)" fill=solid detail="NonModal dismiss by clicking another field never steals focus back"
+sequence gap=0.9 {
+  usr: box "User / Esc" color=blue
+  dlg: box "overlay.Dialog" accent
+  trap: box "Portal / Trap" color=cyan
+  trig: box "Trigger" color=green
+
+  usr -> dlg "Close / Esc" id=m1
+  dlg -> dlg "OnBeforeDismiss" id=m2
+  alt "Vetoed (returns false)" {
+    dlg --> usr "Stay open" id=m3
+  } else "Committed + OnDismiss(reason)" {
+    alt "With Transition (Presence)" {
+      dlg -> trap "nodeFlagExiting" id=m4
+      note trap "Blocks clicks & focus during L1 exit"
+      trap -> trig "OnSettle: Restore" id=m5
+    } else "Instant 0ms (1-Frame Hold)" {
+      dlg -> trap "1f untrapped hold" id=m6
+      trap -> trig "Restore (if inside)" id=m7
+      trap -> dlg "Unmount portal" id=m8
     }
   }
 }
 
-ev -> veto "reason"
-veto -> stay "false"
-veto#s -> exit.trans#n "true · animated" style=signal accent
-veto#s -> exit.inst#n "true · instant" style=signal
-exit.trans -> exit.rest "on settle"
-exit.inst -> exit.rest "after 1 frame"
+@step "1. OnBeforeDismiss Veto" focus=[usr, dlg] wires=[m1, m2, m3] caption="OnBeforeDismiss(reason) runs synchronously before state flips; returning false keeps the dialog open."
+@step "2. Animated Presence Exit" focus=[dlg, trap, trig] wires=[m4, m5] caption="With a Transition, nodeFlagExiting blocks stray clicks and focus races until L1 settles and restores trigger focus."
+@step "3. Instant 0ms (1-Frame Untrapped Hold)" focus=[dlg, trap, trig] wires=[m6, m7, m8] caption="Even at 0ms, an invisible untrapped 1-frame hold lets FocusTrap restore ReturnFocus or trigger (only if focus stayed inside)."
 ```
 
 ::code-group
@@ -189,32 +192,42 @@ Two desktop-grade behaviors make nested menus feel native:
 - **Safe-triangle submenu grace:** Moving the pointer diagonally toward an open submenu grants a **`600 ms`** safe-triangle grace window before switching, while moving straight down to a sibling row closes the prior submenu after **`220 ms`**.
 - **Seamless `Flyout: true` OS upgrade:** Setting `Flyout: true` hosts root menus and submenus in native OS child windows (`c.OpenFlyout`) that escape the host window frame with OS shadows, vibrancy (`FlyoutMaterial`), and automatic RTL `AnchorStart` / `AnchorEnd` mirroring—reusing the open submenu flyout window in place across sibling items via atomic `FitContent` re-anchoring (whenever `CanSetAnchor()` holds) to avoid window flicker and GPU surface churn, and falling back cleanly to `Node.Portal` in headless `uitest` unless `tv.EnableFlyouts()` is enabled.
 
-```lineform
-@title "Menu Safe-Triangle Submenu Grace & Flyout: true OS Upgrade"
+```lineform inspector
+@title "Menu Safe-Triangle Submenu Grace (600ms Diagonal vs 220ms Sibling)"
 
-col gap=1.6 align=stretch {
-  tri: group "Submenu Hover Intent (Safe-Triangle Grace)" {
-    row gap=1.8 align=center {
-      diag: box "Diagonal Toward\nOpen Submenu" sub="600ms safe-triangle grace" color=green fill=hatch detail="Keeps submenu open while cursor cuts diagonally across sibling items"
-      move: box "Pointer Leaves\nSubmenu Parent" fill=solid detail="Evaluates cursor trajectory toward active submenu bounds"
-      sib: box "Straight to\nSibling Item" sub="220ms close delay" color=yellow fill=dots detail="Switches promptly when moving vertically down the list"
+manual {
+  pm: group "Parent Menu" at=[0, 1.0] padding=0.7 {
+    col gap=0.45 align=stretch {
+      i1: box "New File" size=[10.4, 2.2] detail="Unrelated item above submenu trigger"
+      i2: box "Export As  ▸" accent fill=solid size=[10.4, 2.2] detail="Open submenu trigger — pointer exit origin recorded here"
+      i3: box "Duplicate (Sibling)" color=yellow fill=dots size=[10.4, 2.2] detail="Vertical exit onto sibling triggers 220ms close delay"
+      i4: box "Delete" size=[10.4, 2.2] detail="Lower sibling item"
     }
   }
-  host: group "Menu Host Selection (Flyout: true + RTL AnchorEnd)" {
-    grid cols=2 col_gap=2.2 row_gap=1.4 {
-      opts: box "Menu / ContextMenu\n/ MenuBar" sub="ItemsFunc · OnNativeOpen" fill=solid row=1 col=1 detail="Lazy ItemsFunc avoids allocating slices while closed"
-      chk: diamond "Flyout: true &\nOpenFlyout ok?" row=1 col=2 detail="c.OpenFlyout returns nil in headless uitest unless tv.EnableFlyouts()"
-      fly: box "OS ui.Flyout Window" sub="Escapes frame · native shadow\nSkip Bg if st.HasMaterial" color=cyan accent fill=solid row=2 col=1 detail="RTL mirrors AnchorStart <-> AnchorEnd automatically"
-      port: box "In-Window Node.Portal" sub="Fallback in headless uitest\nPaint Bg + software Shadow" fill=dots row=2 col=2 detail="Same RenderItem & keyboard navigation inside the window"
+  cone: region "Safe-Triangle Cone\n600ms Diagonal Grace" at=[13.6, 3.8] size=[9.8, 6.2] color=green fill=hatch detail="Pointer moving diagonally from Export As toward the open submenu stays inside the triangle (600ms grace)"
+  vert: region "Vertical Sibling Move\n220ms Close Delay" at=[13.6, 10.8] size=[9.8, 2.8] color=yellow fill=dots detail="Moving straight down onto Duplicate leaves the cone and switches after 220ms"
+  sm: group "Open Submenu (Export As)" at=[25.0, 2.2] color=green padding=0.7 {
+    col gap=0.45 align=stretch {
+      s1: box "Export PNG" color=green size=[9.8, 2.2] detail="Top corner defines upper vertex of safe triangle"
+      s2: box "Export SVG" color=green size=[9.8, 2.2] detail="Submenu item"
+      s3: box "Export PDF" color=green size=[9.8, 2.2] detail="Submenu item"
+      s4: box "Copy Image" color=green size=[9.8, 2.2] detail="Bottom corner defines lower vertex of safe triangle"
     }
   }
 }
 
-tri.move -> tri.diag "toward panel" color=green
-tri.move -> tri.sib "sibling row" style=dashed
-host.opts -> host.chk
-host.chk -> host.fly "yes" style=signal accent
-host.chk -> host.port "no / nil" style=dashed
+mark target pm.i2#e:0.5 r=0.55 accent
+mark cross sm#n:0 color=green
+mark cross sm#s:0 color=green
+mark cross pm.i3#e:0.5 color=yellow
+
+dim cone#w .. cone#e "600ms diagonal grace" offset=-1.4 color=green
+dim sm#n:1 .. sm#s:1 "submenu span" offset=1.2 color=green
+note pm "Origin on Export As exit" side=n n=1
+note vert "Outside cone -> 220ms switch" side=s n=2
+
+@step "1. Diagonal Toward Submenu (600ms Grace)" focus=[pm.i2, cone, sm.s1, sm.s2, sm.s3, sm.s4] caption="Moving diagonally from Export As toward the open submenu stays inside the safe-triangle cone (pointer origin to submenu corners), granting 600ms grace."
+@step "2. Vertical to Sibling (220ms Close)" focus=[pm.i2, pm.i3, vert] caption="Moving straight down onto Duplicate exits the safe triangle and closes the prior submenu promptly after 220ms."
 ```
 
 ::code-group
@@ -272,31 +285,6 @@ Both `Toaster` and `Tooltip` avoid background goroutines and 60 Hz polling loops
 
 - **`ToastStore` + `Toaster`:** Goroutine-safe `ToastStore` (`Push`, `Update`, `Dismiss`) feeds `Toaster`, which schedules a **single `c.WakeAfter` deadline** for the earliest unpaused toast (pausing automatically on hover/focus). `ToastInfo`/`ToastSuccess` emit `RoleStatus` + `c.Announce`; `ToastWarning`/`ToastError` emit `RoleAlert` + `c.Alert`.
 - **`Tooltip` + `ProvideTooltipGroup`:** Wraps sibling triggers in a virtual-clock `focus.HoverDelayGroup` (`400 ms` cold open delay, `300 ms` `SkipDelay` warmup window for instant `0 ms` sibling handoff, immediate open on keyboard focus).
-
-```lineform
-@title "Toaster Single c.WakeAfter Deadline & HoverDelayGroup Warmup"
-
-row gap=2 align=stretch {
-  toast: group "Toaster Single-Deadline (0 Polling)" {
-    col gap=1.3 align=stretch {
-      st: store "ToastStore" sub="Goroutine-safe · 4s / <0" fill=solid detail="Call Push/Update/Dismiss from any ui.Task or service goroutine"
-      wake: box "Single c.WakeAfter" sub="Earliest unpaused expiry" accent detail="Hover/Focus pauses countdown; zero timers and zero motion tracks when idle"
-      aria: box "Live Region & Exit" sub="Status Announce · Alert" color=green fill=dots detail="ZOrder 10000 · ModalExempt keeps alerts reachable above modals"
-    }
-  }
-  hdg: group "HoverDelayGroup (Virtual Clock)" {
-    col gap=1.3 align=stretch {
-      cold: box "Cold Trigger Hover" sub="OpenDelay: 400ms (0ms key)" fill=solid detail="Waits full OpenDelay on hover; opens immediately on keyboard focus"
-      warm: box "Warm Group Active" sub="300ms SkipDelay -> 0ms" color=cyan accent fill=hatch detail="Instant 0ms handoff across sibling toolbar tooltips while warm"
-      leave: box "All Triggers Left" sub="Cooldown expires -> cold" fill=dots detail="Virtual-clock timestamps only; deterministic in uitest"
-    }
-  }
-}
-
-toast.st -> toast.wake "Items(c)" -> toast.aria "expire / dismiss" style=signal accent
-hdg.cold -> hdg.warm "Activate(id)" style=signal accent
-hdg.warm -> hdg.leave "Deactivate + 300ms" style=dashed
-```
 
 ::code-group
 

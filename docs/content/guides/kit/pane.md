@@ -16,30 +16,6 @@ Headless scrollable viewports and resizable multi-pane containers (`ekesti.dev/e
 - **Built-in overlay or custom headless bars:** Enable `ScrollbarStyle{Enabled: true, AutoHide: true}` for a ready-to-use overlay bar, or supply `RenderVBar`/`RenderHBar` (still inheriting `AutoHide`, `IdleDelay: 800ms`, `FadeDuration: 200ms`, and `ReserveGutter`).
 - **Automatic RTL flipping:** Under `DirAuto` (default), RTL viewports (`c.Env().RightToLeft`) automatically flip the vertical scrollbar to the left edge.
 
-```lineform
-@title "ScrollArea L1 ProgressY / ProgressX Binding & RTL Flip"
-
-col gap=1.6 align=stretch {
-  l1: group "Zero-Rebuild L1 Scrollbar Binding" {
-    row gap=1.5 align=center {
-      inp: box "Wheel / Trackpad\nThumb Drag" sub="Capture · track jump" fill=solid detail="Drives scroll inertia and direct thumb scrubbing"
-      scr: bus "ui.ScrollState" sub="ProgressY / ProgressX\nL1 ChannelBank" accent fill=hatch detail="Normalizes scroll offset into [0..1] L1 channels"
-      bar: box "Overlay Scrollbar" sub="Bind() thumb + fade\n0 L2 rebuilds" color=green fill=dots detail="Built-in ScrollbarStyle or custom RenderVBar/RenderHBar"
-    }
-  }
-  rtl: group "Direction & Gutter Layout (DirAuto -> c.Env().RightToLeft)" {
-    row gap=2 align=center {
-      ltr: box "LTR Viewport" sub="Vertical bar on right\nOptional ReserveGutter" fill=solid detail="Overlays content by default or reserves a fixed gutter"
-      rtlb: box "RTL Viewport" sub="Vertical bar flips left\nAutoHide: 800ms -> 200ms" color=cyan fill=dots detail="Mirrors automatically when c.Env().RightToLeft is true"
-    }
-  }
-}
-
-l1.inp -> l1.scr "delta" -> l1.bar "Progress" style=signal accent
-l1.bar#s -> rtl.ltr#n "DirLTR"
-l1.bar#s -> rtl.rtlb#n "DirRTL"
-```
-
 ::code-group
 
 ```go [builtin_overlay.go]
@@ -90,31 +66,6 @@ All three resizable pane containers isolate their pane bodies via **`ui.Memo`** 
 - **`pane.SplitPane`:** Two-pane horizontal or vertical split driven by a `*ui.State[float32]` ratio in `[0..1]`, with a focusable `RoleSplitter` sash (pointer capture, double-click reset to `DefaultRatio`, Arrow / :kbd[Shift]+Arrow stepping, :kbd[Home]/:kbd[End] bounds, optional :kbd[Enter] collapse).
 - **`pane.Sidebar`:** Collapsible `SidebarLeading` or `SidebarTrailing` pane (`UseSidebarState`) with DIP width bounds, optional `Resizable: true` handle, `CollapsedWidth`, and a pre-wired `SidebarAPI.ToggleButton(c)` (`AccessExpanded` + `AddControls`).
 - **`pane.PanelGroup`:** Multi-pane (`2..N`) container (`UsePanelGroupState`) driven by **normalized `ui.Flex` shares from frame 0** (no initial 2-frame layout bounce), with proportional collapse redistribution via `state.ToggleCollapse(idx)`.
-
-```lineform
-@title "SplitPane, Sidebar & PanelGroup: ui.Memo-Isolated Sash Drag"
-
-col gap=1.6 align=stretch {
-  drag: group "Sash / Handle Input (Pointer Capture & Keyboard)" {
-    row gap=1.8 align=center {
-      sash: box "RoleSplitter Handle" sub="Drag · Arrows · DblClick reset\nEnter collapses (Collapsible)" fill=solid detail="Exposes 0..100% value and Increment/Decrement/Expand/Collapse AT actions"
-      st: store "Ratio / Width / Shares" sub="SplitPane: [0..1] Flex\nSidebar: DIPs · PanelGroup: Flex" accent detail="Clamped to Min/Max bounds; PanelGroup normalizes Flex shares from frame 0"
-    }
-  }
-  iso: group "ui.Memo Pane Isolation (0 Pane Rebuilds During Drag)" {
-    row gap=1.8 align=center {
-      p1: box "Pane 1 (ui.Memo)" sub="Skips rebuild in O(1)\nRelayouts to new share" color=green fill=dots detail="Heavy editors, lists, or canvases stay completely un-rebuilt"
-      p2: box "Pane 2..N (ui.Memo)" sub="Skips rebuild in O(1)\nRedistributes on collapse" color=green fill=dots detail="Rebuilds only if a pane collapses or the parent itself rebuilds"
-      warn: box "Anti-Pattern Trap" sub="Calling ratio.Get(c) in parent\nbreaks Memo isolation!" color=red border=dashed detail="Let the pane widget read the live State inside its own scope"
-    }
-  }
-}
-
-drag.sash -> drag.st "update share" style=signal accent
-drag.st -> iso.p1 "layout only" color=green
-drag.st -> iso.p2 "layout only" color=green
-drag.st --> iso.warn "avoid parent Get(c)" color=red style=dashed
-```
 
 ::code-group
 

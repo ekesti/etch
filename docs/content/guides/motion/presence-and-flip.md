@@ -17,27 +17,34 @@ For exhaustive option fields, `PresenceVisual` methods, and the complete 14-flag
 
 Ordinarily, hiding an `if open { ... }` block destroys its nodes on the same frame — leaving nothing on screen to fade or slide out. `ui.Presence` bridges that gap: it owns a single scoped L1 channel, mounts your builder when `visible` turns `true`, and keeps the subtree alive across its exit animation when `visible` turns `false`. Once L1 settles at `0`, `Presence` wakes its scope once to unmount the subtree and release the channel.
 
-```lineform
+```lineform inspector
 @title "ui.Presence Lifecycle Timeline"
 
-lanes size=[34, 0] ticks=["Enter", "Visible", "Exit (L1)", "Settled"] {
+lanes gap=1.6 size=[35, 0] ticks=["Enter", "Visible", "Exit (L1)", "End"] {
+  phase "Mounted (Interactive)" from=0 to=1.8 color=blue
+  phase "Exiting (L1 Only)" from=1.8 to=2.7 color=yellow
+
   vis: lane "visible" {
     v_on: bar "true" from=0 to=1.8 accent detail="visible == true mounts and runs Enter spring/transition"
-    v_off: region "false" from=1.8 to=3.0 detail="visible flips false; re-entry cancels unmount"
+    v_off: region "false (re-entry cancels unmount)" from=1.8 to=3.0 detail="Flipping visible true mid-exit cancels OnSettle and reverses back to 1"
   }
   cb: lane "ChannelBank" {
     c_en: bar "0 → 1" from=0 to=0.9 accent detail="Enter spring or EnterTransition drives Progress 0 -> 1"
-    c_st: bar "1 (idle)" from=0.9 to=1.8 detail="Settled at Progress = 1 (0 wakeups)"
-    c_ex: bar "exit 1 → 0" from=1.8 to=2.7 fill=dots detail="Zero L2 runs while exiting on L1"
+    c_st: bar "1 (idle)" from=0.9 to=1.8 color=green detail="Settled at Progress = 1 (0 wakeups)"
+    c_ex: bar "exit 1 → 0" from=1.8 to=2.7 fill=dots color=yellow detail="Zero L2 runs while exiting on L1"
   }
   sub: lane "Subtree" {
-    m_on: bar "mounted" from=0 to=1.8 detail="Interactive mounted subtree"
-    m_ex: bar "exiting guard" from=1.8 to=2.7 fill=hatch detail="nodeFlagExiting blocks focus/click races during exit"
-    m_idle: region "0 slots" from=2.7 to=3.0 detail="Unmounted and channel released (or Closed + .Collapsed with KeepMounted)"
+    m_on: bar "mounted" from=0 to=1.8 color=blue detail="Interactive mounted subtree"
+    m_ex: bar "nodeFlagExiting" from=1.8 to=2.7 fill=hatch color=yellow detail="nodeFlagExiting blocks focus/click races; add PassThrough() on backdrops"
+    m_idle: region "0 slots" from=2.7 to=3.0 color=green detail="Unmounted and channel released (or Closed + .Collapsed with KeepMounted)"
   }
 }
 
 cb.c_ex -> sub.m_idle "OnSettle" style=signal
+
+@step "1. Enter & Settled (0 → 1)" focus=[vis.v_on, cb.c_en, cb.c_st, sub.m_on] caption="visible == true mounts the subtree and drives Progress 0 → 1 on L1, then drops to 0 wakeups."
+@step "2. Exiting Guard (L1 Only)" focus=[vis.v_off, cb.c_ex, sub.m_ex] caption="visible == false keeps the subtree mounted with nodeFlagExiting while L1 animates 1 → 0; flipping true reverses smoothly."
+@step "3. OnSettle Unmount & 0 Slots" focus=[cb.c_ex, sub.m_idle] wires=[cb.c_ex->sub.m_idle] caption="When L1 settles at 0, OnSettle wakes the scope once to unmount (or Collapse with KeepMounted) and free the slot."
 ```
 
 ::callout{type="info" title="Interruptible re-entry and exiting input guard"}
@@ -52,29 +59,6 @@ You can animate with `ps.Progress` directly (`panel.Bind().Opacity(ps.Progress)`
 `From` walks the direct children emitted by `fn` (recursing transparently through `ui.Scope` wrappers) and interpolates each child from `From` toward its committed value across `Progress [0..1]`. Even better, **`From` composes automatically with existing child `.Bind()` channels** — multiplying opacity/scale and adding translation/rotation — so a toast or popover can combine presence fade/slide with its own interactive or scroll bindings without clobbering either.
 
 When closing a heavy panel or tab whose internal state (scroll position, text drafts, undo history) must survive, set **`KeepMounted: true`** and apply `.Collapsed()` once `ps.Closed` turns true. `Presence` still releases its L1 channel on settle (`Progress` becomes `ui.ConstChannel(0)`), keeping idle channel cost at zero.
-
-```lineform
-@title "PresenceSpec.From Composition & KeepMounted Settle Branch"
-
-col gap=1.6 align=center {
-  comp: group "1 · PresenceSpec.From Composition" badge="AUTO-COMPOSE" {
-    row gap=2.8 align=center {
-      from: box "PresenceVisual (From)" accent sub="Progress [0..1] → committed" detail="Walks direct children of fn (through ui.Scope) and binds L1 Lerp channels"
-      child: box "Child .Bind() Channels" fill=dots sub="Opacity/Scale: multiply · Translate/Rotate: add" detail="Composes cleanly without overwriting child transforms or opacity bindings"
-    }
-  }
-  exit: group "2 · On Exit Settle (Progress == 0)" badge="0 IDLE SLOTS" {
-    row gap=2.8 align=stretch {
-      unm: box "KeepMounted: false" sub="Unmount · 0 nodes & 0 slots" detail="Default: drops child nodes and releases ChannelID back to ChannelBank"
-      keep: box "KeepMounted: true" color=cyan sub="Closed=true · .Collapsed()" detail="Preserves internal input/scroll state with 0 layout space; L1 channel still released"
-    }
-  }
-}
-
-comp.from#e -> comp.child#w "compose" style=signal
-comp.child#s --> exit.unm#n "default"
-comp.child#s --> exit.keep#n "preserve state"
-```
 
 ::code-group
 
@@ -132,27 +116,50 @@ Attach `Node.Animate(ui.Anim{...})` to any keyed node to animate property change
 
 When `Props` includes `ui.AnimPos` or `ui.AnimSize`, `ChannelBank` records each keyed node's parent-relative layout rect `(X, Y, W, H)` on commit. When a sibling moves or resizes by `> 0.5` DIP under the **same parent**, L1 computes `Δ = prev - curr`, applies the inverse offset immediately so the node visually starts at its old geometry, and decays up to four pointer-free springs (`PosX`, `PosY`, `SizeW`, `SizeH`) back to `0`. Mid-flight layout shifts add the new delta via `SpringState.OffsetValue` to preserve live momentum, and window resizes cancel active FLIPs so nodes snap cleanly to resized edges.
 
-```lineform
-@title "FLIP Measure, Invert, and Play Pipeline (L1 ChannelBank)"
+```lineform inspector
+@title "2D FLIP Geometry: First, Last, Invert (Δ) & Play"
 
-grid cols=2 col_gap=1.8 row_gap=1.6 align=stretch {
-  s1: group "1 · First (Prev)" badge="PREV" row=1 col=1 {
-    prev: box "card (key=42)" fill=dots sub="RelRect (x0, y0, w0, h0)" detail="Snapshot stored per stable key + ParentKey on previous commit"
+row gap=0.9 align=stretch {
+  f: group "1. First (Prev)" border=solid color=blue padding=0.6 {
+    col gap=0.55 align=stretch {
+      a0: box "Card A (key=42)" sub="y0 (prev)" fill=solid accent size=[8.0, 2.6] detail="RelRect (x0, y0, w0, h0) snapshotted under ParentKey on previous commit"
+      b0: region "Card B" size=[8.0, 2.3]
+      c0: region "Card C" size=[8.0, 2.3]
+    }
   }
-  s2: group "2 · Last & Invert" badge="DELTA" row=1 col=2 {
-    curr: box "New RelRect (x1, y1)" accent sub="Δ = prev − curr (> 0.5 DIP)" detail="Only fires under the same ParentKey; scrolling transforms never trigger false FLIPs"
+  l: group "2. Last (Commit)" border=solid color=cyan padding=0.6 {
+    col gap=0.55 align=stretch {
+      b1: region "Card B" size=[8.0, 2.3]
+      c1: region "Card C" size=[8.0, 2.3]
+      a1: box "Card A (key=42)" sub="y1 (new)" color=cyan accent size=[8.0, 2.6] detail="New committed layout moves Card A to y1 (> 0.5 DIP delta)"
+    }
   }
-  s3: group "3 · Play (L1 VSync)" badge="<= 4 SPRINGS" row=2 col=2 {
-    play: box "Transform & Clip += Δ" accent sub="Decay Δ → 0 (ForDIP)" detail="AnimPos patches Transform2D; AnimSize interpolates bg, border, and clip bounds"
+  inv: group "3. Invert (+Δ)" border=dashed color=yellow padding=0.6 {
+    col gap=0.55 align=stretch {
+      ai: box "Visual at y0" sub="Transform += Δ" fill=dots color=yellow size=[8.0, 2.6] detail="L1 applies inverse offset Δ = y0 − y1 immediately so Card A starts visually at y0"
+      sp: region "Δ = y0 − y1" sub="Inverted offset" border=dashed size=[8.0, 2.3]
+      ag: region "Committed y1" border=dashed color=cyan size=[8.0, 2.3]
+    }
   }
-  s4: group "Interruptions" badge="ROBUST" row=2 col=1 {
-    mid: box "Retarget / Resize" fill=hatch sub="OffsetValue(Δ) · Snap" detail="Mid-flight reorders add Δ without dropping velocity; window resize cancels FLIP cleanly"
+  pl: group "4. Play (L1 VSync)" border=solid color=green padding=0.6 {
+    col gap=0.55 align=stretch {
+      bp: region "Card B" size=[8.0, 2.3]
+      mid: region "Decay Δ → 0" sub="ForDIP RK4 spring" fill=hatch color=green size=[8.0, 2.3] detail="Up to 4 springs (PosX/Y, SizeW/H) decay Δ → 0 with 0 L2 rebuilds; OffsetValue preserves velocity"
+      ap: box "Card A Settled" sub="0 idle slots" fill=solid color=green size=[8.0, 2.6] detail="Window resize cancels active FLIPs cleanly; active leases compact to 0 on settle"
+    }
   }
 }
 
-s1.prev#e -> s2.curr#w "commit"
-s2.curr#s -> s3.play#n "spawn leases" style=signal
-s4.mid#e --> s3.play#w "retarget / cancel"
+dim f#n:0 .. pl#n:1 "Same ParentKey · 0 L2 Rebuilds During Flight" offset=-1.3 color=blue
+dim pl.bp#n:1 .. pl.ap#s:1 "Δ = y0 − y1" offset=1.4 color=yellow
+mark target f.a0#w:0.5 r=0.38 color=magenta
+mark target l.a1#w:0.5 r=0.38 color=cyan
+note f "Window resize cancels FLIP; mid-flight retarget adds OffsetValue(Δ)" side=s n=1
+
+@step "1. First (Previous Commit)" focus=[f.a0] caption="ChannelBank snapshots each keyed node's parent-relative RelRect (x0, y0, w0, h0) on commit."
+@step "2. Last (New Committed Layout)" focus=[l.a1] caption="After reorder under the same ParentKey, Card A lays out at y1 (diff > 0.5 DIP triggers FLIP)."
+@step "3. Invert (Apply Δ = y0 − y1)" focus=[inv.ai, inv.sp, inv.ag] caption="L1 adds inverse offset Δ = y0 − y1 to Transform2D (and clip/bg for AnimSize) so Card A starts at y0."
+@step "4. Play (Decay Δ → 0 on L1)" focus=[pl.mid, pl.ap] caption="ForDIP springs decay Δ → 0 at 120 Hz with 0 L2 rebuilds, compacting to 0 idle slots on settle."
 ```
 
 ::code-group

@@ -40,56 +40,9 @@ This section focuses on mental models, styling recipes, and composition patterns
 
 Enforced by `TestSemanticTierImportDAG`, `kit/*` can **never** import `internal/*`, `ui/uitest`, or root `ekesti.dev/etch` — OS flyouts and native popups go through `c.OpenFlyout` and `c.PopupMenu` on `*ui.Ctx`. Any custom widget in your app has the exact same capabilities as `kit/*`.
 
-```lineform
-@title "L3 Headless Kit Dependency Boundary (Zero internal/* or root etch)"
-
-col gap=1.5 align=center {
-  ds: box "Your Design System" fill=solid sub="100% of color · spacing · motion" detail="Application code styles every kit/* widget without fighting a theme layer"
-  l3: group "L3 Headless Kit (kit/*)" badge="PUBLIC API ONLY" {
-    row gap=2.6 align=stretch {
-      widgets: box "control · collection\nnav · overlay" sub="WAI-ARIA & state" detail="Interactive widgets, virtualized lists, menus, dialogs, and navigation"
-      focus: box "kit/focus" accent sub="Roving · Selection\nTypeahead · Delays" detail="Shared focus and selection primitives reused across kits and custom widgets"
-      direct: box "edit · pane" fill=dots sub="UTF-16 IME · Scroll\nSplit & Sidebar" detail="TextBuffer, TextInput/Area, NumberInput, ScrollArea, SplitPane, PanelGroup"
-    }
-  }
-  pub: group "Allowed Public Imports (L2..L0)" badge="NO internal/* · NO root etch" {
-    row gap=2.6 align=stretch {
-      ui: box "ui · motion" sub="Node · Scope · Portal\nFlyout · L1 Bind" detail="Public reactive UI, portals, OS flyouts, and GPU motion channels"
-      gfx: box "gfx/*" sub="geom · text · svg" detail="Geometry, native shaping, DocLayout, and vector primitives"
-      sys: box "sys/* · i18n" sub="input · clipboard\ntransfer · locale" detail="Keyboard/IME/ARIA vocab, clipboard, drag-and-drop, and localization"
-    }
-  }
-}
-
-ds#s -> [l3.widgets#n, l3.direct#n]
-l3.widgets#e -> l3.focus#w
-l3.focus#s -> pub.ui#n style=signal
-l3.direct#s -> [pub.gfx#n, pub.sys#n]
-```
-
 ## Four Composition Patterns
 
 Every widget in `kit/*` follows one of four consistent API shapes so you always know how `ui.Key` binds, where reactive scopes sit, and how to style child elements.
-
-```lineform
-@title "Four Kit Composition Patterns Compared"
-
-row gap=2.2 align=center {
-  pick: box "Choose Pattern\nby Complexity" accent sub="Consistent styling\n& scope isolation" detail="Every kit/* widget implements one of these four shapes"
-  pats: group "kit/* API Shapes" badge="4 PATTERNS" {
-    grid cols=2 col_gap=1.8 row_gap=1.8 align=stretch {
-      p1: box "1. Direct Node" row=1 col=1 color=blue sub="Returns ui.Node first\nPreserves ui.Key" detail="Button, Link, Progress, Meter, ObservedText, Breadcrumb, Toolbar, TextInput, TextArea, ScrollArea"
-      p2: box "2. Scoped Callback" row=2 col=1 color=cyan sub="Inner ui.Scope\n(c, h, state)" detail="Toggle, Switch, Checkbox, RadioGroup, Listbox, TreeView, Tabs, Disclosure — zero parent rebuilds"
-      p3: box "3. Lazy *Parts" row=1 col=2 color=green sub="Idempotent slot funcs\nOmitted = 0 nodes" detail="Slider, RangeSlider, ColorPicker, FormField, NumberInput, Segmented — caller owns hierarchy"
-      p4: box "4. Attach* Overlay" row=2 col=2 color=magenta sub="Wires existing ui.Node\nMerges Access" detail="AttachPopover, AttachMenu, AttachTooltip, AttachContextMenu, AttachHoverCard — same build pass"
-    }
-  }
-}
-
-pick#e -> [pats.p1#w, pats.p2#w]
-pats.p1#e -- pats.p3#w
-pats.p2#e -- pats.p4#w
-```
 
 :::tabs{label="Composition patterns"}
 ::tab{label="1. Direct Node" value="node" badge="Simple"}
@@ -135,31 +88,37 @@ control.Slider(c, vol, func(c *ui.Ctx, p control.SliderParts) {
 
 ### How Lazy `*Parts` Slots Work
 
-```lineform
+```lineform inspector
 @title "Lazy *Parts Slot Composition (control.Slider)"
+@port_labels
+
+@style frac { color=cyan style=signal }
+@style bind { style=signal accent }
 
 row gap=1.8 align=center {
-  fn: box "control.Slider" accent sub="Drag capture · keyboard\nsteps · RoleSlider" detail="Computes Fraction and supplies idempotent slot constructors"
-  col gap=1.5 align=stretch {
-    root: group "p.Root (caller-styled container)" badge="LAZY SLOTS" {
-      row gap=1.4 align=stretch {
-        track: group "p.Track() — built where called" {
-          row gap=1.2 align=center {
-            fillbox: box "fill Box" fill=dots sub="W = Pct(Fraction)" detail="Caller-owned visual fill bar"
-            thumb: box "p.Thumb()" accent sub="Focusable handle" detail="Drag handle + RoleSlider AT node"
-          }
+  ctrl: box "control.Slider" sub="Value · Fraction · Keys\nDrag · RoleSlider" size=[10.2, 5.4] accent ports=[
+    { id="fill", side=e, label="Fraction", along=0.28 },
+    { id="at", side=e, label="AT + drag", along=0.72 }
+  ] detail="Computes Fraction in [0..1] and hands caller idempotent lazy slot constructors"
+  root: group "p.Root (caller-styled container · 220×24)" badge="LAZY *PARTS" padding=0.8 {
+    col gap=1.2 align=stretch {
+      track: group "p.Track() — built inline where called" border=solid color=blue padding=0.7 {
+        row gap=0.3 align=center {
+          filled: region "Fill · Pct(Fraction)" color=cyan fill=solid size=[7.6, 2.2] detail="Caller-owned visual fill box sized to ui.Pct(p.Fraction)"
+          thumb: box "p.Thumb()" accent fill=solid size=[5.0, 2.6] detail="Focusable RoleSlider handle; keeps pointer capture regardless of caller nesting"
+          rest: region "Track" fill=dots size=[3.4, 2.2] detail="Remaining track width"
         }
-        omit: box "Omitted Slot" border=dashed sub="Never called\n→ 0 nodes" detail="Optional slots allocate nothing when unused"
       }
+      omit: region "Unused Optional Slot (never called -> 0 arena nodes)" border=dashed color=yellow size=[16.6, 2.0] detail="Idempotent slot builders allocate zero nodes when omitted"
     }
-    at: box "AT & Pointer Input" fill=solid sub="Linked automatically via refs" detail="Assistive actions and drag capture stay wired regardless of nesting"
   }
 }
 
-fn#e -> root.track.fillbox#w "fraction" style=signal
-root.track.fillbox#e -> root.track.thumb#w
-fn#e --> root.omit#n "skipped"
-root.track.thumb#s -> at#n "refs"
+ctrl.fill -> root.track.filled#w id=w_frac use=frac
+ctrl.at -> root.track.thumb#s id=w_at use=bind
+
+dim root.track.filled#w .. root.track.rest#e "W = ui.Fill · call order = paint order" offset=-1.3 color=blue
+note root.omit "Omitted slots allocate 0 nodes; AT & drag refs stay wired" side=s n=1
 ```
 
 ## Scope Isolation and Performance

@@ -89,32 +89,6 @@ control.RadioGroup(c, plan, plans, func(c *ui.Ctx, h ui.Node, item string, st co
 - **`ObservedText`**: Renders formatted live text from an L1 `ui.Channel` (rolling counters, percentages, scroll readouts) inside a dedicated 1-node `ui.Scope` calling `ch.Observe(c)` — zero parent rebuilds and zero [`l2_anim_heavy_scope`](/reference/tooling/diagnostics) warnings.
 - **`Disclosure` and `Accordion[T]`**: Expandable sections (`RoleDisclosure` + `Controls`) backed by [`ui.Presence`](/guides/motion/presence-and-flip). Enable `Fold: true` to smoothly animate clipped layout height while wrapping the panel body in `ui.Memo` so complex forms inside never rebuild during 120–144 Hz folding (and snap cleanly under `ReduceMotion`). Set `KeepMounted: true` when closed panels must preserve internal scroll or draft state.
 
-```lineform
-@title "Disclosure Fold (ui.Memo) and ObservedText (1-Node Scope)"
-
-row gap=2.0 align=stretch {
-  fold: group "Disclosure / Accordion (Fold: true)" badge="0 BODY REBUILDS" {
-    col gap=1.1 align=stretch {
-      pres: box "ui.Presence" accent sub="L1 Progress [0..1]" detail="Drives enter/exit progress and ReduceMotion snapping"
-      clip: box "2-Node Clip Scope" color=cyan sub="Progress.Observe(c)\nH = Px(natH * p)" detail="Tiny scope ticks height + Opacity binding at 120-144 Hz"
-      memo: box "ui.Memo(bodyGen)" color=green sub="Caller Panel Subtree\n0 rebuilds while folding" detail="Measured once via OnLayout; stays frozen during height animation"
-    }
-  }
-  obs: group "ObservedText" badge="1-NODE SCOPE" {
-    col gap=1.1 align=stretch {
-      parent: box "Parent View Scope" fill=solid sub="Rebuilds: 0 / frame" detail="Passes L1 ui.Channel without calling ch.Observe(c)"
-      leaf: box "Inner 1-Node Scope" color=blue sub="ch.Observe(c) → fmt" detail="Formats live value (default %.0f), inherits EnvTextStyle & EnvFg"
-      txt: box "ui.Text Leaf" fill=dots sub="Zero l2_anim_heavy_scope" detail="Safely under the 20-node animated leaf scope threshold"
-    }
-  }
-}
-
-fold.pres#s -> fold.clip#n "progress" style=signal
-fold.clip#s -> fold.memo#n "cached body"
-obs.parent#s -> obs.leaf#n "channel" style=signal
-obs.leaf#s -> obs.txt#n "formatted"
-```
-
 ```go [observed_text_and_fold.go]
 // Rolling percentage bound to an L1 spring without rebuilding the surrounding view:
 prog := ui.Spring(c, pctTarget, ui.SpringSnappy())
@@ -137,29 +111,6 @@ control.Disclosure(c, open,
 ## `FormField`
 
 `FormField` coordinates a field's label, control, hint, and validation error without forcing layout order: clicking `p.Label()` focuses the bound control, `p.Description()` wires `DescribedBy`, `p.Error()` renders a `RoleAlert` and announces non-empty transitions via `c.Alert` (unless `NoLiveError: true`), and `p.LabelText` / `p.DescriptionText` / `p.ErrorText` mirror the strings from `FormFieldOpts` so you never duplicate copy.
-
-```lineform
-@title "FormField Lazy Slots and WAI-ARIA Wiring"
-
-col gap=1.5 align=center {
-  root: box "FormField (p.Root)" accent sub="RoleGroup · LabelText · Invalid" detail="Coordinates refs and live error alerts across lazy slots"
-  row gap=2.6 align=center {
-    slots: group "Lazy ARIA Slots" badge="IDEMPOTENT" {
-      col gap=1.1 align=stretch {
-        lbl: box "p.Label()" color=blue sub="LabelRef · Click → focus" detail="When opts.Label is empty, links to control via DescribedBy"
-        desc: box "p.Description()" color=cyan sub="DescRef · Omitted if unused" detail="Linked via AddDescribedBy when Description is non-empty"
-        err: box "p.Error()" color=red sub="ErrorRef · RoleAlert · c.Alert" detail="Linked via AddErrorMessage and forces Invalid = true"
-      }
-    }
-    ctrl: box "p.BindControl(h)" color=green sub="ControlRef · SetInvalid(p.Invalid)\nWires DescribedBy & ErrorMessage" detail="Attaches ControlRef, DescribedBy, and ErrorMessage to any L3 input"
-  }
-}
-
-root#s -> [slots.lbl#n, ctrl#n]
-slots.lbl#e -> ctrl#w "focus" style=signal
-slots.desc#e -> ctrl#w "DescribedBy"
-slots.err#e -> ctrl#w "ErrorMessage" style=signal
-```
 
 ::callout
 +++

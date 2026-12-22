@@ -14,37 +14,39 @@ For exhaustive `ScrollOpts`, `*ui.ScrollState`, `ScrollIntoOpts`, `StickyOpts`, 
 
 Calling `.Scroll()` defaults to vertical scrolling (`ui.ScrollVertical`) and automatically clips children with `ui.ClipRect` (add `.Clip(ui.ClipRounded)` only when pairing `.Scroll()` with `.Radius(...)`).
 
-```lineform
-@title "Scroll Geometry, Sticky Clamping & Rubber-Band Physics"
+```lineform inspector
+@title "Scroll Geometry, Sticky Clamping & Rubber-Band Bounds"
 
-row gap=3.0 align=center {
-  col gap=1.2 align=stretch {
-    over_top: box "Overscroll (32..180 DIP)" border=dashed detail="Hyperbolic rubber-band limit above MinOffset"
-    vp: group "Viewport (ClipRect / ClipRounded)" badge="BOUNDED" {
-      col gap=1.0 align=stretch {
-        sticky: box "StickyTop(0) · ZOrder(10)" accent detail="Clamped in L1 within parent section bounds"
-        sec: group "Section Bounds" {
-          col gap=0.8 align=stretch {
-            r1: box "Row (Hug / Px)" fill=dots detail="Size scroll-axis children with Hug, Auto, or Px"
-            r2: box "Row (Hug / Px)" fill=dots
-          }
+row gap=2.0 align=center {
+  col gap=0.6 align=stretch {
+    over_top: region "Overscroll Rubber-Band (32..180 DIP)" sub="Hyperbolic resist 0.55 above MinOffset = 0" border=dashed fill=hatch color=yellow size=[19.6, 2.4] detail="Auto limit clamp(vp * 0.30, 32, 180) DIP; bounce spring 280 / 34"
+    vp: group "Clipped Viewport (ClipRect / ClipRounded)" badge="BOUNDED" border=solid color=blue padding=0.65 {
+      sec: group "Section Col (Sticky Clamp Bounds)" border=dashed color=cyan padding=0.55 {
+        col gap=0.45 align=stretch {
+          sticky: box "StickyTop(0) · ZOrder(10)" sub="Clamped in L1 inside section · 0 L2" fill=solid accent size=[17.0, 2.5] detail="Pins against nearest ancestor .Scroll() viewport edge purely in L1"
+          r1: region "Row 1 · H(Auto / Px) · W(Fill)" fill=dots color=green size=[17.0, 2.0] detail="Size scroll-axis children with Auto, Hug, or Px"
+          r2: region "Row 2 · H(Auto / Px) · W(Fill)" fill=dots color=green size=[17.0, 2.0]
         }
       }
     }
-    over_bot: box "Content Below Fold" fill=hatch detail="Clamped to [MinOffset, MaxOffset]"
+    below: region "Scrolled Content Below Fold (MaxOffset)" sub="Clipped outside viewport bounds" border=dashed fill=hatch size=[19.6, 2.1]
   }
-  col gap=1.6 align=stretch {
-    phys: box "motion.ScrollState" accent sub="10.0/s glide · 280/34 bounce" detail="Runs in L1 ChannelBank with zero L2 rebuilds"
-    chan: box "OffsetY / ProgressY" sub="Live L1 ui.Channel" detail="Bind to scrollbars, parallax, or shadows via Node.Bind()"
-    trap: box "scrollUnbounded = 1e6" fill=hatch color=red sub="No Fill / Pct / Spacer on axis" detail="Scroll axis passes 1e6 DIP constraint to children"
+  side: group "L1 Scroll State & 1e6 Layout Rules" border=dashed padding=0.7 {
+    col gap=0.9 align=stretch {
+      phys: box "motion.ScrollState (L1)" sub="10.0/s glide · 280/34 bounce" color=cyan size=[15.4, 3.0] detail="Stepped in L1 ChannelBank with zero L2 rebuilds; ReduceMotion snaps immediately"
+      chan: box "OffsetY(c) · ProgressY(c)" sub="Live L1 ui.Channel → Node.Bind()" fill=dots color=green size=[15.4, 3.0] detail="Drives scrollbars, reading bars, and sticky header shadows without L2 rebuilds"
+      trap: box "1e6 Scrollport Rule" sub="No Fill / Pct / Spacer on scroll axis" fill=hatch color=red size=[15.4, 3.0] detail="Scroll axis exposes scrollUnbounded = 1e6 DIP; container itself must be bounded"
+    }
   }
 }
 
-phys --> over_top "bounce"
-phys -> vp.sticky "L1 clamp" style=signal
-vp.sticky --> vp.sec.r1 --> vp.sec.r2
-vp.sec.r2 -> chan style=signal
-trap --> over_bot "1e6 trap"
+dim vp#n:0 .. vp#s:0 "OffsetY / ProgressY [0..1]" offset=-1.5 color=blue
+mark target vp.sec.sticky#w:0.5 r=0.42 color=magenta
+note over_top "Momentum edge impact → bounce spring (280/34)" side=n n=1
+
+@step "1. Bounded Viewport & Sticky Clamp" focus=[vp.sec.sticky, vp.sec.r1, vp.sec.r2, below] caption="ClipRect bounds the viewport; StickyTop(0) pins in L1 clamped inside its parent Section Col."
+@step "2. Overscroll Rubber-Band Physics" focus=[over_top, side.phys] caption="Trackpad pulls beyond [0, maxScroll] stretch with 0.55 hyperbolic resistance (32..180 DIP) and bounce back."
+@step "3. Live L1 Channels & 1e6 Guard" focus=[side.chan, side.trap] caption="Bind OffsetY/ProgressY in L1 for bars/shadows; never place Fill/Pct/Spacer on the 1e6 scroll axis."
 ```
 
 ::callout{type="warning" title="Two mandatory scrollport layout rules"}
@@ -79,34 +81,42 @@ Etch's L1 `hit.Router` and `motion.ScrollState` handle trackpads and discrete mo
 - **Discrete mouse wheel (`Precise: false`):** Exact overdamped 2-time-constant glide (`100ms` slow / `25ms` quick), accumulating same-direction clicks and resetting velocity on reversal. Clamps cleanly at edges by default; set `WheelOverscroll: true` for opt-in non-sticky edge rubber-banding (`0.35 * limit`, rebounding after `60ms` of notch quiet).
 - **ReduceMotion:** Wheel smoothing, edge bounce, and programmatic springs snap straight to the clamped target.
 
-```lineform
-@title "Trackpad Dominant-Axis Lock vs Discrete Wheel & Edge Bounce"
+```lineform inspector
+@title "Trackpad Dominant-Axis Lock vs. Discrete Wheel Glide (0–500 ms)"
 
-col gap=1.6 align=center {
-  route: box "L1 hit.Router (PointerScroll)" accent sub="Shift+Wheel swap · domX vs domY · Chaining" detail="Selects innermost consumable scroller on dominant axis; skips fallback for macOS swipe-back"
-  row gap=2.0 align=stretch {
-    tp: group "Trackpad / Touch (Precise)" badge="TARGET LOCK" {
-      col gap=1.0 align=stretch {
-        lock: box "1:1 Track + Gesture Lock" accent sub="Locks r.scroll → r.momentum" detail="Never jumps to sibling scrollers mid-swipe or during OS coasting"
-        rub: box "Hyperbolic Rubber-Band" fill=dots sub="Resist 0.55 · 32..180 DIP" detail="Captures momentum impact velocity at edges into bounce spring"
-      }
-    }
-    wh: group "Discrete Wheel (!Precise)" badge="SMOOTH GLIDE" {
-      col gap=1.0 align=stretch {
-        glide: box "2-Constant Glide" sub="100ms slow · 25ms quick" detail="Accumulates same-direction notches; resets velocity on reversal"
-        edge: box "Edge Clamp / WheelOverscroll" fill=hatch sub="Optional 0.35x bounce (60ms)" detail="Clamps by default; WheelOverscroll: true rebounds after 60ms quiet"
-      }
-    }
+lanes gap=1.5 size=[36, 0] ticks=["0 ms", "100 ms", "200 ms", "300 ms", "400 ms", "500 ms"] {
+  phase "Active Input / Gesture" from=0 to=220 color=blue
+  phase "Coast / Bounce / Settle" from=220 to=500 color=green
+
+  tp_in: lane "Trackpad In" {
+    gest: bar "1:1 Gesture (r.scroll lock)" from=0 to=180 accent detail="Dominant-axis lock (|dx| vs |dy|); locks target across gesture"
+    mom: bar "OS Momentum" from=180 to=300 color=cyan detail="Hand-off preserves r.momentum target lock during coasting; never hijacks sibling panes"
   }
-  bounce: box "Return / Snap Spring (280 / 34) → Settled (0 CPU)" fill=solid sub="SnapPoints > SnapInterval · ReduceMotion snaps" detail="Bounces past-edge offsets back to [0, maxScroll] or nearest snap point"
+  tp_out: lane "Trackpad L1" {
+    trk: bar "1:1 Track" from=0 to=180 color=blue detail="Exact 1:1 tracking inside [0, maxScroll]"
+    rub: bar "Rubber-Band" from=180 to=290 fill=dots color=yellow detail="0.55 hyperbolic resistance (32..180 DIP) + impact capture"
+    bnc: bar "Bounce 280/34" from=290 to=430 accent detail="Return / Snap spring (280 / 34) back to edge or snap point"
+    tp_z: region "0 CPU" from=430 to=500 color=green
+  }
+  wh_in: lane "Mouse Wheel" {
+    n1: bar "Notch" from=0 to=45 color=blue detail="Shift+Wheel swaps DY -> DX; accumulates same-direction clicks"
+    n2: bar "Notch" from=85 to=130 color=blue
+    n3: bar "Notch" from=170 to=215 color=blue
+  }
+  wh_out: lane "Wheel Glide" {
+    gld: bar "2-Const Glide (100ms / 25ms)" from=0 to=320 color=cyan detail="Exact overdamped 2-time-constant glide; resets velocity on reversal"
+    clm: bar "Clamp / 60ms Reb." from=320 to=420 fill=hatch color=yellow detail="Clamps at edge by default; opt-in WheelOverscroll (0.35x) rebounds after 60ms quiet"
+    wh_z: region "0 CPU" from=420 to=500 color=green
+  }
 }
 
-route#w -> tp.lock#n "Precise" style=signal
-route#e -> wh.glide#n "Notch"
-tp.lock -> tp.rub
-wh.glide -> wh.edge
-tp.rub#s -> bounce#w "release / impact" style=signal
-wh.edge#s -> bounce#e "settle / rebound"
+tp_in.gest -> tp_out.trk style=signal
+tp_in.mom -> tp_out.rub style=signal
+wh_in.n1 -> wh_out.gld
+
+@step "1. Trackpad 1:1 Lock & Momentum" focus=[tp_in.gest, tp_in.mom, tp_out.trk] wires=[tp_in.gest->tp_out.trk] caption="hit.Router locks r.scroll → r.momentum on dominant axis so diagonal drift never hijacks another pane."
+@step "2. Edge Rubber-Band & Bounce Spring" focus=[tp_in.mom, tp_out.rub, tp_out.bnc, tp_out.tp_z] wires=[tp_in.mom->tp_out.rub] caption="Momentum edge impact stretches 0.55 hyperbolic rubber-band (32..180 DIP) and springs back (280/34) to 0 CPU."
+@step "3. Discrete Wheel 2-Constant Glide" focus=[wh_in.n1, wh_in.n2, wh_in.n3, wh_out.gld, wh_out.clm, wh_out.wh_z] wires=[wh_in.n1->wh_out.gld] caption="Discrete wheel notches feed a 100ms/25ms overdamped glide, clamping at edges (or 60ms opt-in WheelOverscroll)."
 ```
 
 ## Scroll-Linked Channels and `ScrollIntoView`
@@ -166,31 +176,6 @@ ui.Col(c).Size(ui.Fill, ui.Px(400)).Scroll().Body(func() {
 ## Drag-to-Pan Gestures (`Node.OnPan`)
 
 `Node.OnPan(ui.PanOpts{...})` implements a pointer-captured 2D drag recognizer with circular slop disambiguation (default `4` DIPs; set `< 0` for immediate drag start), automatic `CursorGrab` / `CursorGrabbing` swapping, EMA-smoothed velocity (`0.55*prev + 0.45*inst`), and an `OnClick` fallback when the pointer releases before crossing `Slop`.
-
-```lineform
-@title "Node.OnPan Slop Disambiguation, Capture, EMA Velocity & Click Fallback"
-
-col gap=2.0 align=center {
-  row gap=1.6 align=center {
-    down: box "OnPointerDown" accent sub="Button Match · SetCapture\nrecord StartX/Y" detail="Marks node Opaque + FlagCapturable and suppresses propagation"
-    slop: diamond "hypot(DX, DY)\n>= Slop (4 DIP)?" detail="Checks circular distance on OnPointerMove; Slop < 0 starts immediately"
-    clk: box "OnPointerUp\nBefore Slop" sub="ReleaseCapture\n→ OnClick fallback" detail="Fires PanOpts.OnClick fallback without emitting PanStart"
-  }
-  drag: group "Active Pan Gesture" badge="CAPTURED" {
-    row gap=1.4 align=stretch {
-      start: box "PanStart + DragCursor" accent sub="Step = (DX, DY)" detail="Switches cursor to DragCursor and fires PanStart once"
-      move: box "PanMove + EMA Velocity" fill=dots sub="v = 0.55·prev + 0.45·inst" detail="Streams StepX/StepY and smoothed VelX/VelY for 0.5ms < dt < 250ms"
-      end: box "PanEnd / PanCancel" fill=solid sub="ReleaseCapture\n+ IdleCursor" detail="Restores idle Cursor; Disabled mid-drag fires PanCancel"
-    }
-  }
-}
-
-down#e -> slop#w
-slop#e -> clk#w "No + Up"
-slop#s -> drag.start#n "Yes" style=signal
-drag.start#e -> drag.move#w style=signal
-drag.move#e -> drag.end#w style=signal
-```
 
 Pair `Node.OnPan` with an L1 `ui.Spring` (setting `Instant: true` during drag for 1:1 tracking and releasing into a `.ForDIP()` glide spring on `PanEnd`):
 

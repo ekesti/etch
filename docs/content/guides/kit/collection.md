@@ -12,29 +12,42 @@ Headless data-display, selection, and reordering widgets (`ekesti.dev/etch/kit/c
 
 Passing both `Scroll *ui.ScrollState` and a fixed `ItemHeight` (or `RowHeight`) switches `Listbox`, `Select`, `Combobox`, `Table`, and `TreeView` to pull-based `O(visible)` rendering via [`ui.ForN`](/guides/core/layout). Only visible rows plus `Overscan` buffers mount; `focus.RovingController.BeginVirtual` tracks logical focus in `O(1)` memory, while a bounded `refMountSlot` map tracks live refs and evicts them on unmount so keyboard jumps (`pendingFocusIdx`) scroll offscreen rows into view and apply focus on mount without leaking memory.
 
-```lineform
-@title "Virtualized Viewport Windowing (O(visible) Rows)"
+```lineform inspector
+@title "Virtualized Viewport Windowing (ui.ForN + refMountSlot)"
 
-col gap=1.6 align=center {
-  scroll: record "Virtual Scroll Window (ui.ForN)" accent detail="Realizes only visible rows + overscan buffers in O(visible) memory" {
-    pre: "prefixH · unmounted (0 nodes)"
-    ov1: "Top Overscan · mounted off-screen" color=blue
-    vis: "Visible Viewport · Row i..i+k (refMountSlot)" color=cyan badge="LIVE"
-    ov2: "Bottom Overscan · mounted off-screen" color=blue
-    suf: "suffixH · unmounted (0 nodes)"
+@style live { color=cyan style=signal }
+@style jump { color=yellow style=dashed }
+
+row gap=1.5 align=center {
+  vp: group "Virtual Strip (ui.ForN · O(visible))" padding=0.7 {
+    col gap=0.55 align=stretch {
+      pre: region "prefixH · 0 nodes" fill=dots size=[9.4, 2.0] detail="Zero arena nodes allocated above overscan"
+      ov1: region "Top Overscan (mounted)" color=blue size=[9.4, 2.0] detail="Mounted off-screen buffer above viewport"
+      vis: box "Visible Viewport [i..i+k]" accent fill=solid sub="ItemHeight × k · live" size=[9.4, 3.4] detail="Only rows intersecting viewport + overscan materialize"
+      ov2: region "Bottom Overscan" color=blue size=[9.4, 2.0] detail="Mounted off-screen buffer below viewport"
+      suf: region "suffixH · 0 nodes" fill=dots size=[9.4, 2.0] detail="Zero arena nodes allocated below overscan"
+    }
   }
-  row gap=1.8 align=stretch {
-    ctrl: box "RovingController" accent sub="BeginVirtual(N)\nO(1) focus memory" detail="Tracks logical active index without allocating an O(N) ref slice"
-    slots: box "refMountSlot Map" color=cyan sub="Bounded live refs\nEvicts on unmount" detail="Tracks mounted row refs and evicts unmounted rows without leaking memory"
-    jump: box "pendingFocusIdx" fill=hatch sub="Scroll into view\nFocus on mount" detail="Scrolls target row into viewport, then focuses once refMountSlot mounts it"
+  col gap=1.5 align=stretch {
+    slots: record "refMountSlot (Bounded)" color=cyan badge="EVICTS" detail="Tracks mounted row refs and evicts them on unmount without leaking memory" {
+      live: "Row i..i+k -> *ui.Ref" color=cyan badge="LIVE"
+      evict: "Offscreen -> evicted" color=blue
+    }
+    roving: record "RovingController · O(1)" accent badge="BeginVirtual" detail="Tracks logical active index in O(1) memory without an O(N) ref slice" {
+      active: "activeIdx -> logical" color=green
+      pending: "pendingFocusIdx -> jump" color=yellow badge="JUMP"
+    }
   }
 }
 
-ctrl#n -> scroll.vis#s "focus" style=signal
-slots#n -> scroll.vis#s "live refs"
-jump#w --> slots#e "on mount"
-slots#w --> ctrl#e "restore"
-jump#n --> scroll.ov2#s "scroll to row"
+vp.vis#e <-> slots.live#w "mount / evict" id=w_mount use=live
+roving.active#n -> slots#s "lookup Ref" id=w_focus style=signal accent
+roving.pending#w -> vp.ov2#e "scroll -> mount" id=w_jump use=jump
+
+dim vp.vis#n:0 .. vp.vis#s:0 "Vis H" offset=-1.0 accent
+
+@step "1. Steady Viewport (O(visible) Memory)" focus=[vp.ov1, vp.vis, vp.ov2, slots] wires=[w_mount] caption="ui.ForN realizes only visible rows plus overscan; refMountSlot tracks live refs and evicts unmounted rows automatically."
+@step "2. Keyboard Jump (pendingFocusIdx)" focus=[roving, vp.ov2, vp.vis, slots] wires=[w_jump, w_mount, w_focus] caption="Jumping offscreen records pendingFocusIdx, scrolls the row into view, mounts it into refMountSlot, and applies focus on mount."
 ```
 
 ## `Listbox[T]`
@@ -76,39 +89,6 @@ These three pickers share the same option-list mental model while differing in w
 - **`Select[T]`** pairs a `RolePopUpButton` trigger with an anchored listbox portal. While closed, printable typing runs closed-trigger typeahead; when open, roving focus moves into the popup list and returns cleanly to the trigger on :kbd[Enter], :kbd[Space], or :kbd[Esc].
 - **`Combobox[T]`** composes `edit.TextInput` (`RoleComboBox` via `TextInputOpts.RenderText`) with an anchored portal (or `Inline: true` embedded list). Keyboard focus **stays in the input** so typing filters continuously while :kbd[↑]/:kbd[↓] move option highlight (`st.Highlighted`).
 - **`CommandPalette`** composes [`overlay.Dialog`](/guides/kit/overlays-and-focus) (modal backdrop, focus trap, focus restoration) with `edit.TextInput` (full UTF-16 IME, caret, clipboard), keying filtered rows stably by `CommandItem.ID` and rendering optional section headers via `RenderGroup`.
-
-```lineform
-@title "Select, Combobox and CommandPalette Trigger-to-Portal Focus Flow"
-
-col gap=1.4 align=center {
-  hdr: box "Shared Option-List Picker Model (Focus Ownership While Open)" accent sub="Each picker wires trigger/input, anchored list, and dismiss/restore" detail="Select moves focus to popup; Combobox keeps focus in input; CommandPalette traps focus in modal dialog"
-  row gap=1.2 align=stretch {
-    sel: group "Select[T]" badge="POPUP FOCUS" {
-      col gap=2.0 align=stretch {
-        st: box "Trigger Button" color=blue sub="RolePopUpButton\nClosed typeahead" detail="Restores focus quietly on click or visibly on Enter/Esc"
-        sp: box "Anchored Portal" color=cyan sub="RoleList moves focus\nEnter / Esc closes" detail="Suppresses trigger click on outside dismiss to prevent instant reopen"
-      }
-    }
-    cb: group "Combobox[T]" badge="INPUT FOCUS" {
-      col gap=2.0 align=stretch {
-        ci: box "edit.TextInput" color=green sub="RoleComboBox\nKeeps focus & IME" detail="Typing filters options continuously; arrows move highlight only"
-        cp: box "Portal / Inline" color=cyan sub="Highlighted row\nEnter commits" detail="Optional AllowCustomValue and ClearOnEscape"
-      }
-    }
-    cmd: group "CommandPalette" badge="MODAL TRAP" {
-      col gap=2.0 align=stretch {
-        cd: box "overlay.Dialog" accent sub="FocusTrap + Backdrop\nReturnFocus on close" detail="Modal launcher invoked by shortcut or button"
-        cl: box "Input + Groups" fill=dots sub="Keyed by Item.ID\nEsc / Enter closes" detail="Filters Label + Keywords; keeps focus in search input"
-      }
-    }
-  }
-}
-
-hdr#s -> [sel.st#n, cb.ci#n, cmd.cd#n]
-sel.st#s <-> sel.sp#n "open / restore" style=signal
-cb.ci#s -> cb.cp#n "highlight" style=signal
-cmd.cd#s -> cmd.cl#n "trap focus" style=signal
-```
 
 ::code-group
 
@@ -215,32 +195,6 @@ collection.CommandPalette(c, open, query, commands, collection.CommandPaletteOpt
 
 - **`Table[T]`** (`UseTableState`) builds a `RoleTable` (or `RoleGrid` with 2D arrow cell focus when `GridMode: true`) featuring a `ui.StickyTop(0)` header, `RowKey`-keyed selection that survives sorts and filters, and **per-column `ui.State[float32]` width signals** so dragging a column's `ResizeHandle` rebuilds only that column's cells (never adjacent columns).
 - **`TreeView[T]`** (`UseTreeState` / `UseKeyedTreeState`) lazily flattens expanded descendants on each build (cycle- and duplicate-safe) into `RoleTree` / `RoleTreeItem` rows with 1-based `Level`, `PosInSet`, and `SetSize`. Call `treeSt.Reveal(item)` to scroll any expanded descendant into view — even inside a virtualized `ScrollState` tree.
-
-```lineform
-@title "Table Per-Column Resize Isolation and TreeView Lazy Flatten/Reveal"
-
-row gap=1.8 align=stretch {
-  tbl: group "Table[T] Column Isolation" badge="1 COL REBUILD" {
-    col gap=1.1 align=stretch {
-      drag: box "ResizeHandle Drag" accent sub="Col 1 State[float32]" detail="Keyboard ±10 DIP (Shift ±25) or pointer capture drag"
-      c1: box "Col 1 Header + Cells" color=cyan sub="Subscribed → rebuilds" detail="Only cells in the resized column read its width signal"
-      c0: box "Sibling Columns" fill=dots sub="0 rebuilds" detail="Other columns stay untouched during drag"
-    }
-  }
-  tree: group "TreeView[T] Flatten & Reveal" badge="CYCLE-SAFE" {
-    col gap=1.1 align=stretch {
-      exp: box "TreeState[T]" color=blue sub="Expand / Collapse\nReveal(target)" detail="Keyed by ItemKey (or == for comparable T)"
-      flat: box "Lazy Visible Slice" color=green sub="Expanded nodes only\n1-based Level/Pos" detail="Flattens visible hierarchy on demand and feeds ui.ForN"
-      scr: box "Scroll / Mount Row" fill=dots sub="Reveals target row" detail="Adjusts ScrollState offset or scrolls plain row into view"
-    }
-  }
-}
-
-tbl.drag#s -> tbl.c1#n "width" style=signal
-tbl.drag#s --> tbl.c0#n "isolated"
-tree.exp#s -> tree.flat#n "visible" style=signal
-tree.flat#s -> tree.scr#n "Reveal"
-```
 
 ::code-group
 

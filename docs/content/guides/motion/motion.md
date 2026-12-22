@@ -14,34 +14,44 @@ For the complete `ekesti.dev/etch/motion` API, all `SpringSpec`/`TransitionSpec`
 
 The core mental model is **declare once in L2, step every frame in L1**. During a build pass, L2 allocates persistent generation-checked channel IDs (or emits declarative `AnimNode` / `Interactive` metadata) and writes compact bind records into `SceneMeta`. On every VSync tick while motion is active, L1 steps only live slots, evaluates the topologically sorted `ChanExpr` graph, patches `Transform2D`, `LayerOps.Opacity`, `Item` colors/radii/sizes, and shader uniforms in place, and marks only projected bounding rects dirty in `DirtyGrid`. L2 sleeps until a channel fires `ui.OnSettle` or a user interaction triggers a real state change.
 
-```lineform
+```lineform inspector
 @title "Compositor Stepping & Channel Flow (Zero L2 Runs While Active)"
+@port_labels
 
-col gap=1.6 align=center {
-  l2: box "L2 ui Scope (Build Once)" sub="Allocates ChannelIDs & writes SceneMeta binds" detail="Runs once on state change; sleeps while L1 channels animate"
+col gap=1.7 align=center {
+  l2: box "L2 ui Scope (Build Once)" sub="Allocates ChannelIDs & writes SceneMeta binds" size=[25.0, 3.4] fill=solid ports=[
+    { id="bind", side=s, label="bind ID", along=0.35 },
+    { id="settle", side=w, label="OnSettle", along=0.5 }
+  ] detail="Runs once on state change; sleeps while L1 channels animate at 60–144+ Hz"
   row gap=2.4 align=center {
-    cb: group "L1 ChannelBank" badge="POINTER-FREE" {
-      col gap=1.1 align=stretch {
-        step: box "Active Steppers" accent sub="RK4 · Transition · Tween" detail="Steps only active slots with dual dt / wallDT clocks"
-        expr: box "ChanExpr DAG" sub="Lerp · Clamp · Oklab Mix" detail="Topologically sorted expression graph evaluated in place"
-        lease: box "Transient Leases" fill=dots sub="Interactive & Anim (0 idle)" detail="Leased on state/property change and freed automatically on settle"
+    cb: group "L1 ChannelBank (60–144+ Hz VSync)" badge="POINTER-FREE" padding=0.8 {
+      col gap=1.0 align=stretch {
+        step: box "Active Steppers" sub="RK4 · Transition · Tween" accent detail="Steps only active slots with dual dt / wallDT clocks"
+        expr: box "ChanExpr DAG" sub="Lerp · Clamp · Oklab Mix" color=cyan detail="Topologically sorted expression graph evaluated in place"
+        lease: box "Transient Leases" sub="Interactive & Anim (0 idle)" fill=dots color=blue detail="Leased on state/property change and freed automatically on settle"
       }
     }
-    l0g: group "L0 Render Pipeline" badge="DIRTY RECTS" {
+    l0g: group "L0 Render Pipeline" badge="DIRTY RECTS" padding=0.8 {
       col gap=1.2 align=stretch {
-        patch: box "In-Place Scene Patch" accent sub="Transform · Color · Opacity" detail="Mutates GPU scene pools in place and marks DirtyGrid rects"
-        l0: box "L0 GPU Submit" fill=solid sub="Metal · Vulkan · D3D12 · SW" detail="Submits only dirty bounding rects to the active backend"
+        patch: box "In-Place Scene Patch" sub="Transform · Color · Opacity" size=[14.2, 4.4] accent ports=[
+          { id="expr", side=w, label="expr", along=0.32 },
+          { id="lease", side=w, label="lease", along=0.68 }
+        ] detail="Mutates GPU scene pools in place and marks DirtyGrid rects"
+        l0: box "L0 GPU Submit" sub="Metal · Vulkan · D3D12 · SW" fill=solid color=green detail="Submits only dirty bounding rects to the active backend"
       }
     }
   }
 }
 
-l2#s -> cb.step#n "bind ID"
-cb.step -> cb.expr
-cb.expr#e -> l0g.patch#w style=signal
-cb.lease#e --> l0g.patch#w "lease delta"
-l0g.patch -> l0g.l0 style=signal
-cb.step#w --> l2#w "OnSettle (once)" curve=smooth
+l2.bind -> cb.step#n color=blue style=signal
+cb.step#s -> cb.expr#n color=cyan
+cb.expr#e -> l0g.patch.expr style=signal color=cyan
+cb.lease#e --> l0g.patch.lease style=dashed color=blue
+l0g.patch#s -> l0g.l0#n style=signal color=green
+cb.step#w --> l2.settle "once" curve=smooth color=yellow
+
+@step "1. Build Once in L2" focus=[l2, cb.step] wires=[l2.bind->cb.step] caption="L2 allocates generation-checked ChannelIDs and writes compact SceneMeta binds once per state change."
+@step "2. 120 Hz L1 Patch & OnSettle" focus=[cb.step, cb.expr, cb.lease, l0g.patch, l0g.l0, l2] wires=[cb.step->cb.expr, cb.expr->l0g.patch.expr, cb.lease->l0g.patch.lease, l0g.patch->l0g.l0, cb.step->l2.settle] caption="L1 steps live tracks, patches GPU pools in place on DirtyGrid rects, and wakes L2 once via OnSettle."
 ```
 
 ## Track Cadence and Sparse Wake Scheduling
@@ -53,21 +63,25 @@ Not every animation needs 120–144 Hz VSync ticks. `ChannelBank` inspects `Next
 - **Ambient tweens** (`Cadence: motion.CadenceAmbient`, i.e., `motion.AmbientFPS = 30` Hz, or explicit `MaxFPS`) and discrete **step tweens** (`CurveKind: motion.CurveStep`) park VSync and wake on a single sparse timer so pulsing indicators and blinking carets stay power-efficient.
 - **Interactive leases** (`Node.Interactive`) allocate **0 slots** at rest, spin up only while hovering/pressing/focusing or settling back, and free immediately upon reaching `0`.
 
-```lineform
+```lineform inspector
 @title "Track Cadence & Sparse Wake Timeline (0–400 ms)"
 
 @style ambient {
   fill=dots
+  color=cyan
 }
 
-lanes size=[36, 0] ticks=["0 ms", "100 ms", "200 ms", "300 ms", "400 ms"] {
+lanes gap=1.5 size=[36, 0] ticks=["0 ms", "100 ms", "200 ms", "300 ms", "400 ms"] {
+  phase "Active Motion" from=0 to=230 color=blue
+  phase "Settled / Sparse Wake" from=230 to=400 color=green
+
   spr: lane "Spring (120 Hz)" {
     sp: bar "RK4 step → settle" from=0 to=180 accent detail="Adaptive RK4 spring settles cleanly at SettleEps / VelocityEps"
-    sp_idle: region "idle (0 wakeups)" from=180 to=400 detail="Zero CPU and zero GPU wakeups once settled"
+    sp_idle: region "idle (0 wakeups)" from=180 to=400 color=green detail="Zero CPU and zero GPU wakeups once settled"
   }
   tr: lane "Transition" {
-    tr1: bar "0 → 0.45" from=0 to=90 detail="Interrupted mid-flight at 90 ms"
-    tr2: bar "0.45 → 0 (prop. reverse)" from=90 to=180 fill=hatch detail="Proportional reverse duration (45% of Duration)"
+    tr1: bar "0 → 0.45" from=0 to=90 color=blue detail="Interrupted mid-flight at 90 ms"
+    tr2: bar "0.45 → 0 (rev)" from=90 to=180 fill=hatch color=yellow detail="Proportional reverse duration (45% of Duration)"
   }
   tw: lane "Tween (30 Hz)" {
     tw1: bar "30 Hz" from=0 to=95 use=ambient detail="motion.CadenceAmbient (AmbientFPS = 30 Hz) sparse wake"
@@ -78,9 +92,13 @@ lanes size=[36, 0] ticks=["0 ms", "100 ms", "200 ms", "300 ms", "400 ms"] {
   hv: lane "Interactive" {
     hv_off: region "0 slots" from=0 to=80 detail="No channel allocated at rest"
     hv_on: bar "leased (enter → leave)" from=80 to=230 accent detail="Transient Hover/Press/Focus lease active"
-    hv_free: region "freed (0 slots)" from=230 to=400 detail="Automatically compacted to 0 slots on settle"
+    hv_free: region "freed (0 slots)" from=230 to=400 color=green detail="Automatically compacted to 0 slots on settle"
   }
 }
+
+@step "1. RK4 Settle & Proportional Reverse" focus=[spr.sp, spr.sp_idle, tr.tr1, tr.tr2] caption="Springs settle to 0 wakeups at SettleEps/VelocityEps; interrupted transitions scale reverse duration proportionally."
+@step "2. 30 Hz Ambient Sparse Wake" focus=[tw.tw1, tw.tw2, tw.tw3, tw.tw4] caption="motion.CadenceAmbient (AmbientFPS = 30 Hz) and CurveStep park VSync between ticks to save battery."
+@step "3. Zero-Idle Interactive Lease" focus=[hv.hv_off, hv.hv_on, hv.hv_free] caption="Node.Interactive allocates 0 slots at rest, leases a spring during hover/press/focus, and frees on settle."
 ```
 
 ## Choosing Springs, Transitions, and Tweens
@@ -100,24 +118,11 @@ Default spring tolerances (`SettleEps: 0.0005` / `0.001`) assume normalized `[0.
 
 When a user interrupts a spring mid-flight, `RetargetMode` decides how live momentum behaves:
 
-```lineform
-@title "Spring RK4 Retarget Modes (Mid-Flight Reversal)"
-
-row gap=2.6 align=center {
-  flight: box "Active Spring\n0 → 1 (v > 0)" accent sub="Interrupted at x = 0.75\nnew target = 0" detail="SetTarget(0, spec) checks spec.RetargetMode against prevSpan and newSpan"
-  modes: group "RetargetMode Policy" badge="MID-FLIGHT" {
-    col gap=1.1 align=stretch {
-      pres: box "RetargetPreserveVelocity" sub="Keep live v · smooth arc back" detail="Default for SpringGentle, SpringBouncy, SpringCritical — preserves momentum smoothly"
-      late: box "RetargetLateTurn (0.65)" accent sub="Deep reversal → v = InitialVelocity" detail="Used by SpringSnappy — cancels laggy overshoot when |newSpan/prevSpan| >= LateTurnRatio"
-      rst: box "RetargetResetVelocity" fill=dots sub="Always zero v · immediate turn" detail="Drops all incoming momentum on every target change for tight mechanical feel"
-    }
-  }
-}
-
-flight#e -> modes.pres#w "organic"
-flight#e -> modes.late#w "snappy" style=signal
-flight#e -> modes.rst#w "reset"
-```
+| `RetargetMode` | Behavior on Mid-Flight Reversal | Preset Default / Best For |
+| :--- | :--- | :--- |
+| **`RetargetPreserveVelocity`** | Keeps live velocity `v` so the spring carves a smooth, organic arc toward the new target. | Default for `SpringGentle`, `SpringBouncy`, and `SpringCritical` — drawers, panels, and gesture releases. |
+| **`RetargetLateTurn`** | Resets `v = InitialVelocity` when `|newSpan / prevSpan| >= LateTurnRatio` (default `0.65`), canceling laggy overshoot on deep reversals. | Used by `SpringSnappy` — crisp switches, hovers, and micro-interactions. |
+| **`RetargetResetVelocity`** | Always zeroes incoming momentum on every target change for an immediate mechanical turn. | Tight mechanical controls where momentum carry-over is undesirable. |
 
 ### Transitions and Ambient Tweens
 
@@ -130,32 +135,8 @@ See [Specs and Channels Reference](/reference/motion/specs-and-channels) for all
 
 Before reaching for manual channels, check whether one of Etch's two **zero-idle-slot** declarative modifiers already covers your use case:
 
-1. **`Node.Interactive(ui.Interactive{...})`** — handles `Hover`, `Press`, and keyboard/a11y `Focus` (`FocusVisible`) across `Bg`, `Fg`, `Border`, `Opacity`, `Scale`, and `Translate` with **0 idle channels** and **0 L2 rebuilds**.
+1. **`Node.Interactive(ui.Interactive{...})`** — handles `Hover`, `Press`, and keyboard/a11y `Focus` (`FocusVisible`) across `Bg`, `Fg`, `Border`, `Opacity`, `Scale`, and `Translate` with **0 idle channels** and **0 L2 rebuilds** (applying deterministic precedence: `Focus > Press > Hover` for borders so keyboard focus rings remain visible over hover/press tweaks, and `Press > Hover > Focus` for fills and transforms; chain `.HoverOut(...)` for asymmetric return springs).
 2. **`Node.Animate(ui.Anim{...})`** — diffs committed properties selected by `Anim.Props` (default `ui.AnimVisual`; opt into 2D FLIP with `ui.AnimPos` / `ui.AnimSize`) across commits with **0 idle channels**. See [Presence and FLIP](./presence-and-flip.md).
-
-```lineform
-@title "Transient Node.Interactive Lease Lifecycle (0 Idle Slots)"
-
-col gap=1.6 align=center {
-  idle: box "Resting Node" sub="0 ChannelBank slots · 0 leases" detail="ActiveInteractiveLeaseCount() == 0 at rest; node only carries compact SceneMeta binds"
-  row gap=2.0 align=center {
-    ev: box "L1 Hit / Focus Change" accent sub="Hover · Press · FocusVisible" detail="Router updates HoveredChain, PressedNode, or FocusVisible (RefreshHover re-tests stationary pointer)"
-    lease: group "Active Lease (L1)" badge="TEMP SPRING" {
-      col gap=1.0 align=stretch {
-        spr: box "SpringState (0 ↔ 1)" accent sub="HoverOut asymmetric return" detail="Patches GPU pools in place; SuppressHover hides hover while keeping lease alive"
-        prio: box "Deterministic Priority" fill=dots sub="Border: Focus > Press > Hover\nFill/XF: Press > Hover > Focus" detail="Keyboard focus rings stay visible over hover/press border tweaks"
-      }
-    }
-  }
-  freed: box "Settled at 0 → Freed" fill=solid sub="Compacted to 0 idle slots" detail="Lease is removed immediately when return spring settles"
-}
-
-idle#s -> ev#n "pointer / Tab" style=signal
-ev#e -> lease.spr#w "spawn / retarget" style=signal
-lease.spr -> lease.prio
-lease.prio#s -> freed#e "leave & settle" style=signal
-freed#w --> idle#w "back to 0 slots" curve=smooth
-```
 
 ```go [interactive_button.go]
 ui.Row(c).
@@ -212,31 +193,54 @@ When multiple nodes share one driver — or when scroll progress drives a header
 - **Observe settlement cleanly:** `ui.OnSettle(c, ch, fn)` fires once post-build when `ch` settles on its current target, without waking L2 on intermediate frames.
 - **Confine `Channel.Observe(c)` to tiny leaf scopes:** Only call `ch.Observe(c)` when Go-side code genuinely needs a per-frame scalar — animated formatted text (prefer [`control.ObservedText`](/reference/kit/control), which wraps a 1-node `ui.Scope`), collapsible layout height folds (use `kit/control` `Disclosure` `Fold: true` or a 2-node clip scope + `ui.Memo` on inner content), or procedural `Canvas.Draw`.
 
-```lineform
-@title "ChanExpr L1 DAG vs Leaf Channel.Observe(c) Boundary"
+```lineform inspector
+@title "ChanExpr L1 Fan-Out DAG vs. Leaf ObservedText Boundary"
+@port_labels
 
-col gap=1.6 align=center {
-  src: box "Source ui.Channel" accent sub="Spring · Transition · Tween · Scroll · Presence" detail="Persistent generation-checked ChannelID allocated once in L1 ChannelBank"
-  row gap=2.2 align=start {
-    l1: group "L1 Visual Path (Default)" badge="0 L2 REBUILDS" {
-      col gap=1.1 align=stretch {
-        dag: box "ChanExpr DAG & ui.Mix" accent sub="Lerp · Clamp · Smoothstep · Oklab" detail="Evaluated in topological order inside ChannelBank with zero allocations"
-        targets: box "GPU Bind Targets" fill=solid sub="Node.Bind() · Bg/Fg/Border · Shaders" detail="Patches Transform2D, Opacity, Radius, Colors, and ShaderOpts.UniformChannels in place"
+row gap=2.0 align=center {
+  src: box "t := ui.Spring(c, target)" sub="1 persistent ChannelID" size=[11.2, 6.2] fill=solid accent ports=[
+    { id="e1", side=e, label="lerp", along=0.22 },
+    { id="e2", side=e, label="mix", along=0.45 },
+    { id="e3", side=e, label="shader", along=0.68 },
+    { id="obs", side=s, label="Observe(c)", along=0.5 }
+  ] detail="One L1 spring channel drives multiple visual targets simultaneously with zero L2 rebuilds"
+  col gap=1.4 align=stretch {
+    l1: group "L1 ChanExpr Fan-Out (0 L2 Rebuilds · 0 Allocs)" badge="DEFAULT" color=green padding=0.7 {
+      col gap=0.8 align=stretch {
+        row gap=1.5 align=center {
+          lerp: box "ui.Lerp / Smoothstep" sub="liftY · scale" color=cyan detail="Topological L1 math expression evaluated in ChannelBank"
+          xf: box "Bind().TranslateY / Scale" sub="Transform2D patch" fill=dots color=green detail="Patches Transform2D, Opacity, Radius, and BorderWidth in place"
+        }
+        row gap=1.5 align=center {
+          mix: box "ui.Mix(a, b, t)" sub="Perceptual Oklab" color=blue detail="Reactive color expression evaluated in L1 Oklab space"
+          colb: box "Bg / Border / Shadow" sub="Item color patch" fill=dots color=green detail="Patches background, foreground, border, and shadow colors in place"
+        }
+        row gap=1.5 align=center {
+          sh: box "UniformChannels[1][1]" sub="WGSL custom uniform" color=magenta detail="Binds channel directly into AOT *.etch.wgsl Params slot"
+          gpu: box "GPUScene Uniforms" sub="0 L2 rebuilds" fill=solid color=green detail="Direct GPU buffer patch on every VSync frame"
+        }
       }
     }
-    l2: group "L2 Bridge (Opt-In Leaf)" badge="TINY SCOPE" border=dashed {
-      col gap=1.1 align=stretch {
-        leaf: box "ch.Observe(c)" sub="control.ObservedText or <= 20 nodes" detail="Wakes only on live value change/settle; 0 wakeups once settled; pair folds with ui.Memo"
-        warn: chip "l2_anim_heavy_scope" color=yellow detail="Emitted if root > 20 nodes (1st frame) or child > 32 nodes / > 500us (>= 3 frames)"
+    l2: group "L2 Opt-In Leaf Bridge (Go Scalar Text / Fold)" badge="<= 20 NODES" border=dashed color=yellow padding=0.7 {
+      row gap=1.6 align=center {
+        leaf: box "control.ObservedText" sub="1-node leaf ui.Scope" color=yellow detail="Confines ch.Observe(c) to 1 node (or 2-node fold + ui.Memo)"
+        warn: chip "l2_anim_heavy_scope" sub="> 32 nodes / > 500µs" color=red detail="DevWarning if root > 20 nodes or child > 32 nodes / > 500µs for >= 3 frames"
       }
     }
   }
 }
 
-src#w -> l1.dag#n "L1 expr" style=signal
-l1.dag -> l1.targets style=signal
-src#e -> l2.leaf#n "Go scalar"
-l2.leaf --> l2.warn "too large"
+src.e1 -> l1.lerp#w style=signal color=cyan
+l1.lerp#e -> l1.xf#w style=signal color=green
+src.e2 -> l1.mix#w style=signal color=blue
+l1.mix#e -> l1.colb#w style=signal color=green
+src.e3 -> l1.sh#w style=signal color=magenta
+l1.sh#e -> l1.gpu#w style=signal color=green
+src.obs -> l2.leaf#w style=dashed color=yellow
+l2.leaf#e --> l2.warn#w "too wide" color=red
+
+@step "1. L1 ChanExpr Fan-Out (0 L2 Rebuilds)" focus=[src, l1.lerp, l1.xf, l1.mix, l1.colb, l1.sh, l1.gpu] wires=[src.e1->l1.lerp, l1.lerp->l1.xf, src.e2->l1.mix, l1.mix->l1.colb, src.e3->l1.sh, l1.sh->l1.gpu] caption="One ui.Spring fans out through Lerp, Oklab Mix, and UniformChannels to patch GPU scene pools at 120 Hz."
+@step "2. Isolated L2 Leaf Observe(c)" focus=[src, l2.leaf, l2.warn] wires=[src.obs->l2.leaf, l2.leaf->l2.warn] caption="Only call ch.Observe(c) in control.ObservedText or a <= 20-node leaf scope to avoid l2_anim_heavy_scope."
 ```
 
 ::code-group
