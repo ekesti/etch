@@ -10,7 +10,7 @@
     "check": "prophecy check --strict"
   },
   "devDependencies": {
-    "@ekesti/brand": "^0.1.0",
+    "@ekesti/brand": "^0.1.1",
     "@ekesti/prophecy": "^0.2.3",
     "@ppcp/benchmark": "^0.1.1",
     "@sveltejs/adapter-vercel": "^7.0.5"
