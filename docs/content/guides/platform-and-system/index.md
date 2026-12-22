@@ -9,27 +9,6 @@ collapsed = true
 
 Etch splits OS integration into three :badge[CGO_ENABLED=0]{variant="accent"} layers—13 portable system service packages (`sys/*`), compiled localization (`i18n`), and 3 platform-scoped escape hatches (`native/*`). All three compile on every desktop target with zero build tags and automatically marshal OS callbacks onto the **main thread**.
 
-```lineform
-@title "Zero-CGO Platform Integration Architecture"
-
-col gap=1.8 align=center {
-  app: box "App & ui.Root" accent detail="Callable from any goroutine; OS callbacks marshal to main thread automatically"
-  mid: group "Zero-CGO Platform Layer" badge="CGO_ENABLED=0" {
-    row gap=1.8 align=stretch {
-      sys: box "sys/* (13 pkgs)" sub="menu · dialog · shell · watch" detail="Portable menus, dialogs, clipboard, transfer, shell, paths, theme, spelling, watch, proxy, updater, locale, input"
-      i18n: box "i18n & sys/locale" sub="catalogs · CLDR · RTL" detail="Compile-time ICU catalogs, plurals, formatters, and live RTL switching"
-      native: box "native/* (3 pkgs)" sub="macos · windows · linux" fill=dots detail="OS-scoped escape hatches — compiles everywhere without //go:build tags"
-    }
-  }
-  os: box "Zero-CGO OS Bindings (c0)" sub="AppKit/Metal · Win32/D3D12 · Wayland/Vulkan" fill=solid detail="Direct dynamic loading and ABI bindings without a C compiler"
-}
-
-app#s -> [mid.sys#n, mid.i18n#n] style=signal
-app#s --> mid.native#n
-[mid.sys#s, mid.i18n#s] -> os#n
-mid.native#s --> os#n
-```
-
 1. **Universal compilation** — `sys/*`, `i18n`, and `native/{macos,windows,linux}` compile on macOS, Windows, and Linux without `//go:build` tags. Unsupported platform hooks degrade cleanly to no-ops, `false`, `0`, or `etch.ErrUnsupported`.
 2. **Probe runtime capabilities** — Desktop features vary across Wayland compositors, unbundled macOS dev runs, and OS versions. Check `menu.AppMenuSupported()`, `shell.*Supported()`, `spelling.Available()`, `updater.Default().Availability()`, `macos.GlassSupported()`, `windows.JumpList.Supported()`, and `linux.SupportsDMABuf()` before exposing optional UI affordances.
 3. **Respect the `WhenReady` lifecycle gate** — Pure and deferred helpers (`sys/paths`, `sys/watch`, `sys/proxy`, `sys/updater`, `i18n`, `menu.NewMenu`/`SetAppMenu`, `locale.SetLanguages`, `shell.RequestSingleInstanceLock`) are safe before `etch.App.Run()`. Most OS-backed calls enforce a `NeedsApp` gate that panics on the main thread before `Run()` initializes.
@@ -40,7 +19,7 @@ mid.native#s --> os#n
 type = "tip"
 title = "Looking for exhaustive API signatures, capability matrices, and pre-Run tables?"
 +++
-These guides teach mental models, idioms, and runnable recipes. For complete symbol signatures, the Pre-`Run` Safety & Capability Probe Flow, and the full cross-OS parity matrix, see the [Platform & System Reference](/reference/platform).
+These guides teach mental models, idioms, and runnable recipes. For complete symbol signatures, the Pre-`Run` Lifecycle Classification and Capability Probe Index, and the full cross-OS parity matrix, see the [Platform & System Reference](/reference/platform).
 ::
 
 ::callout

@@ -32,7 +32,7 @@ Launch `go tool etch dev --live`, then press :kbd[F12] (:kbd[Cmd+Opt+I] on macOS
 
 In `--live` mode, saving a scalar literal skips compilation completely, while structural edits compile into a staging binary in the background while Process A keeps the previous frame pinned on screen:
 
-```lineform
+```lineform inspector
 @title "Two-Process Live Mode: Tier 0 Instant Patch vs Tier 1 Build-Before-Swap"
 
 lanes {
@@ -72,36 +72,61 @@ app.b2 -> app.b3 -> host.a3 style=signal
 
 Process B never touches the native OS window or swapchain directly. Instead, it writes serialized L0 scenes into a double-buffered `ETCHFRM2` shared-memory ring (`8 MiB` per slot by default, falling back to inline IPC if a frame exceeds slot capacity) and synchronizes 1:1 with VSync via tiny control frames:
 
-```lineform
-@title "Process A / Process B: ETCHFRM2 SHM Ring, Backpressure & RPC Proxy"
+```lineform inspector
+@title "Process A / B: ETCHFRM2 SHM Ring, VSync Ack & RPC Proxy"
+@port_labels
 
-row gap=1.5 align=center {
-  b: group "Process B (Your App)" padding=0.6 {
-    col gap=2.0 align=stretch {
-      scn: box "L2 + L1 Scene" sub="ui.Root · Surface"
-      enc: box "ETCHFRM2 Writer" sub="6 binary sections" fill=dots
-      rpc_b: box "Host RPC Client" sub="menus · flyouts · clip"
+@style shm_path { color=cyan }
+@style rpc_path { color=magenta }
+
+col gap=1.6 align=center {
+  frm: group "ETCHFRM2 Frame (6 Binary Sections in SHM Slot)" padding=0.45 {
+    pkt: packet {
+      Hdr: 4 color=blue badge="168B" detail="SecHeader: magic ETCHFRM2, frame seq, flags (FullReset), viewport DIP & scale"
+      Pools: 5 color=cyan badge="L0" detail="SecScenePools: GPUScene rects, paths, text runs, clips, transforms, shaders"
+      Layers: 5 color=cyan badge="RDG" detail="SecLayersSpans: layer headers and compiled RDG render-pass spans"
+      Telem: 4 color=green badge="96B" detail="SecTelemetry: 8 probe.Phase durations, scope rebuilds, dirty-grid stats"
+      DevID: 4 color=yellow badge="Pick" detail="SecDevItemToNode: L0 draw item to L2 NodeID table for Scrubber & Element Picker"
+      Res: 4 color=magenta badge="Img" detail="SecResources: delta-encoded image, font, and custom WGSL resource uploads"
     }
   }
-  col gap=2.6 align=stretch {
-    shm: store "SHM Ring (mmap)" sub="2 × 8 MiB slots" accent
-    ipc: bus "Local IPC Socket" sub="32B Ready · 56B Ack · RPC" fill=solid
-  }
-  a: group "Process A (Scene Host)" padding=0.6 {
-    col gap=2.0 align=stretch {
-      gpu: box "OS Window & GPU" sub="decode · present · diff" accent
-      vlt: store "StateVault" sub="16 MiB/val · 64 MiB" fill=hatch
-      dt: box "DevTools & Proxy" sub="F12 · native OS APIs"
+  row gap=1.3 align=center {
+    b: group "Process B (App)" padding=0.45 {
+      col gap=1.4 align=stretch {
+        enc: box "ETCHFRM2 Writer" sub="L2 + L1 Scene" color=blue detail="Serializes retained GPUScene pools, RDG layers, telemetry, and resources into 6 binary sections"
+        rpc_b: box "Host RPC Client" sub="menus · clip · win" use=rpc_path detail="Forwards native menu, flyout, clipboard, and window mutations to Process A"
+      }
+    }
+    col gap=1.6 align=stretch {
+      shm: store "SHM Ring (mmap)" sub="2 × 8 MiB slots" size=[8.4, 3.4] accent detail="Double-buffered shared memory ring; falls back to inline MsgFrame if payload > slot size"
+      ipc: bus "Local IPC" sub="Ready · Ack · RPC" size=[8.8, 3.6] fill=solid ports=[
+        { id="rdy", side=w, label="32B", along=0.25 },
+        { id="rpc_in", side=w, label="RPC", along=0.75 },
+        { id="ack", side=e, label="56B", along=0.25 },
+        { id="rpc_out", side=e, label="RPC", along=0.75 }
+      ] detail="Unix socket / loopback control plane carrying 32B FrameReady, 56B FrameAck, and OS RPCs"
+    }
+    a: group "Process A (Scene Host)" padding=0.45 {
+      col gap=1.0 align=stretch {
+        gpu: box "Window & GPU" sub="decode · diff" accent detail="Owns OS window & GPU swapchain; decodes SHM slot and renders 1.8s Reload Diff"
+        vlt: store "StateVault" sub="16 / 64 MiB" fill=hatch detail="Preserves etch.win.* and etch.state.* across Tier 1 & Tier 2 Process B swaps"
+        dt: box "DevTools Proxy" sub="F12 · OS APIs" use=rpc_path detail="Runs GPU DevTools Workbench and executes proxied native OS calls"
+      }
     }
   }
 }
 
-b.scn#s -> b.enc#n style=signal
-b.enc#e -> shm#w "zero-copy" style=signal accent
-shm#e -> a.gpu#w "read slot" style=signal accent
-shm#s -> ipc#n "32B Ready" style=signal
-b.rpc_b#e <-> ipc#w "RPC / Ack" style=signal
-ipc#e -> [a.vlt#w, a.dt#w] style=signal
+frm.pkt#s --> shm#n "slot layout" style=dashed color=cyan
+b.enc#e -> shm#w "write" style=signal accent
+shm#e -> a.gpu#w "decode" style=signal accent
+b.enc#s -> ipc.rdy "Ready" style=signal use=shm_path
+a.gpu#s -> ipc.ack "Ack" style=dashed use=shm_path
+b.rpc_b#e <-> ipc.rpc_in style=signal use=rpc_path
+ipc.rpc_out -> [a.vlt#w, a.dt#w] style=signal use=rpc_path
+
+@step "1. Scene encode to SHM" focus=[b.enc, shm, frm.pkt] wires=[b.enc->shm, frm.pkt->shm] caption="Process B encodes the 6-section ETCHFRM2 frame into the next 8 MiB SHM slot (inline fallback if larger)."
+@step "2. 1:1 VSync Ack backpressure" focus=[b.enc, shm, ipc, a.gpu] wires=[b.enc->ipc.rdy, shm->a.gpu, a.gpu->ipc.ack] caption="A 32B FrameReady wakes Process A to decode and present; Process A replies with a 56B FrameAck (timings + BufferAge)."
+@step "3. OS & StateVault RPC proxy" focus=[b.rpc_b, ipc, a.vlt, a.dt] wires=[b.rpc_b->ipc.rpc_in, ipc.rpc_out->a.vlt, ipc.rpc_out->a.dt] caption="Native menus, flyouts, clipboard, window ops, and StateVault snapshots proxy over the same IPC channel."
 ```
 
 - **1:1 VSync backpressure:** A 32-byte `FrameReady` wakes Process A's main thread to decode and present; Process A returns a 56-byte `FrameAck` reporting host queue/decode/render/present timings and `BufferAge`.
@@ -111,30 +136,6 @@ ipc#e -> [a.vlt#w, a.dt#w] style=signal
 ## Hot-Reload Tiers and Codegen Loop Suppression
 
 The file watcher polls and debounces on a `120ms` window, filters out self-generated codegen writes for **2 seconds**, and routes every remaining edit to the cheapest reload tier:
-
-```lineform
-@title "Hot-Reload Tier 0–3 Routing & 2s Codegen Loop Suppression"
-
-col gap=1.2 align=center {
-  row gap=1.6 align=center {
-    fs: chip "File Save" sub="120ms debounce" fill=solid
-    sup: diamond "Self gen?" sub="2s guard"
-    drop: chip "Ignore" sub="no double build" fill=hatch
-  }
-  cls: box "Tier Classifier" sub="cmd/etch/internal/devcmd" accent
-  row gap=1.2 align=stretch {
-    t0: box "Tier 0" sub="No-op or DevParam" fill=dots
-    t1: box "Tier 1 Swap" sub="go · wgsl · i18n" accent
-    t2: box "Tier 2 Surface" sub="recreate · keep Vault"
-    t3: box "Tier 3 Cold" sub="native/gfx · clear Vault" fill=solid
-  }
-}
-
-fs#e -> sup#w style=signal
-sup#e -> drop#w "yes (<2s)"
-sup#s -> cls#n "no" style=signal
-cls#s -> [t0#n, t1#n, t2#n, t3#n] style=signal
-```
 
 - **Tier 0 No-op and Literal Patch (`--live`, disable via `--no-tier0`):** Formatting or comment-only edits do nothing. When only scalar literals (`int`, `uint`, `float`, `string`, `bool`) change, `cmd/etch/internal/tier0` diffs the Go AST against its `go build -overlay` slots and sends `devparam patch` over `ctl` — zero compilation, zero annotations. Reset live literal overrides anytime with `go tool etch ctl devparam reset`.
 - **Design token hot-patching (`--watch-tokens`):** Editing a watched JSON token file merges and pushes `token apply` in milliseconds without triggering a Go rebuild.

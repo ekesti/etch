@@ -68,33 +68,31 @@ if shell.NotificationsSupported() {
 
 Call `etch.App.SetName(...)` and `shell.RequestSingleInstanceLock()` early in `main()`—before `etch.App.Run()`—so duplicate launches exit immediately after handing their command-line arguments and activation token over to the running primary process:
 
-```lineform
-@title "sys/shell Single-Instance Lock, Socket Handoff & Deep-Link Routing"
+```lineform inspector
+@title "sys/shell Single-Instance Lock, Socket Handoff & Activation Context"
 
-col gap=1.5 align=center {
-  row gap=2.2 align=stretch {
-    p1: group "Primary Instance" badge="LOCK HOLDER" {
-      col gap=1.1 align=stretch {
-        lk: box "flock / LockFileEx" color=green sub="Acquires exclusive lock"
-        sock: box "Private Unix Socket" sub="0o600 · XDG_RUNTIME_DIR" accent
-      }
-    }
-    p2: group "Second Launch" badge="FORWARDER" border=dashed {
-      col gap=1.1 align=stretch {
-        retry: box "Lock Busy?" color=yellow sub="Backoff up to 30s if exiting"
-        fwd: box "Forward Payload" sub="Args · WD · ActivationToken"
-        exit: chip "Return false, Exit" fill=dots
-      }
-    }
+sequence gap=1.4 {
+  p1: box "Primary Instance" accent detail="Holds lock after App.SetName(); handles OnSecondInstance on main thread"
+  ipc: box "Lock + 0600 Socket" color=blue detail="flock / LockFileEx + private 0o600 Unix socket in XDG_RUNTIME_DIR"
+  p2: box "Second Launch" color=yellow detail="Calls RequestSingleInstanceLock() before App.Run()"
+
+  p1 -> ipc "flock / LockFileEx" id=w_lock color=green
+  p1 -> ipc "listen 0600 sock" id=w_listen color=green
+
+  p2 -> ipc "RequestSingleInstance" id=w_try color=yellow
+  opt "Exiting? Backoff <=30s" {
+    ipc --> p2 "lock busy -> retry" id=w_busy style=dashed color=yellow
   }
-  main: box "Primary Main Thread (Activation Context)" color=cyan sub="OnSecondInstance -> App.OnOpenURL / OnOpenFile -> win.Focus()" detail="Forwards XDG_ACTIVATION_TOKEN / DESKTOP_STARTUP_ID so Wayland & Windows allow focus stealing"
+
+  p2 -> ipc "JSON: Args+WD+Token" id=w_fwd color=cyan
+  ipc -> p1 "PostMain+ActivToken" id=w_post color=cyan
+  p1 -> p1 "OnSecondInstance->Focus" id=w_focus color=cyan
+  ipc --> p2 "ack=1 -> exit(0)" id=w_ack style=dashed
 }
 
-p1.lk#s -> p1.sock#n "listen" style=signal color=green
-p2.retry#s -> p2.fwd#n "dial socket" style=signal
-p2.fwd#s -> p2.exit#n "ack=1" style=dashed
-p2.fwd#w -> p1.sock#e "JSON handoff" style=signal accent
-p1.sock#s -> main#n "PostMain + WithActivationToken" style=signal color=cyan
+@step "1. Primary Lock & 0o600 Unix Socket" focus=[p1, ipc] wires=[w_lock, w_listen] caption="After App.SetName(), Primary acquires flock/LockFileEx and listens on a private 0o600 socket in XDG_RUNTIME_DIR."
+@step "2. Second Launch Retry & JSON Handoff" focus=[p2, ipc] wires=[w_try, w_busy, w_fwd] caption="Second launch sees the busy lock (backing off up to 30s if primary is exiting) and dials the socket with Args, WD, and activation token."
+@step "3. Activation Context & Clean Exit" focus=[p1, ipc, p2] wires=[w_post, w_focus, w_ack] caption="Primary runs OnSecondInstance / OnOpenURL / OnOpenFile with XDG_ACTIVATION_TOKEN so win.Focus() succeeds; socket ack=1 exits launcher."
 ```
 
 ```go [single_instance_and_deeplink.go]
@@ -182,31 +180,6 @@ if spelling.Available() { // safe pre-Run; macOS only
 ## 3. File Watching, HTTP Proxy, and Self-Updates (`sys/watch`, `sys/proxy`, `sys/updater`)
 
 All three packages are pure-Go (`CGO_ENABLED=0`), goroutine-safe, and pre-`Run` safe.
-
-```lineform
-@title "sys/watch Zero-CGO Backends & sys/proxy Precedence Chain"
-
-row gap=2.2 align=stretch {
-  w: group "sys/watch (Zero Idle Wakeups)" badge="RECURSIVE" {
-    col gap=1.1 align=stretch {
-      osw: box "Native OS Kernel Events" sub="FSEvents · ReadDirChangesW · inotify" fill=solid
-      flt: box "WithIgnore & WithLatency" sub="default 50ms · avoids inotify limits"
-      ch: box "Watcher.Events()" color=cyan sub="Op bitmask or OpOverflow -> rescan" accent
-    }
-  }
-  p: group "sys/proxy Resolution Chain" badge="PRECEDENCE" {
-    col gap=1.1 align=stretch {
-      no: box "1. NO_PROXY / no_proxy" color=green sub="Match -> direct (nil, nil)"
-      env: box "2. HTTP / HTTPS / ALL_PROXY" sub="If any set -> env only" accent
-      osp: box "3. Native OS Proxy" sub="CFNetwork · WinHTTP · gsettings/KDE" fill=dots
-    }
-  }
-}
-
-w.osw#s -> w.flt#n -> w.ch#n style=signal
-p.no#s -> p.env#n "miss" style=signal
-p.env#s -> p.osp#n "all unset" style=dashed
-```
 
 - **`sys/watch`:** Pass `WithIgnore` to skip large trees like `.git` or `node_modules`—on Linux this prevents allocating `inotify` descriptors and hitting `watch.ErrWatchLimit` (`ENOSPC`/`EMFILE`). Because `WithIgnore` executes on OS/background threads, keep it fast and thread-safe. Always check `ev.Overflow` and rescan `ev.Path` when kernel/buffer events drop.
 - **`sys/proxy`:** Drop `proxy.Transport()` straight into `&http.Client{Transport: proxy.Transport()}` to respect both CLI proxy env vars and corporate macOS/Windows/Linux desktop proxy settings (including Windows WPAD/PAC).

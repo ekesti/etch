@@ -10,30 +10,43 @@ Etch ships a zero-allocation localization pipeline :badge[i18n]{variant="tip"} :
 
 For exhaustive symbol signatures, `etch.json` i18n schema validation, formatter option fields, and `ETCH_LOCALE`/`ETCH_DIRECTION` precedence rules, see the [i18n & Locale Reference](/reference/platform/i18n-and-locale).
 
-```lineform
+```lineform inspector
 @title "Zero-Allocation Localization & Live RTL Pipeline"
+@port_labels
 
-col gap=1.8 align=stretch {
+@style aot { color=blue }
+@style live { color=green }
+
+col gap=2.0 align=stretch {
   build: group "Build Time (etch i18n gen)" badge="AOT" {
-    row gap=1.6 align=center {
-      json: box "locales/*.json" sub="ICU catalogs" detail="ICU MessageFormat source catalogs"
-      gen: box "etch i18n gen" sub="Trim plurals" fill=solid detail="Parses ICU templates and trims unused CLDR branches"
-      cat: box "catalog_gen.go" sub="Static Go tables" accent detail="Zero-alloc compiled Go tables registered via RegisterCatalog"
+    row gap=1.8 align=center {
+      json: box "locales/*.json" sub="ICU catalogs" use=aot detail="ICU MessageFormat source catalogs validated by etch i18n check"
+      gen: box "etch i18n gen" sub="Trim plurals" fill=solid use=aot detail="Parses ICU templates at build time and strips unused CLDR plural branches"
+      cat: box "catalog_gen.go" sub="Static Go tables" accent detail="Zero-alloc compiled Go functions registered via i18n.RegisterCatalog"
     }
   }
   run: group "Runtime (Zero Allocation)" badge="LIVE CASCADE" {
-    row gap=1.6 align=center {
-      loc: box "sys/locale" sub="OS / SetLocale / ctl" detail="OS locale tracking or live etch ctl i18n override"
-      pick: box "Catalog Lookup" sub="BCP 47 match" detail="Resolves active locale and fallback chain"
-      plur: box "CLDR Formatters" sub="Pure-Go stack buf" detail="Deterministic plurals, numbers, dates, and relative time"
-      rtl: box "RTL Layout" sub="onEnvChanged" accent detail="Mirrors Row, Grid, For, Portal, and text live"
+    row gap=1.8 align=center {
+      loc: box "sys/locale" sub="OS · SetLocale · ctl" color=cyan detail="Precedence: ctl i18n > SetLocale > ETCH_LOCALE > saved > OS PreferredLanguages"
+      pick: box "Catalog Lookup" sub="BCP 47 · en-XA/ar-XB" size=[9.6, 4.2] ports=[
+        { id="loc", side=w, label="locale", along=0.5 },
+        { id="fmt", side=e, label="msg", along=0.5 }
+      ] detail="Resolves active locale, fallback chain, and built-in pseudo-locales without heap allocs"
+      plur: box "CLDR Formatters" sub="Pure-Go stack buf" use=live detail="Deterministic plurals, numbers, dates, and relative time across macOS/Windows/Linux"
+      rtl: box "RTL & Menus" sub="onEnvChanged" accent detail="Relabels native Role menus and mirrors Row, Grid, For, Portal, and text live"
     }
   }
 }
 
-build.json#e -> build.gen#w -> build.cat#w style=signal
+build.json#e -> build.gen#w style=signal use=aot
+build.gen#e -> build.cat#w style=signal use=aot
 build.cat#s --> run.pick#n "RegisterCatalog"
-run.loc#e -> run.pick#w -> run.plur#w -> run.rtl#w style=signal
+run.loc#e -> run.pick.loc style=signal color=cyan
+run.pick.fmt -> run.plur#w style=signal use=live
+run.plur#e -> run.rtl#w style=signal use=live
+
+@step "1. Build-time AOT compilation" focus=[build.json, build.gen, build.cat] wires=[build.json->build.gen, build.gen->build.cat] caption="etch i18n gen compiles ICU JSON catalogs into static Go tables with unused CLDR branches trimmed."
+@step "2. Runtime zero-alloc lookup & live RTL" focus=[build.cat, run.loc, run.pick, run.plur, run.rtl] wires=[build.cat->run.pick, run.loc->run.pick.loc, run.pick.fmt->run.plur, run.plur->run.rtl] caption="SetLocale, OS changes, or ctl i18n resolve BCP 47 / pseudo-locales, format on the stack, and mirror RTL live."
 ```
 
 ## 1. Compiled Message Catalog Workflow (`etch i18n`)
@@ -122,32 +135,7 @@ Notice `HasMaxFractionDigits: true` when formatting zero decimal places—withou
 
 ## 3. Live Locale Switching, RTL Mirroring, and Pseudo-Localization
 
-Generated `catalog_gen.go` files automatically register your supported languages via `i18n.RegisterCatalog`, which updates `sys/locale`. When the user switches languages in settings, changes OS System Settings, or runs `go tool etch ctl i18n locale`, Etch cascades the change live across native chrome and every attached `ui.Root`:
-
-```lineform
-@title "Live SetLocale & ctl i18n Cascade (Menus, UI Env & RTL)"
-
-row gap=1.8 align=center {
-  trig: group "Triggers" padding=0.7 {
-    col gap=1.1 align=stretch {
-      t1: box "locale.SetLocale" sub="Persisted override"
-      t2: box "OS Preferences" sub="Live on macOS & Win"
-      t3: box "etch ctl i18n" sub="Transient dev override" accent
-    }
-  }
-  res: box "sys/locale Resolver" fill=solid sub="Languages · en-XA/ar-XB\nETCH_DIRECTION" detail="Precedence: ctl i18n > post-ready SetLocale > ETCH_LOCALE > saved > OS PreferredLanguages > fallback"
-  out: group "Live Cascade" padding=0.7 {
-    col gap=1.1 align=stretch {
-      o1: box "Menus & Dialogs" sub="Relabels Role items" color=cyan
-      o2: box "ui.Root onEnvChanged" sub="Invalidates c.Env()" color=green
-      o3: box "Logical RTL Mirror" sub="Row · Grid · For · Portal" color=yellow
-    }
-  }
-}
-
-[trig.t1#e, trig.t2#e, trig.t3#e] -> res#w style=signal
-res#e -> [out.o1#w, out.o2#w, out.o3#w] style=signal accent
-```
+Generated `catalog_gen.go` files automatically register your supported languages via `i18n.RegisterCatalog`, which updates `sys/locale`. When the user switches languages in settings, changes OS System Settings, or runs `go tool etch ctl i18n locale`, Etch cascades the change live across native chrome and every attached `ui.Root`.
 
 ### Controlling App Locale and Testing Pseudo-Locales
 

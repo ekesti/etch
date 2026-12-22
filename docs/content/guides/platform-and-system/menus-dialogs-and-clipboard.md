@@ -18,32 +18,6 @@ For exhaustive symbol signatures, all 29 `MenuRole` constants, accelerator gramm
 
 Understanding how `sys/menu` stays in sync with OS widgets prevents two common mistakes: mutating struct fields after `NewMenu`, and expecting native menu bars on Linux.
 
-```lineform
-@title "sys/menu Snapshot & Live Patch Flow vs kit/overlay.Menu"
-
-col gap=1.6 align=stretch {
-  nat: group "Native OS Menus (sys/menu)" badge="APP · TRAY · DOCK" {
-    grid cols=3 col_gap=1.6 row_gap=1.1 {
-      tpl: box "NewMenu(template)" sub="Pre-Run safe" fill=solid row=1 col=1
-      snap: box "MenuSnapshot" sub="SetAppMenu · Popup" accent row=1 col=2
-      cb: box "Click(it, win)" sub="Main thread" fill=dots row=1 col=3
-      patch: box "item.SetEnabled / SetBadge" sub="Targeted UpdateMenuItem patch" row=2 col=2
-    }
-  }
-  kit: group "Headless Menus (kit/overlay)" badge="STYLABLE · LINUX" {
-    row gap=1.6 align=center {
-      node: box "overlay.Menu" sub="Inside ui.Root" fill=solid
-      host: box "Portal or Flyout" sub="Flyout: true escapes win" accent
-      test: box "Full uitest Parity" sub="Identical on all 3 OSes" fill=dots
-    }
-  }
-}
-
-nat.tpl#e -> nat.snap#w -> nat.cb#w style=signal
-nat.patch#n -> nat.snap#s "live mutate" style=dashed
-kit.node#e -> kit.host#w -> kit.test#w style=signal
-```
-
 - **Use `sys/menu`** for the macOS screen-top app bar, Windows per-window bars (`AutoHideMenuBar`), system tray menus, Dock menus, and OS-styled context menus that automatically honor platform roles and live locale relabeling.
 - **Use [`kit/overlay`](/guides/kit/overlays-and-focus) (`Menu`, `ContextMenu`, `MenuBar`)** when you need custom Etch widgets inside menu items (search inputs, rich previews), identical menu bars on Linux Wayland, or full headless [`ui/uitest`](/guides/tooling-and-testing/testing-with-uitest) scene assertions.
 
@@ -122,31 +96,30 @@ Inside a `ui.Root`, present native context menus with `c.PopupMenu(ctxMenu, floa
 
 Every `sys/dialog` call **blocks until dismissed** and is safe to call from any goroutine once `etch.App.Run()` has initialized. Choose your calling thread deliberately:
 
-```lineform
-@title "sys/dialog Main-Thread Re-entrancy Pump vs Background Goroutine"
+```lineform inspector
+@title "sys/dialog Blocking: Main-Thread Re-entrancy vs ui.Task / Goroutine"
 
-col gap=1.5 align=center {
-  call: box "dialog.Open / Save / Message" accent detail="All sys/dialog functions block until user confirms or cancels"
-  row gap=2.2 align=stretch {
-    mt: group "Called on Main Thread" badge="RE-ENTRANT" border=dashed {
-      col gap=1.1 align=stretch {
-        pump: box "Pumps Native Event Loop" color=yellow sub="UI stays responsive"
-        risk: box "Re-entrant Handlers" color=red sub="Clicks & timers can fire" detail="Guard buttons or disable trigger while dialog is open"
-      }
-    }
-    bg: group "Called via ui.Task / Goroutine" badge="RECOMMENDED" {
-      col gap=1.1 align=stretch {
-        wait: box "Goroutine Blocks" color=green sub="Main loop runs normally"
-        pub: box "Publish Result" color=cyan sub="State.Set · root.Post" detail="Updates UI cleanly without nested main-thread stacks"
-      }
-    }
+sequence gap=1.2 {
+  caller: box "Caller (UI / ui.Task)" color=blue detail="UI click handler or background ui.Task / goroutine calling dialog.*"
+  loop: box "Main Event Loop" accent detail="OS event pump and 120 Hz Etch frame loop"
+  os: box "OS Sheet / Modal" color=cyan detail="macOS sheet or Windows/Linux modal child (Parent: win)"
+
+  alt "Main Thread (Re-entrant Pump — 2nd click fires!)" {
+    caller -> loop "dialog.Open / Save / Message" id=w_mt_call
+    loop -> os "present native modal sheet" id=w_mt_open
+    loop -> caller "pumps clicks & timers!" id=w_reent style=dashed color=red
+    os --> loop "user confirms / cancels" id=w_mt_done
+    loop --> caller "result (nested stack)" id=w_mt_ret
+  } else "ui.Task / Goroutine (Recommended — Non-blocking)" {
+    caller -> os "block off-UI goroutine" id=w_bg_call color=green
+    loop -> loop "normal 120 Hz frames" id=w_bg_run color=cyan
+    os --> caller "result / nil on cancel" id=w_bg_done color=green
+    caller -> loop "State.Set / root.Post" id=w_bg_pub color=cyan
   }
 }
 
-call#s -> mt.pump#n "main thread" style=dashed color=yellow
-mt.pump#s -> mt.risk#n style=signal color=red
-call#s -> bg.wait#n "goroutine / ui.Task" style=signal color=green
-bg.wait#s -> bg.pub#n "on dismiss" style=signal color=cyan
+@step "1. Main-Thread Call (Re-entrant Event Pump)" focus=[caller, loop, os] wires=[w_mt_call, w_mt_open, w_reent, w_mt_done, w_mt_ret] caption="Calling dialog.* on the main thread pumps native events while blocked — clicks and timers can re-enter handlers; disable triggers first."
+@step "2. ui.Task / Goroutine (Recommended)" focus=[caller, loop, os] wires=[w_bg_call, w_bg_run, w_bg_done, w_bg_pub] caption="Block in ui.Task or a goroutine so the main loop runs normally without nested stacks, then publish via State.Set or root.Post."
 ```
 
 When the app quits while a dialog is waiting, `sys/dialog` returns `etch.ErrLoopStopped`. Canceling a file picker returns `(nil, nil)` for `Open` and `("", nil)` for `Save` / `SaveCopy`.
@@ -205,29 +178,32 @@ Both `sys/clipboard` and native cross-app drag-and-drop share the immutable `sys
 
 For simple reads and writes, use `clipboard.ReadText`, `WriteText`, `ReadImage`, `WriteImage`, `ReadFiles`, and `WriteFiles`. When copying rich content (custom JSON + HTML + plain-text fallback) or sensitive secrets, construct a `transfer.Data` payload and pass `clipboard.Options`:
 
-```lineform
-@title "sys/clipboard & sys/transfer Lazy Materialization, Flush & Concealed Flow"
+```lineform inspector
+@title "sys/clipboard Lazy Materialization, Quit Flush & Concealed Privacy"
 
-row gap=2.4 align=center {
-  src: box "transfer.Data" sub="Bytes + Lazy + Options" accent detail="Snapshots once per Write or StartDataDrag"
-  col gap=1.2 align=stretch {
-    lazy: group "On Paste / Drop" badge="ON DEMAND" dir=lr gap=1.5 padding=0.7 {
-      req: box "OS Requests Format" sub="Negotiate via Formats()"
-      run: box "Lazy Provider Runs" color=cyan sub="Once · Main Thread" detail="Panics caught -> ErrProviderPanic; clipboard access -> ErrReentrant"
-    }
-    life: group "Quit & Privacy" badge="LIFETIME" dir=lr gap=1.5 padding=0.7 {
-      fl: box "Flush() on App.Quit" color=green sub="Materializes providers" detail="ErrPersistence on Linux without clipboard manager"
-      rel: box "Options.OnRelease" sub="Runs once on main thread"
-    }
-    conc: box "Options.Concealed = true" color=yellow sub="macOS ConcealedType · Win ExcludeFromMonitor · Linux KDE Hint" fill=dots detail="Skips clipboard history and Universal Clipboard / cloud sync; preserved across Flush()"
+sequence gap=1.2 {
+  app: box "Your App (Main)" size=[9.6, 2.4] accent detail="Writes immutable transfer.Data + clipboard.Options"
+  clip: box "OS Clipboard" size=[9.6, 2.4] color=blue detail="macOS NSPasteboard / Win32 Clipboard / Wayland data-control"
+  dst: box "Target App (Paste)" size=[9.6, 2.4] color=cyan detail="Inspects Formats() first, then requests one preferred format"
+
+  app -> clip "Write(Bytes, Lazy, Concealed)" id=w_write
+
+  opt "On Paste -> Lazy runs once (ErrReentrant guard)" {
+    dst -> clip "Formats() -> PreferredFormat" id=w_read color=cyan
+    clip -> app "invoke Lazy() on main thread" id=w_lazy color=cyan
+    app --> clip "bytes / ErrProviderPanic" id=w_bytes color=cyan
+    clip --> dst "materialized paste payload" id=w_paste color=cyan
+  }
+
+  opt "App.Quit -> Flush() + OnRelease (Concealed preserved)" {
+    app -> clip "Flush() materialize pending" id=w_flush color=green
+    clip --> app "Options.OnRelease() (once)" id=w_rel color=yellow
   }
 }
 
-src#e -> lazy.req#w "clipboard.Write / StartDataDrag" style=signal
-lazy.req#e -> lazy.run#w style=signal color=cyan
-src#e -> life.fl#w "replace · Clear · Quit" style=signal
-life.fl#e -> life.rel#w style=signal
-src#s --> conc#w "if confidential" style=dashed color=yellow
+@step "1. Write Snapshot & Concealed Flag" focus=[app, clip] wires=[w_write] caption="clipboard.Write snapshots eager Bytes, Lazy hooks, and Concealed (macOS ConcealedType / Win ExcludeFromMonitor / KDE hint)."
+@step "2. On-Demand Lazy Materialization" focus=[app, clip, dst] wires=[w_read, w_lazy, w_bytes, w_paste] caption="Target inspects Formats() first; Lazy() runs at most once on main thread (panics -> ErrProviderPanic; clipboard re-entry -> ErrReentrant)."
+@step "3. App.Quit Flush() & OnRelease()" focus=[app, clip] wires=[w_flush, w_rel] caption="On Quit, Flush() materializes pending providers while preserving Concealed (ErrPersistence on Linux without manager); OnRelease runs once."
 ```
 
 - **Avoid eager serialization on copy:** Wrap expensive exporters in `transfer.Lazy(format, fn)`. Native backends call `fn` at most once per write on the main thread when a pasting app actually asks for that format. Panics inside `Lazy` are recovered as `transfer.ErrProviderPanic` (one of only two internal panic boundaries in Etch), and attempting to read or write the clipboard from inside `Lazy` fails cleanly with `clipboard.ErrReentrant`.

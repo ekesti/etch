@@ -14,32 +14,12 @@ For the exhaustive programmatic `ui.DevRoot` API, all 8 `DevWarning` triggers, a
 
 Start from the visible symptom and jump straight to the matching `etch ctl` probe:
 
-```lineform
-@title "Visual Diagnostic Decision Tree (Symptom → Root Cause & ctl Probe)"
-
-grid cols=3 col_gap=1.8 row_gap=1.0 align=center {
-  s1: chip "Blank window" accent
-  c1: box "Hidden · Shaders · Wayland" sub="or Transparent + !ShowsMaterial"
-  p1: box "ctl diag · ctl xray" sub="check stderr log" fill=dots
-
-  s2: chip "0px / overflow" accent
-  c2: box "Auto · Pct(0.5) · Shrink(0)" sub="or Fill with MinW=0"
-  p2: box "ctl audit layout" sub="4 issue kinds" fill=dots
-
-  s3: chip "Won't scroll" accent
-  c3: box "Unbounded or 1e6 Fill" sub="Fill/Spacer on scroll axis"
-  p3: box "ctl tree · ctl node" sub="verify viewport bounds" fill=dots
-
-  s4: chip "Stale / reset" accent
-  c4: box "Peek · Memo · NewState" sub="or conditional Use / index key"
-  p4: box "ctl scopes · warnings" sub="enable callsites on" fill=dots
-}
-
-s1#e -> c1#w -> p1#w style=signal
-s2#e -> c2#w -> p2#w style=signal
-s3#e -> c3#w -> p3#w style=signal
-s4#e -> c4#w -> p4#w style=signal
-```
+| Visible Symptom | Common Root Causes | First `etch ctl` Probe | Section |
+| :--- | :--- | :--- | :--- |
+| **Blank window** | `Hidden: true`, stale `.etch.wgsl` shaders, missing `WAYLAND_DISPLAY`, or `Transparent` without `!ShowsMaterial` fallback | `etch ctl diag`, `etch ctl xray` (plus stderr log) | **§5** Blank Window |
+| **0px, invisible, or overflowing box** | Empty `Auto` box, `Pct(50)` vs `Pct(0.5)`, default `Shrink(0)`, or `Fill` inside `Auto` | `etch ctl audit layout` (all 4 issue kinds) | **§2** Sizing & Overflow |
+| **Container won't scroll** | Unbounded `Auto`/`Hug` scroll viewport, or `Fill`/`Pct`/`Spacer` on the scroll axis (`1e6`) | `etch ctl tree`, `etch ctl node <id>` | **§1** Scroll Containers |
+| **Stale UI or state reset** | `Peek()` in builder, mutated pointer/`ui.Memo`, `NewState` inside builder, conditional `Use`, or index `ui.For` key | `etch ctl callsites on`, `etch ctl scopes`, `etch ctl warnings` | **§3** Stale UI · **§4** State Resets |
 
 ## 1. Why did my `.Scroll()` container not scroll?
 
@@ -132,33 +112,6 @@ Backend startup errors (`"etch: ..."`, `"d3d12: ..."`, `"vulkan: ..."`) write to
 ## 6. Runtime `DevWarning` Triage
 
 Etch records 8 structured `DevWarning` codes automatically in `go tool etch dev --live` and `ui/uitest`:
-
-```lineform
-@title "DevWarning 8-Code Triage Map"
-
-col gap=1.3 align=center {
-  row gap=1.4 align=stretch {
-    lay: group "Layout Bugs" padding=0.7 gap=0.9 {
-      l1: box "layout_cycle" sub=">3 OnLayout passes"
-      l2: box "constraint_conflict" sub="Min>Max or NaN/Inf"
-    }
-    idg: group "Identity & Hook Bugs" padding=0.7 gap=0.9 {
-      i1: box "duplicate_ref · key" sub="Ref / NodeKey / UseKey"
-      i2: box "hook_type_mismatch" sub="conditional Use/Task"
-    }
-    prf: group "60–120 Hz Perf Traps" padding=0.7 gap=0.9 {
-      p1: box "l2_anim_heavy_scope" sub="Observe() heavy scope" accent
-      p2: box "frequent_root_rebuild" sub=">=10 root builds/250ms" accent
-    }
-  }
-  gate: bus "Detect & Gate" sub="ctl warnings · Live Warn Pill · tv.AssertNoDevWarnings(t)" fill=solid accent
-}
-
-[lay.l2#s, idg.i2#s, prf.p2#s] -> gate#n style=signal
-lay.l1#s -> lay.l2#n
-idg.i1#s -> idg.i2#n
-prf.p1#s -> prf.p2#n
-```
 
 | Symptom You See | `DevWarning` Code | Immediate Action |
 | :--- | :--- | :--- |

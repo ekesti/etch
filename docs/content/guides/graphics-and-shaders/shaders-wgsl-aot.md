@@ -10,44 +10,55 @@ Write custom fragment shaders once in standard W3C WGSL (`*.etch.wgsl`). `go too
 
 For exhaustive directive tables, prelude signatures, `Params` type rules, `gpu.ShaderAsset`/`MaterialDesc` structs, `ui.ShaderOpts` fields, and CLI flags, see the [Custom Shaders (WGSL AOT) Reference](/reference/graphics/shaders-wgsl) and [CLI Reference](/reference/tooling/cli#etch-shaders).
 
-```lineform
+```lineform inspector
 @title "AOT WGSL Shader Compilation Pipeline (Only CLI Links naga)"
+@port_labels
 
-@style gpu_backend {
-  fill=solid
-}
+@style gpu_backend { fill=solid }
+@style aot_w { style=signal color=cyan }
 
-row gap=2.0 align=center {
-  col gap=1.4 align=stretch {
-    wgsl: box "*.etch.wgsl" sub="Standard W3C WGSL" detail="Authored once with optional // etch:shader header directives"
-    naga: box "etch shaders" accent sub="Pure-Go gogpu/naga" detail="Linked only into cmd/etch; zero runtime shader compiler bloat"
-    cache: store ".etch/cache" fill=dots sub="SHA-256 cache" detail="Sub-ms cache hits keyed by compiler version, prelude, and WGSL hash"
-  }
-  gen: group "OS-Tagged Go Payloads" badge="1 PER BIN" {
-    col gap=0.9 align=stretch {
-      msl: box "MSL 3.0 / MTLLib" sub="shaders_darwin_gen.go"
-      hlsl: box "HLSL SM 5.1" sub="shaders_windows_gen.go"
-      spv: box "SPIR-V 1.6" sub="shaders_linux_gen.go"
-      cpu: box "WithSoftware" fill=hatch sub="Package-level Go fn"
+row gap=2.2 align=center {
+  cli: group "1 · Offline CLI" badge="cmd/etch" padding=0.5 {
+    col gap=1.1 align=stretch {
+      wgsl: box "*.etch.wgsl" sub="W3C WGSL" detail="Authored once with optional // etch:shader header directives"
+      naga: box "etch shaders" accent sub="gogpu/naga" size=[7.6, 5.2] ports=[
+        { id="msl", side=e, label="MSL", along=0.2 },
+        { id="hlsl", side=e, label="HLSL", along=0.5 },
+        { id="spv", side=e, label="SPV", along=0.8 }
+      ] detail="Linked only into cmd/etch; emits OS-build-tagged Go files with zero runtime shader compiler bloat"
+      cache: store ".etch/cache" fill=dots sub="SHA-256" detail="Sub-ms cache hits keyed by compiler version, prelude, and WGSL hash"
+      wgsl#s -> naga#n id=w_wgsl use=aot_w
+      cache#n --> naga#s id=w_cache style=dashed color=cyan
     }
   }
-  run: group "Target Backends" badge="RUNTIME" {
-    col gap=0.9 align=stretch {
+  gen: group "OS-Tagged Go Payloads" badge="1 PER BIN" padding=0.5 {
+    col gap=0.8 align=stretch {
+      msl: box "MSL 3.0 / MTLLib" sub="shaders_darwin_gen.go" detail="//go:build darwin — precompiled MTLLib or MSL 3.0"
+      hlsl: box "HLSL SM 5.1" sub="shaders_windows_gen.go" detail="//go:build windows — lowered HLSL for d3dcompiler_47"
+      spv: box "SPIR-V 1.6" sub="shaders_linux_gen.go" detail="//go:build linux — SPIR-V 1.6 fragment bytecode"
+      cpu: box "WithSoftware" fill=hatch sub="Package-level Go fn" detail="Deterministic CPU callback keyed by function pointer (never inline closure)"
+    }
+  }
+  run: group "2 · Runtime" badge="0 COMPILER" padding=0.5 {
+    col gap=0.8 align=stretch {
       metal: box "Metal 3" use=gpu_backend sub="macOS"
-      d3d: box "Direct3D 12" use=gpu_backend sub="Windows · ps_5_1"
+      d3d: box "Direct3D 12" use=gpu_backend sub="Win · ps_5_1"
       vk: box "Vulkan 1.3" use=gpu_backend sub="Linux"
-      sw: box "Software" fill=hatch sub="uitest & CPU fallback"
+      sw: box "Software" fill=hatch sub="uitest / CPU"
     }
   }
 }
 
-wgsl#s -> naga#n style=signal
-cache#n --> naga#s
-naga#e -> [gen.msl#w, gen.hlsl#w, gen.spv#w] style=signal
-gen.msl#e -> run.metal#w style=signal
-gen.hlsl#e -> run.d3d#w style=signal
-gen.spv#e -> run.vk#w style=signal
-gen.cpu#e --> run.sw#w
+cli.naga.msl -> gen.msl#w id=w_msl use=aot_w
+cli.naga.hlsl -> gen.hlsl#w id=w_hlsl use=aot_w
+cli.naga.spv -> gen.spv#w id=w_spv use=aot_w
+gen.msl#e -> run.metal#w id=w_r_mtl style=signal
+gen.hlsl#e -> run.d3d#w id=w_r_d3d style=signal
+gen.spv#e -> run.vk#w id=w_r_vk style=signal
+gen.cpu#e --> run.sw#w id=w_r_sw style=dashed
+
+@step "1. Offline AOT Codegen (cmd/etch)" focus=[cli.wgsl, cli.naga, cli.cache, gen.msl, gen.hlsl, gen.spv] wires=[w_wgsl, w_cache, w_msl, w_hlsl, w_spv] caption="go tool etch shaders compiles *.etch.wgsl via pure-Go gogpu/naga (cached by SHA-256) into OS-build-tagged Go payloads."
+@step "2. Runtime OS Binary (Zero Compiler Bloat)" focus=[gen.msl, gen.hlsl, gen.spv, gen.cpu, run.metal, run.d3d, run.vk, run.sw] wires=[w_r_mtl, w_r_d3d, w_r_vk, w_r_sw] caption="Each OS build compiles only its matching tagged shader payload — plus optional package-level WithSoftware CPU fallback for uitest."
 ```
 
 ## Quick Start
@@ -147,32 +158,49 @@ title = "Raw go build and go test skip shader compilation"
 
 Fields inside `struct Params` pack **sequentially into 12 float slots (48 bytes)** with **zero std140 padding** — vectors may cross `u0`→`u1`→`u2` boundaries, while `u32`/`i32` round-trip bit-exact via `Float32frombits` and WGSL `bitcast`. At runtime, `u0` lives inline on `DrawItem` while `u1` and `u2` live in `ParamEntry.{Color,Scalars}`, letting `UniformChannels[row][col]` patch individual slots directly in L1 `ChannelBank`:
 
-```lineform
-@title "Sequential 12-Float struct Params Packing & L1 ChannelBank Patching"
+```lineform inspector
+@title "Sequential 12-Float struct Params ABI (48 B) & L1 UniformChannels"
 
-col gap=1.6 align=center {
-  row gap=2.0 align=center {
-    params: record "WGSL struct Params" accent detail="Zero std140 padding; total <= 12 floats (48 B)" {
-      p0: "time: f32 -> u0.x [0]" color=green badge="L1 CH"
-      p1: "intensity: f32 -> u0.y [1]" color=cyan
-      p2: "accent: vec4f -> u0.zw+u1.xy [2..5]" color=blue
-      p3: "flags: u32 -> u1.z [6]" color=yellow badge="BITCAST"
-    }
-    col gap=1.2 align=stretch {
-      st: box "params.Uniforms()" sub="Static [3][4]float32" detail="Packed by generated Go helper"
-      ch: box "UniformChannels" color=green sub="[3][4]ui.Channel" detail="Non-zero entries patch GPU slot r*4+k in L1"
-    }
+@style pack { color=cyan style=signal }
+@style l1patch { color=green style=dashed }
+
+col gap=1.5 align=center {
+  pkt: packet "48-Byte GPU Uniform Bank (384 bits · Zero std140 Padding)" color=cyan badge="12 x f32" {
+    time: 32 color=green detail="slot [0] (u0.x): f32 — overridden by UniformChannels[0][0] in L1"
+    intensity: 32 color=cyan detail="slot [1] (u0.y): f32 — static value from params.Uniforms()"
+    accent: 128 color=blue badge="u0->u1" detail="slots [2..5] (u0.zw + u1.xy): vec4f straddling u0->u1 with zero padding"
+    flags: 32 color=yellow detail="slot [6] (u1.z): u32 round-tripped via Float32frombits & WGSL bitcast"
+    free: 160 detail="slots [7..11] (u1.w + u2.xyzw): 5 remaining float slots (20 B)"
   }
-  gpu: record "48-Byte GPU Uniform Bank" detail="Read in WGSL as frag.u0..u2 or unpacked into Params" {
-    u0: "in.u0 [0..3] · DrawItem inline" color=cyan badge="INLINE"
-    u1: "in.u1 [4..7] · ParamEntry.Color" color=blue badge="PARAM"
-    u2: "in.u2 [8..11] · ParamEntry.Scalars" color=magenta badge="PARAM"
+  row gap=3.0 align=start {
+    col gap=1.2 align=stretch {
+      params: record "WGSL struct Params" accent detail="AOT reflected into <Name>Params.Uniforms() [3][4]float32" {
+        p0: "time: f32 · [0] u0.x" color=green badge="L1 CH"
+        p1: "intensity: f32 · [1] u0.y" color=cyan
+        p2: "accent: vec4f · [2..5]" color=blue badge="SPLIT"
+        p3: "flags: u32 · [6] u1.z" color=yellow badge="CAST"
+      }
+      ch: box "UniformChannels[r][k]" color=green fill=dots sub="L1 ChannelBank patch (0 L2 rebuilds)" detail="Non-zero ui.Channel entries overwrite GPU slot r*4+k at display refresh rate"
+    }
+    gpu: record "GPU Uniform Bank (48 B)" color=blue badge="in.u0..u2" detail="Read in WGSL as frag.u0..u2 or unpacked into struct Params" {
+      u0: "u0 [0..3] · DrawItem inline" color=cyan badge="16B"
+      u1: "u1 [4..7] · ParamEntry.Color" color=blue badge="16B"
+      u2: "u2 [8..11] · ParamEntry.Scalars" color=magenta badge="16B"
+    }
   }
 }
 
-params#e -> st#w "AOT reflect"
-st#s -> gpu#n "static values" style=signal
-ch#s -> gpu#e "L1 patch (0 rebuilds)" style=dashed color=green
+pkt#s -> params#n "AOT reflect" id=w_gen use=pack
+params.p0#e -> gpu.u0#w "Uniforms()" id=w_p0 use=pack
+params.p2#e -> gpu.u1#w "u0->u1" id=w_p2 color=blue style=signal
+params.p3#e -> gpu.u1#w id=w_p3 color=yellow style=dashed
+ch#e -> gpu#s "L1 slot r*4+k" id=w_l1 use=l1patch
+
+note pkt "Vectors cross u0->u1->u2 (0 pad); u32/i32 use bitcast" side=n n=1
+
+@step "1. Sequential AOT Packing (0 std140 Pad)" focus=[pkt, params, gpu] wires=[w_gen, w_p0] caption="go tool etch shaders packs struct Params sequentially into 12 float slots (48 B): u0 lives inline on DrawItem; u1/u2 live in ParamEntry."
+@step "2. Cross-Lane vec4f & u32 Bitcast" focus=[pkt, params, gpu] wires=[w_p2, w_p3] caption="accent: vec4f straddles u0.zw -> u1.xy with zero padding; flags: u32 round-trips bit-exact via Float32frombits and WGSL bitcast."
+@step "3. L1 UniformChannels In-Place Patch" focus=[ch, gpu] wires=[w_l1] caption="Binding phase to UniformChannels[0][0] patches slot 0 directly in L1 ChannelBank at 120 Hz with zero L2 rebuilds."
 ```
 
 ::callout
@@ -235,27 +263,37 @@ ui.Box(c).Size(ui.Px(240), ui.Px(96)).Draw(func(cv *ui.Canvas, rect geom.RectF) 
 
 Set `backdrop=true` in the shader directive, sample `etch_sample(0, frag.uv)`, and supply a positive `BackdropBlur` (or `Material.WithBackdropBlur`). Etch's RDG compiler automatically runs a coalesced ROI blur pass, binds the result to `Tex0`, and wraps your entry function inside `_etch_custom_fs` to evaluate corner SDFs (including squircles and bevels) and up to **16 nested ancestor clips**:
 
-```lineform
+```lineform inspector
 @title "Backdrop-Reading RDG ROI Blur -> Tex0 -> _etch_custom_fs Wrapper"
 
+@style blur_w { style=signal color=cyan }
+@style wrap_w { style=signal color=green }
+
 col gap=1.5 align=center {
-  row gap=1.8 align=stretch {
-    bg: box "Underlying Scene" sub="Pixels behind node"
-    roi: box "RDG ComputeROIBlur" color=cyan sub="ceil(Blur × 3) pad" detail="Coalesced compute ROI blur scheduled by RDGCompiler when BackdropBlur > 0"
-    t0: store "Tex0 Binding" fill=dots sub="etch_sample(0, uv)" detail="Blurred backdrop bound to slot 0 (CustomBindBackdrop bypasses Node.Cache)"
+  rdg: group "1 · Coalesced RDG Backdrop Pass" badge="BackdropBlur > 0" {
+    row gap=1.8 align=stretch {
+      bg: box "Underlying Scene" sub="Pixels behind node" detail="Rendered pixels beneath the backdrop shader bounds"
+      roi: box "ComputeROIBlur" color=cyan sub="ceil(Blur × 3) pad" detail="Coalesced compute ROI blur scheduled by RDGCompiler; pixel-snapped outward"
+      t0: store "Tex0 Binding" fill=dots sub="etch_sample(0, uv)" detail="Blurred backdrop bound to slot 0 (CustomBindBackdrop bypasses Node.Cache)"
+      bg#e -> roi#w id=w_bg use=blur_w
+      roi#e -> t0#w id=w_roi use=blur_w
+    }
   }
-  wrap: group "_etch_custom_fs (Generated Fragment Wrapper)" accent {
-    row gap=1.6 align=stretch {
+  wrap: group "2 · _etch_custom_fs (Generated Fragment Wrapper)" accent badge="AUTO-WRAPPED" {
+    row gap=1.8 align=stretch {
       cov: box "Corner SDF + 16 Clips" sub="Squircle / Bevel · discard" detail="Evaluates radii_px SDF + up to 16 nested ancestor clips; early discard if cov <= 0"
-      usr: box "etch_main(frag, p)" fill=solid sub="User WGSL · premul" detail="Samples Tex0..Tex3 and returns premultiplied linear-sRGB vec4f"
+      usr: box "etch_main(frag, p)" fill=solid sub="User WGSL · premul" detail="Samples Tex0..Tex3 at LOD 0 and returns premultiplied linear-sRGB vec4f"
       out: box "color * cov -> Blend" color=green sub="Premul / Opaque / Add" detail="Masks output by analytic coverage and composites into MainFB"
+      cov#e -> usr#w id=w_cov use=wrap_w
+      usr#e -> out#w id=w_out use=wrap_w
     }
   }
 }
 
-bg#e -> roi#w -> t0#w style=signal
-t0#s -> wrap.usr#n "Tex0" style=signal
-wrap.cov#e -> wrap.usr#w -> wrap.out#w style=signal
+rdg.t0#s -> wrap.usr#n "Tex0 (backdrop=true)" id=w_t0 use=blur_w
+
+@step "1. Coalesced RDG ROI Blur -> Tex0" focus=[rdg.bg, rdg.roi, rdg.t0, wrap.usr] wires=[w_bg, w_roi, w_t0] caption="When backdrop=true and BackdropBlur > 0, RDGCompiler schedules a tight ceil(Blur*3)-padded ROI blur and binds it to Tex0 (bypassing Node.Cache)."
+@step "2. _etch_custom_fs SDF/Clip Wrapper & Blend" focus=[wrap.cov, wrap.usr, wrap.out] wires=[w_cov, w_out] caption="_etch_custom_fs evaluates corner SDFs and up to 16 ancestor clips (early discard if cov <= 0), runs etch_main, and masks output by cov."
 ```
 
 ::code-group

@@ -12,27 +12,41 @@ For the exhaustive catalog of all `etch ctl` subcommands (`sessions` through `va
 
 ## Local IPC Architecture
 
-```lineform
+```lineform inspector
 @title "etch ctl & DevTools Local JSON IPC Architecture"
+@port_labels
 
-row gap=2.0 align=center {
-  col gap=1.2 align=stretch {
-    cli: box "etch ctl" sub="CLI · CI · agents"
-    dt: box "DevTools" sub="F12 Workbench"
+row gap=1.7 align=center {
+  col gap=1.3 align=stretch {
+    cli: box "etch ctl" sub="CLI · CI · agents" color=blue detail="go tool etch ctl --json --no-color; auto-discovers ETCH_DEV_CTL, .etch-dev.addr, or sessions"
+    dt: box "DevTools" sub="F12 Workbench" color=cyan detail="GPU-rendered Workbench speaking the exact same local JSON IPC protocol"
   }
-  ipc: bus "Local JSON IPC" sub="Unix / 127.0.0.1" accent
-  srv: box "ctl Server" sub="0 overhead idle" fill=solid
-  app: group "Running App" badge="LOCAL ONLY" padding=0.7 gap=0.9 {
-    tree: box "UI Tree & Hit" sub="tree · pick · input"
-    probe: box "Probe & Motion" sub="jank · rules · clock"
-    shot: box "Offscreen PNG" sub="software screenshot"
-    vault: box "State & Env" sub="Vault · tokens · i18n" fill=hatch
+  ipc: bus "Local JSON IPC" sub="0600 Unix / 127.0.0.1" size=[9.2, 4.4] accent ports=[
+    { id="cli", side=w, label="cmd", along=0.3 },
+    { id="dt", side=w, label="ui", along=0.72 },
+    { id="srv", side=e, label="rpc", along=0.5 }
+  ] detail="Line-delimited JSON; local-only security boundary refuses non-loopback hosts"
+  srv: box "ctl Server" sub="0 allocs idle" size=[7.6, 10.6] fill=solid ports=[
+    { id="p_tree", side=e, label="tree", along=0.12 },
+    { id="p_probe", side=e, label="probe", along=0.37 },
+    { id="p_shot", side=e, label="shot", along=0.63 },
+    { id="p_env", side=e, label="env", along=0.88 }
+  ] detail="Zero goroutines and zero allocations when probing is disabled"
+  app: group "Running App" badge="LOCAL ONLY" padding=0.6 gap=0.85 {
+    tree: box "UI Tree & Hit" sub="tree · pick · input" detail="Retained L2 bounds, hit stack, synthetic clicks & keys"
+    probe: box "Probe & Motion" sub="jank · rules · clock" color=green detail="Phase timings, zero-alloc rule/when watchdogs, motion clock"
+    shot: box "Offscreen PNG" sub="software screenshot" color=cyan detail="Clones ETCHFRM2 scene in Process A (--live) without disturbing swapchain"
+    vault: box "State & Env" sub="Vault · tokens · i18n" fill=hatch detail="StateVault keys, live token apply, transient ctl i18n locale/RTL overrides"
   }
 }
 
-cli#e -> ipc#w -> srv#w style=signal
-dt#e --> ipc#w
-srv#e -> [app.tree#w, app.probe#w, app.shot#w, app.vault#w] style=signal
+cli#e -> ipc.cli style=signal color=blue
+dt#e --> ipc.dt color=cyan
+ipc.srv -> srv#w style=signal accent
+srv.p_tree -> app.tree#w style=signal
+srv.p_probe -> app.probe#w style=signal color=green
+srv.p_shot -> app.shot#w style=signal color=cyan
+srv.p_env -> app.vault#w style=signal
 ```
 
 - **Local-only security boundary:** `ctl` listens exclusively on a `0600` Unix domain socket or loopback `127.0.0.1` TCP port; non-loopback hosts are refused.
@@ -74,27 +88,38 @@ On headless Linux CI without a Wayland compositor (`WAYLAND_DISPLAY`), run [`ui/
 
 Instead of paying a shell-and-IPC round-trip for every click, poll, and assertion, Etch runs both imperative **`chain`** pipelines and reactive **`rule` / `when`** watchdogs inside the app's control server:
 
-```lineform
+```lineform inspector
 @title "Server-Side chain & Zero-Alloc rule/when Telemetry Pipeline"
+@port_labels
 
-row gap=2.2 align=center {
-  watch: group "Reactive Watchdog (rule / when)" padding=0.8 gap=1.1 {
-    ev: box "Telemetry Events" sub="frame · input · scope · poll" fill=solid
-    pred: box "Compiled Predicate" sub="0 allocs · auto-mask" accent
-    q: store "Rule Job Queue" sub="cap 32 · history 64" fill=dots
+@style imp { color=blue }
+@style rct { color=green }
+
+row gap=2.8 align=center {
+  watch: group "Reactive Watchdog (rule / when)" padding=0.8 gap=1.0 {
+    ev: box "Telemetry Events" sub="frame · input · scope · poll" fill=solid detail="Streams active probe events; cold-resume frames ignored unless --include-cold"
+    pred: box "Compiled Predicate" sub="0 allocs · auto-mask" accent detail="Evaluates compiled expression and enables only needed probe.Mask* bits"
+    q: store "Rule Job Queue" sub="cap 32 · history 64" fill=dots size=[11.0, 3.6] ports=[
+      { id="job", side=e, label="async", along=0.5 }
+    ] detail="Queues matched --do steps off the hot frame path with debounce/cooldown"
   }
-  pipe: group "Imperative Pipeline (chain)" padding=0.8 gap=1.1 {
-    cli: chip "ctl chain / when" sub="single IPC round-trip" fill=solid
-    exec: box "chain Executor" sub="wait-idle · if/unless · {tpl}" accent
-    res: box "JSON Envelope" sub="exit 1 on !OK" fill=hatch
+  pipe: group "Imperative Pipeline (chain)" padding=0.8 gap=1.0 {
+    cli: chip "ctl chain / when" sub="single IPC round-trip" fill=solid use=imp detail="Sends all steps in one JSON request; avoids per-step shell/IPC latency"
+    exec: box "chain Executor" sub="wait-idle · if/unless · {tpl}" accent size=[12.4, 4.2] ports=[
+      { id="rule", side=w, label="rule", along=0.5 }
+    ] detail="Runs wait-idle:3000ms, audits, and single-brace {frame}/{prev.path} expansion server-side"
+    res: box "JSON Envelope" sub="exit 1 on !OK" fill=hatch use=imp detail="Returns {ok, data} summary and exits 1 if any step fails"
   }
 }
 
-watch.ev#s -> watch.pred#n "debounce/cooldown" style=signal
+watch.ev#s -> watch.pred#n "debounce" style=signal use=rct
 watch.pred#s -> watch.q#n "on match" style=signal accent
-watch.q#e -> pipe.exec#w "async steps" style=signal
-pipe.cli#s -> pipe.exec#n "steps" style=signal
-pipe.exec#s -> pipe.res#n style=signal
+watch.q.job -> pipe.exec.rule style=signal use=rct
+pipe.cli#s -> pipe.exec#n "steps" style=signal use=imp
+pipe.exec#s -> pipe.res#n style=signal use=imp
+
+@step "1. Imperative ctl chain" focus=[pipe.cli, pipe.exec, pipe.res] wires=[pipe.cli->pipe.exec, pipe.exec->pipe.res] caption="ctl chain runs clicks, wait-idle:3000ms, audits, and {frame} templates server-side in one round-trip."
+@step "2. Zero-alloc rule / when watchdog" focus=[watch.ev, watch.pred, watch.q, pipe.exec] wires=[watch.ev->watch.pred, watch.pred->watch.q, watch.q.job->pipe.exec.rule] caption="Compiled predicates evaluate with 0 allocs, auto-mask probe bits, and queue async --do steps into chain."
 ```
 
 - **Zero-allocation telemetry watchdogs:** `when` / `rule add` compiles predicates over a single event stream (`frame`, `input`, `scope`, or `poll`) and automatically activates only the required `probe.Mask*` bits (`MaskGPU`, `MaskPhases`, `MaskInput`, `MaskAttribution`). Cold-resume frames are ignored by default unless `--include-cold` is passed.
@@ -106,29 +131,7 @@ See [`chain` Pipeline DSL](/reference/tooling/ctl#chain-pipeline-dsl) and [`rule
 
 ## Five Debugging Recipes
 
-Most live debugging workflows close the loop from an observed symptom back into a reproducible Perfetto trace or headless [`ui/uitest`](/guides/tooling-and-testing/testing-with-uitest) regression test:
-
-```lineform
-@title "Jank, Pixel & Trace Debugging Loop (ctl → Perfetto / ui/uitest)"
-
-col gap=1.5 align=center {
-  live: box "Live Symptom" sub="etch dev --live + ctl" accent
-  row gap=1.6 align=stretch {
-    rec: box "Trace Capture" sub="ctl trace start / stop" fill=solid
-    jank: box "Jank Triage" sub="callsites · jank · when"
-    pix: box "Visual X-Ray" sub="pixel · pick · xray · shot"
-  }
-  row gap=2.4 align=center {
-    perf: box "Perfetto UI" sub="etch trace export" fill=dots
-    test: box "Regression Test" sub="gen-test → uitest" fill=hatch accent
-  }
-}
-
-live#s -> [rec#n, jank#n, pix#n] style=signal
-rec#s -> perf#n "export" style=signal
-rec#s -> test#n "gen-test" style=signal accent
-[jank#s, pix#s] --> test#n
-```
+Most live debugging workflows close the loop from an observed symptom back into a reproducible Perfetto trace or headless [`ui/uitest`](/guides/tooling-and-testing/testing-with-uitest) regression test.
 
 ### 1. Diagnose a Jank Spike
 

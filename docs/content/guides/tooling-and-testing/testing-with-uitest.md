@@ -14,29 +14,41 @@ For the complete symbol reference — `TestRootOpts`, `GoldenOptions`, all query
 
 Every `TestRoot` owns an isolated virtual clock starting at `t = 0`. Stepping frames runs the exact same L2 build/layout, L1 motion, and offscreen render stages used by desktop windows:
 
-```lineform
+```lineform inspector
 @title "Headless ui/uitest Execution Loop (Zero OS Windows)"
+@port_labels
 
-col gap=1.4 align=center {
-  tv: chip "TestRoot (virtual clock t = 0)" sub="zero OS windows · t.Parallel() safe" fill=solid
-  row gap=1.6 align=center {
-    ev: box "Synthetic Input" sub="Click · Key\nIME · A11y"
-    stp: box "StepFrame(dt)" sub="L2 build/layout\nL1 motion" accent
-    be: group "Offscreen Backend" padding=0.6 {
+@style fast { color=blue }
+@style sw { color=green }
+
+col gap=1.6 align=center {
+  tv: chip "TestRoot (virtual clock t = 0)" sub="zero OS windows · t.Parallel() safe" fill=solid detail="Isolated L2 ui.Root + L1 Surface inside go test; no display server or Xvfb"
+  row gap=1.8 align=center {
+    ev: box "Synthetic Input" sub="Click · Key\nIME · A11y" detail="High-level ClickTestID/TypeInto advance virtual clock +16ms automatically"
+    stp: box "StepFrame(dt)" sub="L2 build/layout\nL1 motion" size=[8.4, 4.8] accent ports=[
+      { id="nop", side=e, label="noop", along=0.3 },
+      { id="sw", side=e, label="rgba8", along=0.72 }
+    ] detail="Runs exact desktop L2 layout, L1 ChannelBank motion, and hit-test stages"
+    be: group "Offscreen Backend" padding=0.55 {
       col gap=1.0 align=stretch {
-        nop: box "BackendNoop" sub="fast logic & a11y" fill=hatch
-        rnd: box "BackendSoftware" sub="deterministic RGBA8" fill=solid
+        nop: box "BackendNoop" sub="fast logic & a11y" fill=hatch use=fast detail="Skips rasterization on StepFrame; lazily renders if Screenshot() is called"
+        rnd: box "BackendSoftware" sub="deterministic RGBA8" fill=solid use=sw detail="CPU software rasterizer for reproducible cross-machine goldens & parity"
       }
     }
-    asr: box "Assertions" sub="Find · Golden\nParity · DevWarnings" accent
+    asr: box "Assertions" sub="Find · Golden\nParity · Warnings" size=[8.4, 4.8] accent detail="MustFindByTestID, AssertGolden, AssertAuditRebuildParity, AssertNoDevWarnings"
   }
 }
 
 tv#s -> ev#n style=signal
 ev#e -> stp#w style=signal
-stp#e -> [be.nop#w, be.rnd#w] style=signal
-[be.nop#e, be.rnd#e] -> asr#w style=signal
+stp.nop -> be.nop#w style=signal use=fast
+stp.sw -> be.rnd#w style=signal use=sw
+be.nop#e -> asr#w style=signal use=fast
+be.rnd#e -> asr#w style=signal use=sw
 asr#s --> ev#s "Settle() / next step"
+
+@step "1. BackendNoop: fast logic & a11y" focus=[tv, ev, stp, be.nop, asr] wires=[tv->ev, ev->stp, stp.nop->be.nop, be.nop->asr, asr->ev] caption="Use BackendNoop for logic, layout, focus, and accessibility tests without per-frame rasterization."
+@step "2. BackendSoftware: goldens & parity" focus=[tv, ev, stp, be.rnd, asr] wires=[tv->ev, ev->stp, stp.sw->be.rnd, be.rnd->asr, asr->ev] caption="Use BackendSoftware (default) for deterministic RGBA8 AssertGolden and AssertAuditRebuildParity checks."
 ```
 
 ::callout
@@ -148,28 +160,7 @@ See [Synthetic Pointer, Keyboard, IME, and Environment Input](/reference/tooling
 
 ## Virtual Clock, Async Tasks, and OS Flyouts
 
-Because time only moves when your test advances it, springs, tweens, presence exits, `WakeAfter` timers, and `ui.Task` completions are deterministic without `time.Sleep`:
-
-```lineform
-@title "Virtual Clock (StepFrame / Settle / WaitTasks) & MockFlyoutHost Bridge"
-
-row gap=2.0 align=center {
-  clk: group "Virtual Clock & Settling" padding=0.9 gap=1.1 {
-    step: box "StepFrame(dt)" sub="advances t · L2 + L1" accent
-    idle: box "IdleStatus" sub="channels · leases · tasks" fill=dots
-    wait: box "Settle / WaitTasks" sub="loops 16ms until idle"
-  }
-  fly: group "OS Flyout Bridge" padding=0.9 gap=1.1 {
-    host: box "MockFlyoutHost" sub="tv.EnableFlyouts()" fill=solid
-    surf: box "*MockFlyout" sub="StepFrame · DispatchEvent" accent
-    ax: box "Flyout AccessTree" sub="menus · popovers · close" fill=hatch
-  }
-}
-
-clk.step#s -> clk.idle#n -> clk.wait#n style=signal
-clk.step#e -> fly.host#w "c.OpenFlyout" style=signal
-fly.host#s -> fly.surf#n -> fly.ax#n style=signal
-```
+Because time only moves when your test advances it, springs, tweens, presence exits, `WakeAfter` timers, and `ui.Task` completions are deterministic without `time.Sleep`.
 
 ### Settling Animations and `ui.Task`s
 
@@ -214,38 +205,7 @@ if !f.Closed {
 
 ## Golden Images, Rebuild Parity, and `DevWarning` Gates
 
-`ui/uitest` provides two complementary pixel-level verifiers: **Golden PNG comparisons** catch visual regressions over time, while **`AssertAuditRebuildParity`** proves that incremental scope rebuilds and dirty-rect culling produce the exact same pixels as a fresh build from scratch:
-
-```lineform
-@title "Golden-Image & AssertAuditRebuildParity Comparison Pipeline"
-
-row gap=1.8 align=start {
-  g: group "Golden Comparison" padding=0.8 gap=1.1 {
-    shot: box "tv.Screenshot()" sub="*image.NRGBA readback" fill=solid
-    mode: diamond "UPDATE=1?" sub="ETCH_UPDATE_GOLDENS"
-    row gap=1.2 align=start {
-      wrt: box "Write Golden" sub="testdata/*.golden.png" fill=dots
-      col gap=1.1 align=stretch {
-        cmp: box "CompareGolden" sub="MaxDiff · ChannelTol" accent
-        dif: box "Diff Artifacts" sub="ETCH_GOLDEN_DIFF_DIR" fill=hatch
-      }
-    }
-  }
-  p: group "Incremental Rebuild Parity" padding=0.8 gap=1.1 {
-    row gap=1.0 align=stretch {
-      inc: box "Incremental tv" sub="clicks & scrolls"
-      frsh: box "Fresh TestRoot" sub="same Env · t=0" fill=dots
-    }
-    par: box "AssertAuditRebuildParity" sub="pixel delta <= maxDelta" accent
-  }
-}
-
-g.shot#s -> g.mode#n style=signal
-g.mode#w -> g.wrt#n "yes"
-g.mode#e -> g.cmp#n "no" style=signal
-g.cmp#s -> g.dif#n "on fail"
-[p.inc#s, p.frsh#s] -> p.par#n style=signal
-```
+`ui/uitest` provides two complementary pixel-level verifiers: **Golden PNG comparisons** catch visual regressions over time, while **`AssertAuditRebuildParity`** proves that incremental scope rebuilds and dirty-rect culling produce the exact same pixels as a fresh build from scratch.
 
 ### Golden PNG Assertions
 

@@ -9,35 +9,49 @@ collapsed = true
 
 Declarative UI nodes, retained 2D vector canvases, decoded bitmaps, pure-Go SVGs, AOT-compiled WGSL fragment shaders, and zero-copy external textures all lower into one retained GPU scene pipeline :badge[L0]{variant="important"} :badge[CGO_ENABLED=0]{variant="accent"}. Application code stays backend-agnostic across **Metal 3**, **Direct3D 12**, **Vulkan 1.3**, and the deterministic **Software** renderer.
 
-```lineform
+```lineform inspector
 @title "Unified L0 Graphics Pipeline (CGO_ENABLED=0)"
+@port_labels
 
-@style gpu_backend {
-  fill=solid
-}
+@style gpu_backend { fill=solid }
+@style hot { style=signal color=cyan }
 
-row gap=2.4 align=center {
+row gap=2.3 align=center {
   col gap=1.3 align=stretch {
-    ui: box "ui" sub="Node · Canvas · Media" detail="Declarative chrome, Canvas segments, Image, SVG, Shader, and Texture"
-    gfx: box "gfx/*" sub="geom · gpu · svg · text" detail="Pure-Go DIP geometry, handles, SVG IR, and native text shaping"
-    wgsl: box "*.etch.wgsl" sub="AOT WGSL shaders" detail="Compiled offline by go tool etch shaders (zero runtime compiler)"
+    ui: box "ui" sub="Canvas · Media" detail="Declarative chrome, Canvas segments, Image, SVG, Shader, and Texture"
+    gfx: box "gfx/*" sub="geom · svg · text" detail="Pure-Go DIP geometry, handles, SVG IR, and native text shaping"
+    wgsl: box "*.etch.wgsl" sub="AOT WGSL" detail="Compiled offline by go tool etch shaders (zero runtime compiler)"
   }
-  scene: box "GPUScene" fill=grid sub="Retained deltas" detail="Single-authority CPU pools with incremental dirty-range uploads"
-  rdg: box "RDG Compiler" accent sub="Pass lowering" detail="TBDR memoryless vs IMR L2 scratch, ROI blur, and cached layers"
+  scene: box "GPUScene" fill=grid sub="Retained pools\n& dirty spans" size=[8.0, 8.2] ports=[
+    { id="ui", side=w, label="UI", along=0.2 },
+    { id="gfx", side=w, label="IR", along=0.5 },
+    { id="wgsl", side=w, label="PSO", along=0.8 },
+    { id="out", side=e, label="plan", along=0.5 }
+  ] detail="Single-authority CPU pools with incremental PoolEpoch dirty-range uploads"
+  rdg: box "RDG Compiler" accent sub="Pass lowering\nTBDR / IMR" size=[8.8, 8.2] ports=[
+    { id="mtl", side=e, label="MTL", along=0.16 },
+    { id="d3d", side=e, label="D3D", along=0.39 },
+    { id="vk", side=e, label="VK", along=0.62 },
+    { id="sw", side=e, label="CPU", along=0.85 }
+  ] detail="TBDR memoryless tile-SRAM vs IMR 2 MiB L2 scratch, ROI blur, and cached layers"
   backends: group "Backends" badge="4 TARGETS" {
     col gap=0.9 align=stretch {
-      mtl: box "Metal 3" use=gpu_backend sub="macOS · TBDR"
-      d3d: box "Direct3D 12" use=gpu_backend sub="Windows · IMR"
-      vk: box "Vulkan 1.3" use=gpu_backend sub="Linux · IMR / TBDR"
-      sw: box "Software" fill=hatch sub="Pure-Go CPU oracle"
+      mtl: box "Metal 3" use=gpu_backend sub="macOS · TBDR" detail="Apple Silicon UMA memoryless tile-SRAM layers"
+      d3d: box "Direct3D 12" use=gpu_backend sub="Windows · IMR" detail="2 MiB L2 scratch atlas + DirectComposition + Present1"
+      vk: box "Vulkan 1.3" use=gpu_backend sub="Linux · IMR/TBDR" detail="Dynamic rendering + synchronization2 on Wayland"
+      sw: box "Software" fill=hatch sub="Pure-Go CPU oracle" detail="Deterministic pixel oracle for ui/uitest & GPU fallback"
     }
   }
 }
 
-[ui#e, gfx#e] -> scene#w
-wgsl#e -> scene#w -> rdg#w style=signal
-rdg#e -> [backends.mtl#w, backends.d3d#w, backends.vk#w] style=signal
-rdg#e --> backends.sw#w
+ui#e -> scene.ui id=w_ui
+gfx#e -> scene.gfx id=w_gfx
+wgsl#e -> scene.wgsl id=w_wgsl style=signal
+scene.out -> rdg#w id=w_rdg use=hot
+rdg.mtl -> backends.mtl#w id=w_mtl style=signal
+rdg.d3d -> backends.d3d#w id=w_d3d style=signal
+rdg.vk -> backends.vk#w id=w_vk style=signal
+rdg.sw --> backends.sw#w id=w_sw
 ```
 
 ::callout

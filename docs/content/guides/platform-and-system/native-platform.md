@@ -18,37 +18,6 @@ title = "Zero //go:build tags required"
 All three `native/*` packages compile cleanly on macOS, Windows, and Linux without build tags in your app code. Off-target calls degrade to documented no-ops or return `0`, `false`, zero structs, or `etch.ErrUnsupported`. Note the import DAG: `native/macos` and `native/windows` may import root `etch`, whereas `native/linux` only imports `gfx/*` and `sys/*` (and `kit/*` cannot import `native/*`).
 ::
 
-```lineform
-@title "Portable sys/* vs OS-Scoped native/* (Zero Build Tags)"
-
-col gap=1.8 align=center {
-  app: box "Your App" accent sub="Zero //go:build tags" detail="Imports sys/* and native/* directly on every OS"
-  row gap=1.6 align=stretch {
-    sys_zone: group "sys/* · Portable" badge="ALL OS" {
-      col gap=1.6 align=stretch {
-        sys_ui: box "sys/*\n13 Packages" sub="menu · dialog · shell"
-        b_all: box "All Desktop OSes" fill=solid sub="Full portable runtime"
-      }
-    }
-    nat_zone: group "native/* · OS-Scoped" badge="NO-OP OFF-TARGET" {
-      col gap=1.6 align=center {
-        row gap=1.0 align=stretch {
-          mac: box "macos" sub="Glass · Dock\nMetal" fill=dots detail="Imports etch, gfx/*, sys/*"
-          win: box "windows" sub="Mica · Jump\nD3D12" fill=dots detail="Imports etch, gfx/*, sys/*"
-          lin: box "linux" sub="Vulkan · DMA\n(no etch)" fill=dots detail="Imports gfx/*, sys/* only — cannot import root etch"
-        }
-        stubs: box "Target OS Active\nSafe Stubs Elsewhere" fill=solid sub="AppKit · Win32/D3D12 · Vulkan"
-      }
-    }
-  }
-}
-
-app#s -> sys_zone.sys_ui#n style=signal
-sys_zone.sys_ui#s -> sys_zone.b_all#n style=signal
-app#s --> [nat_zone.mac#n, nat_zone.win#n, nat_zone.lin#n] style=dashed
-[nat_zone.mac#s, nat_zone.win#s, nat_zone.lin#s] -> nat_zone.stubs#n style=signal
-```
-
 ## 1. macOS Escape Hatches (`native/macos`)
 
 `native/macos` covers AppKit window vibrancy and macOS 26+ Liquid Glass (`NSGlassEffectView`), Dock menu/icon/bounce and menu-bar `Accessory` activation policy, private active-appearance override, and zero-copy Metal/`IOSurfaceRef` allocation.
@@ -168,31 +137,51 @@ Always wrap external submissions to `vk.Queue` inside `linux.WithVulkanQueue(...
 
 ## 4. Low-Level Input, IME, and Accessibility Mental Model (`sys/input`)
 
-`sys/input` defines pure vocabulary types shared across the entire stack. Two mental models prevent the vast majority of cross-platform keyboard and text-editor bugs:
+`sys/input` defines pure vocabulary types shared across the entire stack. Because Go strings, text layout, and OS IME protocols index the same text in three different units, keeping UTF-8 byte, Go rune, and UTF-16 code-unit boundaries explicit prevents the vast majority of cross-platform text-editor bugs:
 
-```lineform
-@title "sys/input Layout Key vs Physical KeyCode & UTF-16 IME Projection"
+```lineform inspector
+@title "Index Alignment for 'A🚀z' Across UTF-8, Go Runes & UTF-16 IME"
 
-col gap=1.6 align=stretch {
-  kb: group "Keyboard Event Split" badge="LAYOUT VS HID" {
-    row gap=1.6 align=stretch {
-      k1: box "input.Key + ModPrimary" sub="Shortcuts · QWERTY/Dvorak" accent detail="ModPrimary = ModSuper (macOS) or ModCtrl (Win/Linux)"
-      k2: box "input.KeyCode" sub="USB HID 0x07 · WASD / L-R" detail="Layout-independent physical position"
-      k3: box "ev.Text / ReplaceText" sub="Typed & IME text" fill=dots detail="Never synthesize characters from Key + Shift"
+row gap=1.4 align=center {
+  col gap=2.6 align=stretch {
+    u8: packet "UTF-8 Bytes [0..5] · Go string & sys/spelling" {
+      b0: 8 color=blue badge="0:'A'" detail="Byte 0: 0x41 ('A', U+0041)"
+      b1: 8 color=magenta badge="1" detail="Byte 1: 0xF0 (UTF-8 lead byte of U+1F680)"
+      b2: 8 color=magenta badge="2" detail="Byte 2: 0x9F (UTF-8 cont byte)"
+      b3: 8 color=magenta badge="3" detail="Byte 3: 0x9A (UTF-8 cont byte)"
+      b4: 8 color=magenta badge="4" detail="Byte 4: 0x80 (UTF-8 cont byte)"
+      b5: 8 color=green badge="5:'z'" detail="Byte 5: 0x7A ('z', U+007A)"
+    }
+    rn: packet "Go Runes [0..2] · CompositionClause & AccessTextRun" {
+      r0: 32 color=blue badge="0:'A'" detail="Rune 0: U+0041 'A' (int32, 1 UTF-8 byte)"
+      r1: 32 color=magenta badge="1:U+1F680" detail="Rune 1: U+1F680 rocket (int32, 4 UTF-8 bytes)"
+      r2: 32 color=green badge="2:'z'" detail="Rune 2: U+007A 'z' (int32, 1 UTF-8 byte)"
+    }
+    u16: packet "UTF-16 Code Units [0..3] · input.TextInputClient" {
+      u0: 16 color=blue badge="0:'A'" detail="Unit 0: 0x0041 'A' (uint16)"
+      hi: 16 color=magenta badge="1:D83D" detail="Unit 1: high surrogate of U+1F680 (uint16)"
+      lo: 16 color=magenta badge="2:DE80" detail="Unit 2: low surrogate (surrogate pair = 2 units)"
+      u3: 16 color=green badge="3:'z'" detail="Unit 3: 0x007A 'z' (shifted +1 vs rune index)"
     }
   }
-  ime: group "UTF-16 IME Boundary (Frozen 1.x)" badge="MAIN THREAD" {
-    row gap=1.6 align=center {
-      buf: box "Go UTF-8 Buffer" sub="UTF-8 bytes & runes"
-      proj: box "UTF16Len · ByteOffset" sub="Surrogate-safe bridge" fill=solid detail="Emoji = 2 UTF-16 units, 1 rune, 4 UTF-8 bytes"
-      cli: box "TextInputClient" sub="UTF-16 code units" accent detail="Synchronous main-thread protocol for macOS NSTextInputClient, Win TSF, Wayland text-input-v3"
-    }
+  api: record "sys/input Bridge" color=cyan detail="Convert at the TextInputClient boundary so emoji & CJK never corrupt carets" {
+    f1: "UTF16ByteOffset(s,3) = 5"
+    f2: "RunesInUTF16(s,3) = 2"
+    f3: "UTF16Len('A🚀z') = 4"
+    f4: "macOS · Win TSF · Wayland"
   }
 }
 
-kb.k1#e -- kb.k2#w style=dashed
-kb.k2#e -- kb.k3#w style=dashed
-ime.buf#e <-> ime.proj#w <-> ime.cli#w style=signal
+u8#e -> api.f1 style=dashed color=blue
+rn#e -> api.f2 style=dashed color=magenta
+u16#e -> api.f3 style=signal accent
+
+note u8 "Surrogate pair (2×16b) shifts 'z' to UTF-16 unit 3" side=n n=1
+note api "kit/edit handles this automatically" side=s n=2
+
+@step "1. UTF-8 bytes [0..5] (sys/spelling)" focus=[u8, api] wires=[u8->api.f1] caption="Go strings and sys/spelling.Issue index UTF-8 bytes: U+1F680 takes bytes 1..4, so 'z' starts at byte 5."
+@step "2. Go runes [0..2] (gfx/text & a11y)" focus=[rn, api] wires=[rn->api.f2] caption="CompositionClause and AccessTextRun count 32-bit runes: U+1F680 is 1 rune, so 'z' is rune 2."
+@step "3. UTF-16 units [0..3] (TextInputClient)" focus=[u16, api] wires=[u16->api.f3] caption="OS IMEs require 16-bit UTF-16 code units: U+1F680 splits into D83D + DE80, shifting 'z' to unit 3."
 ```
 
 - **Use `input.Key` + `input.ModPrimary` for shortcuts**, so Command (:kbd[⌘]) works on macOS, :kbd[Ctrl] works on Windows/Linux, and Dvorak/AZERTY users press their logical `S` key to save. Use `input.KeyCode` only for layout-independent positions (WASD movement, left vs. right modifiers, Numpad vs. top row).

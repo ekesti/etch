@@ -17,38 +17,6 @@ title = "Looking for exhaustive CLI flags, ctl commands, or API signatures?"
 These guides focus on mental models, live workflows, and practical debugging recipes. For complete `cmd/etch` subcommands, `etch.json` schemas, `etch ctl` verb/predicate tables, `ui/uitest` option fields, and the single-source-of-truth `DevWarning` catalog, see the [Tooling and Testing Reference](/reference/tooling).
 ::
 
-## Toolchain Flow
-
-```lineform
-@title "Etch CLI Toolchain Flow (Dev, Probe, Test & Release)"
-
-col gap=1.3 align=center {
-  src: chip "Source" sub="*.go · *.etch.wgsl · locales" fill=solid
-  row gap=1.8 align=start {
-    dev_col: group "Live Dev" border=dashed padding=0.7 gap=1.0 {
-      dev: box "etch dev --live" sub="Tier 0–3 · watcher" accent
-      app: box "Process A + B" sub="ETCHFRM2 SHM · Vault"
-    }
-    test_col: group "Probe & Test" border=dashed padding=0.7 gap=1.0 {
-      ctl: box "etch ctl" sub="local JSON IPC"
-      trc: box "etch trace" sub="Perfetto · gen-test"
-      tst: box "ui/uitest" sub="headless go test" fill=hatch
-    }
-    ship_col: group "Release" border=dashed padding=0.7 gap=1.0 {
-      bld: box "shaders · i18n · build" sub="AOT codegen + bundle" fill=solid
-      shp: box "sign · notarize" sub="codesign · Authenticode"
-      rel: box "package" sub=".dmg · .msi · .deb" accent
-    }
-  }
-}
-
-src#s -> [dev_col.dev#n, ship_col.bld#n] style=signal
-dev_col.dev#s -> dev_col.app#n "SHM + IPC" style=signal
-dev_col.app#e -> test_col.ctl#w "IPC" style=signal
-test_col.ctl#s -> test_col.trc#n -> test_col.tst#n style=signal
-ship_col.bld#s -> ship_col.shp#n -> ship_col.rel#n style=signal
-```
-
 ## Section Guide
 
 :::cards{cols=2}

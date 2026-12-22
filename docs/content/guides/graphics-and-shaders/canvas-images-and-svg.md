@@ -18,34 +18,7 @@ For exhaustive symbol tables (`gfx/geom`, `ui.Canvas` stacks and 16 draw ops, `u
 
 Unlike a traditional immediate-mode canvas that repaints every frame, Etch records `Node.Draw` (painted **before** children) and `Node.DrawOver` (painted **after** children inside the node's clip and layer) into a **per-node retained scene segment**. While the node is unchanged, Etch replays that GPU segment at zero CPU cost and never invokes your callback.
 
-When live data changes without changing bounds — audio waveforms, telemetry sparklines, CAD cursors — bind a `*ui.Ref` and call **`ref.RequestDraw()`** from any goroutine. Etch re-runs *only* that node's draw hooks and splices its updated segment straight into `GPUScene`, bypassing L2 builders and layout completely:
-
-```lineform
-@title "ui.Canvas Retained Segment & Ref.RequestDraw() Zero-Layout Redraw"
-
-col gap=1.5 align=center {
-  row gap=2.2 align=stretch {
-    normal: group "Normal State Update" badge="FULL L2" {
-      col gap=0.9 align=stretch {
-        st: box "State.Set" sub="Marks Scope dirty"
-        bld: box "L2 Build & Layout" sub="Reconcile + measure"
-      }
-    }
-    fast: group "Live Canvas Redraw" accent badge="0 LAYOUT" {
-      col gap=0.9 align=stretch {
-        req: box "Ref.RequestDraw()" accent sub="Goroutine-safe" detail="Enqueues pending draw without touching UI tree or key index"
-        cb: box "Draw / DrawOver" fill=dots sub="Re-encodes 1 node" detail="Runs only this node's canvas callbacks against cached layout rect"
-      }
-    }
-  }
-  seg: box "Retained Scene Segment -> GPUScene" fill=solid sub="Replayed at 0 CPU cost on idle frames" detail="Unchanged nodes skip callbacks; dirty segment updates only its local GPU range"
-}
-
-normal.st#s -> normal.bld#n
-normal.bld#s -> seg#n
-fast.req#s -> fast.cb#n style=signal accent
-fast.cb#s -> seg#n "patch segment" style=signal accent
-```
+When live data changes without changing bounds — audio waveforms, telemetry sparklines, CAD cursors — bind a `*ui.Ref` and call **`ref.RequestDraw()`** from any goroutine. Etch re-runs *only* that node's draw hooks and splices its updated segment straight into `GPUScene`, bypassing L2 builders and layout completely.
 
 ### Live Waveform Recipe
 
@@ -90,26 +63,7 @@ See [Geometry, Canvas, and Images Reference](/reference/graphics/geom-and-canvas
 
 ## Images and the 128 MiB LRU `ImageCache`
 
-Every surface owns an `ImageCache` capped at **128 MiB** (`DefaultImageCacheBudget`) and **65,535** `uint16` generational slots. Always perform image decoding off the UI thread with `ui.Task`, upload through the goroutine-safe `c.Resources()` facade, and free handles deterministically in a `ui.Use[T]` `Dispose()` hook. For fixed-size CPU bitmaps that refresh continuously (spectrograms, live previews), call **`UpdateImage`** or **`UpdateImageBytes`** to replace pixels in place with **zero GPU texture reallocations and zero L2 rebuilds**:
-
-```lineform
-@title "ImageCache 128 MiB LRU, Async ui.Task Decode & In-Place UpdateImage"
-
-col gap=1.5 align=center {
-  task: box "ui.Task (Off-UI)" sub="image.Decode PNG/JPEG" detail="Decodes compressed bytes without stalling the UI thread"
-  row gap=2.0 align=center {
-    upd: box "UpdateImage*" color=green sub="Same W×H & format" detail="Swaps pixel payload in place -> InvalidateResources() (0 L2 rebuilds)"
-    cache: store "ImageCache\n128 MiB LRU" accent fill=dots sub="65,535 slots" detail="Copies tightly packed premul RGBA8/BGRA8; trims by residency tier"
-    widget: box "ui.Image" fill=solid sub="ImageFit UV crop" detail="Reads State[ImageHandle] inside narrow ui.Scope"
-  }
-  disp: box "ui.Use.Dispose()" color=yellow sub="DeleteImage(h) via c.Resources()" detail="Deterministic unmount cleanup via retained c.Resources()"
-}
-
-task#s -> cache#n "UploadImage*" style=signal
-upd#e -> cache#w "version++" style=signal color=green
-cache#e -> widget#w "State.Set(h)" style=signal
-disp#n -> cache#s "free slot" style=dashed color=yellow
-```
+Every surface owns an `ImageCache` capped at **128 MiB** (`DefaultImageCacheBudget`) and **65,535** `uint16` generational slots. Always perform image decoding off the UI thread with `ui.Task`, upload through the goroutine-safe `c.Resources()` facade, and free handles deterministically in a `ui.Use[T]` `Dispose()` hook. For fixed-size CPU bitmaps that refresh continuously (spectrograms, live previews), call **`UpdateImage`** or **`UpdateImageBytes`** to replace pixels in place with **zero GPU texture reallocations and zero L2 rebuilds**.
 
 ### Embedded Assets (`//go:embed`) and Async Loading
 
@@ -228,31 +182,47 @@ title = "Two UploadImage lifecycle traps"
 
 `ekesti.dev/etch/gfx/svg` compiles SVG XML (`svg.Parse` / `svg.ParseBasic`) or zero-XML programmatic Go ops (`svg.NewDoc` / `svg.NewDocWith`) into a flat, immutable, goroutine-safe `*svg.Doc` IR. Parse once at package initialization and share the `*svg.Doc` across every window, theme, and DPI scale:
 
-```lineform
-@title "Pure-Go gfx/svg Compilation & GPU Curve Emission"
+```lineform inspector
+@title "Pure-Go gfx/svg Compilation & Per-Frame GPU Curve Emission"
+@port_labels
 
-col gap=1.5 align=stretch {
-  comp: group "1 · Compile Once (Startup / Package Init)" badge="IMMUTABLE IR" {
-    row gap=2.2 align=stretch {
-      src: box "SVG XML / NewDoc" sub="//go:embed or Go ops" detail="Embedded SVG bytes or programmatic svg.NewDoc / NewDocWith"
-      parse: box "DOM & CSS Cascade" sub="Parse vs ParseBasic" detail="Parse evaluates <style>, dark @media, <text>, <marker>; ParseBasic skips them for icons"
-      doc: box "*svg.Doc IR" accent fill=dots sub="Immutable · 8w cache" detail="Share across windows; (*svg.Op).ExpandStroke caches up to 8 widths/op lock-free"
+@style compile_w { style=signal color=blue }
+@style emit_w { style=signal color=cyan }
+
+row gap=2.3 align=center {
+  comp: group "1 · Startup / Init" badge="IMMUTABLE" padding=0.5 {
+    col gap=1.1 align=stretch {
+      src: box "SVG XML / NewDoc" sub="//go:embed · ops" detail="Embedded SVG bytes or zero-XML programmatic svg.NewDoc / NewDocWith"
+      parse: box "DOM & CSS Cascade" sub="Parse / ParseBasic" detail="Parse evaluates <style>, dark @media, <text>, <marker>; ParseBasic skips them for icons"
+      src#s -> parse#n id=w_parse use=compile_w
     }
   }
-  emit: group "2 · Emit Per Frame (L1 Color Cascade → L0 GPU)" badge="ZERO-ALLOC" {
-    row gap=2.2 align=stretch {
-      gpu: store "GPUScene Curves" fill=solid sub="Zero-alloc emit" detail="Zero-opacity static ops cull; dynamic L1 preserves alpha-0 fade-ins"
-      tbl: store "CurveTable" sub="64-bit Path.Hash()" detail="Interns quadratic/cubic curve contours once across instances"
-      node: box "ui.SVG Color Cascade" color=cyan sub="Tint > Cur > EnvFg" detail="Supports L1 Mix, Interactive.Fg, and Animate AnimFg with 0 L2 rebuilds"
+  doc: box "*svg.Doc IR" accent fill=dots sub="Immutable\n8w cache" size=[7.6, 5.8] ports=[
+    { id="in", side=w, label="IR", along=0.5 },
+    { id="emit", side=e, label="Emit", along=0.3 },
+    { id="hash", side=e, label="Hash", along=0.7 }
+  ] detail="Goroutine-safe across windows & DPI; (*svg.Op).ExpandStroke caches up to 8 widths/op lock-free"
+  emit: group "2 · Per-Frame Emit" badge="ZERO-ALLOC" padding=0.5 {
+    col gap=1.0 align=stretch {
+      node: box "ui.SVG Cascade" color=cyan sub="Tint > Cur > EnvFg" detail="Supports L1 Mix, Interactive.Fg, and Animate AnimFg with 0 L2 rebuilds"
+      tbl: store "CurveTable" sub="64-bit Path.Hash()" detail="Interns quadratic & cubic curve contours once across instances"
+      gpu: store "GPUScene Curves" fill=solid sub="Zero-alloc GPU emit" detail="Zero-opacity static ops cull; dynamic L1 preserves alpha-0 fade-ins"
+      node#s -> tbl#n id=w_intern use=emit_w
+      tbl#s -> gpu#n id=w_gpu style=signal
     }
   }
 }
 
-comp.src#e -> comp.parse#w style=signal
-comp.parse#e -> comp.doc#w style=signal
-comp.doc#s -> emit.node#n "Emit / StrokeWidth" style=signal
-emit.node#w -> emit.tbl#e "intern paths" style=signal
-emit.tbl#w -> emit.gpu#e style=signal
+comp.parse#e -> doc.in id=w_ir use=compile_w
+doc.emit -> emit.node#w id=w_emit use=emit_w
+doc.hash --> emit.tbl#w id=w_hash style=dashed color=cyan
+
+dim comp#w .. doc#e "Compile once (package init)" offset=-1.8 color=blue
+dim doc#w .. emit#e "Per-frame L1 -> L0 emit" offset=1.5 color=cyan
+
+@step "1. Compile Once -> *svg.Doc IR" focus=[comp.src, comp.parse, doc] wires=[w_parse, w_ir] caption="Parse //go:embed XML (Parse/ParseBasic) or build Go ops once into an immutable, cross-window *svg.Doc with a lock-free 8-width stroke cache."
+@step "2. L1 Color Cascade & 64-Bit Interning" focus=[doc, emit.node, emit.tbl] wires=[w_emit, w_hash, w_intern] caption="ui.SVG resolves Tint > CurrentColor > EnvFg on L1 (0 L2 rebuilds) and interns curve contours by 64-bit Path.Hash() in CurveTable."
+@step "3. Zero-Alloc GPUScene Emission" focus=[emit.tbl, emit.gpu] wires=[w_gpu] caption="Emits flat GPU curves directly into GPUScene; static zero-opacity ops cull while PreserveDynamicPaint keeps L1 fade-ins alive."
 ```
 
 ### Themed Icon Button with L1 Hover Color

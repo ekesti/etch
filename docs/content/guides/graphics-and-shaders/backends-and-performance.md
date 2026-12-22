@@ -46,28 +46,27 @@ Etch adapts the same `GPUScene` to each GPU's memory hierarchy without forcing p
 
 Every rendered frame, `RDGCompiler.Compile` lowers `GPUScene` into a linear `RDGPlan` with zero steady-state heap allocations. First it elides paired no-op `LayerOpPush`/`Pop` ops on **both** TBDR and IMR (opacity `1`, `BlendNormal`, no mask/blur/color-filter/cache). Then each real layer takes one of two paths:
 
-```lineform
-@title "RDGCompiler Lowering Pipeline (with Nested Offscreen RT Invariant)"
+```lineform inspector
+@title "RDGCompiler Memory Hierarchy: TBDR Tile SRAM vs IMR L2 Scratch & Nested RTs"
+@projection iso
 
-col gap=1.5 align=center {
-  row gap=2.2 align=center {
-    scene: box "GPUScene" fill=grid sub="Elides no-op LayerOpPush\n(TBDR & IMR)" detail="Retained items, spans, layer ops, and dirty ranges"
-    paths: group "Lowering Path (Nested Offscreen RT Invariant)" badge="TBDR vs IMR" {
-      col gap=1.1 align=stretch {
-        tbdr: box "TBDR Memoryless" accent sub="parentMemless && depth <= 4 && !blur && !cache" detail="Metal UMA / Vulkan local_read tile-SRAM pass inside mainFB only"
-        imr: box "Offscreen Scratch / Per-Group" sub="2 MiB / 2048² atlas or scissored per-group RT" detail="Used by IMR, blurred/cached layers, depth > 4, AND any child inside a non-memoryless offscreen RT"
-      }
-    }
-  }
-  row gap=2.2 align=stretch {
-    opt: box "Snap, Coalesce, Hoist & ComputeROIBlur" fill=dots sub="clampAndPixels · hoist skips scissored/cached" detail="Snaps ROIs to physical pixels, merges non-overlapping scratch passes, hoists top-level ScratchRT pre-passes, and schedules tight ROI blur"
-    exec: box "Backend Executor" fill=solid sub="Metal · D3D12 · Vulkan · Software" detail="Encodes linear RDGPlan into native GPU command buffers"
-  }
+stack dz=2.7 {
+  dram: plate "Offscreen Scissored Per-Group RT (DRAM)" sub="Nested RTs · non-memless child (d870e852) · 64-LRU Cache" size=[24.8, 3.2] color=magenta fill=hatch detail="Isolates nested offscreen layers, any child of a non-memoryless RT (d870e852), and persistent Node.Cache targets (not hoisted)"
+  roi: plate "ComputeROIBlur Scratch (Viewport-Clamped)" sub="ceil(Blur × 3) pad · clampAndPixels snapped" size=[24.8, 3.2] color=yellow fill=dots detail="Inserted only when blur or backdrop effects exist; snaps ROIs outward to integer physical pixels"
+  l2: plate "IMR 2 MiB L2 Scratch Atlas (2048²)" sub="Top-level transient layers · hoisted pre-pass" size=[24.8, 3.2] color=blue fill=grid detail="D3D12 & desktop Vulkan shelf-pack top-level layers into 2 MiB L2 atlas; hoistScratchPrePasses runs ahead of MainFB"
+  sram: plate "TBDR On-Chip Tile SRAM (Memoryless)" sub="0 DRAM · parentMemless && depth <= 4 · !blur !cache" size=[24.8, 3.2] accent fill=solid detail="Apple Silicon Metal UMA & Vulkan local_read keep transient layers in on-chip Tile SRAM inside MainFB"
+  mainfb: plate "MainFB Render Pass (No-Op Elided)" sub="GPUScene -> linear RDGPlan (0 steady allocs)" size=[24.8, 3.2] color=green detail="Elides opacity-1 normal-blend wrappers on both TBDR & IMR, then composites surviving layers"
 }
 
-scene#e -> [paths.tbdr#w, paths.imr#w] style=signal
-[paths.tbdr#s, paths.imr#s] -> opt#n style=signal
-opt#e -> exec#w style=signal
+note mainfb "1 · No-op elision & composite" side=e
+note sram "2 · TBDR Tile SRAM (0 DRAM)" side=e
+note l2 "3 · IMR L2 atlas (hoisted)" side=e
+note roi "4 · Tight ROI blur (snapped)" side=e
+note dram "5 · Non-memless RT & Cache" side=e
+
+@step "1. TBDR On-Chip Tile SRAM (0 DRAM)" focus=[mainfb, sram] caption="Metal UMA & TBDR Vulkan lower unblurred, uncached layers (depth <= 4, parentMemless == true) into Tile SRAM inside MainFB."
+@step "2. IMR 2 MiB L2 Scratch & Hoisting" focus=[mainfb, l2, roi] caption="D3D12 & desktop IMR pack top-level layers into a 2 MiB 2048² L2 atlas and hoist pre-passes ahead of MainFB to avoid Store->Load flushes."
+@step "3. Nested / Cached Isolation (d870e852)" focus=[mainfb, dram, roi] caption="Children inside any non-memoryless offscreen RT never lower memoryless; nested/overflowed/64-LRU Cache layers isolate in scissored RTs."
 ```
 
 Four lowering details explain almost every offscreen-cost surprise:
@@ -80,7 +79,7 @@ Four lowering details explain almost every offscreen-cost surprise:
 
 To hold 120 Hz (**8.33 ms** total), keep CPU work under **4 ms** and GPU encode + present under **3 ms**, leaving headroom for thermal and VSync variance:
 
-```lineform
+```lineform inspector
 @title "120 Hz (8.33 ms) Frame Budget Breakdown"
 
 lanes size=[37, 0] ticks=["0ms", "2.1ms", "4.2ms", "6.2ms", "8.33ms"] {
@@ -109,51 +108,43 @@ cpu.cmp -> gpu.enc style=signal
 
 When only a cursor, counter, or small widget mutates, `DirtyGrid` inflates each dirty box by **1 DIP**, merges rectangles within **16 DIPs** into at most **4 disjoint rects**, and unions the last `BufferAge - 1` frames from its 4-frame history ring. As long as merged damage stays **under 55%** of the viewport (and `BufferAge` is `1..4` with no resize), Etch scissors rendering to those rectangles and submits partial damage to the OS compositor:
 
-```lineform
-@title "DirtyGrid Partial-Damage Decision Flow"
+```lineform inspector
+@title "DirtyGrid Spatial Damage Merging & 4-Frame BufferAge Ring"
 
 row gap=2.2 align=center {
-  col gap=1.8 align=center {
-    mark: box "MarkRect & BufferAge Union" sub="1 DIP inflate · 16 DIP merge\n<= 4 disjoint rects" detail="Unions current damage with last BufferAge - 1 frames from 4-frame ring and expands intersecting blur LayerOps"
-    gate: diamond "< 55% &\nage 1..4?" accent detail="Also checks no viewport resize and no non-ExportOnly export pass"
+  vp: manual size=[23.5, 14.5] {
+    frame: group "Viewport (MainFB · < 55% Scissor Gate)" at=[0, 0] size=[23.5, 14.5] padding=0.5 border=solid {
+      r1: region "Merged #1 (<=16 DIP)" at=[1.0, 2.0] size=[10.5, 4.4] color=cyan fill=dots detail="Adjacent dirty boxes within 16 DIPs merge after +1 DIP inflate"
+      r2: region "Rect #2 (+1 DIP)" at=[13.2, 2.4] size=[8.4, 3.6] accent detail="Isolated widget mutation inflated by +1 DIP and snapped to physical px"
+      old: region "BufferAge Union (f-1)" at=[1.4, 8.2] size=[11.0, 4.2] color=yellow fill=hatch detail="Prior backbuffer damage unioned for BufferAge > 1 (up to 4 disjoint rects)"
+      clean: box "Untouched (Skipped)" at=[14.2, 8.4] size=[7.8, 3.8] border=dashed detail="Not rasterized during scissored partial Present1 pass"
+    }
   }
-  out: group "Scissor Decision" badge="4-FRAME RING" {
-    col gap=1.8 align=stretch {
-      part: box "Partial Scissor" accent fill=dots sub="<= 4 disjoint rects\n+ Present1" detail="Clips RDG passes to dirty rects and submits partial damage"
-      full: box "Full-Frame Render" fill=hatch sub="Unclipped MainFB pass\n>= 55% or resize / age" detail="Triggered on >= 55% damage, resize, or BufferAge 0 / > 4"
+  col gap=1.3 align=stretch {
+    ring: record "4-Frame History Ring" accent detail="Resolve(BufferAge) unions the last BufferAge - 1 frames; BufferAge 0 or > 4 triggers full frame" {
+      s3: "f-3 · oldest slot" color=blue
+      s2: "f-2 · age=3 union" color=yellow
+      s1: "f-1 · age=2 union" color=yellow badge="UNION"
+      s0: "f   · current (<=4)" color=cyan badge="ACTIVE"
+    }
+    rule: record "Partial vs Full Gate" detail="Promotes to unclipped MainFB on >= 55% area, resize, non-ExportOnly export, or invalid BufferAge" {
+      part: "< 55% & age 1..4 -> Present1" color=green badge="SCISSOR"
+      full: ">= 55% or resize -> Full FB" color=red badge="FULL"
     }
   }
 }
 
-mark#s -> gate#n style=signal
-gate#e -> out.part#w "yes" style=signal accent
-gate#e --> out.full#w "no"
+dim vp.frame.r1#w .. vp.frame.r1#e "+1 DIP inflate · <=16 DIP merge" offset=-1.5 color=cyan
+dim vp.frame#w .. vp.frame#e "Merged area < 55% -> <= 4 disjoint scissor rects" offset=1.2 color=green
+
+@step "1. +1 DIP Inflate & 16 DIP Merge (Frame f)" focus=[vp.frame.r1, vp.frame.r2, ring] caption="Each dirty rect inflates by +1 DIP; rects within 16 DIPs coalesce into at most 4 disjoint rectangles in current ring slot f."
+@step "2. BufferAge Union -> Scissored Present1" focus=[vp.frame.r1, vp.frame.r2, vp.frame.old, vp.frame.clean, ring, rule] caption="For BufferAge 1..4, DirtyGrid unions missed prior slots (f-1..f-3). Under 55% area, RDG scissors passes and skips untouched pixels."
+@step "3. >= 55% Area, Resize, or Age 0/>4 -> Full FB" focus=[vp.frame, rule] caption="If unioned damage reaches 55% of viewport, window resizes, or BufferAge is 0 / > 4, Etch promotes cleanly to an unclipped full-frame pass."
 ```
 
 ## Opt-In Static Layer Caching (`Node.Cache`)
 
-For visually heavy static subtrees (cards with shadows, gradients, badges, and many child primitives) that translate, fade, or zoom on L1, call **`h.Cache()`** (`ui.CacheLayer`) or **`h.Cache(ui.CacheScaled)`**:
-
-```lineform
-@title "Node.Cache() (CacheLayer / CacheScaled) Hash, Hit, Miss & 64-Entry LRU"
-
-row gap=2.4 align=center {
-  col gap=1.8 align=center {
-    hash: box "syncCachedLayers (L1)" sub="Local-space FNV-1a hash\nauto-bypass > 4096² / rot" detail="Ignores outer translate, outer opacity/blend/color-filter, and non-clipping rect clips; auto-bypasses on rot/shear/persp, backdrop, or > 4096² px"
-    gate: diamond "Cache Hit &\nCacheDimsMatch?" accent detail="CacheLayer requires exact px; CacheScaled allows [0.5x, 2.0x] with bilinear resampling"
-  }
-  res: group "Lookup Outcome" badge="64-ENTRY LRU" {
-    col gap=1.8 align=stretch {
-      hit: box "Cache Hit" color=green fill=dots sub="1 quad blit · keeps bitmap glyphs\nCachedLayerHits++" detail="IsDescendantOfHitCache skips child passes; CachedLayerHits++"
-      miss: box "Cache Miss" color=yellow fill=hatch sub="Persistent scissored RT (not hoisted)\n120 idle frames · Misses++" detail="Rasterizes subtree once; 64-entry LRU / 120 idle frames per renderer; CachedLayerMisses++"
-    }
-  }
-}
-
-hash#s -> gate#n style=signal
-gate#e -> res.hit#w "hit" style=signal color=green
-gate#e --> res.miss#w "miss" color=yellow
-```
+For visually heavy static subtrees (cards with shadows, gradients, badges, and many child primitives) that translate, fade, or zoom on L1, call **`h.Cache()`** (`ui.CacheLayer`) or **`h.Cache(ui.CacheScaled)`**.
 
 - **Exact reuse & scale tolerance:** `CacheLayer` reuses the bitmap across outer translations, opacity/blend/color-filter changes, and non-clipping scroll clips while physical pixel dimensions match. `CacheScaled` extends reuse across smooth scaling within **`[0.5x, 2.0x]`** (`CacheDimsMatch`) with bilinear resampling — and both modes **keep crisp native bitmap glyphs** instead of snapping text to vector outlines.
 - **Bounded LRU eviction:** Across all 4 backends (**Metal**, **D3D12**, **Vulkan**, **Software**), `cacheRTs` evicts entries idle for **120 frames**, LRU-evicts past **64 entries**, and clears on residency drop or `App.OnMemoryWarning`.
@@ -161,30 +152,7 @@ gate#e --> res.miss#w "miss" color=yellow
 
 ## Visibility Culling and L2 Motion Performance Guards
 
-Per rendered frame, `SelectSceneCullMode` picks between `CullCPU` (zero-alloc CPU draw list) and `CullGPU` (compute culling) using `s.motionActive.Load()` (true for *any* active continuous motion — scroll, spring, pan, or L2 follow-up), dirty area fraction, and TBDR vs IMR thresholds. In dev mode and `uitest`, Etch also enforces zero-production-overhead **L2 motion guards** (`l2_anim_heavy_scope` and `frequent_root_rebuild`) to catch accidental 60–144 Hz Go rebuild loops early:
-
-```lineform
-@title "SelectSceneCullMode (CPU vs GPU) & L2 Motion Performance Guards"
-
-col gap=1.6 align=stretch {
-  cull: group "L0 Visibility Culling" badge="PER FRAME" {
-    row gap=2.8 align=stretch {
-      sel: box "SelectSceneCullMode" accent sub="motionActive >= 256 -> GPU · Partial <= 1,000 TBDR / 5,000 IMR" detail="Partial <= 1,000 TBDR / 5,000 IMR -> CPU; Full < 1,000 -> CPU; else GPU"
-      pass: box "Pass A + Pass B" fill=solid sub="Opaque depth + PSO buckets · KindCustom -> CPU" detail="KindCustom always runs on CPU draw-list path for deterministic PSO/texture order"
-    }
-  }
-  guards: group "L2 Motion Perf Guards (Dev / uitest)" badge="0 PROD COST" {
-    row gap=2.8 align=stretch {
-      heavy: box "l2_anim_heavy_scope" color=yellow sub="Root >20 or child >32 nodes / >500µs (>=3 frames)" detail="Fires on root (>20 nodes) or child (>32 nodes or >20 nodes & >500µs for >=3 frames)"
-      rootw: box "frequent_root_rebuild" color=red sub="Root >32 nodes >=10x / 250ms (no input/resize)" detail="Catches State.Set / WakeAfter frame loops without input or resize"
-    }
-  }
-}
-
-cull.sel#e -> cull.pass#w style=signal
-cull.sel#s --> guards.heavy#n "L2 rebuild?"
-cull.pass#s --> guards.rootw#n "root churn?"
-```
+Per rendered frame, `SelectSceneCullMode` picks between `CullCPU` (zero-alloc CPU draw list) and `CullGPU` (compute culling) using `s.motionActive.Load()` (true for *any* active continuous motion — scroll, spring, pan, or L2 follow-up), dirty area fraction, and TBDR vs IMR thresholds. In dev mode and `uitest`, Etch also enforces zero-production-overhead **L2 motion guards** (`l2_anim_heavy_scope` and `frequent_root_rebuild`) to catch accidental 60–144 Hz Go rebuild loops early.
 
 Reactive expression capacities are **root-wide** (`ui/view.go`): `ui.Mix` color expressions draw from a deduplicated 20-bit generational pool (**1,048,575 slots**, auto-swept on channel release), `Channel` expressions grow dynamically with `ChannelID.Slot()`, and frame `dt` clamps to **`[1 ms, 33 ms]`** so springs never explode after OS sleep or debugger pauses.
 
@@ -224,32 +192,6 @@ title = "No desktop backend override env var"
 +++
 There is **no** `ETCH_BACKEND` or `ETCH_SOFTWARE` env var for desktop windows. Explicit backend selection exists only in headless tests (`uitest.BackendSoftware` / `uitest.BackendNoop`) and `etch ctl screenshot --backend`.
 ::
-
-```lineform
-@title "GPU Startup, Device-Lost Recovery & Software Fallback"
-
-@style err {
-  style=dashed
-  color=red
-}
-
-grid cols=3 col_gap=2.2 row_gap=2.0 align=center {
-  init: chip "Startup" row=1 col=1 fill=solid detail="Resolves backend preference (auto)"
-  probe: diamond "GPU Init?" row=1 col=2 detail="macOS Metal->Vulkan->SW · Win D3D12->SW · Linux Vulkan->SW"
-  active: box "Active GPU" row=1 col=3 accent sub="Presenting frames" detail="Healthy GPU swapchain presenting frames"
-
-  retry: diamond "Single Retry?" row=2 col=3 detail="Destroys lost renderer, marks pools dirty, retries GPU once"
-  sw: box "Software" row=3 col=2 fill=hatch sub="Permanent CPU fallback" detail="Deterministic pure-Go CPU fallback for this surface"
-}
-
-init#e -> probe#w style=signal
-probe#e -> active#w "OK" style=signal accent
-active#s --> retry#n "ErrDeviceLost" use=err
-retry#e -> active#e "recreate OK" style=signal curve=smooth
-probe#s --> sw#n "init failed" use=err
-active#s --> sw#e "early error" use=err
-retry#w --> sw#e "retry failed" use=err
-```
 
 - **First-frame safety net:** Any non-skipped GPU error before the first presented frame switches that surface permanently to `Software`.
 - **Single retry:** `ErrDeviceLost` increments `DeviceLostCount`, marks full pool and damage state dirty, destroys the lost renderer, and retries GPU creation **once**. A second failure switches permanently to `Software`.
