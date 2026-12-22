@@ -390,14 +390,14 @@ Three lightweight state machines keep frame bandwidth and idle memory footprint 
 
 col gap=1.4 align=stretch {
   dg: group "DirtyGrid (4-Frame Ring) and Pacer" padding=0.8 {
-    row gap=1.3 align=center {
-      ring: store "DirtyGrid" sub="4-frame age ring\n<=4 rects · 16 DIP" fill=solid
-      res: diamond "Resolve(Age)\nArea >= 55%?"
-      col gap=0.9 align=stretch {
+    grid cols=2 col_gap=1.8 row_gap=1.0 align=center {
+      ring: store "DirtyGrid" row=1 col=1 sub="4-frame age ring\n<=4 rects · 16 DIP" fill=solid
+      res: diamond "Resolve(Age)\nArea >= 55%?" row=1 col=2
+      pacer: box "pacing.Pacer" row=2 col=1 sub="FrameWaiter · IdleSkip" accent
+      col row=2 col=2 gap=0.8 align=stretch {
         part: chip "Scissored Rects" color=green
         full: chip "Full-Frame Pass" color=yellow
       }
-      pacer: box "pacing.Pacer" sub="FrameWaiter · IdleSkip" accent
     }
   }
   rs: group "pacing.Residency (Monotonic · 0 Goroutines · 1 One-Shot Timer)" padding=0.8 {
@@ -412,10 +412,10 @@ col gap=1.4 align=stretch {
 }
 
 dg.ring#e -> dg.res#w style=signal
-dg.res#n -> dg.part#w "< 55%" color=green
-dg.res#s -> dg.full#w ">= 55%" color=yellow
-dg.part#e -> dg.pacer#w
-dg.full#e -> dg.pacer#w
+dg.res#s -> dg.part#n "< 55%" color=green
+dg.res#e -> dg.full#e ">= 55%" color=yellow
+dg.part#w -> dg.pacer#e
+dg.full#w -> dg.pacer#e
 dg.pacer#s -> rs.r0#n "idle timer" style=dashed
 rs.r0#e -> rs.r1a#w
 rs.r1a#e -> rs.r1b#w

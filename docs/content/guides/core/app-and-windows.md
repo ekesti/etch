@@ -173,17 +173,17 @@ Setting `WindowOptions.StateKey` (for example, `StateKey: "main"`) remembers and
 ```lineform
 @title "Persisting Window State (StateKey)"
 
-col gap=1.6 align=center {
-  cap: group "Capture Path" badge="DEBOUNCED" dir=lr gap=1.5 {
+col gap=1.5 align=center {
+  cap: group "Capture Path" badge="DEBOUNCED" dir=lr gap=1.1 {
     mv: box "OnMove / OnResize" sub="normal bounds only"
     deb: box "300ms Debounce" sub="coalesces drag frames" fill=dots
     st: store "WindowStateStore" sub="DIP + PixelX/Y/W/H" accent
   }
-  rst: group "Restore Path" badge="NEXT LAUNCH" dir=lr gap=1.5 {
-    nw: box "NewWindow(StateKey)" sub="overrides opts"
+  rst: group "Restore Path" badge="NEXT LAUNCH" dir=lr gap=1.1 {
+    nw: box "NewWindow\n(StateKey)" sub="overrides opts"
     chk: diamond "≥100×50 DIP\nin WorkArea?"
     col gap=0.9 align=stretch {
-      clm: box "Clamp to WorkArea" sub="restore bounds" fill=solid
+      clm: box "Clamp WorkArea" sub="restore bounds" fill=solid
       ctr: box "Keep Size & Center" sub="primary display" fill=hatch
     }
   }

@@ -163,9 +163,10 @@ lang = "go"
 | **`OnBeforeClose` veto (`return false`)** | Supported | Supported | Ignored on compositor-initiated dismiss |
 | **`Shadow: true` chrome** | Content-shaped shadow + subtle hairline (skip outer border) | System menu corner rounding + outline border | Draw own rounded background, border, and shadow |
 | **`Popover: true` / `Vibrancy`** | Native `NSPopover` / vibrancy (`ShowsMaterial == true`) | `Popover` ignored; vibrancy on Win 11 22H2+ | Draw own surface when `!c.Env().ShowsMaterial` |
+| **In-place `SetAnchor` (`CanSetAnchor`)** | Supported (`true`) | Supported (`true`) | Requires `xdg_popup` v3+ (`false` below v3) |
 | **Parent active appearance** | Parent stays `c.Env().Active == true` while child flyout is focused | Parent stays `c.Env().Active == true` | Parent stays `c.Env().Active == true` |
 
-### `ui.Ctx.OpenFlyout`, `ui.FlyoutSpec` (17 Fields) & `*ui.Flyout` (7 Methods)
+### `ui.Ctx.OpenFlyout`, `ui.FlyoutSpec` (17 Fields) & `*ui.Flyout` (8 Methods)
 
 Prefer `c.OpenFlyout` (or `root.OpenFlyout`) inside `ui` code: it automatically enables `FitContent: true`, sets `DisableDevControl: true`, and **shares the parent root's `*text.System`, GPU `Resources`, and active `ui.Provide` context** (captured from build stack or dispatch scope). Returns `nil` when headless or unsupported (in `uitest`, call `tv.EnableFlyouts()`).
 
@@ -196,10 +197,13 @@ func (h *Flyout) Show(focus bool)                       // focus=true -> Show();
 func (h *Flyout) Focus()
 func (h *Flyout) Close()
 func (h *Flyout) Invalidate()
-func (h *Flyout) SetAnchor(a geom.RectF)                // Live repositioning during scroll/drag
+func (h *Flyout) CanSetAnchor() bool                    // false if closed or Wayland xdg_popup < v3
+func (h *Flyout) SetAnchor(a geom.RectF)                // Atomic re-anchor (+ FitContent flush if invalidated)
 func (h *Flyout) OnBeforeClose(fn func() bool) (off func())
 func (h *Flyout) OnClosed(fn func()) (off func())
 ```
+
+When a `FitContent` flyout's content and anchor change together, call `h.Invalidate()` followed by `h.SetAnchor(rect)`: `SetAnchor` synchronously flushes the pending invalidation, measures the updated content against the new anchor's `WorkArea`, and runs a single `placeFlyout` (`fitAndPlaceFlyout`) so the window moves and resizes atomically without a 1-frame size or flip jump. Closing or detaching a flyout synchronously destroys any owned host GPU renderer on its `Surface`.
 
 ### Live-Mode Proxying (`go tool etch dev`)
 
@@ -303,7 +307,7 @@ title = "Overlay, flyout, and portal sharp corners"
 +++
 1. **`NewFlyout` requires XOR(`Parent`, `Tray`):** Setting neither or both returns an error.
 2. **Always nil-check `c.OpenFlyout`:** Returns `nil` when headless or unsupported (including `uitest` unless `tv.EnableFlyouts()` is called).
-3. **Always close `*ui.Flyout` on unmount:** Retain the handle inside a `ui.Use[T]` struct with a `Dispose()` method that calls `f.Close()`, or the child OS window leaks when its trigger unmounts.
+3. **Always close `*ui.Flyout` on unmount:** Retain the handle inside a `ui.Use[T]` struct with a `Dispose()` method that calls `f.Close()`, or the child OS window (and its owned host GPU renderer) leaks when its trigger unmounts. Check `f.CanSetAnchor()` before reusing a live flyout across anchors on Wayland (`xdg_popup` < v3 requires close + reopen).
 4. **Check `c.Env().ShowsMaterial` before painting `.Bg()` in vibrant/popover flyouts:** Paint `ui.Transparent()` when `true` so OS glass/popover material shows through; paint an opaque surface fallback when `false`.
 5. **`Modal: true` does NOT trap :kbd[Tab] focus:** Always pair `Modal: true` with `FocusTrap: true` for modal dialogs.
 6. **`DismissOnOutside` fires on primary button (`Button == 0`) only:** Right-clicks and middle-clicks do not dismiss.

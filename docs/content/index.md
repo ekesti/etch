@@ -60,13 +60,13 @@ lead = "Build for macOS, Windows, and Linux from any machine, with no C compiler
 ```lineform
 @title "Zero-CGO Cross-Compilation and Backend Selection"
 
-row gap=1.5 align=center {
-  col gap=1.4 align=stretch {
+row gap=1.1 align=center {
+  col gap=1.3 align=stretch {
     src: box "main.go" sub="your app" detail="Pure Go application source with zero CGO"
     etch: box "Etch" sub="ui · motion · gfx · kit" detail="Pure Go framework and OS bindings"
   }
   build: box "go build" sub="any OS / arch" fill=solid detail="Cross-compile macOS, Windows, and Linux from one machine"
-  bin: box "app" sub="one binary" size=[7.0, 4.4] accent detail="Self-contained native executable with embedded AOT shaders"
+  bin: box "app" sub="one binary" size=[6.2, 4.2] accent detail="Self-contained native executable with embedded AOT shaders"
   gpu: group "picked at startup" padding=0.7 {
     col gap=0.9 align=stretch {
       metal: box "Metal 3" sub="macOS" detail="TBDR memoryless tile layers and UMA zero-copy"

@@ -122,7 +122,7 @@ place.s2#s -> place.s3#n "still?" style=signal
 place.s3#w -> place.s4#e "too big?" style=signal
 ```
 
-When the parent window moves or resizes, Etch re-places open flyouts automatically. While scrolling or dragging an anchor element inside the parent, call `flyout.SetAnchor(bounds)` (or `win.SetAnchor(rect)`) to track it live.
+When the parent window moves or resizes, Etch re-places open flyouts automatically. While scrolling or dragging an anchor element inside the parent—or reusing a live flyout for a sibling trigger—call `flyout.SetAnchor(bounds)` (or `win.SetAnchor(rect)`). When you call `flyout.Invalidate()` followed by `flyout.SetAnchor(bounds)` on a `FitContent` flyout, Etch flushes the pending invalidation, re-measures against the new anchor's `WorkArea`, and moves and resizes the window atomically in one placement step without a 1-frame size or flip jump. Check `flyout.CanSetAnchor()` when deciding whether in-place repositioning is available on the active backend.
 
 ### Focus, Dismissal, and Platform Chrome
 
@@ -140,7 +140,7 @@ Platform window managers differ on shadows, rounding, vibrancy, and outside clic
 `Shadow: true` applies native menu corner rounding and an outline border automatically. Outside clicks dismiss the flyout without passing through.
 ::
 ::tab{label="Linux" value="linux" badge="Wayland"}
-Wayland compositors do not clip flyouts to `CornerRadius`, draw menu borders, or honor `OnBeforeClose` vetoes on compositor-initiated popup dismissal. Draw your own rounded background, border, and shadow whenever `!c.Env().ShowsMaterial`.
+Wayland compositors do not clip flyouts to `CornerRadius`, draw menu borders, or honor `OnBeforeClose` vetoes on compositor-initiated popup dismissal, and compositors exposing `xdg_popup` below v3 cannot reposition a live popup in place (`CanSetAnchor()` returns `false`). Draw your own rounded background, border, and shadow whenever `!c.Env().ShowsMaterial`.
 ::
 :::
 

@@ -187,7 +187,7 @@ overlay.AttachHoverCard(c, authorLink, func(c *ui.Ctx, hc overlay.HoverCardConte
 Two desktop-grade behaviors make nested menus feel native:
 
 - **Safe-triangle submenu grace:** Moving the pointer diagonally toward an open submenu grants a **`600 ms`** safe-triangle grace window before switching, while moving straight down to a sibling row closes the prior submenu after **`220 ms`**.
-- **Seamless `Flyout: true` OS upgrade:** Setting `Flyout: true` hosts root menus and submenus in native OS child windows (`c.OpenFlyout`) that escape the host window frame with OS shadows, vibrancy (`FlyoutMaterial`), and automatic RTL `AnchorStart` / `AnchorEnd` mirroring—falling back cleanly to `Node.Portal` in headless `uitest` unless `tv.EnableFlyouts()` is enabled.
+- **Seamless `Flyout: true` OS upgrade:** Setting `Flyout: true` hosts root menus and submenus in native OS child windows (`c.OpenFlyout`) that escape the host window frame with OS shadows, vibrancy (`FlyoutMaterial`), and automatic RTL `AnchorStart` / `AnchorEnd` mirroring—reusing the open submenu flyout window in place across sibling items via atomic `FitContent` re-anchoring (whenever `CanSetAnchor()` holds) to avoid window flicker and GPU surface churn, and falling back cleanly to `Node.Portal` in headless `uitest` unless `tv.EnableFlyouts()` is enabled.
 
 ```lineform
 @title "Menu Safe-Triangle Submenu Grace & Flyout: true OS Upgrade"
