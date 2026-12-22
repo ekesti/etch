@@ -127,22 +127,26 @@ Generated `catalog_gen.go` files automatically register your supported languages
 ```lineform
 @title "Live SetLocale & ctl i18n Cascade (Menus, UI Env & RTL)"
 
-col gap=1.5 align=center {
-  trig: row gap=1.4 align=stretch {
-    t1: box "locale.SetLocale" sub="Persisted override"
-    t2: box "OS Preferences" sub="Live on macOS & Win"
-    t3: box "etch ctl i18n" sub="Transient dev override" accent
+row gap=1.8 align=center {
+  trig: group "Triggers" padding=0.7 {
+    col gap=1.1 align=stretch {
+      t1: box "locale.SetLocale" sub="Persisted override"
+      t2: box "OS Preferences" sub="Live on macOS & Win"
+      t3: box "etch ctl i18n" sub="Transient dev override" accent
+    }
   }
-  res: box "sys/locale Resolver" fill=solid sub="Languages match · en-XA/ar-XB · ETCH_DIRECTION" detail="Precedence: ctl i18n > post-ready SetLocale > ETCH_LOCALE > saved > OS PreferredLanguages > fallback"
-  out: row gap=1.4 align=stretch {
-    o1: box "Menus & Dialogs" sub="Relabels Role items" color=cyan
-    o2: box "ui.Root onEnvChanged" sub="Invalidates c.Env()" color=green
-    o3: box "Logical RTL Mirror" sub="Row·Grid·For·Portal" color=yellow
+  res: box "sys/locale Resolver" fill=solid sub="Languages · en-XA/ar-XB\nETCH_DIRECTION" detail="Precedence: ctl i18n > post-ready SetLocale > ETCH_LOCALE > saved > OS PreferredLanguages > fallback"
+  out: group "Live Cascade" padding=0.7 {
+    col gap=1.1 align=stretch {
+      o1: box "Menus & Dialogs" sub="Relabels Role items" color=cyan
+      o2: box "ui.Root onEnvChanged" sub="Invalidates c.Env()" color=green
+      o3: box "Logical RTL Mirror" sub="Row · Grid · For · Portal" color=yellow
+    }
   }
 }
 
-[trig.t1#s, trig.t2#s, trig.t3#s] -> res#n style=signal
-res#s -> [out.o1#n, out.o2#n, out.o3#n] style=signal accent
+[trig.t1#e, trig.t2#e, trig.t3#e] -> res#w style=signal
+res#e -> [out.o1#w, out.o2#w, out.o3#w] style=signal accent
 ```
 
 ### Controlling App Locale and Testing Pseudo-Locales

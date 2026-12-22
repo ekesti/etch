@@ -43,25 +43,34 @@ Native OS text shaping (`ekesti.dev/etch/gfx/text`: `System`, `Style`, `Params`,
 ```lineform
 @title "Graphics Primitive Selector (Stateless Scene vs c.Resources() Handles)"
 
-row gap=2.2 align=center {
+col gap=1.4 align=center {
   need: box "Render Need" accent sub="L2 builder or Draw" detail="Select the narrowest primitive that satisfies your visual requirement"
-  col gap=0.9 align=stretch {
-    n_node: box "ui.Node" sub="Chrome · Blur · Clips" detail="Bg, BgBrush, Border, Shadow, Material, BackdropFilters; zero-rebuild L1 motion"
-    n_canvas: box "ui.Canvas" sub="Retained 2D · Draw" detail="Node.Draw / DrawOver segments; Ref.RequestDraw() skips builder and layout"
-    n_svg: box "ui.SVG" sub="Pure-Go · Curves" detail="Immutable *svg.Doc via Parse / ParseBasic / NewDoc; cached stroke expansion"
-    n_img: box "ui.Image" sub="128 MiB LRU Bitmaps" detail="UploadImage* / UpdateImage* backed by per-surface ImageCache"
-    n_shader: box "ui.Shader" sub="AOT WGSL · Params" detail="*.etch.wgsl via etch shaders; 12-float Params, L1 UniformChannels, Tex0..Tex3"
-    n_tex: box "ui.Texture" sub="Zero-Copy GPU IO" detail="RegisterTexture / UpdateTexture; IOSurface, DXGI, VkImage, DMABuf, CPU buffer"
-  }
-  col gap=2.2 align=stretch {
-    scene: store "GPUScene -> RDG" accent fill=solid sub="4 L0 backends" detail="Metal 3, Direct3D 12, Vulkan 1.3, and Software Reference Oracle"
-    res: store "c.Resources()" fill=dots sub="65,535 slots / reg" detail="Goroutine-safe ImageCache, MaterialRegistry, TextureRegistry, UseShader"
+  row gap=1.6 align=center {
+    direct: group "Stateless Scene" badge="NO HANDLE" padding=0.7 {
+      col gap=1.0 align=stretch {
+        n_node: box "ui.Node" sub="Chrome · Blur · Clips" detail="Bg, BgBrush, Border, Shadow, Material, BackdropFilters; zero-rebuild L1 motion"
+        n_canvas: box "ui.Canvas" sub="Retained 2D · Draw" detail="Node.Draw / DrawOver segments; Ref.RequestDraw() skips builder and layout"
+        n_svg: box "ui.SVG" sub="Pure-Go · Curves" detail="Immutable *svg.Doc via Parse / ParseBasic / NewDoc; cached stroke expansion"
+      }
+    }
+    col gap=2.0 align=stretch {
+      scene: store "GPUScene -> RDG" accent fill=solid sub="4 L0 backends" detail="Metal 3, Direct3D 12, Vulkan 1.3, and Software Reference Oracle"
+      res: store "c.Resources()" fill=dots sub="65,535 slots / reg" detail="Goroutine-safe ImageCache, MaterialRegistry, TextureRegistry, UseShader"
+    }
+    managed: group "Handle-Backed" badge="RESOURCES" padding=0.7 {
+      col gap=1.0 align=stretch {
+        n_img: box "ui.Image" sub="128 MiB LRU Bitmaps" detail="UploadImage* / UpdateImage* backed by per-surface ImageCache"
+        n_shader: box "ui.Shader" sub="AOT WGSL · Params" detail="*.etch.wgsl via etch shaders; 12-float Params, L1 UniformChannels, Tex0..Tex3"
+        n_tex: box "ui.Texture" sub="Zero-Copy GPU IO" detail="RegisterTexture / UpdateTexture; IOSurface, DXGI, VkImage, DMABuf, CPU buffer"
+      }
+    }
   }
 }
 
-need#e -> [n_node#w, n_canvas#w, n_svg#w, n_img#w, n_shader#w, n_tex#w]
-[n_node#e, n_canvas#e, n_svg#e] -> scene#w style=signal
-[n_img#e, n_shader#e, n_tex#e] -> res#w
+need#w -> direct#n:0.55 "stateless"
+need#e -> managed#n:0.55 "handles"
+[direct.n_node#e, direct.n_canvas#e, direct.n_svg#e] -> scene#w style=signal
+[managed.n_img#w, managed.n_shader#w, managed.n_tex#w] -> res#e
 res#n -> scene#s "handles" style=signal
 ```
 

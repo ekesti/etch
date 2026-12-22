@@ -36,22 +36,26 @@ For human-first mental models, walkthroughs, and visual architecture guides, sta
 ```lineform
 @title "Value Lifetimes & Thread-Safety Boundary"
 
-col gap=2.4 align=stretch {
-  safe_rec: record "Cross-Frame & Goroutine-Safe" detail="Safe to hold across frames or call from any goroutine" {
-    plain: "Size · Color · RectF · Spec" color=green badge="VALUE"
-    retained: "State[T] · Ref cmds · ScrollState" color=cyan badge="SYNC"
-    handles: "Window · Flyout · Root · ImageHandle" color=blue badge="HANDLE"
+row gap=2.8 align=center {
+  safe: group "Cross-Frame & Goroutine-Safe" padding=0.8 detail="Safe to hold across frames or call from any goroutine" {
+    col gap=1.2 align=stretch {
+      plain: box "Plain Values" badge="VALUE" color=green sub="Size · Color\nRectF · Spec"
+      retained: box "Retained Controllers" badge="SYNC" color=cyan sub="State[T] · Ref cmds\nScrollState"
+      handles: box "OS & GPU Handles" badge="HANDLE" color=blue sub="Window · Flyout\nRoot · ImageHandle"
+    }
   }
-  ui_rec: record "UI Thread Only (Build & Draw)" accent detail="Scratch-arena backed values valid only during synchronous build or Draw" {
-    frame: "*Ctx · Node · Channel · *Canvas" color=yellow badge="SCRATCH"
-    queries: "State.Get(c) · Ref.Bounds/ContentBounds" color=yellow
-    loop: "etch.App.Run() on main()" badge="MAIN"
+  ui_g: group "UI Thread Only (Build & Draw)" accent padding=0.8 detail="Scratch-arena backed values valid only during synchronous build or Draw" {
+    col gap=1.2 align=stretch {
+      frame: box "Per-Frame Scratch" badge="SCRATCH" color=yellow sub="*Ctx · Node\nChannel · *Canvas"
+      queries: box "Reactive & Geometry" color=yellow sub="State.Get(c)\nRef.Bounds / ContentBounds"
+      loop: box "Main Event Loop" badge="MAIN" sub="etch.App.Run()\non main()"
+    }
   }
 }
 
-safe_rec#s:0.2 -> ui_rec#n:0.2 "copy value" style=dashed
-safe_rec#s:0.5 -> ui_rec#n:0.5 "Set / Update / Post" style=signal accent
-safe_rec#s:0.8 -> ui_rec#n:0.8 "marshal to main" style=dashed
+safe.plain#e -> ui_g.frame#w "copy value" style=dashed
+safe.retained#e -> ui_g.queries#w "Set / Update / Post" style=signal accent
+safe.handles#e -> ui_g.loop#w "marshal to main" style=dashed
 ```
 
 | Category | Representative Types | Lifetime and Thread Rule |

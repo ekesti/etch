@@ -170,25 +170,26 @@ ui.Col(c).Size(ui.Fill, ui.Px(400)).Scroll().Body(func() {
 ```lineform
 @title "Node.OnPan Slop Disambiguation, Capture, EMA Velocity & Click Fallback"
 
-col gap=1.6 align=center {
-  down: box "OnPointerDown (Button Match)" accent sub="SetCapture · record StartX/Y" detail="Marks node Opaque + FlagCapturable and suppresses propagation"
-  slop: diamond "hypot(DX, DY)\n>= Slop (4 DIP)?" detail="Checks circular distance on OnPointerMove; Slop < 0 starts immediately"
-  row gap=2.2 align=start {
-    clk: box "OnPointerUp Before Slop" sub="ReleaseCapture → OnClick" detail="Fires PanOpts.OnClick fallback without emitting PanStart"
-    drag: group "Active Pan Gesture" badge="CAPTURED" {
-      col gap=1.0 align=stretch {
-        start: box "PanStart + DragCursor" accent sub="Step = (DX, DY)" detail="Switches cursor to DragCursor and fires PanStart once"
-        move: box "PanMove + EMA Velocity" fill=dots sub="v = 0.55·prev + 0.45·inst" detail="Streams StepX/StepY and smoothed VelX/VelY for 0.5ms < dt < 250ms"
-        end: box "PanEnd / PanCancel" fill=solid sub="ReleaseCapture + IdleCursor" detail="Restores idle Cursor; Disabled mid-drag fires PanCancel"
-      }
+col gap=2.0 align=center {
+  row gap=1.6 align=center {
+    down: box "OnPointerDown" accent sub="Button Match · SetCapture\nrecord StartX/Y" detail="Marks node Opaque + FlagCapturable and suppresses propagation"
+    slop: diamond "hypot(DX, DY)\n>= Slop (4 DIP)?" detail="Checks circular distance on OnPointerMove; Slop < 0 starts immediately"
+    clk: box "OnPointerUp\nBefore Slop" sub="ReleaseCapture\n→ OnClick fallback" detail="Fires PanOpts.OnClick fallback without emitting PanStart"
+  }
+  drag: group "Active Pan Gesture" badge="CAPTURED" {
+    row gap=1.4 align=stretch {
+      start: box "PanStart + DragCursor" accent sub="Step = (DX, DY)" detail="Switches cursor to DragCursor and fires PanStart once"
+      move: box "PanMove + EMA Velocity" fill=dots sub="v = 0.55·prev + 0.45·inst" detail="Streams StepX/StepY and smoothed VelX/VelY for 0.5ms < dt < 250ms"
+      end: box "PanEnd / PanCancel" fill=solid sub="ReleaseCapture\n+ IdleCursor" detail="Restores idle Cursor; Disabled mid-drag fires PanCancel"
     }
   }
 }
 
-down#s -> slop#n
-slop#w -> clk#n "No + Up"
-slop#e -> drag.start#n "Yes" style=signal
-drag.start -> drag.move -> drag.end style=signal
+down#e -> slop#w
+slop#e -> clk#w "No + Up"
+slop#s -> drag.start#n "Yes" style=signal
+drag.start#e -> drag.move#w style=signal
+drag.move#e -> drag.end#w style=signal
 ```
 
 Pair `Node.OnPan` with an L1 `ui.Spring` (setting `Instant: true` during drag for 1:1 tracking and releasing into a `.ForDIP()` glide spring on `PanEnd`):

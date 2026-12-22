@@ -79,25 +79,27 @@ nav.Tabs(c, tab, tabs, func(c *ui.Ctx, api nav.TabsAPI[string]) {
 ```lineform
 @title "Segmented L1 Spring Indicator & Toolbar ui.Provide Registration"
 
-row gap=2 align=stretch {
-  seg: group "nav.Segmented[T] (L1 Spring)" {
-    col gap=1.3 align=stretch {
-      meas: box "Active Item Rect" sub="Measured x, y, w, h" fill=solid detail="Captured from the selected segment's layout box"
-      spr: box "Spring.ForDIP()" sub="L1 ChannelBank · 0 L2" accent fill=hatch detail="Pixel-threshold spring settles cleanly across DIP distances"
-      ind: box "p.Indicator()" sub="Call BEFORE RenderItems" color=cyan detail="Lazy pass-through box bound via Translate + Size; omitted = 0 nodes"
+col gap=1.5 align=stretch {
+  seg: group "nav.Segmented[T] (L1 Spring)" badge="0 L2 REBUILDS" {
+    row gap=1.4 align=stretch {
+      meas: box "Active Item Rect" sub="Measured\nx, y, w, h" fill=solid detail="Captured from the selected segment's layout box"
+      spr: box "Spring.ForDIP()" sub="L1 ChannelBank\n0 L2 rebuilds" accent fill=hatch detail="Pixel-threshold spring settles cleanly across DIP distances"
+      ind: box "p.Indicator()" sub="Call BEFORE\nRenderItems" color=cyan detail="Lazy pass-through box bound via Translate + Size; omitted = 0 nodes"
     }
   }
-  tb: group "nav.Toolbar (ui.Provide)" {
-    col gap=1.3 align=stretch {
-      prov: box "Toolbar Root" sub="RoleToolbar · Provide" fill=solid detail="Publishes *ToolbarScope via ui.Provide so helpers never thread tb"
-      reg: box "RegisterToolbarItem" sub="Safe no-op outside bar" color=green detail="Preserves Disabled/PreserveFocus; also via nav.CurrentToolbar(c)"
-      sc: box "Inner Roving Scope" sub="TabIndex(0/-1) isolated" fill=dots detail="Arrow, Home, and End navigation never rebuilds parent scope"
+  tb: group "nav.Toolbar (ui.Provide)" badge="ISOLATED SCOPE" {
+    row gap=1.4 align=stretch {
+      prov: box "Toolbar Root" sub="RoleToolbar\nui.Provide" fill=solid detail="Publishes *ToolbarScope via ui.Provide so helpers never thread tb"
+      reg: box "RegisterToolbarItem" sub="Safe no-op\noutside bar" color=green detail="Preserves Disabled/PreserveFocus; also via nav.CurrentToolbar(c)"
+      sc: box "Inner Roving Scope" sub="TabIndex(0/-1)\nisolated" fill=dots detail="Arrow, Home, and End navigation never rebuilds parent scope"
     }
   }
 }
 
-seg.meas -> seg.spr "target DIPs" -> seg.ind "L1 bind" style=signal accent
-tb.prov -> tb.reg "CurrentToolbar(c)" -> tb.sc "roving arrows"
+seg.meas#e -> seg.spr#w "target DIPs" style=signal accent
+seg.spr#e -> seg.ind#w "L1 bind" style=signal accent
+tb.prov#e -> tb.reg#w "CurrentToolbar(c)"
+tb.reg#e -> tb.sc#w "roving arrows"
 ```
 
 ::callout{type="important" title="Call p.Indicator() before p.RenderItems(...)"}

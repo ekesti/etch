@@ -75,29 +75,33 @@ Process B never touches the native OS window or swapchain directly. Instead, it 
 ```lineform
 @title "Process A / Process B: ETCHFRM2 SHM Ring, Backpressure & RPC Proxy"
 
-col gap=1.5 align=center {
-  b: group "Process B (Your App)" dir=lr padding=0.7 gap=1.4 {
-    scn: box "L2 + L1 Scene" sub="ui.Root · Surface"
-    enc: box "ETCHFRM2 Writer" sub="6 binary sections" fill=dots
-    rpc_b: box "Host RPC Client" sub="menus · flyouts · clip"
+row gap=1.5 align=center {
+  b: group "Process B (Your App)" padding=0.6 {
+    col gap=2.0 align=stretch {
+      scn: box "L2 + L1 Scene" sub="ui.Root · Surface"
+      enc: box "ETCHFRM2 Writer" sub="6 binary sections" fill=dots
+      rpc_b: box "Host RPC Client" sub="menus · flyouts · clip"
+    }
   }
-  row gap=2.4 align=center {
+  col gap=2.6 align=stretch {
     shm: store "SHM Ring (mmap)" sub="2 × 8 MiB slots" accent
     ipc: bus "Local IPC Socket" sub="32B Ready · 56B Ack · RPC" fill=solid
   }
-  a: group "Process A (Scene Host)" dir=lr padding=0.7 gap=1.4 {
-    gpu: box "OS Window & GPU" sub="decode · present · diff" accent
-    vlt: store "StateVault" sub="16 MiB/val · 64 MiB" fill=hatch
-    dt: box "DevTools & Proxy" sub="F12 · native OS APIs"
+  a: group "Process A (Scene Host)" padding=0.6 {
+    col gap=2.0 align=stretch {
+      gpu: box "OS Window & GPU" sub="decode · present · diff" accent
+      vlt: store "StateVault" sub="16 MiB/val · 64 MiB" fill=hatch
+      dt: box "DevTools & Proxy" sub="F12 · native OS APIs"
+    }
   }
 }
 
-b.scn#e -> b.enc#w style=signal
-b.enc#s -> shm#n "zero-copy" style=signal accent
-shm#s -> a.gpu#n "read slot" style=signal accent
-shm#e -> ipc#w "32B Ready" style=signal
-b.rpc_b#s <-> ipc#n "RPC / Ack" style=signal
-ipc#s -> [a.vlt#n, a.dt#n] style=signal
+b.scn#s -> b.enc#n style=signal
+b.enc#e -> shm#w "zero-copy" style=signal accent
+shm#e -> a.gpu#w "read slot" style=signal accent
+shm#s -> ipc#n "32B Ready" style=signal
+b.rpc_b#e <-> ipc#w "RPC / Ack" style=signal
+ipc#e -> [a.vlt#w, a.dt#w] style=signal
 ```
 
 - **1:1 VSync backpressure:** A 32-byte `FrameReady` wakes Process A's main thread to decode and present; Process A returns a 56-byte `FrameAck` reporting host queue/decode/render/present timings and `BufferAge`.

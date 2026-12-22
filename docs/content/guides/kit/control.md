@@ -141,22 +141,24 @@ control.Disclosure(c, open,
 ```lineform
 @title "FormField Lazy Slots and WAI-ARIA Wiring"
 
-col gap=1.4 align=center {
+col gap=1.5 align=center {
   root: box "FormField (p.Root)" accent sub="RoleGroup · LabelText · Invalid" detail="Coordinates refs and live error alerts across lazy slots"
-  row gap=1.4 align=stretch {
-    lbl: box "p.Label()" color=blue sub="LabelRef\nClick → focus control" detail="When opts.Label is empty, links to control via DescribedBy"
-    ctrl: box "p.BindControl(h)" color=green sub="ControlRef\nSetInvalid(p.Invalid)" detail="Attaches ControlRef, DescribedBy, and ErrorMessage to any L3 input"
-  }
-  row gap=1.4 align=stretch {
-    desc: box "p.Description()" color=cyan sub="DescRef\nOmitted if unused" detail="Linked via AddDescribedBy when Description is non-empty"
-    err: box "p.Error()" color=red sub="ErrorRef · RoleAlert\nc.Alert on transition" detail="Linked via AddErrorMessage and forces Invalid = true"
+  row gap=2.6 align=center {
+    slots: group "Lazy ARIA Slots" badge="IDEMPOTENT" {
+      col gap=1.1 align=stretch {
+        lbl: box "p.Label()" color=blue sub="LabelRef · Click → focus" detail="When opts.Label is empty, links to control via DescribedBy"
+        desc: box "p.Description()" color=cyan sub="DescRef · Omitted if unused" detail="Linked via AddDescribedBy when Description is non-empty"
+        err: box "p.Error()" color=red sub="ErrorRef · RoleAlert · c.Alert" detail="Linked via AddErrorMessage and forces Invalid = true"
+      }
+    }
+    ctrl: box "p.BindControl(h)" color=green sub="ControlRef · SetInvalid(p.Invalid)\nWires DescribedBy & ErrorMessage" detail="Attaches ControlRef, DescribedBy, and ErrorMessage to any L3 input"
   }
 }
 
-root#s -> [lbl#n, ctrl#n]
-lbl#e -> ctrl#w "focus" style=signal
-desc#n -> ctrl#s "DescribedBy"
-err#n -> ctrl#s "ErrorMessage" style=signal
+root#s -> [slots.lbl#n, ctrl#n]
+slots.lbl#e -> ctrl#w "focus" style=signal
+slots.desc#e -> ctrl#w "DescribedBy"
+slots.err#e -> ctrl#w "ErrorMessage" style=signal
 ```
 
 ::callout

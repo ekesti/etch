@@ -19,10 +19,12 @@ Headless UTF-16 IME text and numeric editors (`ekesti.dev/etch/kit/edit`) :badge
 ```lineform
 @title "TextBuffer IME, L1 Sparse Caret Blink and Large-Doc Promotion"
 
-col gap=1.4 align=center {
-  in: box "Keys · Pointer · OS IME" fill=solid sub="UTF-16 TextInputClient" detail="Typing, selection drags, clipboard, and CJK/dead-key IME composition"
-  buf: box "edit.TextBuffer" accent sub="Undo coalescing · Filter\nui.State[string] sync" detail="Single source of truth for text, UTF-16/rune selection, and marked ranges"
-  row gap=1.4 align=stretch {
+col gap=1.3 align=center {
+  row gap=2.4 align=center {
+    in: box "Keys · Pointer · OS IME" fill=solid sub="UTF-16 TextInputClient" detail="Typing, selection drags, clipboard, and CJK/dead-key IME composition"
+    buf: box "edit.TextBuffer" accent sub="Undo coalescing · Filter\nui.State[string] sync" detail="Single source of truth for text, UTF-16/rune selection, and marked ranges"
+  }
+  row gap=1.6 align=stretch {
     blink: group "L1 Sparse Caret Blink" badge="0 L2 CHURN" {
       col gap=1.0 align=stretch {
         tw: box "ui.Tween (CurveStep)" color=cyan sub="530ms on / 530ms off" detail="Sparse NextWake timer; pauses solid on select, drag, or ReduceMotion"
@@ -39,7 +41,7 @@ col gap=1.4 align=center {
   }
 }
 
-in#s -> buf#n "edits" style=signal
+in#e -> buf#w "edits" style=signal
 buf#s -> blink.tw#n "reset seq"
 blink.tw#s -> blink.op#n
 buf#s -> scale.t1#n "shape" style=signal

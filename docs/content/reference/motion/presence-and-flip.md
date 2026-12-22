@@ -42,19 +42,19 @@ func PresenceTransition(spec TransitionSpec) PresenceSpec
 @title "ui.Presence Lifecycle & KeepMounted State Machine"
 
 col gap=1.8 align=center {
-  unm: box "Unmounted / Closed" sub="0 channels · 0 idle slots" detail="Initial hidden state, or KeepMounted settled state (Closed=true, Progress=ConstChannel(0))"
-  row gap=2.6 align=center {
+  unm: box "Unmounted / Closed" sub="0 channels · 0 idle slots · KeepMounted -> Closed=true" detail="Initial hidden state, or KeepMounted settled state (Closed=true, Progress=ConstChannel(0))"
+  active: group "Active L1 Channel" badge="L1 IN FLIGHT" dir=lr gap=2.2 padding=0.8 {
     ent: box "Entering" accent sub="Progress: 0 -> 1" detail="visible=true; L1 animates Enter spring or EnterTransition (SkipInitialEnter snaps to 1)"
     pres: box "Visible (Present)" fill=solid sub="Progress == 1" detail="Mounted and interactive; zero L2 rebuilds once settled"
+    ex: box "Exiting (L1)" fill=dots sub="Progress: 1 -> 0\nnodeFlagExiting" detail="visible=false; blocks focus/click races; visible=true mid-exit cancels unmount cleanly"
   }
-  ex: box "Exiting (L1)" fill=dots sub="Progress: 1 -> 0 · nodeFlagExiting" detail="visible=false; blocks focus/click races; visible=true mid-exit cancels unmount cleanly"
 }
 
-unm#w -> ent#n "visible=true" style=signal
-ent#e -> pres#w "settle (1)" style=signal
-pres#s -> ex#e "visible=false" style=signal
-ex#w -> ent#s "re-enter (cancel unmount)" curve=smooth
-ex#s -> unm#s "OnSettle (0) -> unmount / Closed" curve=smooth
+unm#w -> active.ent#n "visible=true" style=signal
+active.ent#e -> active.pres#w "settle (1)" style=signal
+active.pres#e -> active.ex#w "visible=false" style=signal
+active.ex#s -> active.ent#s "re-enter (cancel unmount)" curve=smooth style=dashed
+active.ex#n -> unm#e "OnSettle (0) -> unmount / Closed" style=signal
 ```
 
 ### `ui.PresenceSpec` Fields

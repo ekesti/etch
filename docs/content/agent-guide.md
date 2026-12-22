@@ -147,24 +147,28 @@ Every `ui.Node` is a 16-byte stack handle holding a transient `*ui.Ctx` pointer 
 ```lineform
 @title "Build-Pass Scratch vs. Goroutine-Safe Boundary"
 
-col gap=1.4 align=stretch {
-  bg: record "Any Goroutine (Thread-Safe Retained Handles)" color=green detail="Retained controllers safe to call from background workers" {
-    "*ui.State[T]": "Peek · Set · Update · Touch" badge="SYNC"
-    "*ui.Ref": "Focus · Blur · Scroll · Draw" badge="POST"
-    "*ui.ScrollState": "Offset · ScrollTo · AnimateTo" badge="SYNC"
-    "Root / etch / sys": "Post · RunOnMain · Resources" badge="SAFE"
+col gap=2.8 align=center {
+  row gap=1.6 align=stretch {
+    bg: record "Any Goroutine (Thread-Safe)" color=green detail="Retained controllers safe to call from background workers" {
+      "*ui.State[T]": "Peek, Set, Update, Touch" badge="SYNC"
+      "*ui.Ref": "Focus, Blur, Scroll, Draw" badge="POST"
+      "*ui.ScrollState": "Offset, ScrollTo, AnimateTo" badge="SYNC"
+      "*ui.Root / etch": "Post, RunOnMain" badge="POST"
+      "sys/*": "Thread-safe OS APIs" badge="SAFE"
+    }
+    ephem: record "UI Build Pass Only (Scratch)" color=yellow fill=hatch detail="Stack/build-pass values — invalid as soon as the build callback returns" {
+      "*ui.Ctx, ui.Node": "16 B handle (no store)" badge="TEMP"
+      "ui.Channel": "Active build only" badge="TEMP"
+      "Reactive Color": "20-bit colorExprs" badge="TEMP"
+      "Get(c), IsFocused(c)": "Subscribes Scope" badge="UI"
+      "*ui.Canvas": "Draw / DrawOver only" badge="UI"
+    }
   }
-  bridge: box "Main-Thread Event Loop (runtime.LockOSThread)" sub="Drains asyncDirtyScopes, Root.Post, and RunOnMain before buildDirty()" accent
-  ephem: record "UI Build Pass Only (Ephemeral Scratch)" color=yellow fill=hatch detail="Stack/build-pass values — invalid as soon as the build callback returns" {
-    "*ui.Ctx · ui.Node": "16 B stack handle (never store)" badge="SCRATCH"
-    "Channel · Color expr": "Active build · 20-bit colorExprs" badge="SCRATCH"
-    "Get(c) · IsFocused(c)": "Subscribes active Scope / Memo" badge="UI-ONLY"
-    "*ui.Canvas": "Draw / DrawOver callback only" badge="UI-ONLY"
-  }
+  bridge: box "Main-Thread Event Loop (runtime.LockOSThread)" sub="Drains asyncDirtyScopes, Root.Post, and RunOnMain\nbefore running synchronous buildDirty()" size=[34, 4.4] accent
 }
 
-bg#s -> bridge#n "enqueue / post (goroutine-safe)" style=signal color=green
-bridge#s -> ephem#n "synchronous buildDirty()" style=signal accent
+bg#s -> bridge#w "enqueue / post\n(goroutine-safe)" style=signal color=green
+bridge#e -> ephem#s "synchronous\nbuildDirty()" style=signal accent
 ```
 
 ## 5. Autonomous Verification Loop
@@ -174,19 +178,23 @@ Never claim a UI change works without running headless tests and live inspection
 ```lineform
 @title "Autonomous Verification Loop"
 
-grid cols=2 col_gap=1.8 row_gap=1.4 align=center {
-  edit: box "1. Edit" row=1 col=1 sub="Go · WGSL · i18n" detail="Modify Go UI code, *.etch.wgsl shaders, or locales/*.json"
-  s1: box "2. Codegen & Build" row=1 col=2 sub="CGO_ENABLED=0" fill=hatch detail="go tool etch shaders, i18n gen, and pure-Go build"
-  s3: box "4. etch ctl --json" row=2 col=1 sub="wait-idle · audit · warnings" fill=grid detail="Live inspection, interactive_leases check, pixel probes, and screenshots"
-  s2: box "3. ui/uitest" row=2 col=2 sub="Noop · SW · -race" accent detail="Headless logic, layout, DevWarnings, golden, and race tests"
-  done: chip "5. Ship" row=3 col=1 col_span=2 sub="0 warnings · parity · clean probes" color=green accent detail="Verified build, tests, zero warnings, and clean live probes"
+row gap=1.6 align=center {
+  loop: group "Autonomous Edit-Verify Loop" border=dashed padding=1.0 {
+    grid cols=2 col_gap=1.6 row_gap=3.2 align=stretch {
+      edit: box "1. Edit" row=1 col=1 sub="Go · WGSL · i18n\nsource edits" size=[9.2, 3.8] detail="Modify Go UI code, *.etch.wgsl shaders, or locales/*.json"
+      s3: box "4. etch ctl --json" row=1 col=2 sub="wait-idle · audit\nwarnings · probes" size=[9.2, 3.8] fill=grid detail="Live inspection, interactive_leases check, pixel probes, and screenshots"
+      s1: box "2. Codegen & Build" row=2 col=1 sub="CGO_ENABLED=0\nshaders · i18n gen" size=[9.2, 3.8] fill=hatch detail="go tool etch shaders, i18n gen, and pure-Go build"
+      s2: box "3. ui/uitest" row=2 col=2 sub="BackendNoop · SW\ngo test -race" size=[9.2, 3.8] accent detail="Headless logic, layout, DevWarnings, golden, and race tests"
+    }
+  }
+  done: chip "5. Ship" sub="0 warnings · parity\nclean live probes" size=[8.8, 4.0] color=green accent detail="Verified build, tests, zero warnings, and clean live probes"
 }
 
-edit#e -> s1#w style=signal
-s1#s -> s2#n style=signal
-s2#w -> s3#e style=signal accent
-s3#s -> done#n "0 warnings" style=signal color=green
-s3#n -> edit#s "layout / pixel / jank" color=red style=dashed
+loop.edit#s -> loop.s1#n style=signal
+loop.s1#e -> loop.s2#w style=signal
+loop.s2#n -> loop.s3#s style=signal accent
+loop.s3#w -> loop.edit#e "fail / jank" color=red style=dashed
+loop.s3#e -> done#w "0 warnings" style=signal color=green
 ```
 
 ::::steps

@@ -24,37 +24,41 @@ Two architectural boundaries are especially important for agents and package aut
 ```lineform
 @title "Enforced Semantic Tier Import DAG (imports_test.go)"
 
-col gap=1.5 align=center {
-  app: box "Application" sub="Composes any public package" fill=solid detail="App code may import etch, ui, kit/*, motion, gfx/*, sys/*, i18n, and native/*"
-  row gap=2.4 align=center {
-    l3: box "L3 · kit/*" sub="Public only · no etch" color=accent fill=dots detail="7 headless packages; forbids internal/*, ui/uitest, and root etch"
-    svc: box "Host-Bound Services" sub="sys/{dialog,menu,shell}\nnative/{macos,windows}" detail="Allowed root etch importers; native/linux omits etch"
-  }
-  row gap=2.4 align=center {
-    l2: box "L2 · ui · ui/uitest" sub="Arena, scopes, ui/layout*.go" color=blue fill=grid detail="ui imports etch + whitelisted internal/*; uitest forbids etch, kit/*, native/*"
-    host: box "Root · etch" sub="App, Window, Flyout" color=cyan detail="Sits above L1: imports internal/rt, internal/os/*, gfx/*, sys/*"
-  }
-  row gap=2.4 align=center {
-    syslow: box "sys/* · i18n" sub="input, theme, locale..." detail="Cross-platform services below ui; sys/transfer is a 0-import leaf"
-    l1: box "L1 · motion · internal/rt" sub="ChannelBank, HitIndex, DirtyGrid" accent detail="motion imports only gfx/geom & sys/input; internal/rt imports L0 & internal/os/{driver,host,input}"
-  }
-  row gap=2.4 align=center {
-    os: box "OS Substrate · c0" sub="internal/os/* · purego · wlx" fill=solid detail="Zero-CGO ABI thunks, AppKit/Win32/Wayland drivers"
-    l0: box "L0 · gfx/* · internal/gpu/*" sub="GPUScene, RDGCompiler, Backends" color=magenta fill=hatch detail="Metal, D3D12, Vulkan 1.3, Software; gfx/geom is a 0-import leaf"
+row gap=1.8 align=center {
+  app: box "Application" sub="Composes any\npublic package" fill=solid detail="App code may import etch, ui, kit/*, motion, gfx/*, sys/*, i18n, and native/*"
+  tiers: group "Semantic Tiers (Imports Point Down)" padding=0.8 {
+    col gap=1.0 align=stretch {
+      row gap=1.6 align=stretch {
+        l3: box "L3 · kit/*" sub="Public only · no etch" color=accent fill=dots detail="7 headless packages; forbids internal/*, ui/uitest, and root etch"
+        svc: box "Host-Bound Services" sub="sys/{dialog,menu,shell} · native/{macos,windows}" detail="Allowed root etch importers; native/linux omits etch"
+      }
+      row gap=1.6 align=stretch {
+        l2: box "L2 · ui · ui/uitest" sub="Arena, scopes, ui/layout*.go" color=blue fill=grid detail="ui imports etch + whitelisted internal/*; uitest forbids etch, kit/*, native/*"
+        host: box "Root · etch" sub="App, Window, Flyout" color=cyan detail="Sits above L1: imports internal/rt, internal/os/*, gfx/*, sys/*"
+      }
+      row gap=1.6 align=stretch {
+        syslow: box "sys/* · i18n" sub="input, theme, locale..." detail="Cross-platform services below ui; sys/transfer is a 0-import leaf"
+        l1: box "L1 · motion · internal/rt" sub="ChannelBank, HitIndex, DirtyGrid" accent detail="motion imports only gfx/geom & sys/input; internal/rt imports L0 & internal/os/{driver,host,input}"
+      }
+      row gap=1.6 align=stretch {
+        os: box "OS Substrate · c0" sub="internal/os/* · purego · wlx" fill=solid detail="Zero-CGO ABI thunks, AppKit/Win32/Wayland drivers"
+        l0: box "L0 · gfx/* · internal/gpu/*" sub="GPUScene, RDGCompiler, Backends" color=magenta fill=hatch detail="Metal, D3D12, Vulkan 1.3, Software; gfx/geom is a 0-import leaf"
+      }
+    }
   }
 }
 
-app#s -> l3#n style=signal accent
-app#s -> svc#n
-l3#s -> l2#n "public only" style=signal accent
-svc#s -> host#n "etch hooks"
-l2#e -> host#w "window/flyout"
-l2#s -> syslow#n
-host#s -> l1#n style=signal
-l2#s -> l1#n "SyncL2" style=dashed
-syslow#s -> os#n "OS hooks"
-l1#s -> l0#n style=signal accent
-l0#w -> os#e "os/driver"
+app#e -> tiers.l3#w style=signal accent
+app#e -> tiers.l2#w
+tiers.l3#s -> tiers.l2#n "public only" style=signal accent
+tiers.svc#s -> tiers.host#n "etch hooks"
+tiers.l2#e -> tiers.host#w "window/flyout"
+tiers.l2#s -> tiers.syslow#n
+tiers.host#s -> tiers.l1#n style=signal
+tiers.l2#s -> tiers.l1#n "SyncL2" style=dashed
+tiers.syslow#s -> tiers.os#n "OS hooks"
+tiers.l1#s -> tiers.l0#n style=signal accent
+tiers.l0#w -> tiers.os#e "os/driver"
 ```
 
 See the [Package Map](/reference/packages) for the complete 34-package table and exact import rules.
@@ -240,24 +244,25 @@ On an incremental commit (`emitDirtyRetainedSeeds` or ordered walk), only dirty 
 ```lineform
 @title "Unified Retained-Segment Emission (ui/emit_retained.go)"
 
-col gap=1.5 align=center {
-  tree: group "L2 Retained UI Tree" border=dashed dir=lr gap=1.6 padding=0.9 {
-    cleanA: box "Clean Scope A" sub="segID #14 · valid" color=green
-    dirtyB: box "Dirty Scope B" sub="segID #15 · rebuilt" accent
-    leafC: box "Doc / Draw Leaf C" sub="segID #16 · valid" color=green
+row gap=1.5 align=center {
+  tree: group "L2 Retained UI Tree" border=dashed padding=0.9 {
+    col gap=2.2 align=stretch {
+      cleanA: box "Clean Scope A" sub="segID #14 · valid" color=green
+      leafC: box "Doc / Draw Leaf C" sub="segID #16 · valid" color=green
+      dirtyB: box "Dirty Scope B" sub="segID #15 · rebuilt" accent
+    }
   }
-  row gap=2.2 align=center {
-    reuse: chip "Reuse OrderEntry" sub="0 primitive encode · 0 shape" color=green
-    emit: box "CommitSegment (#15)" sub="Direct-to-store SyncL2" accent detail="Re-encodes only the dirty slice using real global transform/clip slots"
+  col gap=2.6 align=stretch {
+    reuse: chip "Reuse OrderEntry" sub="0 encode · 0 shape" color=green
+    emit: box "CommitSegment (#15)" sub="Direct-to-store\nSyncL2" accent detail="Re-encodes only the dirty slice using real global transform/clip slots"
   }
-  store: store "L1 SceneStore" sub="Order: [#14, #15', #16] · BaseXF & BaseClip" fill=solid detail="Unchanged sibling payloads remain untouched in memory across frames"
+  store: store "L1 SceneStore" sub="Order: [#14, #15', #16]\nBaseXF & BaseClip" fill=solid detail="Unchanged sibling payloads remain untouched in memory across frames"
 }
 
-tree.cleanA#s -> reuse#n
-tree.leafC#s -> reuse#n
-tree.dirtyB#s -> emit#n style=signal accent
-reuse#s -> store#n "order ref" color=green
-emit#s -> store#n "updated slice" style=signal accent
+[tree.cleanA#e, tree.leafC#e] -> reuse#w
+tree.dirtyB#e -> emit#w style=signal accent
+reuse#e -> store#w "order" color=green
+emit#e -> store#w "slice" style=signal accent
 ```
 
 ## 4. L1: Motion and Compositor Runtime
@@ -354,10 +359,12 @@ On pointer and wheel events, `hit.Router` manages pointer capture (`pressed`/`ca
 ```lineform
 @title "HitIndex Spatial Query and Router L1 vs. L2 Split"
 
-col gap=1.4 align=center {
-  ev: box "Pointer or Wheel Event" sub="Window DIP coordinates"
-  idx: box "hit.Index (xfGrids)" sub="Inverse 2D/3D XF · rounded clips · ZOrder" fill=grid detail="Per-transform spatial grids respecting HitSlop, PassThrough, and Opaque"
-  rtr: box "hit.Router" sub="Capture · Hover[8] · Modal[8] · Scroll lock" accent
+col gap=1.3 align=center {
+  row gap=1.6 align=stretch {
+    ev: box "Pointer or Wheel Event" sub="Window DIP\ncoordinates"
+    idx: box "hit.Index (xfGrids)" sub="Inverse 2D/3D XF\nclips · ZOrder" fill=grid detail="Per-transform spatial grids respecting HitSlop, PassThrough, and Opaque"
+    rtr: box "hit.Router" sub="Capture · Hover[8]\nModal[8] · Scroll lock" accent
+  }
   dec: diamond "Resolved\nEntirely in L1?"
   row gap=2.2 align=stretch {
     l1path: box "L1 Fast Path (0 L2 Wakeups)" sub="Interactive leases · cursor · ApplyWheelEvent" color=green
@@ -365,8 +372,8 @@ col gap=1.4 align=center {
   }
 }
 
-ev#s -> idx#n style=signal
-idx#s -> rtr#n style=signal
+ev#e -> idx#w style=signal
+idx#e -> rtr#w style=signal
 rtr#s -> dec#n style=signal
 dec#w -> l1path#n "yes" style=signal color=green
 dec#e -> l2path#n "no" style=dashed color=blue
@@ -388,40 +395,39 @@ Three lightweight state machines keep frame bandwidth and idle memory footprint 
 ```lineform
 @title "DirtyGrid Damage Ring, Pacer, and 5-Tier Residency Step-Down"
 
-col gap=1.4 align=stretch {
-  dg: group "DirtyGrid (4-Frame Ring) and Pacer" padding=0.8 {
-    grid cols=2 col_gap=1.8 row_gap=1.0 align=center {
-      ring: store "DirtyGrid" row=1 col=1 sub="4-frame age ring\n<=4 rects · 16 DIP" fill=solid
-      res: diamond "Resolve(Age)\nArea >= 55%?" row=1 col=2
-      pacer: box "pacing.Pacer" row=2 col=1 sub="FrameWaiter · IdleSkip" accent
-      col row=2 col=2 gap=0.8 align=stretch {
-        part: chip "Scissored Rects" color=green
-        full: chip "Full-Frame Pass" color=yellow
+row gap=1.4 align=stretch {
+  dg: group "DirtyGrid (4-Frame Ring) & Pacer" padding=0.7 {
+    col gap=0.9 align=center {
+      ring: store "DirtyGrid" sub="4-frame age ring\n<=4 rects · 16 DIP" fill=solid
+      res: diamond "Resolve(Age)\nArea >= 55%?"
+      row gap=0.9 align=stretch {
+        part: chip "Scissored" sub="< 55% area" color=green
+        full: chip "Full-Frame" sub=">= 55% area" color=yellow
       }
+      pacer: box "pacing.Pacer" sub="FrameWaiter · IdleSkip" accent
     }
   }
-  rs: group "pacing.Residency (Monotonic · 0 Goroutines · 1 One-Shot Timer)" padding=0.8 {
-    grid cols=3 col_gap=1.2 row_gap=1.1 {
+  rs: group "pacing.Residency (0 Goroutines · 1 Timer)" padding=0.7 {
+    grid cols=2 col_gap=1.2 row_gap=1.2 align=stretch {
       r0: box "Active" row=1 col=1 sub="Full swapchain" accent
       r1a: box "Tier1A" row=1 col=2 sub="2.5s (1.25s unfocus)" color=cyan
-      r1b: box "Tier1B" row=1 col=3 sub="20s · drop spares" color=blue
-      rlow: box "LowMemory" row=2 col=1 col_span=2 sub="Immediate trim on OS memory pressure" color=red
-      rhid: box "Hidden" row=2 col=3 sub="500ms · purgeable" color=yellow
+      rlow: box "LowMemory" row=2 col=1 row_span=2 sub="Immediate OS\npressure trim" color=red detail="Immediate aggressive trim on OS memory pressure until cleared"
+      r1b: box "Tier1B" row=2 col=2 sub="20s · drop spares" color=blue
+      rhid: box "Hidden" row=3 col=2 sub="500ms · purgeable" color=yellow
     }
   }
 }
 
-dg.ring#e -> dg.res#w style=signal
-dg.res#s -> dg.part#n "< 55%" color=green
-dg.res#e -> dg.full#e ">= 55%" color=yellow
-dg.part#w -> dg.pacer#e
-dg.full#w -> dg.pacer#e
-dg.pacer#s -> rs.r0#n "idle timer" style=dashed
+dg.ring#s -> dg.res#n style=signal
+dg.res#w -> dg.part#n color=green
+dg.res#e -> dg.full#n color=yellow
+[dg.part#s, dg.full#s] -> dg.pacer#n
+dg.pacer#e -> rs.r0#w "idle" style=dashed
 rs.r0#e -> rs.r1a#w
-rs.r1a#e -> rs.r1b#w
+rs.r1a#s -> rs.r1b#n
 rs.r1b#s -> rs.rhid#n
 rs.r0#s -> rs.rlow#n "OS warn" style=dashed color=red
-rs.rhid#w -> rs.rlow#e "OS warn" style=dashed color=red
+rs.rhid#w -> rs.rlow#e style=dashed color=red
 ```
 
 ## 5. L0: Retained GPUScene, RDGCompiler, and GPU Backends
@@ -484,26 +490,24 @@ Every dirty frame, `internal/gfx/gpu.RDGCompiler.Compile` (`internal/gfx/gpu/rdg
 ```lineform
 @title "RDGCompiler Lowering Paths and TBDR Nesting Invariant"
 
-col gap=1.4 align=center {
-  scene: store "GPUScene LayerOps and Spans" sub="Elide no-op opacity-1.0 wrappers (TBDR + IMR)" fill=solid
-  gate: diamond "CacheKey, Arch,\nand parentMemless?"
-  row gap=1.6 align=stretch {
-    tbdr: box "TBDR Memoryless" sub="parentMemless & depth<=4\n!blur & cacheKey==0" accent detail="Tile SRAM only inside mainFB pass; children of non-memoryless RTs NEVER lower memoryless (d870e852)"
-    imr: box "IMR L2 Scratch" sub="2048² · 2 MiB atlas\ncoalesce + hoist" fill=hatch detail="Nested IMR layers isolate into scissored per-group RTs to avoid feedback hazards"
-    cache: box "Persistent Cache RT" sub="Scissored · 64-entry LRU\n[0.5x, 2.0x] CacheScaled" color=cyan detail="Skipped by hoistScratchPrePasses; IsDescendantOfHitCache skips child passes on hit"
-  }
-  blur: chip "Optional ComputeROIBlur" sub="Only if blur / backdrop (pixel-snapped CopyROI)" color=yellow
-  plan: box "RDGPlan (0 steady allocs)" sub="7 pass kinds -> GPU command encoder" accent
+grid cols=3 col_gap=1.5 row_gap=1.4 align=center {
+  scene: store "GPUScene LayerOps" row=1 col=1 sub="Elide no-op opacity-1.0\nwrappers (TBDR + IMR)" fill=solid
+  gate: diamond "CacheKey, Arch,\nparentMemless?" row=1 col=2 col_span=2
+  tbdr: box "TBDR Memoryless" row=2 col=1 sub="parentMemless & depth<=4\n!blur & cacheKey==0" accent detail="Tile SRAM only inside mainFB pass; children of non-memoryless RTs NEVER lower memoryless (d870e852)"
+  imr: box "IMR L2 Scratch" row=2 col=2 sub="2048² · 2 MiB atlas\ncoalesce + hoist" fill=hatch detail="Nested IMR layers isolate into scissored per-group RTs to avoid feedback hazards"
+  cache: box "Persistent Cache RT" row=2 col=3 sub="Scissored · 64-entry LRU\n[0.5x, 2.0x] CacheScaled" color=cyan detail="Skipped by hoistScratchPrePasses; IsDescendantOfHitCache skips child passes on hit"
+  blur: chip "Optional ComputeROIBlur" row=3 col=1 col_span=2 sub="Only if blur / backdrop (pixel-snapped CopyROI)" color=yellow
+  plan: box "RDGPlan (0 steady allocs)" row=3 col=3 sub="7 pass kinds -> GPU encoder" accent
 }
 
-scene#s -> gate#n style=signal
+scene#e -> gate#w style=signal
 gate#w -> tbdr#n "TBDR & memless" style=signal accent
 gate#s -> imr#n "IMR / nested RT"
 gate#e -> cache#n "Node.Cache()" color=cyan
-tbdr#s -> blur#n style=signal accent
-imr#s -> blur#n
-cache#s -> blur#n color=cyan
-blur#s -> plan#n style=signal
+tbdr#s -> blur#n:0.25 style=signal accent
+imr#s -> blur#n:0.75
+cache#s -> blur#e color=cyan
+blur#e -> plan#w style=signal
 
 @step "TBDR Memoryless (MainFB Tile SRAM)" focus=[scene, gate, tbdr, blur, plan] caption="Applies only when parentMemless is true, depth <= 4, uncached, and unblurred; nested children of non-memoryless RTs route to offscreen targets."
 @step "IMR L2 Scratch and Hoisting" focus=[scene, gate, imr, blur, plan] caption="Shelf-packs top-level layers in a 2 MiB L2 atlas, isolates nested layers, and hoists independent pre-passes ahead of MainRender."

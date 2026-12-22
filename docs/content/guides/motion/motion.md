@@ -60,7 +60,7 @@ Not every animation needs 120–144 Hz VSync ticks. `ChannelBank` inspects `Next
   fill=dots
 }
 
-lanes size=[28, 0] ticks=["0 ms", "100 ms", "200 ms", "300 ms", "400 ms"] {
+lanes size=[36, 0] ticks=["0 ms", "100 ms", "200 ms", "300 ms", "400 ms"] {
   spr: lane "Spring (120 Hz)" {
     sp: bar "RK4 step → settle" from=0 to=180 accent detail="Adaptive RK4 spring settles cleanly at SettleEps / VelocityEps"
     sp_idle: region "idle (0 wakeups)" from=180 to=400 detail="Zero CPU and zero GPU wakeups once settled"

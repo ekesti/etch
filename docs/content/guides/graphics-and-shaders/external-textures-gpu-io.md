@@ -20,7 +20,7 @@ External video and 3D producers recycle a small ring of surfaces (typically 2–
 ```lineform
 @title "Zero-Copy Import & Fence-Gated Retirement Timeline"
 
-lanes size=[30, 0] {
+lanes size=[37, 0] {
   phase "Frame N (Import & Sample)" from=0 to=4.6 accent
   phase "Frame N+1 (Swap & Retire)" from=4.6 to=10.0
 

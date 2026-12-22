@@ -15,7 +15,7 @@ Passing both `Scroll *ui.ScrollState` and a fixed `ItemHeight` (or `RowHeight`) 
 ```lineform
 @title "Virtualized Viewport Windowing (O(visible) Rows)"
 
-col gap=1.5 align=center {
+col gap=1.6 align=center {
   scroll: record "Virtual Scroll Window (ui.ForN)" accent detail="Realizes only visible rows + overscan buffers in O(visible) memory" {
     pre: "prefixH · unmounted (0 nodes)"
     ov1: "Top Overscan · mounted off-screen" color=blue
@@ -25,12 +25,15 @@ col gap=1.5 align=center {
   }
   row gap=1.8 align=stretch {
     ctrl: box "RovingController" accent sub="BeginVirtual(N)\nO(1) focus memory" detail="Tracks logical active index without allocating an O(N) ref slice"
+    slots: box "refMountSlot Map" color=cyan sub="Bounded live refs\nEvicts on unmount" detail="Tracks mounted row refs and evicts unmounted rows without leaking memory"
     jump: box "pendingFocusIdx" fill=hatch sub="Scroll into view\nFocus on mount" detail="Scrolls target row into viewport, then focuses once refMountSlot mounts it"
   }
 }
 
 ctrl#n -> scroll.vis#s "focus" style=signal
-jump#w --> ctrl#e "restore"
+slots#n -> scroll.vis#s "live refs"
+jump#w --> slots#e "on mount"
+slots#w --> ctrl#e "restore"
 jump#n --> scroll.ov2#s "scroll to row"
 ```
 
@@ -77,24 +80,34 @@ These three pickers share the same option-list mental model while differing in w
 ```lineform
 @title "Select, Combobox and CommandPalette Trigger-to-Portal Focus Flow"
 
-col gap=1.2 align=stretch {
-  sel: group "Select[T] — Popup Takes Focus" badge="POPUP FOCUS" dir=lr gap=1.8 align=center {
-    st: box "Trigger Button" color=blue sub="RolePopUpButton\nClosed typeahead" detail="Restores focus quietly on click or visibly on Enter/Esc"
-    sp: box "Anchored Portal" color=cyan sub="RoleList moves focus\nEnter / Esc closes" detail="Suppresses trigger click on outside dismiss to prevent instant reopen"
-  }
-  cb: group "Combobox[T] — Input Keeps Focus" badge="INPUT FOCUS" dir=lr gap=1.8 align=center {
-    ci: box "edit.TextInput" color=green sub="RoleComboBox\nKeeps focus & IME" detail="Typing filters options continuously; arrows move highlight only"
-    cp: box "Portal / Inline" color=cyan sub="Highlighted row\nEnter commits" detail="Optional AllowCustomValue and ClearOnEscape"
-  }
-  cmd: group "CommandPalette — Modal Focus Trap" badge="MODAL TRAP" dir=lr gap=1.8 align=center {
-    cd: box "overlay.Dialog" accent sub="FocusTrap + Backdrop\nReturnFocus on close" detail="Modal launcher invoked by shortcut or button"
-    cl: box "Input + Groups" fill=dots sub="Keyed by Item.ID\nEsc / Enter closes" detail="Filters Label + Keywords; keeps focus in search input"
+col gap=1.4 align=center {
+  hdr: box "Shared Option-List Picker Model (Focus Ownership While Open)" accent sub="Each picker wires trigger/input, anchored list, and dismiss/restore" detail="Select moves focus to popup; Combobox keeps focus in input; CommandPalette traps focus in modal dialog"
+  row gap=1.2 align=stretch {
+    sel: group "Select[T]" badge="POPUP FOCUS" {
+      col gap=2.0 align=stretch {
+        st: box "Trigger Button" color=blue sub="RolePopUpButton\nClosed typeahead" detail="Restores focus quietly on click or visibly on Enter/Esc"
+        sp: box "Anchored Portal" color=cyan sub="RoleList moves focus\nEnter / Esc closes" detail="Suppresses trigger click on outside dismiss to prevent instant reopen"
+      }
+    }
+    cb: group "Combobox[T]" badge="INPUT FOCUS" {
+      col gap=2.0 align=stretch {
+        ci: box "edit.TextInput" color=green sub="RoleComboBox\nKeeps focus & IME" detail="Typing filters options continuously; arrows move highlight only"
+        cp: box "Portal / Inline" color=cyan sub="Highlighted row\nEnter commits" detail="Optional AllowCustomValue and ClearOnEscape"
+      }
+    }
+    cmd: group "CommandPalette" badge="MODAL TRAP" {
+      col gap=2.0 align=stretch {
+        cd: box "overlay.Dialog" accent sub="FocusTrap + Backdrop\nReturnFocus on close" detail="Modal launcher invoked by shortcut or button"
+        cl: box "Input + Groups" fill=dots sub="Keyed by Item.ID\nEsc / Enter closes" detail="Filters Label + Keywords; keeps focus in search input"
+      }
+    }
   }
 }
 
-sel.st#e <-> sel.sp#w "open / restore" style=signal
-cb.ci#e -> cb.cp#w "highlight" style=signal
-cmd.cd#e -> cmd.cl#w "trap focus" style=signal
+hdr#s -> [sel.st#n, cb.ci#n, cmd.cd#n]
+sel.st#s <-> sel.sp#n "open / restore" style=signal
+cb.ci#s -> cb.cp#n "highlight" style=signal
+cmd.cd#s -> cmd.cl#n "trap focus" style=signal
 ```
 
 ::code-group

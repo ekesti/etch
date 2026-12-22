@@ -17,24 +17,26 @@ Every `TestRoot` owns an isolated virtual clock starting at `t = 0`. Stepping fr
 ```lineform
 @title "Headless ui/uitest Execution Loop (Zero OS Windows)"
 
-col gap=1.3 align=center {
+col gap=1.4 align=center {
   tv: chip "TestRoot (virtual clock t = 0)" sub="zero OS windows · t.Parallel() safe" fill=solid
-  row gap=2.2 align=center {
-    ev: box "Synthetic Input" sub="Click · Key · IME · A11y"
-    stp: box "StepFrame(dt)" sub="L2 build/layout · L1 motion" accent
+  row gap=1.6 align=center {
+    ev: box "Synthetic Input" sub="Click · Key\nIME · A11y"
+    stp: box "StepFrame(dt)" sub="L2 build/layout\nL1 motion" accent
+    be: group "Offscreen Backend" padding=0.6 {
+      col gap=1.0 align=stretch {
+        nop: box "BackendNoop" sub="fast logic & a11y" fill=hatch
+        rnd: box "BackendSoftware" sub="deterministic RGBA8" fill=solid
+      }
+    }
+    asr: box "Assertions" sub="Find · Golden\nParity · DevWarnings" accent
   }
-  row gap=2.2 align=stretch {
-    nop: box "BackendNoop" sub="fast logic & a11y" fill=hatch
-    rnd: box "BackendSoftware" sub="deterministic RGBA8" fill=solid
-  }
-  asr: box "Assertions" sub="Find · Golden · Parity · DevWarnings" accent
 }
 
 tv#s -> ev#n style=signal
 ev#e -> stp#w style=signal
-stp#s -> [nop#n, rnd#n] style=signal
-[nop#s, rnd#s] -> asr#n style=signal
-asr#w --> ev#w "Settle() / next step"
+stp#e -> [be.nop#w, be.rnd#w] style=signal
+[be.nop#e, be.rnd#e] -> asr#w style=signal
+asr#s --> ev#s "Settle() / next step"
 ```
 
 ::callout

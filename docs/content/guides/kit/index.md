@@ -46,14 +46,14 @@ Enforced by `TestSemanticTierImportDAG`, `kit/*` can **never** import `internal/
 col gap=1.5 align=center {
   ds: box "Your Design System" fill=solid sub="100% of color · spacing · motion" detail="Application code styles every kit/* widget without fighting a theme layer"
   l3: group "L3 Headless Kit (kit/*)" badge="PUBLIC API ONLY" {
-    row gap=1.4 align=stretch {
+    row gap=2.6 align=stretch {
       widgets: box "control · collection\nnav · overlay" sub="WAI-ARIA & state" detail="Interactive widgets, virtualized lists, menus, dialogs, and navigation"
       focus: box "kit/focus" accent sub="Roving · Selection\nTypeahead · Delays" detail="Shared focus and selection primitives reused across kits and custom widgets"
       direct: box "edit · pane" fill=dots sub="UTF-16 IME · Scroll\nSplit & Sidebar" detail="TextBuffer, TextInput/Area, NumberInput, ScrollArea, SplitPane, PanelGroup"
     }
   }
   pub: group "Allowed Public Imports (L2..L0)" badge="NO internal/* · NO root etch" {
-    row gap=1.4 align=stretch {
+    row gap=2.6 align=stretch {
       ui: box "ui · motion" sub="Node · Scope · Portal\nFlyout · L1 Bind" detail="Public reactive UI, portals, OS flyouts, and GPU motion channels"
       gfx: box "gfx/*" sub="geom · text · svg" detail="Geometry, native shaping, DocLayout, and vector primitives"
       sys: box "sys/* · i18n" sub="input · clipboard\ntransfer · locale" detail="Keyboard/IME/ARIA vocab, clipboard, drag-and-drop, and localization"
@@ -74,23 +74,21 @@ Every widget in `kit/*` follows one of four consistent API shapes so you always 
 ```lineform
 @title "Four Kit Composition Patterns Compared"
 
-col gap=1.4 align=center {
-  pick: box "Choose Pattern by Widget Complexity" accent sub="Consistent styling & scope isolation" detail="Every kit/* widget implements one of these four shapes"
-  row gap=1.6 align=center {
-    left: col gap=1.2 align=stretch {
-      p1: box "1. Direct Node" color=blue sub="Returns ui.Node first\nPreserves ui.Key" detail="Button, Link, Progress, Meter, ObservedText, Breadcrumb, Toolbar, TextInput, TextArea, ScrollArea"
-      p2: box "2. Scoped Callback" color=cyan sub="Inner ui.Scope\n(c, h, state)" detail="Toggle, Switch, Checkbox, RadioGroup, Listbox, TreeView, Tabs, Disclosure — zero parent rebuilds"
-    }
-    right: col gap=1.2 align=stretch {
-      p3: box "3. Lazy *Parts" color=green sub="Idempotent slot funcs\nOmitted = 0 nodes" detail="Slider, RangeSlider, ColorPicker, FormField, NumberInput, Segmented — caller owns hierarchy"
-      p4: box "4. Attach* Overlay" color=magenta sub="Wires existing ui.Node\nMerges Access" detail="AttachPopover, AttachMenu, AttachTooltip, AttachContextMenu, AttachHoverCard — same build pass"
+row gap=2.2 align=center {
+  pick: box "Choose Pattern\nby Complexity" accent sub="Consistent styling\n& scope isolation" detail="Every kit/* widget implements one of these four shapes"
+  pats: group "kit/* API Shapes" badge="4 PATTERNS" {
+    grid cols=2 col_gap=1.8 row_gap=1.8 align=stretch {
+      p1: box "1. Direct Node" row=1 col=1 color=blue sub="Returns ui.Node first\nPreserves ui.Key" detail="Button, Link, Progress, Meter, ObservedText, Breadcrumb, Toolbar, TextInput, TextArea, ScrollArea"
+      p2: box "2. Scoped Callback" row=2 col=1 color=cyan sub="Inner ui.Scope\n(c, h, state)" detail="Toggle, Switch, Checkbox, RadioGroup, Listbox, TreeView, Tabs, Disclosure — zero parent rebuilds"
+      p3: box "3. Lazy *Parts" row=1 col=2 color=green sub="Idempotent slot funcs\nOmitted = 0 nodes" detail="Slider, RangeSlider, ColorPicker, FormField, NumberInput, Segmented — caller owns hierarchy"
+      p4: box "4. Attach* Overlay" row=2 col=2 color=magenta sub="Wires existing ui.Node\nMerges Access" detail="AttachPopover, AttachMenu, AttachTooltip, AttachContextMenu, AttachHoverCard — same build pass"
     }
   }
 }
 
-pick#s -> [left.p1#n, right.p3#n]
-left.p1#s -- left.p2#n
-right.p3#s -- right.p4#n
+pick#e -> [pats.p1#w, pats.p2#w]
+pats.p1#e -- pats.p3#w
+pats.p2#e -- pats.p4#w
 ```
 
 :::tabs{label="Composition patterns"}
@@ -140,25 +138,27 @@ control.Slider(c, vol, func(c *ui.Ctx, p control.SliderParts) {
 ```lineform
 @title "Lazy *Parts Slot Composition (control.Slider)"
 
-col gap=1.4 align=center {
-  fn: box "control.Slider" accent sub="Drag capture · keyboard steps · RoleSlider" detail="Computes Fraction and supplies idempotent slot constructors"
-  root: group "p.Root (caller-styled container)" badge="LAZY SLOTS" {
-    row gap=1.4 align=stretch {
-      track: group "p.Track() — built where called" {
-        row gap=1.2 align=center {
-          fillbox: box "fill Box" fill=dots sub="W = Pct(Fraction)" detail="Caller-owned visual fill bar"
-          thumb: box "p.Thumb()" accent sub="Focusable handle" detail="Drag handle + RoleSlider AT node"
+row gap=1.8 align=center {
+  fn: box "control.Slider" accent sub="Drag capture · keyboard\nsteps · RoleSlider" detail="Computes Fraction and supplies idempotent slot constructors"
+  col gap=1.5 align=stretch {
+    root: group "p.Root (caller-styled container)" badge="LAZY SLOTS" {
+      row gap=1.4 align=stretch {
+        track: group "p.Track() — built where called" {
+          row gap=1.2 align=center {
+            fillbox: box "fill Box" fill=dots sub="W = Pct(Fraction)" detail="Caller-owned visual fill bar"
+            thumb: box "p.Thumb()" accent sub="Focusable handle" detail="Drag handle + RoleSlider AT node"
+          }
         }
+        omit: box "Omitted Slot" border=dashed sub="Never called\n→ 0 nodes" detail="Optional slots allocate nothing when unused"
       }
-      omit: box "Omitted Slot" border=dashed sub="Never called → 0 nodes" detail="Optional slots allocate nothing when unused"
     }
+    at: box "AT & Pointer Input" fill=solid sub="Linked automatically via refs" detail="Assistive actions and drag capture stay wired regardless of nesting"
   }
-  at: box "AT & Pointer Input" fill=solid sub="Linked automatically via refs" detail="Assistive actions and drag capture stay wired regardless of nesting"
 }
 
-fn#s -> root.track.fillbox#n "fraction" style=signal
+fn#e -> root.track.fillbox#w "fraction" style=signal
 root.track.fillbox#e -> root.track.thumb#w
-fn#s --> root.omit#n "skipped"
+fn#e --> root.omit#n "skipped"
 root.track.thumb#s -> at#n "refs"
 ```
 

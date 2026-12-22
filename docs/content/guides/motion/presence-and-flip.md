@@ -20,7 +20,7 @@ Ordinarily, hiding an `if open { ... }` block destroys its nodes on the same fra
 ```lineform
 @title "ui.Presence Lifecycle Timeline"
 
-lanes size=[28, 0] ticks=["Enter", "Visible", "Exit (L1)", "Settled"] {
+lanes size=[34, 0] ticks=["Enter", "Visible", "Exit (L1)", "Settled"] {
   vis: lane "visible" {
     v_on: bar "true" from=0 to=1.8 accent detail="visible == true mounts and runs Enter spring/transition"
     v_off: region "false" from=1.8 to=3.0 detail="visible flips false; re-entry cancels unmount"
@@ -56,15 +56,15 @@ When closing a heavy panel or tab whose internal state (scroll position, text dr
 ```lineform
 @title "PresenceSpec.From Composition & KeepMounted Settle Branch"
 
-col gap=1.8 align=center {
+col gap=1.6 align=center {
   comp: group "1 · PresenceSpec.From Composition" badge="AUTO-COMPOSE" {
-    row gap=2.0 align=center {
+    row gap=2.8 align=center {
       from: box "PresenceVisual (From)" accent sub="Progress [0..1] → committed" detail="Walks direct children of fn (through ui.Scope) and binds L1 Lerp channels"
-      child: box "Child .Bind() Channels" fill=dots sub="Opacity/Scale: multiply\nTranslate/Rotate: add" detail="Composes cleanly without overwriting child transforms or opacity bindings"
+      child: box "Child .Bind() Channels" fill=dots sub="Opacity/Scale: multiply · Translate/Rotate: add" detail="Composes cleanly without overwriting child transforms or opacity bindings"
     }
   }
   exit: group "2 · On Exit Settle (Progress == 0)" badge="0 IDLE SLOTS" {
-    row gap=2.0 align=stretch {
+    row gap=2.8 align=stretch {
       unm: box "KeepMounted: false" sub="Unmount · 0 nodes & 0 slots" detail="Default: drops child nodes and releases ChannelID back to ChannelBank"
       keep: box "KeepMounted: true" color=cyan sub="Closed=true · .Collapsed()" detail="Preserves internal input/scroll state with 0 layout space; L1 channel still released"
     }

@@ -231,22 +231,28 @@ title = "Two UploadImage lifecycle traps"
 ```lineform
 @title "Pure-Go gfx/svg Compilation & GPU Curve Emission"
 
-grid cols=2 col_gap=2.0 row_gap=1.4 align=stretch {
-  src: box "SVG XML / NewDoc" row=1 col=1 sub="//go:embed or Go ops" detail="Embedded SVG bytes or programmatic svg.NewDoc / NewDocWith"
-  parse: box "DOM & CSS Cascade" row=1 col=2 sub="Parse vs ParseBasic" detail="Parse evaluates <style>, dark @media, <text>, <marker>; ParseBasic skips them for icons"
-
-  node: box "ui.SVG Color Cascade" row=2 col=1 color=cyan sub="Tint > Cur > EnvFg" detail="Supports L1 Mix, Interactive.Fg, and Animate AnimFg with 0 L2 rebuilds"
-  doc: box "*svg.Doc IR" row=2 col=2 accent fill=dots sub="Immutable · 8w cache" detail="Share across windows; (*svg.Op).ExpandStroke caches up to 8 widths/op lock-free"
-
-  tbl: store "CurveTable" row=3 col=1 sub="64-bit Path.Hash()" detail="Interns quadratic/cubic curve contours once across instances"
-  gpu: store "GPUScene Curves" row=3 col=2 fill=solid sub="Zero-alloc emit" detail="Zero-opacity static ops cull; dynamic L1 preserves alpha-0 fade-ins"
+col gap=1.5 align=stretch {
+  comp: group "1 · Compile Once (Startup / Package Init)" badge="IMMUTABLE IR" {
+    row gap=2.2 align=stretch {
+      src: box "SVG XML / NewDoc" sub="//go:embed or Go ops" detail="Embedded SVG bytes or programmatic svg.NewDoc / NewDocWith"
+      parse: box "DOM & CSS Cascade" sub="Parse vs ParseBasic" detail="Parse evaluates <style>, dark @media, <text>, <marker>; ParseBasic skips them for icons"
+      doc: box "*svg.Doc IR" accent fill=dots sub="Immutable · 8w cache" detail="Share across windows; (*svg.Op).ExpandStroke caches up to 8 widths/op lock-free"
+    }
+  }
+  emit: group "2 · Emit Per Frame (L1 Color Cascade → L0 GPU)" badge="ZERO-ALLOC" {
+    row gap=2.2 align=stretch {
+      gpu: store "GPUScene Curves" fill=solid sub="Zero-alloc emit" detail="Zero-opacity static ops cull; dynamic L1 preserves alpha-0 fade-ins"
+      tbl: store "CurveTable" sub="64-bit Path.Hash()" detail="Interns quadratic/cubic curve contours once across instances"
+      node: box "ui.SVG Color Cascade" color=cyan sub="Tint > Cur > EnvFg" detail="Supports L1 Mix, Interactive.Fg, and Animate AnimFg with 0 L2 rebuilds"
+    }
+  }
 }
 
-src#e -> parse#w style=signal
-parse#s -> doc#n style=signal
-doc#w -> node#e "Emit / StrokeWidth" style=signal
-node#s -> tbl#n "intern paths" style=signal
-tbl#e -> gpu#w style=signal
+comp.src#e -> comp.parse#w style=signal
+comp.parse#e -> comp.doc#w style=signal
+comp.doc#s -> emit.node#n "Emit / StrokeWidth" style=signal
+emit.node#w -> emit.tbl#e "intern paths" style=signal
+emit.tbl#w -> emit.gpu#e style=signal
 ```
 
 ### Themed Icon Button with L1 Hover Color

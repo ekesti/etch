@@ -83,32 +83,30 @@ Design the model so **fine-grained mutations only wake the scopes that depend on
 @title "Fine-Grained Store & Note State Graph"
 
 row gap=2.4 align=center {
-  col gap=1.2 align=stretch {
-    st: record "Store (Shared Cells)" {
-      notes: "Notes []*Note" color=cyan
-      sel: "SelectedID int" color=cyan
-      query: "Query string" color=cyan
-      ratio: "SplitRatio float32" color=blue
-      toast: "ToastText · ToastRev" color=yellow
-    }
-    note: record "Per-Note Cells" accent {
-      title: "Title string" color=green
-      body: "Body string" color=green
-      pin: "Pinned bool" color=green
-    }
+  st: record "Store (Shared Cells)" {
+    notes: "Notes []*Note" color=cyan
+    sel: "SelectedID int" color=cyan
+    query: "Query string" color=cyan
+    ratio: "SplitRatio float32" color=blue
+    toast: "ToastText · ToastRev" color=yellow
   }
-  col gap=1.0 align=stretch {
+  scopes: group "Subscribed UI Scopes" badge="ISOLATED" gap=1.0 {
     list: box "Sidebar ui.For" sub="Notes · Query · SelectedID"
+    tst_u: box "Toast Scope" sub="ToastText · ToastRev" fill=dots
     row_u: box "Single NoteRow" sub="Title · Body · Pinned" accent
     ed_u: box "Editor & Metrics" sub="Selected · Body only" accent
-    tst_u: box "Toast Scope" sub="ToastText · ToastRev" fill=dots
+  }
+  note: record "Per-Note Cells" accent {
+    title: "Title string" color=green
+    body: "Body string" color=green
+    pin: "Pinned bool" color=green
   }
 }
 
-st.notes#e -> list#w style=signal
-st.toast#e -> tst_u#w style=signal
-note.title#e -> row_u#w style=signal accent
-note.body#e -> ed_u#w style=signal accent
+st.notes#e -> scopes.list#w style=signal
+st.toast#e -> scopes.tst_u#w style=signal
+note.title#w -> scopes.row_u#e style=signal accent
+note.body#w -> scopes.ed_u#e style=signal accent
 ```
 
 - Each `Note` holds its own `Title *ui.State[string]`, `Body *ui.State[string]`, and `Pinned *ui.State[bool]`. Typing in the editor updates only the active note's `Body` and its sidebar row preview—never rebuilding sibling rows.
@@ -256,29 +254,29 @@ Folio composes L2 layout primitives (`ZStack`, `Col`, `Row`, `Grid`, `ui.For`, `
 ```lineform
 @title "Folio Multi-Pane Component Tree"
 
-col gap=1.3 align=center {
+col gap=1.4 align=center {
   z: box "ui.ZStack (notes.Root)" sub="Provide(themeCtx)" fill=solid
-  row gap=2.0 align=center {
-    sp: box "pane.SplitPane" sub="store.SplitRatio"
-    toast: box "ui.Presence Toast" sub="c.WakeAfter 2.4s" fill=hatch
-  }
-  row gap=1.8 align=stretch {
-    side: group "Sidebar Pane" {
-      col gap=0.9 align=stretch {
-        s1: box "edit.TextInput" sub="Filter notes"
-        s2: box "ScrollArea + ui.For" sub="keyed FLIP rows" accent
+  row gap=2.0 align=start {
+    col gap=1.4 align=center {
+      sp: box "pane.SplitPane" sub="store.SplitRatio"
+      row gap=1.6 align=stretch {
+        side: group "Sidebar Pane" gap=0.9 {
+          s1: box "edit.TextInput" sub="Filter notes"
+          s2: box "ScrollArea + ui.For" sub="keyed FLIP rows" accent
+        }
+        ed: group "Editor Pane" gap=0.9 {
+          e1: box "Title + Toolbar" sub="Pin · Export · Delete"
+          e2: box "TextArea + ui.Grid" sub="Words · Chars · Lines" accent
+        }
       }
     }
-    ed: group "Editor Pane" {
-      col gap=0.9 align=stretch {
-        e1: box "Title + Toolbar" sub="Pin · Export · Delete"
-        e2: box "TextArea + ui.Grid" sub="Words · Chars · Lines" accent
-      }
+    toast: group "Overlay Layer" badge="ABSOLUTE" gap=0.9 {
+      t1: box "ui.Presence Toast" sub="c.WakeAfter 2.4s\nFrom Opacity(0) + Y(16)" fill=hatch
     }
   }
 }
 
-z#s -> [sp#n, toast#n] style=signal
+z#s -> [sp#n, toast.t1#n] style=signal
 sp#s -> [side.s1#n, ed.e1#n] style=signal accent
 side.s1#s -> side.s2#n style=dashed
 ed.e1#s -> ed.e2#n style=dashed

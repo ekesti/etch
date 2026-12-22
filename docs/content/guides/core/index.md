@@ -12,21 +12,24 @@ Foundational packages every Etch app imports: **`etch`** (`ekesti.dev/etch` — 
 ```lineform
 @title "Core App & UI Architecture Map"
 
-row gap=2.4 align=center {
-  col gap=1.1 align=stretch {
-    app: box "etch.App" sub="OS main thread" fill=solid
-    win: box "Window · Flyout" sub="Screen · StateKey"
-    root: box "ui.Root" sub="retained arena" accent
+col gap=1.6 align=center {
+  row gap=2.0 align=center {
+    host: group "ekesti.dev/etch" badge="MAIN THREAD" dir=lr gap=1.8 align=center {
+      app: box "etch.App" sub="OS main thread" fill=solid
+      win: box "Window · Flyout" sub="Screen · StateKey"
+    }
+    root: box "ui.Root" sub="Retained arena" accent
   }
-  col gap=1.1 align=stretch {
-    core: box "Scopes & State" sub="Scope·Memo·For·Task"
-    look: box "Layout & Chrome" sub="Flex·Grid·Materials"
-    io: box "Text · Input · Portals" sub="IME·DnD·A11y·Z-Order"
+  pkg: group "ekesti.dev/etch/ui Subsystems" badge="L2 RETAINED" dir=lr gap=1.8 align=stretch {
+    core: box "Scopes & State" sub="Scope · Memo · For · Task"
+    look: box "Layout & Chrome" sub="Flex · Grid · Materials"
+    io: box "Text · Input · Portals" sub="IME · DnD · A11y · Z-Order"
   }
 }
 
-app#s -> win#n -> root#n style=signal
-root#e -> [core#w, look#w, io#w] style=signal accent
+host.app#e -> host.win#w style=signal
+host.win#e -> root#w style=signal
+root#s -> [pkg.core#n, pkg.look#n, pkg.io#n] style=signal accent
 ```
 
 1. **One main thread, thread-safe everywhere else** — `etch` locks `main()` to the OS main thread and marshals cross-goroutine calls and `ui.State.Set` automatically.

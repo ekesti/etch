@@ -46,32 +46,34 @@ Most OS-backed functions call an internal `NeedsApp` gate (`app.go`). Before `et
 ```lineform
 @title "Pre-Run Safety & Capability Probe Flow"
 
-col gap=1.6 align=center {
-  start: chip "Platform API Call" accent detail="Any sys/*, i18n, or native/* call from main() or goroutine"
-  ready: diamond "App.Run()\ninitialized?" detail="Checks App.initialized (and IsReady for NewTray)"
+col gap=1.8 align=center {
+  row gap=1.8 align=center {
+    start: chip "Platform API Call" accent detail="Any sys/*, i18n, or native/* call from main() or goroutine"
+    ready: diamond "App.Run()\ninitialized?" detail="Checks App.initialized (and IsReady for NewTray)"
+  }
   row gap=2.2 align=stretch {
-    pre: group "Before App.Run()" badge="PRE-RUN" border=dashed {
-      col gap=1.2 align=stretch {
-        safe: box "Pre-Run Safe / Queued" color=green sub="paths · i18n · watch · proxy" detail="Immediate (paths, i18n, watch, proxy, spelling.Available, theme.SystemIsDark) or deferred (menu.SetAppMenu, Dock.SetMenu, Watch, SetSource)"
-        gate: box "NeedsApp Gate" color=red sub="Main: PANIC · Goroutine: WAIT" detail="Calling gated OS APIs on main() before Run panics; background goroutines block on OnMain/WaitReady"
+    pre: group "Before App.Run()" badge="PRE-RUN" border=dashed padding=0.7 {
+      col gap=1.1 align=stretch {
+        safe: box "Pre-Run Safe / Queued" color=green sub="paths · i18n\nwatch · proxy" detail="Immediate (paths, i18n, watch, proxy, spelling.Available, theme.SystemIsDark) or deferred (menu.SetAppMenu, Dock.SetMenu, Watch, SetSource)"
+        gate: box "NeedsApp Gate" color=red sub="Main: PANIC\nGoroutine: WAIT" detail="Calling gated OS APIs on main() before Run panics; background goroutines block on OnMain/WaitReady"
       }
     }
-    post: group "Inside WhenReady / Running" badge="ACTIVE LOOP" {
-      col gap=1.2 align=stretch {
-        probe: diamond "Runtime Probe\n*Supported()?" detail="shell.*Supported(), clipboard.WatchSupported(), windows.JumpList.Supported(), linux.SupportsDMABuf(), updater.Availability()"
-        ok: box "Invoke OS Service" color=cyan sub="Callbacks -> Main Thread" detail="Native handlers marshal back to main thread automatically"
-        fb: box "Graceful Fallback" color=yellow sub="No-op · kit/overlay · ErrUnsupported" detail="Hide UI affordance or fall back to in-window kit/overlay"
+    post: group "Inside WhenReady / Running" badge="ACTIVE LOOP" dir=lr gap=1.8 padding=0.7 align=center {
+      probe: diamond "Runtime Probe\n*Supported()?" detail="shell.*Supported(), clipboard.WatchSupported(), windows.JumpList.Supported(), linux.SupportsDMABuf(), updater.Availability()"
+      col gap=1.1 align=stretch {
+        ok: box "Invoke OS Service" color=cyan sub="Callbacks ->\nMain Thread" detail="Native handlers marshal back to main thread automatically"
+        fb: box "Graceful Fallback" color=yellow sub="No-op · kit/overlay\nErrUnsupported" detail="Hide UI affordance or fall back to in-window kit/overlay"
       }
     }
   }
 }
 
-start -> ready
-ready#w -> pre.safe#n "no (exempt)"
-ready#w -> pre.gate#n "no (gated)" style=dashed color=red
+start#e -> ready#w style=signal
+ready#s:0.5 -> pre.safe#n "no (exempt)"
+ready#s:0.5 -> pre.gate#e "no (gated)" style=dashed color=red
 ready#e -> post.probe#n "yes" style=signal
-post.probe#s -> post.ok#n "true" color=cyan
-post.probe#e -> post.fb#e "false" style=dashed color=yellow
+post.probe#e:0.5 -> post.ok#w "true" color=cyan
+post.probe#s:0.5 -> post.fb#w "false" style=dashed color=yellow
 ```
 
 ### Pre-`Run` Lifecycle Classification

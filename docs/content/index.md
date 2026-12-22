@@ -18,35 +18,41 @@ actions = [
 
 ```lineform
 @title "Etch Architecture Layers"
-@projection iso
-@origin [10, 19]
 
-stack dz=2.7 {
-  sub: plate "OS substrate" size=[8, 8] fill=solid detail="Zero-CGO drivers (c0, purego, wlx) for AppKit, Win32, and Wayland"
-  l0: plate "L0 · Graphics" size=[8, 8] fill=hatch detail="GPUScene, RDGCompiler, and Metal / D3D12 / Vulkan / Software backends"
-  l1: plate "L1 · Compositor" size=[8, 8] accent detail="ChannelBank motion, inertial scroll, HitIndex, DirtyGrid, and Residency"
-  host: plate "Host & services" size=[8, 8] fill=none detail="Root etch windows and flyouts, sys/* services, and native/* escape hatches"
-  l2: plate "L2 · Retained UI" size=[8, 8] fill=grid detail="SoA arena, fine-grained scopes, ui/layout*.go, and retained segments"
-  l3: plate "L3 · Headless kit" size=[8, 8] fill=dots detail="Accessible unstyled widgets over public APIs only — zero internal/* or etch"
-  app: plate "Your app" size=[8, 8] fill=none detail="Composes any public package directly"
+row gap=1.8 align=center {
+  app: box "Your app" sub="Composes any public\npackage directly" size=[9.5, 4.8] fill=solid detail="Composes any public package directly — etch, ui, kit/*, motion, gfx/*, sys/*, i18n, native/*"
+  stack: group "Imports Only Point Down (TestSemanticTierImportDAG)" padding=0.8 {
+    col gap=1.1 align=stretch {
+      row gap=1.4 align=stretch {
+        l3: box "L3 · Headless kit" sub="Accessible widgets · public APIs only (no etch)" fill=dots detail="Accessible unstyled widgets over public APIs only — zero internal/* or etch"
+        svc: box "Host services & native" sub="sys/{dialog,menu,shell} · native/{macos,windows}" detail="Whitelisted root etch importers; native/linux omits etch"
+      }
+      row gap=1.4 align=stretch {
+        l2: box "L2 · Retained UI" sub="SoA arena · scopes · ui/layout*.go · segments" fill=grid color=blue detail="SoA arena, fine-grained scopes, ui/layout*.go, and retained segments"
+        host: box "Root · etch" sub="Windows · flyouts · main-thread host" color=cyan detail="Root etch windows and flyouts, sitting above L1 internal/rt"
+      }
+      row gap=1.4 align=stretch {
+        sys: box "sys/* · i18n" sub="Clipboard · input · theme · locale · watch" detail="Cross-platform zero-CGO services; sys/transfer is a 0-import leaf"
+        l1: box "L1 · Compositor" sub="ChannelBank · scroll · HitIndex · DirtyGrid" accent detail="ChannelBank motion, inertial scroll, HitIndex, DirtyGrid, and Residency"
+      }
+      row gap=1.4 align=stretch {
+        sub: box "OS substrate (c0)" sub="Zero-CGO AppKit, Win32, and Wayland" fill=solid detail="Zero-CGO drivers (c0, purego, wlx) for AppKit, Win32, and Wayland"
+        l0: box "L0 · Graphics" sub="GPUScene · RDGCompiler · Metal / D3D12 / Vk / SW" fill=hatch detail="GPUScene, RDGCompiler, and Metal / D3D12 / Vulkan / Software backends"
+      }
+    }
+  }
 }
 
-app -> l3 style=signal
-l3 -> l2 style=signal
-l2 -> host style=signal
-host -> l1 style=signal
-l1 -> l0 style=signal
-l0 -> sub style=signal
-
-note app "Builds on any public package" side=e
-note l3 "Accessible widgets, public APIs only" side=e
-note l2 "Rebuilds only what state touches" side=e
-note host "Windows, menus, dialogs and OS services" side=e
-note l1 "Motion, scrolling and hit-testing" side=e
-note l0 "Turns GPUScene into GPU passes" side=e
-note sub "Zero-CGO AppKit, Win32 and Wayland" side=e
-
-dim [-0.2, 5] .. [-0.2, 23] "imports only point down" offset=0
+app#e -> stack.l3#w style=signal
+app#e -> stack.l2#w
+stack.l3#s -> stack.l2#n "public only" style=signal accent
+stack.svc#s -> stack.host#n "etch hooks"
+stack.l2#e -> stack.host#w
+stack.l2#s -> stack.sys#n
+stack.host#s -> stack.l1#n style=signal
+stack.sys#s -> stack.sub#n
+stack.l1#s -> stack.l0#n style=signal accent
+stack.l0#w -> stack.sub#e "os/driver"
 ```
 
 ::::
@@ -60,15 +66,15 @@ lead = "Build for macOS, Windows, and Linux from any machine, with no C compiler
 ```lineform
 @title "Zero-CGO Cross-Compilation and Backend Selection"
 
-row gap=1.1 align=center {
-  col gap=1.3 align=stretch {
-    src: box "main.go" sub="your app" detail="Pure Go application source with zero CGO"
-    etch: box "Etch" sub="ui · motion · gfx · kit" detail="Pure Go framework and OS bindings"
+row gap=4.2 align=center {
+  col gap=1.5 align=stretch {
+    src: box "main.go" sub="your app" size=[9.5, 3.0] detail="Pure Go application source with zero CGO"
+    etch: box "Etch" sub="ui · motion · gfx · kit" size=[9.5, 3.0] detail="Pure Go framework and OS bindings"
   }
-  build: box "go build" sub="any OS / arch" fill=solid detail="Cross-compile macOS, Windows, and Linux from one machine"
-  bin: box "app" sub="one binary" size=[6.2, 4.2] accent detail="Self-contained native executable with embedded AOT shaders"
-  gpu: group "picked at startup" padding=0.7 {
-    col gap=0.9 align=stretch {
+  build: box "go build" sub="any OS / arch" size=[9.0, 3.2] fill=solid detail="Cross-compile macOS, Windows, and Linux from one machine"
+  bin: box "app" sub="one binary" size=[7.6, 4.6] accent detail="Self-contained native executable with embedded AOT shaders"
+  gpu: group "picked at startup" padding=0.9 {
+    col gap=1.1 align=stretch {
       metal: box "Metal 3" sub="macOS" detail="TBDR memoryless tile layers and UMA zero-copy"
       d3d: box "Direct3D 12" sub="Windows" detail="DirectComposition and IMR L2 scratch atlas"
       vk: box "Vulkan 1.3" sub="Linux (Wayland)" detail="Wayland wlx, sync2, and partial damage"
@@ -82,8 +88,8 @@ build#e -> bin#w "CGO=0" style=signal
 bin#e -> [gpu.metal#w, gpu.d3d#w, gpu.vk#w] style=signal
 bin#e --> gpu.sw#w
 
-mark orbit bin r=4.4 accent
-dim bin#w .. bin#e "nothing else to ship" offset=2.0 accent
+mark orbit bin r=5.0 accent
+dim bin#w .. bin#e "nothing else to ship" offset=2.2 accent
 ```
 
 ::::
@@ -97,7 +103,7 @@ lead = "Springs, scrolling, hover, press, focus, and layout moves run at your sc
 ```lineform
 @title "120 Hz Frame Budget and Zero Idle Draw"
 
-lanes size=[36, 0] {
+lanes size=[51, 0] {
   phase "8.3 ms at 120 Hz" from=0 to=4 accent
   phase "next frame" from=4 to=8
   phase "idle" from=8 to=12
@@ -107,16 +113,16 @@ lanes size=[36, 0] {
     scroll: bar "scroll" from=4.15 to=5.2
   }
   go: lane "Go UI" {
-    rebuild: bar "rebuild" sub="1 scope" from=0.95 to=2.65
-    asleep: region "asleep" from=5.3 to=7.85
+    rebuild: bar "rebuild" sub="1 dirty scope" from=0.95 to=2.65
+    asleep: region "Go UI asleep" from=5.3 to=7.85
   }
   comp: lane "L1 Comp" {
-    springs: bar "springs" sub="patch" from=2.15 to=3.55 accent
+    springs: bar "springs" sub="patch scene" from=2.15 to=3.55 accent
     scrollStep: bar "scroll" sub="hit + step" from=5.15 to=6.95 accent
   }
   gpu: lane "L0 GPU" {
     draw1: bar "draw" from=3.05 to=3.9 fill=solid
-    draw2: bar "draw" sub="damage" from=6.55 to=7.9 fill=solid
+    draw2: bar "draw" sub="dirty rect" from=6.55 to=7.9 fill=solid
     trim: bar "residency trim" sub="after idle" from=9.0 to=11.8 fill=hatch
   }
 
@@ -138,7 +144,7 @@ lead = "When state or the environment changes, like toggling dark mode, only the
 ```lineform
 @title "Fine-Grained Scope Invalidation"
 
-grid cols=4 col_gap=3 row_gap=1.2 align=stretch {
+grid cols=4 col_gap=7.2 row_gap=1.2 align=stretch {
   root: box "Window" sub="root scope" col=1 row=1 row_span=5 align=center
 
   side: box "Sidebar" sub="memo, skipped" col=2 row=1
@@ -179,7 +185,7 @@ lead = "Live mode keeps the window, GPU, and DevTools in a host process while yo
 ```lineform
 @title "Live Mode Hot Reload Timeline"
 
-lanes {
+lanes size=[53, 0] {
   host: lane "Host" {
     proc: bar "Host process" sub="window, GPU, DevTools and saved state stay up all session" from=0 to=12 fill=solid
   }

@@ -61,20 +61,20 @@ dim ltr#w .. ltr#e "Declared W (border-box)" offset=-1.3
 
 col gap=1.6 align=stretch {
   row gap=1.8 align=stretch {
-    stretch: group "Inside AlignStretch Parent" gap=1.0 {
+    stretch: group "Inside AlignStretch Parent" dir=lr gap=1.0 align=stretch {
       s_auto: box "ui.Auto (zero)" accent sub="Stretches on cross axis" detail="Hugs content normally, stretches when parent cross-axis is AlignStretch"
       s_hug: box "ui.Hug" color=green sub="Resists AlignStretch" detail="Always shrinks to intrinsic content bounds (chips, badges, pills)"
     }
-    fixed: group "Fixed & Fractional" gap=1.0 {
+    fixed: group "Fixed & Fractional" dir=lr gap=1.0 align=stretch {
       s_px: box "ui.Px(240)" fill=solid sub="Exact DIP length" detail="Ignores free-space distribution; safe on scroll axes"
       s_pct: box "ui.Pct(0.5)" color=yellow sub="Fraction in [0, 1]" detail="50% of parent inner extent (never pass 50!)"
     }
   }
   split: group "Proportional Flex Row · W(ui.Fill)" badge="FREE SPACE" {
-    row gap=1.2 align=center {
-      f_px: box "Sidebar\nPx(180)" fill=solid detail="Fixed sibling claims space first"
-      f_1: box "List\nFlex(1)" accent fill=dots detail="Gets 1/4 of remaining free space"
-      f_3: box "Editor\nFlex(3)" accent fill=hatch detail="Gets 3/4 of remaining free space; Fill == Flex(1)"
+    row gap=1.4 align=center {
+      f_px: box "Sidebar · Px(180)" sub="Fixed sibling first" fill=solid detail="Fixed sibling claims space first"
+      f_1: box "List · Flex(1)" sub="1/4 of free space" accent fill=dots detail="Gets 1/4 of remaining free space"
+      f_3: box "Editor · Flex(3)" sub="3/4 of free space (Fill == Flex(1))" accent fill=hatch detail="Gets 3/4 of remaining free space; Fill == Flex(1)"
     }
   }
 }

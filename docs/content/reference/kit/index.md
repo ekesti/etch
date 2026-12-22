@@ -47,26 +47,21 @@ Enforced at test time by `TestSemanticTierImportDAG` (`imports_test.go`), every 
 @title "Kit Widget & Composition Pattern Selector"
 
 col gap=1.6 align=center {
-  row gap=1.8 align=center {
-    left: col gap=1.2 align=stretch {
-      direct: box "1. Direct Node" color=blue sub="Returns ui.Node\nRoot first · keeps ui.Key" detail="Button, Link, Progress, Meter, Breadcrumb, Toolbar, TextInput, TextArea, ScrollArea"
-      scoped: box "2. Scoped Callback" color=cyan sub="Inner ui.Scope\nIsolates state reads" detail="Toggle, Switch, Checkbox, RadioGroup, Listbox, TreeView, Tabs, Disclosure"
-    }
-    entry: box "Headless L3\nWidget" accent sub="Zero theme\nWAI-ARIA" detail="Every kit/* widget owns state, keyboarding, and ARIA while the caller owns 100% of visual styling"
-    right: col gap=1.2 align=stretch {
-      parts: box "3. Lazy *Parts" color=green sub="Idempotent slots\nOmitted = 0 nodes" detail="Slider, RangeSlider, ColorPicker, FormField, NumberInput, Segmented"
-      attach: box "4. Attach* Overlay" color=magenta sub="Wires existing Node\nMerges Access" detail="AttachPopover, AttachMenu, AttachTooltip, AttachContextMenu, AttachHoverCard"
-    }
+  entry: box "Headless L3 Widget" accent sub="Zero theme · WAI-ARIA · caller styles 100%" detail="Every kit/* widget owns state, keyboarding, and ARIA while the caller owns 100% of visual styling"
+  pats: group "Four Composition Patterns" dir=lr gap=1.1 padding=0.7 {
+    direct: box "1. Direct Node" color=blue sub="Returns ui.Node\nRoot first · ui.Key" detail="Button, Link, Progress, Meter, Breadcrumb, Toolbar, TextInput, TextArea, ScrollArea"
+    scoped: box "2. Scoped Callback" color=cyan sub="Inner ui.Scope\nIsolates reads" detail="Toggle, Switch, Checkbox, RadioGroup, Listbox, TreeView, Tabs, Disclosure"
+    parts: box "3. Lazy *Parts" color=green sub="Idempotent slots\nOmitted = 0 nodes" detail="Slider, RangeSlider, ColorPicker, FormField, NumberInput, Segmented"
+    attach: box "4. Attach* Overlay" color=magenta sub="Wires existing Node\nMerges Access" detail="AttachPopover, AttachMenu, AttachTooltip, AttachContextMenu, AttachHoverCard"
   }
-  row gap=2.0 align=stretch {
-    focus: box "Shared Identity & Focus" color=cyan sub="ItemKey / RowKey\nkit/focus primitives" detail="RovingController, SelectionModel[T], Typeahead, HoverDelayGroup, DismissReason"
-    pub: box "Public API Boundary" fill=dots sub="ui · motion · gfx/* · sys/*\nNo internal/* or root etch" detail="Enforced by TestSemanticTierImportDAG — kit/* never uses private engine hooks"
+  row gap=2.4 align=stretch {
+    focus: box "Shared Identity & Focus" color=cyan sub="ItemKey / RowKey · kit/focus primitives" detail="RovingController, SelectionModel[T], Typeahead, HoverDelayGroup, DismissReason"
+    pub: box "Public API Boundary" fill=dots sub="ui · motion · gfx/* · sys/* · no internal/* or root etch" detail="Enforced by TestSemanticTierImportDAG — kit/* never uses private engine hooks"
   }
 }
 
-entry#w -> [left.direct#e, left.scoped#e]
-entry#e -> [right.parts#w, right.attach#w]
-entry#s -> [focus#n, pub#n]
+entry#s -> [pats.direct#n, pats.scoped#n, pats.parts#n, pats.attach#n]
+pats#s -> [focus#n, pub#n]
 focus#e -> pub#w style=signal
 ```
 

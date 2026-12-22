@@ -172,19 +172,17 @@ Because Etch compiles with `CGO_ENABLED=0` and AOT-generates build-tagged shader
 @title "Pure-Go Cross-Compilation Matrix (CGO_ENABLED=0)"
 
 row gap=2.2 align=center {
-  col gap=1.2 align=stretch {
-    host: box "Any Host OS" sub="macOS · Win · Linux" fill=solid
-    cli: box "go tool etch build" sub="CGO_ENABLED=0 · Naga AOT" accent
-  }
-  col gap=1.0 align=stretch {
+  host: box "Any Host OS" sub="macOS · Win · Linux" fill=solid
+  cli: box "go tool etch build" sub="CGO_ENABLED=0\nNaga AOT · i18n" accent
+  targets: group "Target Bundles" badge="PURE GO" gap=1.0 {
     mac: box "darwin/universal" sub=".app fat Mach-O · Metal / SW" fill=dots
     win: box "windows/{amd64,arm64}" sub=".exe + .syso · D3D12 / SW" fill=dots
     lin: box "linux/{amd64,arm64}" sub=".AppDir · Vulkan 1.3 / SW" fill=dots
   }
 }
 
-host#s -> cli#n style=signal
-cli#e -> [mac#w, win#w, lin#w] style=signal accent
+host#e -> cli#w style=signal
+cli#e -> [targets.mac#w, targets.win#w, targets.lin#w] style=signal accent
 ```
 
 ```sh [cross-compile.sh]

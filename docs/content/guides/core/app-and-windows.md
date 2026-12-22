@@ -27,26 +27,27 @@ Linux is **Wayland-only** (`xdg-shell`, requires `WAYLAND_DISPLAY`). Pure X11 or
 ```lineform
 @title "Main-Thread Marshaling"
 
-col gap=1.4 align=center {
+row gap=2.4 align=center {
   bg: box "Worker / ui.Task" sub="any goroutine" fill=solid
-  row gap=2.4 align=start {
-    col gap=1.2 align=stretch {
+  col gap=1.6 align=stretch {
+    os_g: group "OS Main-Thread Queue" badge="FIFO" dir=lr gap=1.5 align=center {
       q: bus "mainLoop FIFO" sub="lock-safe queue" fill=dots
       main: box "App.Run()" sub="OS main thread" fill=solid
       os: box "Native Toolkit" sub="AppKit · Win32 · WL"
     }
-    col gap=1.2 align=stretch {
+    ui_g: group "Reactive UI Path" badge="SCOPES" dir=lr gap=2.0 align=center {
       st: box "State.Set / Update" sub="wakes scopes directly" fill=dots
       ui: box "ui.Root" sub="scopes · layout · emit" accent
     }
   }
 }
 
-bg#s -> q#n "Post / RunOnMain" style=signal
-bg#s -> st#n "reactive" style=signal accent
-q#s -> main#n -> os#n style=signal
-main#e -> ui#w "Root.Post / Update" style=signal
-st#s -> ui#n "dirty scope" style=signal accent
+bg#e -> os_g.q#w "Post / RunOnMain" style=signal
+bg#e -> ui_g.st#w "reactive" style=signal accent
+os_g.q#e -> os_g.main#w style=signal
+os_g.main#e -> os_g.os#w style=signal
+os_g.main#s -> ui_g.ui#n "Root.Post / Update" style=signal
+ui_g.st#e -> ui_g.ui#w "dirty scope" style=signal accent
 ```
 
 ### Startup Ordering (`WhenReady` and `settleShow`)
@@ -62,30 +63,33 @@ Register initial window creation inside `etch.App.WhenReady` before calling `etc
 ```lineform
 @title "Startup Ordering & settleShow First-Frame Flow"
 
-col gap=1.4 align=center {
-  row gap=1.6 align=center {
+row gap=2.2 align=center {
+  boot_col: group "Startup (Main Thread)" gap=1.2 {
     boot: chip "etch.init()" sub="LockOSThread" fill=solid
     reg: box "App.WhenReady" sub="register before Run"
     run: box "App.Run()" sub="boots OS driver" accent
   }
-  row gap=2.2 align=start {
-    col gap=1.1 align=stretch {
-      vis: box "Hidden: false" sub="NewWindow returns *Window"
+  col gap=1.4 align=stretch {
+    vis_g: group "Hidden: false (Default)" badge="SETTLESHOW" dir=lr gap=1.4 align=center {
+      vis: box "NewWindow" sub="returns *Window"
       settle: box "settleShow" sub="next main-loop turn" accent
       f1: box "Frame 1 + Show" sub="win ptr already valid" fill=dots
     }
-    col gap=1.1 align=stretch {
-      hid: box "Hidden: true" sub="renders off-screen"
+    hid_g: group "Hidden: true (Off-Screen)" badge="EXPLICIT" dir=lr gap=1.4 align=center {
+      hid: box "NewWindow" sub="renders off-screen"
       rdy: box "OnReadyToShow" sub="first frame presented"
       shw: box "win.Show()" sub="zero blank flash" fill=dots
     }
   }
 }
 
-boot#e -> reg#w -> run#w style=signal
-run#s -> [vis#n, hid#n] style=signal
-vis#s -> settle#n -> f1#n style=signal accent
-hid#s -> rdy#n -> shw#n style=signal
+boot_col.boot#s -> boot_col.reg#n style=signal
+boot_col.reg#s -> boot_col.run#n style=signal
+boot_col.run#e -> [vis_g.vis#w, hid_g.hid#w] style=signal
+vis_g.vis#e -> vis_g.settle#w style=signal accent
+vis_g.settle#e -> vis_g.f1#w style=signal accent
+hid_g.hid#e -> hid_g.rdy#w style=signal
+hid_g.rdy#e -> hid_g.shw#w style=signal
 ```
 
 ```go [main.go]
@@ -272,22 +276,26 @@ A graceful quit starts from `etch.App.Quit()`, `SIGINT`/`SIGTERM` (a **second** 
   color=red
 }
 
-row gap=2.4 align=center {
-  col gap=0.9 align=stretch {
-    q: chip "Quit / SIGTERM" fill=solid
-    bq: diamond "OnBeforeQuit?"
-    cl: diamond "Window.OnClose?"
-    sv: box "Save WindowState" sub="flushes store"
-    wq: diamond "OnWillQuit?"
-    done: chip "Stop · OnQuit" sub="3s loop grace" accent
-  }
-  cancel: box "OnQuitCanceled" sub="resets isQuitting\n(unless SessionEnding)" fill=hatch color=red
+grid cols=4 col_gap=1.6 row_gap=1.8 align=center {
+  q: chip "Quit /\nSIGTERM" fill=solid row=1 col=1
+  bq: diamond "OnBefore\nQuit?" row=1 col=2
+  cl: diamond "Window.\nOnClose?" row=1 col=3
+  sv: box "Save\nWindowState" sub="flushes store" row=1 col=4
+
+  cancel: box "OnQuitCanceled" sub="resets isQuitting (unless SessionEnding)" fill=hatch color=red row=2 col=2 col_span=2
+  wq: diamond "OnWill\nQuit?" row=2 col=4
+
+  done: chip "Stop · OnQuit" sub="3s loop grace" accent row=3 col=4
 }
 
-q#s -> bq#n -> cl#n -> sv#n -> wq#n -> done#n style=signal
-bq#e --> cancel#w "Prevent" use=veto
-cl#e --> cancel#w "Prevent" use=veto
-wq#e --> cancel#w "Prevent" use=veto
+q#e -> bq#w style=signal
+bq#e -> cl#w style=signal
+cl#e -> sv#w style=signal
+sv#s -> wq#n style=signal
+wq#s -> done#n style=signal accent
+bq#s --> cancel#n "Prevent" use=veto
+cl#s --> cancel#n "Prevent" use=veto
+wq#w --> cancel#e "Prevent" use=veto
 ```
 
 - **OS Session Shutdown (`e.SessionEnding == true`):** On Windows (`WM_ENDSESSION`) and macOS (`applicationWillTerminate:`), `e.PreventDefault()` is **ignored** and the OS may terminate the process as soon as `OnQuit` returns—complete cleanup synchronously without dialogs. On Linux, logout/shutdown sends `SIGTERM`, running the normal cancelable quit flow.

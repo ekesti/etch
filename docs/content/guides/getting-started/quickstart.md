@@ -19,15 +19,29 @@ Every Etch application follows the same three-part structure:
 ```lineform
 @title "3-Part Etch App Anatomy"
 
-col gap=1.3 align=center {
-  app: box "1. etch.App" sub="WhenReady -> NewWindow -> Run()" fill=solid
-  root: box "2. ui.Root (ui.New)" sub="func(c *ui.Ctx) -> root.Content()" accent
-  state: box "3. ui.State[T]" sub="Get(c) subscribes · Update/Set wakes" fill=dots
+row gap=2.2 align=stretch {
+  host: group "1. etch.App" badge="HOST" {
+    col gap=1.0 align=stretch {
+      ready: box "App.WhenReady" sub="register startup callback" fill=solid
+      win: box "etch.NewWindow" sub="attaches root.Content()"
+      run: box "App.Run()" sub="drives OS event loop" fill=dots
+    }
+  }
+  ui_g: group "2. ui.Root & 3. ui.State[T]" badge="L2" {
+    col gap=1.0 align=stretch {
+      root: box "2. ui.Root (ui.New)" sub="func(c *ui.Ctx) -> Content()" accent
+      state: box "3. ui.State[T]" sub="Get(c) subscribes scope" fill=dots
+      mut: box "Update(fn) / Set(v)" sub="handlers & goroutines"
+    }
+  }
 }
 
-app#s -> root#n "attaches Content" style=signal
-root#s -> state#n "Get(c)" style=signal accent
-state#e -> root#e "wakes scope" style=dashed
+host.ready#s -> host.win#n style=signal
+host.win#s -> host.run#n style=signal
+host.win#e -> ui_g.root#w "attaches Content" style=signal
+ui_g.root#s -> ui_g.state#n "Get(c)" style=signal accent
+ui_g.mut#n -> ui_g.state#s "mutate" style=signal
+ui_g.state#e -> ui_g.root#e "wakes scope" style=dashed
 ```
 
 ::::steps

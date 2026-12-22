@@ -208,30 +208,26 @@ For simple reads and writes, use `clipboard.ReadText`, `WriteText`, `ReadImage`,
 ```lineform
 @title "sys/clipboard & sys/transfer Lazy Materialization, Flush & Concealed Flow"
 
-col gap=1.5 align=center {
+row gap=2.4 align=center {
   src: box "transfer.Data" sub="Bytes + Lazy + Options" accent detail="Snapshots once per Write or StartDataDrag"
-  row gap=2.2 align=stretch {
-    lazy: group "On Paste / Drop" badge="ON DEMAND" {
-      col gap=1.1 align=stretch {
-        req: box "OS Requests Format" sub="Negotiate via Formats()"
-        run: box "Lazy Provider Runs" color=cyan sub="Once · Main Thread" detail="Panics caught -> ErrProviderPanic; clipboard access -> ErrReentrant"
-      }
+  col gap=1.2 align=stretch {
+    lazy: group "On Paste / Drop" badge="ON DEMAND" dir=lr gap=1.5 padding=0.7 {
+      req: box "OS Requests Format" sub="Negotiate via Formats()"
+      run: box "Lazy Provider Runs" color=cyan sub="Once · Main Thread" detail="Panics caught -> ErrProviderPanic; clipboard access -> ErrReentrant"
     }
-    life: group "Quit & Privacy" badge="LIFETIME" {
-      col gap=1.1 align=stretch {
-        fl: box "Flush() on App.Quit" color=green sub="Materializes providers" detail="ErrPersistence on Linux without clipboard manager"
-        rel: box "Options.OnRelease" sub="Runs once on main thread"
-      }
+    life: group "Quit & Privacy" badge="LIFETIME" dir=lr gap=1.5 padding=0.7 {
+      fl: box "Flush() on App.Quit" color=green sub="Materializes providers" detail="ErrPersistence on Linux without clipboard manager"
+      rel: box "Options.OnRelease" sub="Runs once on main thread"
     }
+    conc: box "Options.Concealed = true" color=yellow sub="macOS ConcealedType · Win ExcludeFromMonitor · Linux KDE Hint" fill=dots detail="Skips clipboard history and Universal Clipboard / cloud sync; preserved across Flush()"
   }
-  conc: box "Options.Concealed = true" color=yellow sub="macOS ConcealedType · Win ExcludeFromMonitor · Linux KDE Hint" fill=dots detail="Skips clipboard history and Universal Clipboard / cloud sync; preserved across Flush()"
 }
 
-src#s -> lazy.req#n "clipboard.Write / StartDataDrag" style=signal
-lazy.req#s -> lazy.run#n style=signal color=cyan
-src#s -> life.fl#n "replace · Clear · Quit" style=signal
-life.fl#s -> life.rel#n style=signal
-src#w --> conc#w "if confidential" style=dashed color=yellow
+src#e -> lazy.req#w "clipboard.Write / StartDataDrag" style=signal
+lazy.req#e -> lazy.run#w style=signal color=cyan
+src#e -> life.fl#w "replace · Clear · Quit" style=signal
+life.fl#e -> life.rel#w style=signal
+src#s --> conc#w "if confidential" style=dashed color=yellow
 ```
 
 - **Avoid eager serialization on copy:** Wrap expensive exporters in `transfer.Lazy(format, fn)`. Native backends call `fn` at most once per write on the main thread when a pasting app actually asks for that format. Panics inside `Lazy` are recovered as `transfer.ErrProviderPanic` (one of only two internal panic boundaries in Etch), and attempting to read or write the clipboard from inside `Lazy` fails cleanly with `clipboard.ErrReentrant`.

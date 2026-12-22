@@ -102,7 +102,7 @@ When your entry function accepts a second parameter of a named WGSL struct (conv
 @title "12-Float struct Params ABI & L1 UniformChannels Patching"
 
 col gap=1.8 align=center {
-  row gap=2.2 align=center {
+  row gap=1.6 align=center {
     wgsl: record "struct Params (<= 12 floats)" accent detail="Packed sequentially with zero std140 alignment padding" {
       f0: "tint: vec4f -> [0..3]" color=cyan
       f1: "uv_offset: vec2f -> [4..5]" color=blue
@@ -111,9 +111,9 @@ col gap=1.8 align=center {
       f4: "mode: i32 -> [8]" color=yellow badge="BITCAST"
       f5: "rgb_bias: vec3f -> [9..11]" color=magenta
     }
-    col gap=1.5 align=stretch {
-      gen: box "Params.Uniforms()" sub="[3][4]float32 static" detail="Generated helper packs Go struct fields into 3x4 float32 rows"
-      l1: box "UniformChannels" color=green sub="[3][4]ui.Channel" detail="Non-zero Channel overrides slot r*4+k in L1 ChannelBank (0 L2 rebuilds)"
+    row gap=1.4 align=stretch {
+      gen: box "Params.Uniforms()" sub="[3][4]float32\nstatic pack" detail="Generated helper packs Go struct fields into 3x4 float32 rows"
+      l1: box "UniformChannels" color=green sub="[3][4]ui.Channel\n0 L2 rebuilds" detail="Non-zero Channel overrides slot r*4+k in L1 ChannelBank (0 L2 rebuilds)"
     }
   }
   bank: record "48-Byte GPU Uniform Bank (in.u0 .. in.u2)" detail="Exact GPUScene backing storage patched by L1 ChannelBank" {
@@ -124,8 +124,8 @@ col gap=1.8 align=center {
 }
 
 wgsl#e -> gen#w "etch shaders"
-gen#s -> bank#n "static pack" style=signal
-l1#s -> bank#e "L1 patch" style=dashed color=green
+gen#s -> bank#n:0.55 "static pack" style=signal
+l1#s -> bank#n:0.85 "L1 patch" style=dashed color=green
 ```
 
 | WGSL Type | Generated Go Type | Float Slots (Bytes) | Encoding / Unpack Mechanism |

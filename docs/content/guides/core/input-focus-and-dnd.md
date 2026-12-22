@@ -142,22 +142,24 @@ Calling `.TextInput(opts)` automatically applies `CursorText` (if unset) and mar
 ```lineform
 @title "IME UTF-16 viewTextInputClient Projection & Sync Flow"
 
-col gap=1.6 align=center {
+col gap=1.6 align=stretch {
   os: box "OS IME Host (NSRange / TSF / Wayland)" sub="All TextRange & selection offsets in UTF-16 code units" fill=solid detail="Sends composition edits and queries caret rectangle for candidate popup"
-  grid cols=2 col_gap=2.4 row_gap=1.6 {
-    wrap: box "viewTextInputClient" sub="Wraps when !CaretInWindow\nBlur -> clearTextInputState" accent row=1 col=1 detail="Dispatches EventTextInput, forwards edits, and clears stale composition on window blur"
-    proj: box "L1 Surface Projection" sub="ProjectNodeRect (local -> win)\nWorldToLocalNode (win -> local)" color=cyan fill=hatch row=1 col=2 detail="Applies L1 scroll and GPU transforms so candidate popups track scrolled editors"
-    ed: box "Your TextInputClient" sub="UTF-16 <-> UTF-8 helpers\nNode-local DIPs" fill=dots row=2 col=1 detail="Your editor model implements sys/input.TextInputClient"
-    sync: box "SyncTextInput()" sub="Auto after IME edit\nManual on caret move" color=green row=2 col=2 detail="Pushes updated caret rect and selection context back to OS IME"
+  bridge: group "ui.Root IME Bridge & L1 Projection" badge="UTF-16" {
+    grid cols=2 col_gap=3.0 row_gap=1.6 align=stretch {
+      wrap: box "viewTextInputClient" sub="Wraps when !CaretInWindow\nBlur -> clearTextInputState" accent row=1 col=1 detail="Dispatches EventTextInput, forwards edits, and clears stale composition on window blur"
+      proj: box "L1 Surface Projection" sub="ProjectNodeRect (local -> win)\nWorldToLocalNode (win -> local)" color=cyan fill=hatch row=1 col=2 detail="Applies L1 scroll and GPU transforms so candidate popups track scrolled editors"
+      ed: box "Your TextInputClient" sub="UTF-16 <-> UTF-8 helpers\nNode-local DIPs" fill=dots row=2 col=1 detail="Your editor model implements sys/input.TextInputClient"
+      sync: box "SyncTextInput()" sub="Auto after IME edit\nManual on caret move" color=green row=2 col=2 detail="Pushes updated caret rect and selection context back to OS IME"
+    }
   }
 }
 
-os -> wrap "IME edit / query"
-wrap <-> proj "scroll & xform" style=dashed
-wrap -> ed "node-local UTF-16"
-ed -> sync "edit / caret"
-sync -> proj "project caret" style=signal accent
-proj -> os "window-DIP caret" style=signal accent
+os -> bridge.wrap "IME edit / query"
+bridge.wrap <-> bridge.proj "scroll & xform" style=dashed
+bridge.wrap -> bridge.ed "node-local UTF-16"
+bridge.ed -> bridge.sync "edit / caret"
+bridge.sync -> bridge.proj "project caret" style=signal accent
+bridge.proj -> os "window-DIP caret" style=signal accent
 ```
 
 Two lifecycle rules keep custom editors rock-solid:

@@ -21,21 +21,25 @@ For complete constructor tables, all 21 `BlendMode`s, `Border`/`Filter`/`Materia
 ```lineform
 @title "Color Spaces → Premultiplied Extended-sRGB & L1 Oklab Mix"
 
-col gap=1.5 align=center {
-  row gap=1.6 align=stretch {
-    srgb: box "sRGB\nHex · RGBA" sub="[0, 1] straight" detail="Hex, HexA, ParseHex, RGBA premultiply on construction"
-    p3: box "DisplayP3\nWide Gamut" color=cyan sub="Extended range" detail="Linearized P3 -> extended-sRGB; channels may exceed [0, 1] when WideGamut"
-    oklch: box "Oklch\n(L, C, H, A)" color=magenta sub="Perceptual polar" detail="Uniform lightness and chroma converted into extended-sRGB"
+row gap=1.8 align=center {
+  inputs: group "Input Color Spaces" {
+    col gap=1.2 align=stretch {
+      srgb: box "sRGB · Hex / RGBA" sub="[0, 1] straight" detail="Hex, HexA, ParseHex, RGBA premultiply on construction"
+      p3: box "DisplayP3" color=cyan sub="Wide gamut · extended" detail="Linearized P3 -> extended-sRGB; channels may exceed [0, 1] when WideGamut"
+      oklch: box "Oklch (L, C, H, A)" color=magenta sub="Perceptual polar" detail="Uniform lightness and chroma converted into extended-sRGB"
+    }
   }
-  col_val: box "ui.Color (20 B · 0 allocs)" accent fill=solid sub="Premul Extended-sRGB [r,g,b,a] · Space · Explicit bit" detail="ui.Transparent() sets explicit bit (IsZero() == false); Color{} is unset"
-  row gap=2.0 align=stretch {
-    stat: box "Static Uniform\ncol.Premul()" fill=dots sub="Bg · Fg · Brush stops" detail="Zero-conversion GPU upload; col.RGBA() un-premultiplies"
-    reac: box "Reactive ui.Mix(c, a, b, ch)" color=green sub="MixOklab (default) · 0 L2 rebuilds" detail="Evaluates per frame on L1 ChannelBank for Bg, Fg, Border, and Shadow"
+  col_val: box "ui.Color\n(20 B · 0 allocs)" accent fill=solid sub="Premul Extended-sRGB\nSpace · Explicit bit" detail="ui.Transparent() sets explicit bit (IsZero() == false); Color{} is unset"
+  out: group "GPU & L1 Consumers" {
+    col gap=1.4 align=stretch {
+      stat: box "Static Uniform\ncol.Premul()" fill=dots sub="Bg · Fg · Brush stops" detail="Zero-conversion GPU upload; col.RGBA() un-premultiplies"
+      reac: box "Reactive ui.Mix(c, a, b, ch)" color=green sub="MixOklab (default)\n0 L2 rebuilds" detail="Evaluates per frame on L1 ChannelBank for Bg, Fg, Border, and Shadow"
+    }
   }
 }
 
-[srgb#s, p3#s, oklch#s] -> col_val#n style=signal
-col_val#s -> [stat#n, reac#n] style=signal
+[inputs.srgb#e, inputs.p3#e, inputs.oklch#e] -> col_val#w style=signal
+col_val#e -> [out.stat#w, out.reac#w] style=signal
 ```
 
 Gradient fills use `ui.Brush` (`LinearGradient`, `RadialGradient`, `ConicGradient`) in normalized `[0, 1]` box coordinates with up to 2 stops stored inline with zero heap allocations:
@@ -57,27 +61,28 @@ Understanding the exact order `ui/emit_node.go` emits a node's visual primitives
 ```lineform
 @title "Node Visual Paint Order (ui/emit_node.go)"
 
-grid cols=2 col_gap=1.8 row_gap=1.4 align=stretch {
-  p1: box "1. Transform & Layer Push" row=1 col=1 sub="Isolate · Filters · Cache" detail="Pushes sticky/2D/3D transforms and optional offscreen effect or CacheLayer pass"
-  p2: box "2. Backdrop Blur / Glass" row=1 col=2 color=cyan sub="BackdropFilters / Frosted" detail="Samples and blurs content behind the node via coalesced RDG ROI pass"
-
-  p4: box "4. Material, Bg & Border" row=2 col=1 accent fill=solid sub="Inside / Center / Outside" detail="Paints Material, Bg/BgBrush, and non-overlay borders"
-  p3: box "3. Outer Drop Shadows" row=2 col=2 sub="Shadow{Inset: false}" detail="Analytic GPU drop shadows (supports zero-blur Spread focus rings & ui.Mix)"
-
-  p5: box "5. Clip Push" row=3 col=1 color=yellow sub="ClipRect / ClipRounded" detail="Clips descendants (implicit ClipRect on .Scroll()); inset by inward border"
-  p6: box "6. Content & Children" row=3 col=2 sub="Inset Shadow · ZOrder · DrawOver" detail="Paints inset shadows, Text/SVG/Draw, scroll XF, ZOrder children, DrawOver"
-
-  p8: box "8. Layer Pop & Cache Blit" row=4 col=1 color=green fill=dots sub="BlendMode · Filters · CacheScaled" detail="Applies element Filters/BlendMode or stores/blits cached GPU bitmap"
-  p7: box "7. Clip Pop + BorderOverlay" row=4 col=2 accent fill=hatch sub="Over kids · 0 relayout" detail="Pops descendant clip, then strokes BorderOverlay inward over children"
+col gap=1.6 align=stretch {
+  outer: group "Outer Pass & Surface (Steps 1–4)" badge="PRE-CHILD" dir=lr gap=1.3 align=stretch {
+    p1: box "1. Transform &\nLayer Push" sub="Isolate · Filters · Cache" detail="Pushes sticky/2D/3D transforms and optional offscreen effect or CacheLayer pass"
+    p2: box "2. Backdrop\nBlur / Glass" color=cyan sub="BackdropFilters / Frosted" detail="Samples and blurs content behind the node via coalesced RDG ROI pass"
+    p3: box "3. Outer Drop\nShadows" sub="Shadow{Inset: false}" detail="Analytic GPU drop shadows (supports zero-blur Spread focus rings & ui.Mix)"
+    p4: box "4. Material,\nBg & Border" accent fill=solid sub="Inside / Center / Outside" detail="Paints Material, Bg/BgBrush, and non-overlay borders"
+  }
+  inner: group "Clip, Children & Teardown (Steps 5–8)" badge="POST-SURFACE" dir=lr gap=1.3 align=stretch {
+    p8: box "8. Layer Pop &\nCache Blit" color=green fill=dots sub="BlendMode · CacheScaled" detail="Applies element Filters/BlendMode or stores/blits cached GPU bitmap"
+    p7: box "7. Clip Pop +\nBorderOverlay" accent fill=hatch sub="Over kids · 0 relayout" detail="Pops descendant clip, then strokes BorderOverlay inward over children"
+    p6: box "6. Content &\nChildren" sub="Inset · ZOrder · DrawOver" detail="Paints inset shadows, Text/SVG/Draw, scroll XF, ZOrder children, DrawOver"
+    p5: box "5. Clip Push" color=yellow sub="ClipRect / ClipRounded" detail="Clips descendants (implicit ClipRect on .Scroll()); inset by inward border"
+  }
 }
 
-p1#e -> p2#w style=signal
-p2#s -> p3#n style=signal
-p3#w -> p4#e style=signal
-p4#s -> p5#n style=signal
-p5#e -> p6#w style=signal
-p6#s -> p7#n style=signal
-p7#w -> p8#e style=signal
+outer.p1#e -> outer.p2#w style=signal
+outer.p2#e -> outer.p3#w style=signal
+outer.p3#e -> outer.p4#w style=signal
+outer.p4#s -> inner.p5#n style=signal
+inner.p5#w -> inner.p6#e style=signal
+inner.p6#w -> inner.p7#e style=signal
+inner.p7#w -> inner.p8#e style=signal
 ```
 
 Key visual mechanics to pair with that pipeline:
@@ -108,9 +113,9 @@ Every rounded node resolves its corner contour through `.CornerStyle(...)` (defa
 ```lineform
 @title "CornerStyle: G0 Bevel, G1 Circular & G2 Continuous Squircle"
 
-row gap=2.2 align=center {
+row gap=2.6 align=center {
   root: box "CornerAuto\n(RootOpts.CornerStyle)" sub="Bg · Border · Shadow\n& ClipRounded" detail="Every backend honors CornerStyle across fills, borders, shadows, and ClipRounded"
-  styles: col gap=1.2 align=stretch {
+  styles: group "Resolved Contour Modes" badge="ALL BACKENDS" gap=1.1 {
     g0: box "G0 · CornerBevel" sub="Straight chamfer · slope break" detail="Flat 45° chamfered corner cut"
     g1: box "G1 · CornerCircular" fill=dots sub="Circular arc · curvature jump" detail="Standard CSS border-radius tangent-continuous circular arc"
     g2: box "G2 · CornerContinuous (Default)" accent fill=solid sub="Superellipse squircle · smooth curvature" detail="Apple/macOS-style continuous curvature with expanded tangent run-in"
@@ -138,26 +143,28 @@ ui.Box(c).Radius(r).CornerStyle(ui.CornerContinuous).Clip(ui.ClipRounded).Bg(sur
 ```lineform
 @title "MaterialNativeGlass: Adaptive OS Vibrancy vs GPU Frosted Fallback"
 
-col gap=1.5 align=center {
-  mat: box "Node.Material(MaterialNativeGlass())" accent sub="268 B value · Clarity · Interactive · Tint" detail="Zero-allocation value struct; chain .WithClarity, .WithInteractive, .WithTint"
-  chk: diamond "c.Env()\nShowsMaterial?" detail="True on macOS vibrancy/Liquid Glass & Win 11 Mica/Acrylic; false on Linux/software/ReduceTransparency"
-  row gap=2.2 align=stretch {
-    os: group "OS Native Glass Path" badge="TRUE" gap=1.0 {
+row gap=2.2 align=center {
+  col gap=1.4 align=center {
+    mat: box "Node.Material(\nMaterialNativeGlass())" accent sub="268 B · Clarity · Interactive" detail="Zero-allocation value struct; chain .WithClarity, .WithInteractive, .WithTint"
+    chk: diamond "c.Env()\nShowsMaterial?" detail="True on macOS vibrancy/Liquid Glass & Win 11 Mica/Acrylic; false on Linux/software/ReduceTransparency"
+  }
+  col gap=1.4 align=stretch {
+    os: group "OS Native Glass Path" badge="TRUE" dir=lr gap=1.5 align=stretch {
       o1: box "Compositor Vibrancy" color=green fill=solid sub="NSGlassEffectView / Mica" detail="Carries GlassClarity and Interactive flag to OS compositor"
       o2: box "Optional Tint Only" sub="Skip opaque .Bg()!" detail="Painting an opaque Bg hides the native OS glass behind it"
     }
-    fb: group "GPU Frosted Fallback" badge="FALSE" gap=1.0 {
+    fb: group "GPU Frosted Fallback" badge="FALSE" dir=lr gap=1.5 align=stretch {
       f1: box "RDG Backdrop Blur" color=cyan fill=dots sub="Regular: 20dp · 1.25× sat\nClear: 8dp · 1.10× sat" detail="Automatically adjusts blur and saturation from GlassClarity"
       f2: box "Adaptive Tint" sub="Light / Dark translucent" detail="Falls back cleanly on Linux, software, and ReduceTransparency"
     }
   }
 }
 
-mat -> chk style=signal
-chk#w -> os.o1#n "true" style=signal color=green
-chk#e -> fb.f1#n "false" style=signal color=cyan
-os.o1 -> os.o2 style=signal
-fb.f1 -> fb.f2 style=signal
+mat#s -> chk#n style=signal
+chk#e -> os.o1#w "true" style=signal color=green
+chk#e -> fb.f1#w "false" style=signal color=cyan
+os.o1#e -> os.o2#w style=signal
+fb.f1#e -> fb.f2#w style=signal
 ```
 
 ```go [materials.go]
@@ -179,22 +186,26 @@ Etch separates **OS/window reactive state** (`c.Env()`) from **subtree-inherited
 ```lineform
 @title "c.Env(), ui.Provide(TokensEnv) & env_cascade Theme Propagation"
 
-col gap=1.5 align=center {
+col gap=1.6 align=center {
   src: box "OS Appearance / sys/theme.SetSource" fill=solid sub="Updates chrome + c.Env().Dark" detail="Triggers root scope subscription on dark-mode toggle"
-  row gap=1.6 align=stretch {
-    prov: box "ui.Provide(TokensEnv, tok)" accent sub="Comparable struct diff" detail="Compares new Tokens value against previous frame"
-    casc: box "ui.WithFg / WithTextStyle" color=cyan sub="env_cascade defaults" detail="Flows default text/SVG color and typography across Scope boundaries"
-  }
-  row gap=1.4 align=stretch {
-    m_hit: box "Memo Reading\nTokensEnv.Get(c)" color=green sub="Invalidates & re-themes" detail="Clean child ui.Memo subscribed to TokensEnv updates automatically"
-    m_skip: box "Unrelated\nui.Memo" border=dashed sub="Skipped in O(1)" detail="Subtrees not reading TokensEnv or Env keys stay clean"
-    leaf: box "Text / Textf / SVG" fill=dots sub="Inherits Fg & TextStyle" detail="Applies ambient foreground and merged TextStyle unless overridden"
+  row gap=1.8 align=stretch {
+    g_prov: group "EnvKey Propagation" badge="PROVIDE" gap=1.3 {
+      prov: box "ui.Provide(TokensEnv, tok)" accent sub="Comparable struct diff" detail="Compares new Tokens value against previous frame"
+      row gap=1.4 align=stretch {
+        m_hit: box "Memo Reading\nTokensEnv.Get(c)" color=green sub="Invalidates & re-themes" detail="Clean child ui.Memo subscribed to TokensEnv updates automatically"
+        m_skip: box "Unrelated\nui.Memo" border=dashed sub="Skipped in O(1)" detail="Subtrees not reading TokensEnv or Env keys stay clean"
+      }
+    }
+    g_casc: group "Ambient Cascade" badge="CASCADE" gap=1.3 {
+      casc: box "ui.WithFg / WithTextStyle" color=cyan sub="env_cascade defaults" detail="Flows default text/SVG color and typography across Scope boundaries"
+      leaf: box "Text / Textf / SVG" fill=dots sub="Inherits Fg & TextStyle" detail="Applies ambient foreground and merged TextStyle unless overridden"
+    }
   }
 }
 
-src#s -> [prov#n, casc#n] style=signal
-prov#s -> [m_hit#n, m_skip#n] style=signal
-casc#s -> leaf#n style=signal
+src#s -> [g_prov.prov#n, g_casc.casc#n] style=signal
+g_prov.prov#s -> [g_prov.m_hit#n, g_prov.m_skip#n] style=signal
+g_casc.casc#s -> g_casc.leaf#n style=signal
 ```
 
 ### Light/Dark Theme Switching and Custom Design Tokens

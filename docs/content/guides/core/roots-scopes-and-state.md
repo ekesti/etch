@@ -600,21 +600,21 @@ Calling **`c.WakeAfter(delay)`** schedules the active scope to rebuild after `de
 @title "c.WakeAfter: Single Per-Root Min-Heap Scheduler"
 
 col gap=1.6 align=center {
-  row gap=2 align=center {
+  scopes: group "Active Scopes (Conditional-Safe)" badge="NO HOOK SLOT" dir=lr gap=2.0 align=stretch {
     sc1: box "Debounce Scope" sub="if dirty: WakeAfter(200ms)" detail="Safe inside conditional branches; no positional hook slot"
     sc2: box "Clock / Toast Scope" sub="WakeAfter(1s)" detail="Re-arms itself each tick while active"
   }
-  heap: store "Per-Root Min-Heap" sub="Earliest deadline wins · 0 goroutines" accent fill=solid detail="Single heap per ui.Root; zero background timers when idle"
-  row gap=2 align=center {
+  sched: group "Per-Root Scheduler (0 Goroutines)" badge="MIN-HEAP" dir=lr gap=1.4 align=center {
     clk: box "VSync / uitest Clock" sub="advanceTimers(now)" fill=dots detail="Deterministic under (*uitest.TestRoot).Advance(d)"
-    dis: box "Auto-Disarm" sub="No call or unmount -> idle" color=green detail="Zero wakeups/sec once a scope stops requesting deadlines"
+    heap: store "Per-Root Min-Heap" sub="Earliest deadline wins\n0 background timers" accent fill=solid detail="Single heap per ui.Root; zero background timers when idle"
+    dis: box "Auto-Disarm" sub="No call / unmount -> idle" color=green detail="Zero wakeups/sec once a scope stops requesting deadlines"
   }
 }
 
-sc1 -> heap "arm"
-sc2 -> heap "arm"
-clk -> heap "pop <= now" style=signal accent
-heap --> dis "not re-armed" style=dashed
+scopes.sc1#s -> sched.heap#n "arm"
+scopes.sc2#s -> sched.heap#n "arm"
+sched.clk#e -> sched.heap#w "pop <= now" style=signal accent
+sched.heap#e --> sched.dis#w "not re-armed" style=dashed
 ```
 
 ```go [debounce.go]
@@ -652,17 +652,17 @@ Keeping high-frequency visuals in L1 and discrete data in narrow L2 scopes is th
 ```lineform
 @title "Choosing L2 Reactive Scopes vs. L1 GPU Motion"
 
-col gap=1.5 align=center {
+col gap=1.6 align=center {
   q1: diamond "Changing structure/text\nor 60–120 Hz visual?"
-  row gap=2.2 align=stretch {
-    l2: group "L2 Reactive Path" {
-      col gap=1.3 align=stretch {
+  row gap=2.8 align=stretch {
+    l2: group "L2 Reactive Path" badge="GO BUILD" {
+      col gap=1.2 align=stretch {
         l2_sc: box "Narrow ui.Scope" sub="State.Get(c) · ui.Textf\nKeep <=20 nodes if live" fill=solid detail="Best for discrete data, conditional trees, and lists"
         l2_obs: box "control.ObservedText" sub="1-node leaf for L1 text" color=cyan detail="Formats an L1 ui.Channel without tripping l2_anim_heavy_scope"
       }
     }
-    l1: group "L1 GPU / Canvas (0 L2 Rebuilds)" accent {
-      col gap=1.3 align=stretch {
+    l1: group "L1 GPU / Canvas (0 L2 Rebuilds)" badge="120 HZ" accent {
+      col gap=1.2 align=stretch {
         l1_vis: box "Interactive / Animate\n/ Spring + Node.Bind()" sub="Hover, FLIP, color, curves" color=green fill=solid detail="Stepped in L1 ChannelBank on vsync with zero Go rebuilds"
         l1_draw: box "Ref.RequestDraw()" sub="0-layout Canvas repaint" color=blue detail="Re-records Node.Draw / DrawOver for charts and waveforms"
       }
@@ -670,10 +670,10 @@ col gap=1.5 align=center {
   }
 }
 
-q1 -> l2.l2_sc "discrete data"
-q1 -> l2.l2_obs "live L1 number"
-q1 -> l1.l1_vis "visual / hover" style=signal accent
-q1 -> l1.l1_draw "custom plot" style=signal
+q1#s -> l2.l2_sc#n "discrete data"
+q1#w -> l2.l2_obs#w "live L1 number"
+q1#s -> l1.l1_vis#n "visual / hover" style=signal accent
+q1#e -> l1.l1_draw#e "custom plot" style=signal
 ```
 
 | Mechanism | Re-runs Go Builder? | Runs Layout? | Best For |
