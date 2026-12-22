@@ -6,7 +6,7 @@ description = "Style Etch nodes with extended-sRGB/P3/Oklch colors, gradient bru
 
 # Styling and Chrome
 
-Allocation-free styling modifiers on `ui.Node` :badge[L2]{variant="info"}. Reusable styles are plain Go decorators (`func(ui.Node) ui.Node`); reactive colors, hover states, backdrop blurs, and WGSL materials compile directly to L1/L0 GPU passes.
+Allocation-free styling modifiers on `ui.Node` :badge[L2]{variant="info"}. Reusable styles are plain Go decorators (`func(ui.Node) ui.Node`) composed left-to-right with `Node.Apply`; reactive colors, hover states, backdrop blurs, and WGSL materials compile directly to L1/L0 GPU passes.
 
 ## Color (`ui.Color`) and Wide-Gamut / Linear Handling
 
@@ -293,15 +293,16 @@ Built on top of `ui.EnvKey`, three built-in environment keys cascade defaults do
 | Environment Key / Helper | Value Type | Effect |
 | :--- | :--- | :--- |
 | `ui.WithDisabled(c, true, body)` (`ui.EnvDisabled()`) | `EnvKey[bool]` | Disables descendant interactive controls / kits without threading `disabled` through every call. |
-| `ui.WithFg(c, color, body)` (`ui.EnvFg()`) | `EnvKey[Color]` | Sets default foreground color for descendant `Text`, `TextSource`, `RichText`, and `SVG` (unless overridden by `.Fg(...)` or explicit `SVGOpts` color). |
+| `ui.WithFg(c, color, body)` (`ui.EnvFg()`) | `EnvKey[Color]` | Sets default foreground color for descendant `Text`, `Textf`, `TextSource`, `RichText`, and `SVG` (unless overridden by `.Fg(...)` or explicit `SVGOpts` color). |
 | `ui.WithTextStyle(c, style, body)` (`ui.EnvTextStyle()`) | `EnvKey[TextStyle]` | Merges non-zero `ui.TextStyle` fields (`Family`, `Size`, `Weight`, `Italic`, `LineHeight`, `LetterSpacing`, `Features`, `Lang`, `TabSize`) over the inherited `EnvTextStyle`. |
 
 ```go [cascade.go]
 ui.WithFg(c, ui.Hex(0xE2E8F0), func() {
 	ui.WithTextStyle(c, ui.TextStyle{Family: "Inter", Size: 14, LineHeight: 1.45}, func() {
-		// All Text nodes inside inherit Inter 14px #E2E8F0 unless overridden:
+		// All Text and Textf nodes inside inherit Inter 14px #E2E8F0 unless overridden:
 		ui.Text(c, "Body paragraph")
 		ui.Text(c, "Heading").FontSize(20).Weight(600)
+		ui.Textf(c, "Items: %d", count.Get(c)) // explicit State.Get(c); use control.ObservedText for live L1 Channel text
 	})
 })
 ```
@@ -384,28 +385,44 @@ title = "Why ui.Provide works cleanly with ui.Memo"
 When `theme.SetSource(...)` or the OS toggles dark mode, `c.Env().Dark` invalidates the root scope and `ui.Provide` compares the new `Tokens` value against the previous frame (`Tokens` is a comparable struct of `ui.Color` values), automatically invalidating **every clean descendant `ui.Memo` / `ui.For` scope** that called `TokensCtx.Get(c)` while leaving unrelated memoized subtrees untouched.
 ::
 
-### Reusable Styling Pattern: Go Decorator Functions
+### Reusable Styling Pattern: `Node.Apply` and Go Decorators
 
-Because `ui.Node` is a 16-byte value type, compose reusable design-system tokens as plain Go functions:
+Because `ui.Node` is a 16-byte value type, compose reusable design-system styles as plain Go `func(ui.Node) ui.Node` modifiers and apply them left-to-right with **`(h ui.Node) Apply(fns ...func(ui.Node) ui.Node) ui.Node`** — no inside-out wrapper nesting (`Card(Elevated(ui.Col(c)))`) and no separate style DSL. Nil functions in `fns` are safely skipped, so conditional modifiers compose cleanly:
 
 ```go [decorators.go]
-func CardChrome(h ui.Node, dark bool) ui.Node {
-	bg, border := ui.Hex(0xFFFFFF), ui.Hex(0xE2E8F0)
-	if dark {
-		bg, border = ui.Hex(0x1E293B), ui.Hex(0x334155)
-	}
-	return h.Bg(bg).
-		Radius(12).
+func cardSurface(h ui.Node) ui.Node {
+	return h.Radius(12).
 		CornerStyle(ui.CornerContinuous).
-		Border(ui.Stroke(1, border)).
-		Shadow(ui.Shadow{Color: ui.RGBA(0, 0, 0, 0.12), Blur: 16, OffsetY: 4})
+		PadAll(16)
 }
 
-// Usage:
-CardChrome(ui.Col(c).PadAll(16).Gap(8), c.Env().Dark).Body(func() {
+func cardElevated(h ui.Node) ui.Node {
+	return h.Shadow(ui.Shadow{Color: ui.RGBA(0, 0, 0, 0.12), Blur: 16, OffsetY: 4})
+}
+
+func cardColors(tok Tokens) func(ui.Node) ui.Node {
+	return func(h ui.Node) ui.Node {
+		return h.Bg(tok.Surface).Border(ui.Stroke(1, tok.Border))
+	}
+}
+
+// Left-to-right composition (nil entries are skipped):
+var shadow func(ui.Node) ui.Node
+if raised {
+	shadow = cardElevated
+}
+ui.Col(c).Gap(8).Apply(cardSurface, shadow, cardColors(tok)).Body(func() {
 	ui.Text(c, "Card content")
 })
 ```
+
+::callout
++++
+type = "tip"
+title = "Zero-alloc Apply in hot loops"
++++
+Passing package-level or non-capturing `func(ui.Node) ui.Node` functions to `h.Apply(...)` inlines cleanly with **0 heap allocations** (the variadic slice stays on the stack). Avoid allocating heavy capturing closures inside tight 1000-row `ui.For`/`ui.ForN` loops — reserve closure-returning helpers like `cardColors(tok)` for low-frequency chrome outside hot loops, and use package-level functions or direct helper calls (`rowChrome(h, tok)`) inside dense list rows.
+::
 
 ## Common Pitfalls
 
@@ -414,3 +431,4 @@ CardChrome(ui.Col(c).PadAll(16).Gap(8), c.Env().Dark).Body(func() {
 3. **Using `OnHover` + `ui.State[bool]` for simple hover/press/focus styling:** That triggers L2 Go rebuilds on every mouse enter/leave. Use `.Interactive(ui.Interactive{Hover: ui.Visual{}.Bg(...)})` for zero-rebuild GPU transitions.
 4. **Painting an opaque `.Bg(...)` on top of `MaterialNativeGlass` or `MaterialFrosted`:** An opaque fill hides the blurred glass behind it; pass a translucent tint to the material constructor instead.
 5. **Forgetting `c.Env().TitleBar` insets with `TitleBarHidden`:** When drawing a custom title bar, pad the leading/trailing edges by `c.Env().TitleBar.Left` and `c.Env().TitleBar.Right` and size the header to at least `c.Env().TitleBar.Height` so your buttons never collide with macOS traffic lights or Windows/Linux window controls.
+6. **Allocating capturing closures inside `Node.Apply` in tight list loops:** Passing freshly captured closures to `h.Apply(...)` on every row of a 1000-row list allocates per row. Pass package-level or non-capturing `func(ui.Node) ui.Node` functions to `Apply` in hot loops (or call a direct helper taking `(h, tok)`).

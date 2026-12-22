@@ -56,7 +56,7 @@ l1.bank -> gpu "patch" style=signal accent
 Every reactive primitive in `package ui` follows one uniform rule:
 
 - **Takes `c *ui.Ctx`** → participates in the synchronous build pass (subscribes the active scope or binds an L1 channel). Examples: `st.Get(c)`, `ref.IsFocused(c)`, `envKey.Get(c)`, `scroll.OffsetY(c)`.
-- **Takes no `c *ui.Ctx`** → non-subscribing and goroutine-safe. Examples: `st.Peek()`, `st.Set(v)`, `st.Touch()`, `ref.Focus()`, `ref.Blur()`, `ref.ScrollIntoView()`, `ref.RequestDraw()`, `scroll.ScrollTo(x, y)`.
+- **Takes no `c *ui.Ctx`** → non-subscribing and goroutine-safe. Examples: `st.Peek()`, `st.Set(v)`, `st.Update(fn)`, `st.Touch()`, `ref.Focus()`, `ref.Blur()`, `ref.ScrollIntoView()`, `ref.RequestDraw()`, `scroll.ScrollTo(x, y)`.
 
 ### Constructing a `ui.Root`
 
@@ -226,12 +226,14 @@ func LiveFeed(c *ui.Ctx, bus *EventBus) {
 | `st.Get(c *Ctx) T` | Main-thread build only | **Yes** (subscribes `c`'s active scope) | Unsubscribes automatically if the scope stops reading `st` or unmounts. |
 | `st.Peek() T` | **Any goroutine** | **No** | Use in click handlers, `ui.Task` goroutines, and unmount disposers. |
 | `st.Set(v T)` | **Any goroutine** | — | Compares `v` with the current value (fast paths for primitives, `string`, `Color`, `NodeKey`, `NodeID`, plus safe comparable check). **No-op if equal**; otherwise bumps generation and coalesces wakeups. |
+| `st.Update(fn func(T) T)` | **Any goroutine** | — | Atomic read-modify-write under `st`'s lock: reads the current value, computes `next := fn(cur)`, **no-op if equal** (no spurious scope rebuilds), and unlocks safely even if `fn` panics. Prefer over `st.Set(st.Peek() + 1)`. **Keep `fn` fast and never re-enter `st`** (`Get`/`Peek`/`Set`/`Update`/`Touch` inside `fn` deadlocks). |
 | `st.Touch()` | **Any goroutine** | — | Bumps generation and notifies subscribers after external in-place mutations to a pointer-held domain model without wrapping the model in UI locks. |
 
 ```go [state_mutation.go]
-// Safe read + write inside an event handler without creating a spurious subscription:
+// Atomic read-modify-write inside an event handler or background goroutine
+// (prefer Update over non-atomic count.Set(count.Peek() + 1)):
 ui.Box(c).OnClick(func(*ui.InputEvent) {
-	count.Set(count.Peek() + 1)
+	count.Update(func(n int) int { return n + 1 })
 })
 
 // External domain mutation + notify from any goroutine:
@@ -240,6 +242,13 @@ model.Notes = append(model.Notes, newNote)
 model.mu.Unlock()
 model.NotesRev.Touch()
 ```
+
+#### Formatted Reactive Text (`ui.Textf`)
+
+`ui.Textf(c *ui.Ctx, format string, args ...any) ui.Node` formats a string with `fmt.Sprintf` and delegates to `ui.Text`, inheriting `ui.EnvTextStyle()` (`ui.WithTextStyle`) and `ui.EnvFg()` (`ui.WithFg`) and supporting fluent modifiers (`.FontSize(...)`, `.Weight(...)`, `.Fg(...)`, `.NoWrap()`). When the formatted string matches the previous frame, the retained text layout is reused without extra layout invalidation.
+
+- **Stay explicit on `State.Get(c)`:** `ui.Textf` does **not** perform hidden signal or reflection unwrapping — always read `state.Get(c)` explicitly inside a narrow `ui.Scope` (for example, `ui.Textf(c, "Count: %d", count.Get(c))`).
+- **Live L1 `Channel` text:** for rolling counters or percentages driven by `ui.Spring` / `ui.Transition`, prefer [`control.ObservedText`](../kit/control.md#progress-meter-observedtext-disclosure-and-accordiont) instead of calling `ui.Textf` with `ch.Observe(c)` in an enclosing scope.
 
 ::callout
 +++
@@ -293,7 +302,7 @@ scroll := ui.Use[ui.ScrollState](c)
 ui.Col(c).Fill().Scroll(ui.ScrollOpts{State: scroll}).Body(func() {
 	ui.ForN(c, 1_000_000, func(c *ui.Ctx, idx int) {
 		ui.Row(c).W(ui.Fill).H(ui.Px(28)).PadXY(12, 0).Cross(ui.AlignCenter).Body(func() {
-			ui.Text(c, fmt.Sprintf("Log line #%d", idx)).NoWrap()
+			ui.Textf(c, "Log line #%d", idx).NoWrap()
 		})
 	}, ui.ForOpts{
 		UniformExtent: 28,
@@ -497,7 +506,7 @@ func SaveDocumentBar(c *ui.Ctx, doc *ui.State[string]) {
 		}
 		ui.Box(c).PadXY(14, 8).Radius(6).Bg(ui.Hex(0x4F46E5)).Disabled(busy).
 			OnClick(func(*ui.InputEvent) {
-				s.ReqID.Set(s.ReqID.Peek() + 1)
+				s.ReqID.Update(func(id uint64) uint64 { return id + 1 })
 			}).
 			Body(func() { ui.Text(c, label).Fg(ui.Hex(0xFFFFFF)) })
 
@@ -560,7 +569,7 @@ Etch has **no `ui.Dispatch` function**—background goroutines push state direct
 
 | Surface | Thread Safety | Safe Operations / Notes |
 | :--- | :--- | :--- |
-| `*ui.State[T]` (`Peek`, `Set`, `Touch`) | :badge[Goroutine-safe]{variant="tip"} | Mutex-protected; wakes subscribed scopes automatically. |
+| `*ui.State[T]` (`Peek`, `Set`, `Update`, `Touch`) | :badge[Goroutine-safe]{variant="tip"} | Mutex-protected; wakes subscribed scopes automatically. `Update` holds the lock across `fn` — never re-enter the same `State` inside `fn`. |
 | `*ui.Ref` commands (`Focus`, `Blur`, `ScrollIntoView`, `RequestDraw`) | :badge[Goroutine-safe]{variant="tip"} | Zero-alloc inline fast-path on UI thread; auto-marshals via `Root.Post` from background goroutines. |
 | `*ui.ScrollState` (`Offset`, `ScrollTo`, `AnimateTo`, `ScrollBy`, `ApplyScroll`, `ContentSize`, `ViewportSize`) | :badge[Goroutine-safe]{variant="tip"} | Mutex-protected. (`OffsetX/Y(c)` and `ProgressX/Y(c)` take `*ui.Ctx` and are build-pass only.) |
 | `*ui.Root` resource, post and task methods | :badge[Goroutine-safe]{variant="tip"} | `Post`, `RequestFrame`, `UploadImage`, `UploadImageBytes`, `DeleteImage`, `Register/Update/DeleteTexture`, `Register/Update/DeleteMaterial`, `UseShader`, `ActiveTasks`, `WaitTasks`. |
@@ -586,10 +595,11 @@ Etch does **not** recover panics inside UI builders, event handlers, `ui.Task` g
 
 ## Common Anti-Patterns
 
-1. **Reading high-frequency `State.Get(c)` at the root:** Calling `elapsed.Get(c)` or `counter.Get(c)` in your root builder rebuilds the whole application every tick. Push reads down into a leaf `ui.Scope`, or use `h.Animate` / `h.Interactive` / `h.Bind()` for 60–120 Hz visual motion.
+1. **Reading high-frequency `State.Get(c)` at the root:** Calling `elapsed.Get(c)` or `ui.Textf(c, "%d", counter.Get(c))` in your root builder rebuilds the whole application every tick. Push `State.Get(c)` reads (including `ui.Textf` calls) down into a leaf `ui.Scope`, use [`control.ObservedText`](../kit/control.md#progress-meter-observedtext-disclosure-and-accordiont) for live L1 `Channel` text, or use `h.Animate` / `h.Interactive` / `h.Bind()` for 60–120 Hz visual motion.
 2. **Storing `ui.Node`, `ui.Channel`, or reactive `ui.Color` in structs:** They point into per-frame scratch storage and become invalid after the build pass ends. Store `*ui.State[T]`, `*ui.Ref`, or `*ui.ScrollState`.
-3. **Calling `st.Get(c)` inside an event handler:** Event handlers run outside build passes—use `st.Peek()` inside `OnClick`, `OnKeyDown`, and `ui.Task` callbacks.
-4. **Conditional `ui.UseState` / `ui.Use` without `ui.Key`:** Skipping a positional hook call conditionally shifts the ordinal of subsequent hooks in the same scope. Embed fields in a single top-of-component `ui.Use[stateStruct](c)`, or wrap conditional hook branches in `ui.Key(c, id, func() { ... })`.
-5. **Passing inline closures to `ui.Memo` when a named function works:** `ui.Memo(c, props, NamedFn)` avoids closure allocation on every parent rebuild and makes the prop dependency explicit in `props`.
-6. **Spawning raw `go func()` inside a builder function:** A raw `go` statement runs on every rebuild and leaks when the component unmounts. Use `ui.Task(c, key, func(ctx context.Context) { ... })`.
-7. **Calling `ui.NewState(...)` inside a builder function:** `ui.NewState` allocates a brand-new cell on every rebuild, silently wiping component state whenever the parent rebuilds. Use `ui.Use[widgetState](c)` or `ui.UseState(c, initial)` for component-local state, or embed `ui.State[T]` on your app model outside the builder.
+3. **Calling `st.Get(c)` inside an event handler:** Event handlers run outside build passes—use `st.Peek()` or atomic `st.Update(fn)` inside `OnClick`, `OnKeyDown`, and `ui.Task` callbacks.
+4. **Re-entering a `State[T]` inside `State.Update(fn)` (or using non-atomic `Set(Peek()+1)`):** `Update` holds the cell's lock while running `fn`, so calling `Get`, `Peek`, `Set`, `Update`, or `Touch` on the same `State` inside `fn` deadlocks. Keep `fn` pure and fast, and prefer `Update` over `Set(Peek()+1)` whenever updating based on the prior value.
+5. **Conditional `ui.UseState` / `ui.Use` without `ui.Key`:** Skipping a positional hook call conditionally shifts the ordinal of subsequent hooks in the same scope. Embed fields in a single top-of-component `ui.Use[stateStruct](c)`, or wrap conditional hook branches in `ui.Key(c, id, func() { ... })`.
+6. **Passing inline closures to `ui.Memo` when a named function works:** `ui.Memo(c, props, NamedFn)` avoids closure allocation on every parent rebuild and makes the prop dependency explicit in `props`.
+7. **Spawning raw `go func()` inside a builder function:** A raw `go` statement runs on every rebuild and leaks when the component unmounts. Use `ui.Task(c, key, func(ctx context.Context) { ... })`.
+8. **Calling `ui.NewState(...)` inside a builder function:** `ui.NewState` allocates a brand-new cell on every rebuild, silently wiping component state whenever the parent rebuilds. Use `ui.Use[widgetState](c)` or `ui.UseState(c, initial)` for component-local state, or embed `ui.State[T]` on your app model outside the builder.

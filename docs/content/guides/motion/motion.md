@@ -397,17 +397,18 @@ Every `ui.Channel` (`ui.Spring`, `ui.Transition`, `ui.Tween`, `ui.Lerp`, `Scroll
 - **`ui.ShaderOpts.UniformChannels`** (`[3][4]ui.Channel`) for custom WGSL shader uniforms
 - **`Node.Animate`** (with selective `Props` mask) and **`Node.Interactive`**
 
-Reserve `ch.Observe(c)` for the rare cases that genuinely need Go values per frame — continuous layout reflow, animated formatted text (for rolling counters / percentages, prefer [`control.ObservedText`](../kit/control.md#progress-meter-observedtext-disclosure-and-accordiont), which wraps a 1-node `ui.Scope` for you), or procedural `Canvas.Draw` — and wrap **only** that leaf in a tiny `ui.Scope`. Calling `ch.Observe(c)` in a large or root scope triggers the automatic `l2_anim_heavy_scope` DevWarning.
+Reserve `ch.Observe(c)` for the rare cases that genuinely need Go values per frame — continuous layout reflow, animated formatted text (for rolling counters / percentages, prefer [`control.ObservedText`](../kit/control.md#progress-meter-observedtext-disclosure-and-accordiont), which wraps a 1-node `ui.Scope` for you, rather than calling `ui.Textf` with `ch.Observe(c)` in a larger scope), or procedural `Canvas.Draw` — and wrap **only** that leaf in a tiny `ui.Scope`. Calling `ch.Observe(c)` in a large or root scope triggers the automatic `l2_anim_heavy_scope` DevWarning.
 ::
 
 ```go [observe_leaf.go]
 // Parent owns the L1 spring channel; parent never rebuilds while animating.
 progress := ui.Spring(c, target, ui.SpringSnappy())
 
-// Only the 1-node rolling counter observes progress in L2:
+// Only the 1-node rolling counter observes progress in L2
+// (or use control.ObservedText for this pattern with zero scope boilerplate):
 ui.Scope(c, func(c *ui.Ctx) {
 	pct := progress.Observe(c) * 100
-	ui.Text(c, fmt.Sprintf("%.0f%%", pct), ui.TextStyle{Size: 13})
+	ui.Textf(c, "%.0f%%", pct).FontSize(13)
 })
 ```
 
@@ -432,7 +433,8 @@ All operations compile into L1 `ChanExpr` nodes evaluated topologically inside `
 | `h.Bind().Scale` / `.ScaleX` / `.ScaleY` | `func(s Channel)` / `func(sx Channel)` / `func(sy Channel)` | Uniform or independent axis scale around `TransformOrigin` |
 | `h.Bind().Rotate` | `func(rad Channel) NodeBindings` | 2D rotation in radians around `TransformOrigin` |
 | `h.Bind().Width` / `.Height` | `func(w Channel)` / `func(hF Channel)` | Visual-only GPU box/border/clip/layer width or height without L2 layout |
-| `h.Bind().Node()` | `func() Node` | Returns the bound `ui.Node` to resume fluent chaining |
+| `h.Bind().Node()` | `func() Node` | Returns the bound `ui.Node` to resume fluent `Node` modifiers (e.g. `.OnClick`, `.Apply`) |
+| `h.Bind().Body(fn)` | `func(fn func()) Node` | Chains child mounting directly after `.Bind().*` without splitting `h := ...` or calling `.Node().Body(...)` |
 
 ```go [animated_badge.go]
 func AnimatedBadge(c *ui.Ctx, active *ui.State[bool]) ui.Node {
@@ -449,19 +451,21 @@ func AnimatedBadge(c *ui.Ctx, active *ui.State[bool]) ui.Node {
 	bg := ui.Mix(c, ui.Hex(0x1E293B), ui.Hex(0x2563EB), t)
 	border := ui.Mix(c, ui.Hex(0x334155), ui.Hex(0x60A5FA), t)
 
-	h := ui.Row(c).
+	return ui.Row(c).
 		PadXY(14, 8).
 		Radius(8).
 		Bg(bg).
 		Border(ui.Stroke(1, border)).
 		TransformOrigin(0.5, 0.5).
 		OnClick(func(*ui.InputEvent) {
-			active.Set(!active.Peek())
+			active.Update(func(v bool) bool { return !v })
+		}).
+		Bind().
+		TranslateY(liftY).
+		Scale(scale).
+		Body(func() {
+			ui.Text(c, "Boost", ui.TextStyle{Size: 13}).Fg(ui.Hex(0xF8FAFC))
 		})
-	h.Bind().TranslateY(liftY).Scale(scale)
-	return h.Body(func() {
-		ui.Text(c, "Boost", ui.TextStyle{Size: 13}).Fg(ui.Hex(0xF8FAFC))
-	})
 }
 ```
 

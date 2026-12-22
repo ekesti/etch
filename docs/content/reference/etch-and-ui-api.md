@@ -267,7 +267,7 @@ title = "Critical UI invariants"
 - `Node.GridPlacement(colStart, rowStart, colSpan, rowSpan)` uses **1-based** track indices (`0` = auto).
 - **`ui.Visual` and `ui.PresenceVisual` are immutable value types** (unlike `ui.Node`) — always assign `s = s.Bg(...)`.
 - **`ui.AlignAuto` is the zero value** — defaults to `AlignStart` in flex containers and `AlignStretch` in `Grid`; pass `ui.AlignStart` explicitly for start alignment in `Grid`.
-- One call-signature rule: methods taking `c *ui.Ctx` (`State.Get(c)`, `Ref.IsFocused(c)`/`IsFocusVisible(c)`/`FocusWithin(c)`, `EnvKey.Get(c)`, `ScrollState.OffsetY(c)`) run in the synchronous build pass; non-`Ctx` commands (`State.Peek`/`Set`/`Touch`, `Ref.Focus`/`Blur`/`ScrollIntoView`/`RequestDraw`, `ScrollState.ScrollTo`/`AnimateTo`) are goroutine-safe (except `Ref.Bounds()`/`ContentBounds()`/`Key()`, which read live arena state on the UI thread).
+- One call-signature rule: methods taking `c *ui.Ctx` (`State.Get(c)`, `Ref.IsFocused(c)`/`IsFocusVisible(c)`/`FocusWithin(c)`, `EnvKey.Get(c)`, `ScrollState.OffsetY(c)`) run in the synchronous build pass; non-`Ctx` commands (`State.Peek`/`Set`/`Update`/`Touch`, `Ref.Focus`/`Blur`/`ScrollIntoView`/`RequestDraw`, `ScrollState.ScrollTo`/`AnimateTo`) are goroutine-safe (except `Ref.Bounds()`/`ContentBounds()`/`Key()`, which read live arena state on the UI thread; never re-enter `s` inside `State.Update(fn)`).
 ::
 
 ### Symbol Index
@@ -277,16 +277,17 @@ title = "Critical UI invariants"
 | `New` | `func(root func(*Ctx), opts ...RootOpts) *Root` | Creates a retained L2 root; mount via `r.Content()`. |
 | `Scope` / `Memo` / `Key` / `For` / `ForN` | reactive scope and list builders | Isolate `State` subscriptions, prop-keyed O(1) memoization, lexical identity, and unified auto-virtualized lists. |
 | `Use` / `Task` / `UseAsync` / `Ctx.WakeAfter` | lifecycle hooks | Zero-value `*T` retention (LIFO `Dispose`/`Close`), canceled goroutines, declarative async resources, and non-positional deadlines. |
-| `State[T]` / `NewState` / `UseState` | zero-value embeddable reactive cell | `Get(c)` is build-pass only; `Peek`/`Set`/`Touch` are goroutine-safe. |
+| `State[T]` / `NewState` / `UseState` | zero-value embeddable reactive cell | `Get(c)` is build-pass only; `Peek`/`Set`/`Update`/`Touch` are goroutine-safe (`Update` is atomic under lock — never re-enter `s` inside `fn`). |
 | `Ref` | zero-value embeddable node reference | Attach via `h.Ref(&r)` or `ui.Use[ui.Ref](c)`; goroutine-safe commands + O(1) targeted focus queries (`IsFocused(c)`). |
 | `NewEnvKey` / `Provide` | environment cascade | Descendant value (or `*State[T]`) injection + `EnvFg()`, `EnvDisabled()`, `EnvTextStyle()`, `WithFg`, `WithDisabled`, `WithTextStyle`. |
 | `Box` / `Row` / `Col` / `Wrap` / `Grid` / `ZStack` / `Spacer` / `Custom` | `func(*Ctx) Node` | Core Flex, 2D Grid, layered stack, and custom layout containers. |
 | `Node.Portal` / `Presence` | specialized overlays and transitions | Elevated overlay layer (`PortalOpts.AnchorRef`) and animated enter/exit host (`PresenceSpec.From`). |
-| `Text` / `TextSource` / `RichText` | text constructors | Static/scoped, incremental doc (`*text.Source`), and multi-span interactive text. |
+| `Text` / `Textf` / `TextSource` / `RichText` | text constructors | Static/scoped, `fmt.Sprintf`-formatted (inherits `EnvTextStyle`/`EnvFg`, explicit `State.Get(c)`), incremental doc (`*text.Source`), and multi-span interactive text. |
 | `Image` / `Texture` / `SVG` / `Shader` / `Node.Draw` | media and custom draw | Uploaded raster, external GPU texture, SVG, WGSL shader, retained `*Canvas`. |
 | `Size` / `Track` | `Px`/`Pct`/`Flex`/`Auto`/`Hug`/`Fill` | Layout dimensions and Grid track sizing. |
 | `OnWindowShortcut` | `func(*Ctx, input.Key, input.Modifiers, func(), ...ShortcutOpts)` | Scope-bound shortcut; suppressed in text inputs unless `AllowInTextInput`. |
-| `Node.Animate` / `Node.Interactive` / `Node.Bind` / `Node.Cache` | L1 GPU motion, interactive leases & L0 layer caching | Implicit visual + FLIP animation (`Anim`), Hover/Press/Focus leases (`Interactive`), continuous `Channel` bindings (incl. `ShadowOpacity`), and opt-in L0 static offscreen layer caching (`CacheLayer`/`CacheScaled`). |
+| `Node.Apply` | `func(fns ...func(Node) Node) Node` | Applies non-nil decorator functions left-to-right; pass package-level/non-capturing funcs in hot loops (`0 allocs/op`). |
+| `Node.Animate` / `Node.Interactive` / `Node.Bind` / `Node.Cache` | L1 GPU motion, interactive leases & L0 layer caching | Implicit visual + FLIP animation (`Anim`), Hover/Press/Focus leases (`Interactive`), continuous `Channel` bindings (incl. `ShadowOpacity` and fluent `NodeBindings.Body`), and opt-in L0 static offscreen layer caching (`CacheLayer`/`CacheScaled`). |
 | `Spring` / `Transition` / `Tween` / `Channel.Observe` | motion channel drivers & L1→L2 bridge | L1 `ChannelBank` `Channel` tracks (zero rebuilds) plus opt-in `Channel.Observe(c)` scope subscription for layout/text/Draw leaves. |
 | `ScrollState` | zero-value embeddable scroll controller | Embed directly or retain via `ui.Use[ui.ScrollState](c)` for `Node.Scroll`. |
 | `Root.Dev()` | `func() DevRoot` | Live node snapshots, picking, `FocusKey`, parity audits, and diagnostics. |
@@ -497,7 +498,12 @@ type Ref struct { /* unexported */ }
 type State[T any] struct { /* unexported; zero-value embeddable */ }
 func NewState[T any](initial T) *State[T]
 func UseState[T any](c *Ctx, initial T) *State[T]
-// Get(c *Ctx) T (build pass; subscribes active scope); Peek() T; Set(v T); Touch() (goroutine-safe)
+// *State[T] methods:
+//   func (s *State[T]) Get(c *Ctx) T        // build pass; subscribes active scope
+//   func (s *State[T]) Peek() T             // goroutine-safe; non-subscribing
+//   func (s *State[T]) Set(v T)             // goroutine-safe; no-op when equal
+//   func (s *State[T]) Update(fn func(T) T) // goroutine-safe atomic read-modify-write under lock; no-op when equal; must not re-enter s inside fn
+//   func (s *State[T]) Touch()              // goroutine-safe; bumps generation unconditionally
 
 type EnvKey[T any] struct { /* unexported */ }
 func NewEnvKey[T any](fallback T) EnvKey[T]
@@ -531,6 +537,7 @@ func Wrap(c *Ctx) Node; func ZStack(c *Ctx) Node; func Grid(c *Ctx) Node; func S
 func Custom(c *Ctx, l CustomLayout) Node
 func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceState)) Node
 func Text(c *Ctx, s string, styles ...TextStyle) Node
+func Textf(c *Ctx, format string, args ...any) Node // delegates to Text (fmt.Sprintf); inherits EnvTextStyle/EnvFg; explicit State.Get(c) (use control.ObservedText for live L1 Channel text)
 func TextSource(c *Ctx, src *text.Source, styles ...TextStyle) Node
 func RichText(c *Ctx, spans ...TextSpan) Node
 func Image(c *Ctx, img gpu.ImageHandle, opts ...ImageOpts) Node
@@ -663,9 +670,10 @@ type Interactive struct { Hover, Press, Focus Visual; Spring SpringSpec; Source 
 //   Corners(tl, tr, br, bl float32), CornerStyle(CornerStyle), Shadow(...Shadow)
 // Layers & Effects: Opacity(float32), Clip(ClipMode), Isolate(BlendMode), Cache(...CacheMode),
 //   Filters(...Filter), BackdropFilters(...Filter), Material(Material)
-// Transforms & Interactive: Translate(x, y float32), TranslateX(float32), TranslateY(float32),
+// Transforms, Composition & Interactive: Translate(x, y float32), TranslateX(float32), TranslateY(float32),
 //   Scale(float32), ScaleXY(sx, sy float32), Rotate(rad float32), TransformOrigin(ox, oy float32),
-//   Transform3D([16]float32), Interactive(Interactive)
+//   Transform3D([16]float32), Apply(fns ...func(Node) Node), Interactive(Interactive)
+//   (func (h Node) Apply(fns ...func(Node) Node) Node — left-to-right decorators; avoid per-row capturing closures in hot loops)
 ```
 
 #### Text and Rich Text
@@ -865,7 +873,7 @@ type Flyout struct { /* unexported */ } // Show(focus bool); Focus(); Close(); I
 type NodeBindings struct { /* unexported; zero-alloc value wrapper returned by Node.Bind() */ }
 // NodeBindings methods: Opacity(Channel), Radius(Channel), BorderWidth(Channel), BorderOpacity(Channel),
 //   ShadowOpacity(Channel), TranslateX(Channel), TranslateY(Channel), Scale(Channel), ScaleX(Channel), ScaleY(Channel),
-//   Rotate(Channel), Width(Channel), Height(Channel), Node() Node
+//   Rotate(Channel), Width(Channel), Height(Channel), Node() Node, Body(fn func()) Node
 
 // Node Motion, Scroll & Pan methods:
 // Animate(Anim), Interactive(Interactive), Bind() NodeBindings, Scroll(...ScrollOpts), OnPan(PanOpts)

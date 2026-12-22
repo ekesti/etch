@@ -72,7 +72,9 @@ Do not invent React, Flutter, CSS, or Web API names.
 
 | Avoid | Exact Etch 1.0 API | Notes |
 | :--- | :--- | :--- |
-| `ui.Row(c, child1, child2)` | `ui.Row(c).Body(func() { ... })` | Constructors mount immediately; children go in `.Body`. |
+| `ui.Row(c, child1, child2)` | `ui.Row(c).Body(func() { ... })` | Constructors mount immediately; children go in `.Body` (also chained directly after `.Bind().*` via `NodeBindings.Body`). |
+| `ui.Textf(c, "%d", state)` | `ui.Textf(c, "%d", state.Get(c))` | Delegates to `ui.Text` (`fmt.Sprintf`), inherits `EnvTextStyle`/`EnvFg`, and never auto-unwraps `*State[T]`; use `control.ObservedText` for live L1 `Channel` text. |
+| `ui.StyleSheet` / nested `Card(Elevated(ui.Col(c)))` | `ui.Col(c).Apply(cardStyle, elevated)` | Applies `func(ui.Node) ui.Node` modifiers left-to-right (skipping `nil`); pass package-level or non-capturing funcs in hot loops. |
 | `h.Padding(...)` | `h.PadAll(dp)`, `h.PadXY(x, y)`, `h.PadTRBL(t, r, b, l)`, `h.Pad(ui.Edge{...})` | Also `h.PadStart` / `h.PadEnd` for RTL-aware padding. |
 | `ui.OnUnmount(c, fn)` | `ui.Use[T](c, init...)` with `Dispose()` / `Close() error` | Runs deterministically in LIFO order on unmount or `Root.Detach()`. |
 | `ui.RGB(r, g, b)` | `ui.RGBA(r, g, b, 1)`, `ui.Hex(0xRRGGBB)`, `ui.HexA(0xRRGGBBAA)` | Floats are `0..1`. Also `ui.ParseHex`, `ui.DisplayP3`, `ui.Oklch`. |
@@ -85,7 +87,7 @@ Do not invent React, Flutter, CSS, or Web API names.
 | `input.KeyArrowDown`/`Up`/`Left`/`Right` | `input.KeyDown`, `input.KeyUp`, `input.KeyLeft`, `input.KeyRight` | Also `input.KeyEnter`, `input.KeyEscape`. |
 | `*.etch.mat` | `*.etch.wgsl` | Compiled ahead-of-time via `go tool etch shaders`. |
 | `etch init` | `go mod init` + `go get ekesti.dev/etch` + `go get -tool ekesti.dev/etch/cmd/etch` | 13 CLI commands: `dev`, `ctl`, `trace`, `build`, `keygen`, `shaders`, `icon`, `sign`, `notarize`, `package`, `i18n`, `version`, `completion`. |
-| `ui.Dispatch(fn)` / `ui.Post(fn)` | `(*ui.State[T]).Set`/`Touch`, `(*ui.Ref).Focus`/`Blur`/`ScrollIntoView`/`RequestDraw`, `(*ui.Root).Post(fn)`, `etch.RunOnMain(fn)` | Or scoped async work via `ui.Task(c, key, fn)` / `ui.UseAsync(c, key, fn, opts...)` and deadlines via `c.WakeAfter(delay)`. |
+| `ui.Dispatch(fn)` / `ui.Post(fn)` | `(*ui.State[T]).Set`/`Update`/`Touch`, `(*ui.Ref).Focus`/`Blur`/`ScrollIntoView`/`RequestDraw`, `(*ui.Root).Post(fn)`, `etch.RunOnMain(fn)` | Or scoped async work via `ui.Task(c, key, fn)` / `ui.UseAsync(c, key, fn, opts...)` and deadlines via `c.WakeAfter(delay)`. |
 | `tv.DumpTree()` | `tv.Root().Dev().TreeSnapshot()` (`[]ui.DevNodeInfo`) | Also `tv.AccessTree()` for accessibility assertions. |
 | Linux X11 / `Xvfb` | Wayland (`WAYLAND_DISPLAY`) | Headless Linux CI must use `ui/uitest`. |
 | `ETCH_BACKEND` / `ETCH_SOFTWARE` | `uitest.BackendSoftware` | Or `go tool etch ctl screenshot --backend software`. |
@@ -105,6 +107,8 @@ These compile cleanly yet silently misbehave or deadlock if violated:
 | Clip vs radius | `.Radius(...)` does **not** clip children (`.Scroll()` clips rect only) | Add `.Clip(ui.ClipRounded)`. |
 | Scrollport `1e6` | Inside `.Scroll()`, scroll-axis size is **`scrollUnbounded = 1e6` DIP** | Bound the scroll container; give children intrinsic/fixed scroll-axis sizes. |
 | `Get` vs `Peek` | `Get(c)` subscribes scope; conditional hooks shift slots | `Get(c)` in narrow `ui.Scope`; `Peek()` in handlers; embed widget fields in one `ui.Use[state](c)` or wrap conditional hooks in `ui.Key`. (`c.WakeAfter` is non-positional.) |
+| `State.Update` lock | Re-entering `s` (`Get`/`Peek`/`Set`/`Update`/`Touch`) inside `s.Update(fn)` deadlocks | Prefer `s.Update(fn)` over non-atomic `s.Set(s.Peek()+1)` for atomic read-modify-write; keep `fn` fast and never touch `s` inside `fn`. |
+| `Node.Apply` closures | Capturing closures inside tight 1000-row `For`/`ForN` loops allocate per row | Pass package-level or non-capturing `func(ui.Node) ui.Node` modifiers in hot loops (`0 allocs/op`); use capturing helpers only outside hot loops. |
 | `Scope` vs `Memo` | `Memo[P](c, props, fn)` skips `fn` when `props == prevProps` and reactive reads are clean | Pass a named function (`ui.Memo(c, props, Sidebar)`) for 0 closure allocs, or use `ui.Scope(c, fn)` for inline closures. `c.Env()`/`TextScale()`/`HighContrast()`/`Viewport()`/`Scale()` auto-subscribe. |
 | `*ui.Ref` queries | `Ref.IsFocused(c)` / `IsFocusVisible(c)` / `FocusWithin(c)` take `c *ui.Ctx` | Pass `c` during build for O(1) targeted focus subscription, or `nil` in handlers. Commands (`Focus`/`Blur`/`ScrollIntoView`/`RequestDraw`) are goroutine-safe. Never store `*ui.Ctx`/`ui.Node`. |
 | `ui.For` and `ui.ForN` | Comparable `T` in `ui.For` auto-diffs `item != prevItem` in O(1); non-comparable `T` and `ui.ForN` rebuild on parent rebuild | Use value structs, `*ui.State[T]`, or `Provide` for mutable row data; use `ui.ForN` with `ForOpts{UniformExtent, Overscan}` for index-addressed 100k+ lists. |
@@ -161,7 +165,6 @@ Use `uitest.BackendNoop` for logic/layout/a11y and `uitest.BackendSoftware` for 
 package myapp_test
 
 import (
-	"fmt"
 	"testing"
 
 	"ekesti.dev/etch/sys/input"
@@ -174,11 +177,11 @@ func TestFeatureFlow(t *testing.T) {
 
 	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
 		ui.Col(c).Fill().PadAll(12).Gap(8).Body(func() {
-			ui.Text(c, fmt.Sprintf("Count: %d", count.Get(c)), ui.TextStyle{Size: 14}).TestID("count")
+			ui.Textf(c, "Count: %d", count.Get(c)).FontSize(14).TestID("count")
 			ui.Box(c).Size(ui.Px(120), ui.Px(36)).Bg(ui.Hex(0x2563EB)).Focusable().
 				TestID("inc").
 				Access(ui.Access{Role: input.RoleButton, Label: "Increment", TestID: "inc"}).
-				OnClick(func(*ui.InputEvent) { count.Set(count.Peek() + 1) }).
+				OnClick(func(*ui.InputEvent) { count.Update(func(n int) int { return n + 1 }) }).
 				Body(func() { ui.Text(c, "Increment", ui.TextStyle{Size: 14}) })
 		})
 	}, uitest.TestRootOpts{

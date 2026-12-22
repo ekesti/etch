@@ -5,15 +5,15 @@
 //
 // Tier 1 — Everyday 90% (Primitives, Layout, Styling, State):
 //   - Root construction: ui.New(root, opts...) returns a *Root whose Content() attaches directly to etch.WindowOptions or etch.FlyoutOptions.
-//   - Containers & leaves: Box, Row, Col, Wrap, ZStack, Grid, Spacer, Text, Image, Texture, RichText, SVG.
+//   - Containers & leaves: Box, Row, Col, Wrap, ZStack, Grid, Spacer, Text, Textf, Image, Texture, RichText, SVG.
 //   - Lexical identity: Key(c, k, fn) for conditional/reordered siblings; For(c, items, keyFn, rowFn) and ForN(c, count, rowFn) for memoized virtualized lists.
 //   - Reactive state & retained slots: Use[T](c, init...), UseState(c, v), NewState(v), UseAsync(c, key, fn, opts...);
-//     State[T], Ref, and ScrollState are zero-value embeddable.
+//     State[T] (Get, Peek, Set, Update, Touch), Ref, and ScrollState are zero-value embeddable.
 //   - Direct targeting: ui.Use[ui.Ref](c) or &ui.Ref{} attached via h.Ref(ref) for goroutine-safe Ref.Focus, Ref.Blur, Ref.ScrollIntoView, Ref.RequestDraw, and targeted focus queries Ref.IsFocused(c) / Ref.IsFocusVisible(c) / Ref.FocusWithin(c).
 //   - Plain-value styling: immutable Size constants Auto/Hug/Fill plus Px/Pct/Flex, PadAll/PadXY/PadTRBL/PadStart/PadEnd,
 //     Center/Cross/Align, Stroke/StrokeSides, NoWrap/Truncate, FontSize/Weight/TextStyle, Opacity(float32),
 //     Translate/Scale/Rotate, wide-color Color (RGBA, Hex, ParseHex, DisplayP3, Oklch, Transparent), Material (MaterialNativeGlass,
-//     MaterialFrosted, MaterialShader), and GPU-animated Node.Interactive.
+//     MaterialFrosted, MaterialShader), Node.Apply for left-to-right reusable decorator composition, and GPU-animated Node.Interactive.
 //   - Composable input handlers & shortcuts: OnClick, OnHover, OnKeyDown, OnPointerDown, OnPan,
 //     and OnWindowShortcut (modal- and text-input-aware window shortcut).
 //
@@ -25,8 +25,8 @@
 //   - GPU-bound zero-rebuild motion: Spring(c, target, spec, from...), Transition(c, target, spec, from...), Tween,
 //     Presence, Animate (with optional selective AnimProp mask), Interactive, Border{Color: Mix(...)},
 //     Shadow{Color: Mix(...)}, ShaderOpts.UniformChannels, and h.Bind().Opacity / Radius / BorderWidth / BorderOpacity /
-//     ShadowOpacity / TranslateX / TranslateY / Scale / ScaleX / ScaleY / Rotate / Width / Height drive L1 tracks directly
-//     on the GPU without Go rebuilds.
+//     ShadowOpacity / TranslateX / TranslateY / Scale / ScaleX / ScaleY / Rotate / Width / Height (with fluent .Body(...))
+//     drive L1 tracks directly on the GPU without Go rebuilds.
 //   - Opt-in L0 static layer caching: Node.Cache(mode...) (CacheNone, CacheLayer, CacheScaled) caches an expensive static
 //     subtree into an offscreen GPU texture and composites it as a single quad across L1 translates, fades, and smooth scales.
 //   - Explicit L1->L2 bridge: Channel.Observe(c) subscribes only the calling Scope to live channel values (mirroring
