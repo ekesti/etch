@@ -820,6 +820,7 @@ func (w *Window) SetVibrancyInteractive(v bool) {
 func (w *Window) destroy() {
 	if n := w.native; n != nil {
 		w.closeState()
+		w.detachContent()
 		n.Close()
 		// Backends report Closed synchronously, but be defensive.
 		(&windowHandler{w}).Closed()

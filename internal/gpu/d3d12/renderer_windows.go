@@ -110,6 +110,7 @@ type Renderer struct {
 	sharedFenceHandle                                                 uintptr
 	fenceSeq, exportFenceSeq, frameSeq, lastSubmittedFence, renderGen atomic.Uint64
 	destroyed                                                         atomic.Bool
+	destroyOnce                                                       sync.Once
 	pendingExportSigVal                                               uint64
 	offscreenSignalVal                                                uint64
 	pendingBackBufIdx                                                 int
@@ -1237,89 +1238,91 @@ func (r *Renderer) Destroy() {
 	if r == nil {
 		return
 	}
-	r.waitMu.Lock()
-	r.waitClosed = true
-	stopEv, cancelEv, armEv := r.waitStopEv, r.waitCancelEv, r.waitArmEv
-	r.waitMu.Unlock()
-	if stopEv != 0 && procSetEvent != nil {
-		procSetEvent.Call(stopEv)
-	}
-	r.waitWG.Wait()
-	if stopEv != 0 {
-		procCloseHandle.Call(stopEv)
-		r.waitStopEv = 0
-	}
-	if cancelEv != 0 {
-		procCloseHandle.Call(cancelEv)
-		r.waitCancelEv = 0
-	}
-	if armEv != 0 {
-		procCloseHandle.Call(armEv)
-		r.waitArmEv = 0
-	}
-	r.abortFrame()
-	r.waitAllInFlight()
-	r.retireOverflowPools(0)
-	r.drainRetiredDescHeaps(0, true)
-	r.completeLastTexReg()
-	r.lastTexReg = nil
-	r.destroyed.Store(true)
-	if r.dev != nil {
-		r.dev.psoRetirer.Unregister(r, releaseCOM)
-	}
-	for i := range swapBufferCount {
-		releaseCOM(r.swapBufs[i].res)
-		r.swapBufs[i] = gpuTex{}
-	}
-	for _, tp := range [7]*gpuTex{&r.offscreenTex, &r.depthTex, &r.scratchTex, &r.dstCopyTex, &r.swapCopyTex, &r.blurPingTex, &r.customBackTex} {
-		if tp.sharedHandle != 0 {
-			procCloseHandle.Call(tp.sharedHandle)
+	r.destroyOnce.Do(func() {
+		r.waitMu.Lock()
+		r.waitClosed = true
+		stopEv, cancelEv, armEv := r.waitStopEv, r.waitCancelEv, r.waitArmEv
+		r.waitMu.Unlock()
+		if stopEv != 0 && procSetEvent != nil {
+			procSetEvent.Call(stopEv)
 		}
-		releaseCOM(tp.res)
-		*tp = gpuTex{}
-	}
-	r.releaseTexPool(&r.blurPool)
-	r.releaseTexPool(&r.perGroupPool)
-	for _, ert := range r.exportRTs {
-		if ert.tex.sharedHandle != 0 {
-			procCloseHandle.Call(ert.tex.sharedHandle)
+		r.waitWG.Wait()
+		if stopEv != 0 {
+			procCloseHandle.Call(stopEv)
+			r.waitStopEv = 0
 		}
-		releaseCOM(ert.tex.res)
-	}
-	clear(r.exportRTs)
-	for _, crt := range r.cacheRTs {
-		releaseCOM(crt.tex.res)
-	}
-	clear(r.cacheRTs)
-	r.readbackBuf.destroy()
-	if r.store != nil {
-		r.store.destroy()
-	}
-	for i := range r.slots {
-		r.slots[i].destroy()
-	}
-	if r.sharedFenceHandle != 0 {
-		procCloseHandle.Call(r.sharedFenceHandle)
-		r.sharedFenceHandle = 0
-	}
-	for _, p := range [10]*uintptr{&r.sharedFence, &r.fence, &r.cl7, &r.cl4, &r.cl, &r.waitableObj, &r.swapChain, &r.dcompVis, &r.dcompTgt, &r.dcompDev} {
-		if *p == r.waitableObj && *p != 0 {
-			procCloseHandle.Call(*p)
-		} else {
-			releaseCOM(*p)
+		if cancelEv != 0 {
+			procCloseHandle.Call(cancelEv)
+			r.waitCancelEv = 0
 		}
-		*p = 0
-	}
-	if r.srvPool != nil {
-		r.srvPool.destroy()
-	}
-	if r.cpuSRVPool != nil {
-		r.cpuSRVPool.destroy()
-	}
-	if r.rtvPool != nil {
-		r.rtvPool.destroy()
-	}
-	if r.dsvPool != nil {
-		r.dsvPool.destroy()
-	}
+		if armEv != 0 {
+			procCloseHandle.Call(armEv)
+			r.waitArmEv = 0
+		}
+		r.abortFrame()
+		r.waitAllInFlight()
+		r.retireOverflowPools(0)
+		r.drainRetiredDescHeaps(0, true)
+		r.completeLastTexReg()
+		r.lastTexReg = nil
+		r.destroyed.Store(true)
+		if r.dev != nil {
+			r.dev.psoRetirer.Unregister(r, releaseCOM)
+		}
+		for i := range swapBufferCount {
+			releaseCOM(r.swapBufs[i].res)
+			r.swapBufs[i] = gpuTex{}
+		}
+		for _, tp := range [7]*gpuTex{&r.offscreenTex, &r.depthTex, &r.scratchTex, &r.dstCopyTex, &r.swapCopyTex, &r.blurPingTex, &r.customBackTex} {
+			if tp.sharedHandle != 0 {
+				procCloseHandle.Call(tp.sharedHandle)
+			}
+			releaseCOM(tp.res)
+			*tp = gpuTex{}
+		}
+		r.releaseTexPool(&r.blurPool)
+		r.releaseTexPool(&r.perGroupPool)
+		for _, ert := range r.exportRTs {
+			if ert.tex.sharedHandle != 0 {
+				procCloseHandle.Call(ert.tex.sharedHandle)
+			}
+			releaseCOM(ert.tex.res)
+		}
+		clear(r.exportRTs)
+		for _, crt := range r.cacheRTs {
+			releaseCOM(crt.tex.res)
+		}
+		clear(r.cacheRTs)
+		r.readbackBuf.destroy()
+		if r.store != nil {
+			r.store.destroy()
+		}
+		for i := range r.slots {
+			r.slots[i].destroy()
+		}
+		if r.sharedFenceHandle != 0 {
+			procCloseHandle.Call(r.sharedFenceHandle)
+			r.sharedFenceHandle = 0
+		}
+		for _, p := range [10]*uintptr{&r.sharedFence, &r.fence, &r.cl7, &r.cl4, &r.cl, &r.waitableObj, &r.swapChain, &r.dcompVis, &r.dcompTgt, &r.dcompDev} {
+			if *p == r.waitableObj && *p != 0 {
+				procCloseHandle.Call(*p)
+			} else {
+				releaseCOM(*p)
+			}
+			*p = 0
+		}
+		if r.srvPool != nil {
+			r.srvPool.destroy()
+		}
+		if r.cpuSRVPool != nil {
+			r.cpuSRVPool.destroy()
+		}
+		if r.rtvPool != nil {
+			r.rtvPool.destroy()
+		}
+		if r.dsvPool != nil {
+			r.dsvPool.destroy()
+		}
+	})
 }

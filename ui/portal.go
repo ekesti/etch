@@ -449,6 +449,7 @@ func (v *Root) OpenFlyout(spec FlyoutSpec, root func(*Ctx)) *Flyout {
 	f := v.surf.OpenFlyout(rSpec, childSurf)
 	if f == nil {
 		childView.Detach()
+		childSurf.Destroy()
 		return nil
 	}
 	h := &Flyout{f: f, view: childView}

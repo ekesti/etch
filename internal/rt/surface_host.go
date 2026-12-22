@@ -423,27 +423,22 @@ func (s *Surface) AttachContent(conn *content.Conn) {
 	if s.onChangedHook != nil {
 		conn.Changed = s.onChangedHook
 	}
-	if s.onDetachHook != nil {
-		conn.Detach = func() {
-			s.stopResidencyTimer()
-			s.stopSparseWakeTimer()
-			s.DetachDev()
-			s.onDetachHook()
+	onDetach := s.onDetachHook
+	conn.Detach = func() {
+		s.stopResidencyTimer()
+		s.stopSparseWakeTimer()
+		s.DetachDev()
+		if onDetach != nil {
+			onDetach()
 		}
-	} else {
-		conn.Detach = func() {
-			s.stopResidencyTimer()
-			s.stopSparseWakeTimer()
-			s.DetachDev()
-		}
+		s.destroyOwnedRenderer()
+		s.AttachConn(nil)
 	}
 	s.AttachDevControl()
 	if s.onAttachHook != nil {
 		s.onAttachHook()
 	}
-	if conn.Surface != nil && s.renderer == nil {
-		if r := attachDefaultHostRenderer(conn.Surface); r != nil {
-			s.SetRenderer(r)
-		}
+	if conn.Surface != nil {
+		s.attachDefaultHostRenderer(conn.Surface)
 	}
 }

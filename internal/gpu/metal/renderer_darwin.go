@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -42,7 +43,7 @@ type cachedMetalRT struct {
 type Renderer struct {
 	dev                                                                                                                                                        *Device
 	binds                                                                                                                                                      bindScratch
-	isOffscreen, isIOSurface, wideGamut, needFullFrame, layerChanged, txMode, offscreenRendered, firstSent, hasCustomItems, motionActive, curSync              bool
+	isOffscreen, isIOSurface, wideGamut, needFullFrame, layerChanged, txMode, offscreenRendered, firstSent, hasCustomItems, motionActive, curSync, metalLayerOwned bool
 	mainOpened, waitCompute, waitRenderFence, waitBlit, scratchCleared, uniBound, tbdrForcePrivate, mainPassStore, depthIsPrivate, memIsPrivate, layerBackdrop bool
 	host                                                                                                                                                       driver.RenderHost
 	metalLayer, fence, computeFence, blitFence, sharedEvent, mainRE, mainRPD, mainColorAtt, mainDepthAtt, mainColorTex, mainDepthTex                           id
@@ -57,6 +58,7 @@ type Renderer struct {
 	seenDrawableSeq                                                                                                                                            [maxTrackedDrawables]uint64
 	eventVal, frameSeq, startedSeq, completedSeq                                                                                                               atomic.Uint64
 	deviceLost                                                                                                                                                 atomic.Bool
+	destroyOnce                                                                                                                                                sync.Once
 	curFrameSeq                                                                                                                                                uint64
 	slotSeqs                                                                                                                                                   [maxInFlight]uint64
 	sceneUpload                                                                                                                                                gpu.SceneUploadTracker
@@ -125,7 +127,8 @@ func NewRenderer(dev *Device, host driver.RenderHost) (*Renderer, error) {
 	}
 	setLayerDrawableSizeAtomic(layer, float64(physW), float64(physH))
 	r := newRendererBase(dev, false, false, mtlPixelFormatBGRA8Unorm, physW, physH, float32(scale))
-	r.host, r.metalLayer, r.layerChanged, r.txMode = host, layer, true, true
+	msg0(layer, selRetain)
+	r.host, r.metalLayer, r.metalLayerOwned, r.layerChanged, r.txMode = host, layer, true, true, true
 	return r, nil
 }
 func newOffscreenMode(dev *Device, w, h int, scale float32, ioSurf bool) (*Renderer, error) {
@@ -432,39 +435,48 @@ func (r *Renderer) ResetSession() {
 	}
 }
 func (r *Renderer) Destroy() {
-	runtime.LockOSThread()
-	pool := poolPush()
-	defer func() { poolPop(pool); runtime.UnlockOSThread() }()
-	if !r.isOffscreen {
-		r.fetcher.stop()
+	if r == nil {
+		return
 	}
-	r.waitAllInFlight()
-	if r.dev != nil {
-		r.dev.psoRetirer.Unregister(r, releaseCustomPSO)
-	}
-	r.clearPassDescriptorTextures(true)
-	r.releaseSizeTargets()
-	r.releaseBlurAndGroupTargets()
-	r.releaseTransientTargets()
-	for _, ert := range r.exportRTs {
-		r.resSet.releaseTex(ert.tex)
-		cfRelease(ert.iosurf)
-	}
-	clear(r.exportRTs)
-	for i := range r.slots {
-		r.slots[i].destroy(r.resSet)
-	}
-	r.zeroBuf.destroy(r.resSet)
-	if r.store != nil {
-		r.store.destroy()
-	}
-	r.resSet.destroy()
-	for _, p := range [5]*id{&r.curDrawable, &r.curCmd, &r.sharedEvent, &r.mainRPD, &r.simpleRPD} {
-		releaseObj(*p)
-		*p = 0
-	}
-	r.fence, r.computeFence, r.blitFence = 0, 0, 0
-	r.curSync = false
+	r.destroyOnce.Do(func() {
+		runtime.LockOSThread()
+		pool := poolPush()
+		defer func() { poolPop(pool); runtime.UnlockOSThread() }()
+		if !r.isOffscreen {
+			r.fetcher.stop()
+		}
+		r.waitAllInFlight()
+		if r.dev != nil {
+			r.dev.psoRetirer.Unregister(r, releaseCustomPSO)
+		}
+		r.clearPassDescriptorTextures(true)
+		r.releaseSizeTargets()
+		r.releaseBlurAndGroupTargets()
+		r.releaseTransientTargets()
+		for _, ert := range r.exportRTs {
+			r.resSet.releaseTex(ert.tex)
+			cfRelease(ert.iosurf)
+		}
+		clear(r.exportRTs)
+		for i := range r.slots {
+			r.slots[i].destroy(r.resSet)
+		}
+		r.zeroBuf.destroy(r.resSet)
+		if r.store != nil {
+			r.store.destroy()
+		}
+		r.resSet.destroy()
+		for _, p := range [5]*id{&r.curDrawable, &r.curCmd, &r.sharedEvent, &r.mainRPD, &r.simpleRPD} {
+			releaseObj(*p)
+			*p = 0
+		}
+		if r.metalLayerOwned && r.metalLayer != 0 {
+			releaseObj(r.metalLayer)
+		}
+		r.metalLayer, r.metalLayerOwned = 0, false
+		r.fence, r.computeFence, r.blitFence = 0, 0, 0
+		r.curSync = false
+	})
 }
 func (r *Renderer) Present() error {
 	if r.curCmd == 0 {

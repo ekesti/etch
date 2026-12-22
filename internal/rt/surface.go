@@ -41,6 +41,7 @@ type Surface struct {
 	residency                                             pacing.Residency
 	appliedResidency                                      gpu.ResidencyTier
 	renderer, residencyRenderer                           gpu.Renderer
+	ownedRenderer                                         bool
 	residencyTimer, sparseWakeTimer                       *time.Timer
 	residencyHostTimer                                    driver.IdleTimerHost
 	residencyGen, sparseWakeGen                           uint64
@@ -422,6 +423,7 @@ func (s *Surface) recreateHostRendererLocked(forceSoftware bool) bool {
 		return false
 	}
 	old := s.renderer
+	s.ownedRenderer = false
 	s.residencyMu.Lock()
 	s.renderer, s.residencyRenderer = nil, nil
 	s.residencyMu.Unlock()
@@ -445,6 +447,7 @@ func (s *Surface) recreateHostRendererLocked(forceSoftware bool) bool {
 	if newR == nil {
 		return false
 	}
+	s.ownedRenderer = true
 	_ = s.installRendererLocked(newR)
 	s.dirty.MarkFull()
 	s.workScene.FullPoolDirty = true
@@ -454,7 +457,49 @@ func (s *Surface) recreateHostRendererLocked(forceSoftware bool) bool {
 }
 
 func (s *Surface) SetRenderer(r gpu.Renderer) {
+	s.setRenderer(r, false)
+}
+
+func (s *Surface) setRenderer(r gpu.Renderer, owned bool) {
 	s.rendererMu.Lock()
+	var oldOwned gpu.Renderer
+	if s.ownedRenderer && s.renderer != nil && s.renderer != r {
+		oldOwned = s.renderer
+	}
+	s.ownedRenderer = owned && r != nil
+	cancelHost := s.installRendererLocked(r)
+	s.rendererMu.Unlock()
+	if cancelHost != nil {
+		cancelHost.CancelIdleTimer()
+	}
+	if oldOwned != nil {
+		oldOwned.Destroy()
+	}
+	s.dirty.MarkFull()
+	s.dirtyRender = true
+}
+
+func (s *Surface) attachDefaultHostRenderer(surf driver.Surface) {
+	if s == nil || surf == nil {
+		return
+	}
+	s.rendererMu.Lock()
+	skip := s.renderer != nil || s.residencyDestroyed
+	s.rendererMu.Unlock()
+	if skip {
+		return
+	}
+	r := attachDefaultHostRenderer(surf)
+	if r == nil {
+		return
+	}
+	s.rendererMu.Lock()
+	if s.renderer != nil || s.residencyDestroyed {
+		s.rendererMu.Unlock()
+		r.Destroy()
+		return
+	}
+	s.ownedRenderer = true
 	cancelHost := s.installRendererLocked(r)
 	s.rendererMu.Unlock()
 	if cancelHost != nil {
@@ -462,6 +507,25 @@ func (s *Surface) SetRenderer(r gpu.Renderer) {
 	}
 	s.dirty.MarkFull()
 	s.dirtyRender = true
+}
+
+func (s *Surface) destroyOwnedRenderer() {
+	if s == nil {
+		return
+	}
+	s.rendererMu.Lock()
+	if !s.ownedRenderer || s.renderer == nil {
+		s.rendererMu.Unlock()
+		return
+	}
+	old := s.renderer
+	s.ownedRenderer = false
+	cancelHost := s.installRendererLocked(nil)
+	s.rendererMu.Unlock()
+	if cancelHost != nil {
+		cancelHost.CancelIdleTimer()
+	}
+	old.Destroy()
 }
 
 // SetResidencyConfig configures the idle and hidden residency thresholds for this Surface.
@@ -478,12 +542,19 @@ func (s *Surface) SetResidencyConfig(cfg pacing.ResidencyConfig) {
 	}
 }
 
-// Destroy cancels pending background timers and detaches dev/host hooks for this Surface.
+// Destroy cancels pending background timers, detaches dev/host hooks, and
+// destroys any host renderer owned by this Surface.
 func (s *Surface) Destroy() {
 	if s == nil {
 		return
 	}
 	s.rendererMu.Lock()
+	var oldOwned gpu.Renderer
+	if s.ownedRenderer && s.renderer != nil {
+		oldOwned = s.renderer
+		s.renderer = nil
+		s.ownedRenderer = false
+	}
 	s.residencyMu.Lock()
 	s.residencyDestroyed, s.residencyRenderer = true, nil
 	cancelHost := s.stopResidencyTimerLocked()
@@ -494,6 +565,10 @@ func (s *Surface) Destroy() {
 	}
 	s.stopSparseWakeTimer()
 	s.DetachDev()
+	if oldOwned != nil {
+		oldOwned.Destroy()
+	}
+	s.AttachConn(nil)
 }
 func (s *Surface) BeginScene() *SceneTxn { return s.store.BeginTxn(&s.txnBuf) }
 func (s *Surface) AbortScene(txn *SceneTxn) {
@@ -1201,13 +1276,15 @@ func (s *Surface) StepFrame(dt, now time.Duration) (rendered bool, err error) {
 					if c := s.connPtr.Load(); c != nil && c.Surface != nil {
 						if rh, ok := any(c.Surface).(driver.RenderHost); ok {
 							log.Printf("etch: falling back to software host renderer after first-frame GPU error")
-							old := s.renderer
+							s.rendererMu.Lock()
+							old, wasOwned := s.renderer, s.ownedRenderer
+							s.rendererMu.Unlock()
 							sw := newSoftwareHostRenderer(rh)
 							if s.width > 0 && s.height > 0 {
 								_ = sw.Resize(max(int(math.Round(float64(s.width*s.scale))), 1), max(int(math.Round(float64(s.height*s.scale))), 1), s.scale)
 							}
-							s.SetRenderer(sw)
-							if old != nil {
+							s.setRenderer(sw, true)
+							if old != nil && !wasOwned {
 								old.Destroy()
 							}
 							s.dirty.MarkFull()
@@ -1329,6 +1406,10 @@ func (s *Surface) renderCurrentTimed(measure bool) (compileDur, renderDur, prese
 		devR.SetDevItemToNode(s.curMeta.DevItemToNode)
 	}
 	s.rendererMu.Lock()
+	if s.renderer == nil {
+		s.rendererMu.Unlock()
+		return compileDur, renderDur, presentDur, nil
+	}
 	recoverDeviceLost := func(forceSoftware bool) (gpu.FrameStats, error) {
 		s.DeviceLostCount++
 		s.workScene.Patches = s.workScene.Patches[:0]

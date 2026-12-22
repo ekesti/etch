@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -98,6 +99,7 @@ type (
 		lastPresentNS, lastResizeNS                                                                                        int64
 		timelineVal, exportVal, frameSeq, lastSubmittedFence, renderGen                                                    atomic.Uint64
 		destroyed                                                                                                          atomic.Bool
+		destroyOnce                                                                                                        sync.Once
 		sceneUpload                                                                                                        gpu.SceneUploadTracker
 		swap                                                                                                               vkSwapchainState
 		acquirer                                                                                                           swapchainAcquirer
@@ -687,49 +689,51 @@ func (r *Renderer) Destroy() {
 	if r == nil {
 		return
 	}
-	r.abortFrame()
-	if !r.isOffscreen {
-		r.acquirer.stop()
-	}
-	r.waitAllInFlight()
-	if r.isOffscreen && r.offscreenExported {
-		r.dev.waitIdle()
-	}
-	r.completeLastTexReg()
-	r.lastTexReg = nil
-	r.destroyed.Store(true)
-	if r.dev != nil {
-		r.dev.psoRetirer.Unregister(r, r.dev.destroyPipeline)
-	}
-	r.swap.destroyAll(r.dev)
-	r.dev.destroyHandles(r.dev.dp.destroySemaphore, r.acqSems...)
-	r.acqSems = nil
-	for _, p := range [6]*vkTex{&r.offscreenTex, &r.depthTex, &r.scratchTex, &r.dstCopyTex, &r.blurPingTex, &r.customBackTex} {
-		r.dev.destroyTexture(p)
-	}
-	for i := range r.tbdrTex {
-		r.dev.destroyTexture(&r.tbdrTex[i])
-	}
-	r.destroyTexPool(&r.perGroupPool)
-	r.destroyTexPool(&r.blurPool)
-	r.perGroupPool, r.blurPool = nil, nil
-	for _, e := range r.exportRTs {
-		r.dev.destroyTexture(&e.tex)
-	}
-	clear(r.exportRTs)
-	for _, c := range r.cacheRTs {
-		r.dev.destroyTexture(&c.tex)
-	}
-	clear(r.cacheRTs)
-	r.readbackBuf.destroy(r.dev)
-	r.store.destroy()
-	for i := range r.dsSlots {
-		r.dev.destroyHandles(r.dev.dp.destroyDescriptorPool, r.dsSlots[i].pools...)
-		r.dsSlots[i] = dsPoolSlot{}
-		r.slots[i].destroy(r.dev)
-	}
-	r.dev.destroyHandles(r.dev.dp.destroySemaphore, r.timelineSem, r.exportSem)
-	r.timelineSem, r.exportSem = 0, 0
+	r.destroyOnce.Do(func() {
+		r.abortFrame()
+		if !r.isOffscreen {
+			r.acquirer.stop()
+		}
+		r.waitAllInFlight()
+		if r.isOffscreen && r.offscreenExported {
+			r.dev.waitIdle()
+		}
+		r.completeLastTexReg()
+		r.lastTexReg = nil
+		r.destroyed.Store(true)
+		if r.dev != nil {
+			r.dev.psoRetirer.Unregister(r, r.dev.destroyPipeline)
+		}
+		r.swap.destroyAll(r.dev)
+		r.dev.destroyHandles(r.dev.dp.destroySemaphore, r.acqSems...)
+		r.acqSems = nil
+		for _, p := range [6]*vkTex{&r.offscreenTex, &r.depthTex, &r.scratchTex, &r.dstCopyTex, &r.blurPingTex, &r.customBackTex} {
+			r.dev.destroyTexture(p)
+		}
+		for i := range r.tbdrTex {
+			r.dev.destroyTexture(&r.tbdrTex[i])
+		}
+		r.destroyTexPool(&r.perGroupPool)
+		r.destroyTexPool(&r.blurPool)
+		r.perGroupPool, r.blurPool = nil, nil
+		for _, e := range r.exportRTs {
+			r.dev.destroyTexture(&e.tex)
+		}
+		clear(r.exportRTs)
+		for _, c := range r.cacheRTs {
+			r.dev.destroyTexture(&c.tex)
+		}
+		clear(r.cacheRTs)
+		r.readbackBuf.destroy(r.dev)
+		r.store.destroy()
+		for i := range r.dsSlots {
+			r.dev.destroyHandles(r.dev.dp.destroyDescriptorPool, r.dsSlots[i].pools...)
+			r.dsSlots[i] = dsPoolSlot{}
+			r.slots[i].destroy(r.dev)
+		}
+		r.dev.destroyHandles(r.dev.dp.destroySemaphore, r.timelineSem, r.exportSem)
+		r.timelineSem, r.exportSem = 0, 0
+	})
 }
 
 func (r *Renderer) exportTexDesc(t *vkTex, w, h int, sem vkSemaphore, val uint64) gpu.ExternalTextureDesc {

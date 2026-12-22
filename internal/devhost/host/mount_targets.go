@@ -279,13 +279,7 @@ func (m *mountManager) closeExternalWindowOnMain() {
 	m.devConn = nil
 	view := m.devView
 	m.devView = nil
-	var devRenderer gpu.Renderer
-	if view != nil && uibridge.Surface(view) != nil {
-		devRenderer = uibridge.Surface(view).Renderer()
-	}
-	if devRenderer == nil {
-		devRenderer = m.devSW
-	}
+	devSW := m.devSW
 	m.devSW = nil
 	win := m.devWin
 	m.devWin = nil
@@ -294,10 +288,13 @@ func (m *mountManager) closeExternalWindowOnMain() {
 		conn.Detach()
 	}
 	if view != nil {
+		if rtSurf := uibridge.Surface(view); rtSurf != nil && devSW != nil && rtSurf.Renderer() == devSW {
+			rtSurf.SetRenderer(nil)
+		}
 		view.Detach()
 	}
-	if devRenderer != nil {
-		devRenderer.Destroy()
+	if devSW != nil {
+		devSW.Destroy()
 	}
 	if win != nil {
 		win.Close()
