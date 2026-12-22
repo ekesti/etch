@@ -7,74 +7,95 @@ collapsed = true
 
 # Headless Kit (`kit/*`)
 
-`ekesti.dev/etch/kit/*` provides seven optional, unstyled, accessible widget packages :badge[L3]{variant="accent"}. Every widget imports strictly public `ui`, `gfx`, and `sys` APIs — imposing **zero themes, colors, or fonts**.
+`ekesti.dev/etch/kit/*` provides seven optional, unstyled, accessible widget packages :badge[L3]{variant="accent"} :badge[Headless]{variant="tip"} :badge[WAI-ARIA]{variant="info"}. Every widget imports strictly public `ui`, `motion`, `gfx/*`, `sys/*`, and `i18n` APIs — imposing **zero themes, colors, or fonts**.
+
+::callout
++++
+type = "note"
+title = "Looking for exact signatures and option structs?"
++++
+This section focuses on mental models, styling recipes, and composition patterns. For exhaustive signatures, defaults, invariants, and verification hooks, see the [Headless Kit API Reference](/reference/kit).
+::
 
 ## Guides
 
 :::cards{cols=2}
-::card{title="Controls (kit/control)" href="/guides/kit/control" badge="control" description="Button, ToggleButton, Link, Checkbox, Switch, RadioGroup, Slider, RangeSlider, Accordion, FormField, and ColorPicker."}
+::card{title="Controls (kit/control)" href="/guides/kit/control" badge="control" description="Button, ToggleButton, Link, Checkbox, Switch, RadioGroup, Slider, RangeSlider, Disclosure Fold, ObservedText, FormField, ColorPicker, Calendar, and DatePicker."}
 ::
-::card{title="Text Editing (kit/edit)" href="/guides/kit/edit" badge="edit" description="UTF-16 IME TextBuffer, TextInput, TextArea, NumberInput, and validated form composition."}
+::card{title="Text Editing (kit/edit)" href="/guides/kit/edit" badge="edit" description="UTF-16 IME TextBuffer, L1 sparse caret blink, large-doc promotion, TextInput, TextArea, NumberInput, and validated form composition."}
 ::
 ::card{title="Collections (kit/collection)" href="/guides/kit/collection" badge="collection" description="Virtualized Listbox, Select, Combobox, CommandPalette, Table with GridMode, TreeView, TagInput, and Sortable."}
 ::
-::card{title="Navigation (kit/nav)" href="/guides/kit/nav" badge="nav" description="Tabs, spring-animated Segmented, Breadcrumb, Toolbar, and multi-view shell recipe."}
+::card{title="Navigation (kit/nav)" href="/guides/kit/nav" badge="nav" description="Tabs, spring-animated Segmented, Breadcrumb, Toolbar, quiet pointer focus, and multi-view shell recipe."}
 ::
-::card{title="Overlays and Focus" href="/guides/kit/overlays-and-focus" badge="overlay · focus" description="Dialog, AlertDialog, Sheet, Popover, Tooltip, Menu with OS Flyouts, Toaster, and kit/focus primitives."}
+::card{title="Overlays and Focus" href="/guides/kit/overlays-and-focus" badge="overlay · focus" description="Dialog, AlertDialog, Sheet, Popover, HoverCard, Tooltip, Menu with OS Flyouts, Toaster, and kit/focus primitives."}
 ::
-::card{title="Panes (kit/pane)" href="/guides/kit/pane" badge="pane" description="Headless ScrollArea with customizable scrollbars and resizable SplitPane containers."}
+::card{title="Panes (kit/pane)" href="/guides/kit/pane" badge="pane" description="L1-bound ScrollArea with customizable scrollbars, SplitPane, Sidebar, and normalized PanelGroup."}
 ::
 :::
 
 ## Public-API-Only L3 Boundary
 
-`kit/*` handles WAI-ARIA roles/states, relationships (`Controls`, `DescribedBy`, `ErrorMessage`), live regions (`c.Announce`, `c.Alert`), roving tabindex, buffered typeahead, UTF-16 IME, safe-triangle submenu hover intent, focus restoration, and [`ui.ForN`](../core/layout.md) virtualization. Your design system owns 100% of spacing, typography, color, motion, and child layout.
+`kit/*` handles WAI-ARIA roles and states, relationships (`Controls`, `DescribedBy`, `ErrorMessage`), live regions (`c.Announce`, `c.Alert`), roving tabindex, buffered typeahead, UTF-16 IME, safe-triangle submenu hover intent, focus restoration, and [`ui.ForN`](/guides/core/layout) virtualization. Your design system owns 100% of spacing, typography, color, motion, and child layout.
+
+Enforced by `TestSemanticTierImportDAG`, `kit/*` can **never** import `internal/*`, `ui/uitest`, or root `ekesti.dev/etch` — OS flyouts and native popups go through `c.OpenFlyout` and `c.PopupMenu` on `*ui.Ctx`. Any custom widget in your app has the exact same capabilities as `kit/*`.
 
 ```lineform
-@title "L3 Headless Kit Dependency Boundary (Zero internal/*)"
+@title "L3 Headless Kit Dependency Boundary (Zero internal/* or root etch)"
 
-row gap=2.8 align=center {
-  ds: box "Design System" fill=solid detail="Application owns 100% of visual craft, spacing, and motion"
-  l3: group "L3 Headless Kit" badge="ZERO INTERNAL" {
-    col gap=1.4 align=stretch {
-      shared: box "control · collection · nav · overlay" detail="WAI-ARIA roles, state machines, and keyboard behavior"
-      focus: box "kit/focus" accent detail="Shared roving tabindex, selection model, and typeahead"
-      direct: box "edit · pane" fill=dots detail="UTF-16 IME text buffers, scrollbars, and split sashes"
+col gap=1.5 align=center {
+  ds: box "Your Design System" fill=solid sub="100% of color · spacing · motion" detail="Application code styles every kit/* widget without fighting a theme layer"
+  l3: group "L3 Headless Kit (kit/*)" badge="PUBLIC API ONLY" {
+    row gap=1.4 align=stretch {
+      widgets: box "control · collection\nnav · overlay" sub="WAI-ARIA & state" detail="Interactive widgets, virtualized lists, menus, dialogs, and navigation"
+      focus: box "kit/focus" accent sub="Roving · Selection\nTypeahead · Delays" detail="Shared focus and selection primitives reused across kits and custom widgets"
+      direct: box "edit · pane" fill=dots sub="UTF-16 IME · Scroll\nSplit & Sidebar" detail="TextBuffer, TextInput/Area, NumberInput, ScrollArea, SplitPane, PanelGroup"
     }
   }
-  pub: group "Public APIs Only" badge="L2..L0" {
-    col gap=1.2 align=stretch {
-      ui: box "ui" detail="Node, Scope, Portal, Flyout, and L1 Bind"
-      gfx: box "gfx/*" detail="geom, text shaping, canvas, and SVG"
-      sys: box "sys/*" detail="input, clipboard, transfer, and desktop services"
+  pub: group "Allowed Public Imports (L2..L0)" badge="NO internal/* · NO root etch" {
+    row gap=1.4 align=stretch {
+      ui: box "ui · motion" sub="Node · Scope · Portal\nFlyout · L1 Bind" detail="Public reactive UI, portals, OS flyouts, and GPU motion channels"
+      gfx: box "gfx/*" sub="geom · text · svg" detail="Geometry, native shaping, DocLayout, and vector primitives"
+      sys: box "sys/* · i18n" sub="input · clipboard\ntransfer · locale" detail="Keyboard/IME/ARIA vocab, clipboard, drag-and-drop, and localization"
     }
   }
 }
 
-ds -> l3.shared style=signal
-ds -> l3.direct
-l3.shared -> l3.focus
-l3.focus -> pub.ui style=signal
-l3.direct -> [pub.gfx, pub.sys]
+ds#s -> [l3.widgets#n, l3.direct#n]
+l3.widgets#e -> l3.focus#w
+l3.focus#s -> pub.ui#n style=signal
+l3.direct#s -> [pub.gfx#n, pub.sys#n]
 ```
-
-## The Seven `kit/*` Packages
-
-| Package | Primitives | Guide |
-| --- | --- | --- |
-| `kit/focus` | `RovingController`, `Typeahead`, `SelectionModel[T]`, `DismissReason`, `HoverDelayGroup` | [Overlays and Focus](./overlays-and-focus.md) |
-| `kit/control` | `Button`, `ToggleButton`, `Link`, `Checkbox`, `Toggle`, `Switch`, `CheckboxGroup`, `RadioGroup`, `Slider`, `RangeSlider`, `Progress`, `Meter`, `Disclosure`, `Accordion`, `FormField`, `ColorPicker` | [Controls](./control.md) |
-| `kit/edit` | `TextBuffer`, `TextInput`, `TextArea`, `NumberInput` | [Text Editing](./edit.md) |
-| `kit/collection` | `Listbox`, `Select`, `Combobox`, `CommandPalette`, `Table` (`GridMode`), `TreeView`, `TagInput`, `Sortable` | [Collections](./collection.md) |
-| `kit/nav` | `Tabs`, `Segmented`, `Breadcrumb`, `Toolbar` (`CurrentToolbar`/`RegisterToolbarItem`) | [Navigation](./nav.md) |
-| `kit/overlay` | `Dialog`, `AlertDialog`, `Sheet`, `Popover`, `Tooltip`, `Menu`, `AttachMenu`, `ContextMenu`, `MenuBar`, `MenuFlyout`, `ToastStore`, `Toaster` | [Overlays and Focus](./overlays-and-focus.md) |
-| `kit/pane` | `ScrollArea` (`ScrollbarStyle`, `ScrollbarParts`), `SplitPane` (`SashState`) | [Panes](./pane.md) |
 
 ## Four Composition Patterns
 
+Every widget in `kit/*` follows one of four consistent API shapes so you always know how `ui.Key` binds, where reactive scopes sit, and how to style child elements.
+
+```lineform
+@title "Four Kit Composition Patterns Compared"
+
+col gap=1.4 align=center {
+  pick: box "Choose Pattern by Widget Complexity" accent sub="Consistent styling & scope isolation" detail="Every kit/* widget implements one of these four shapes"
+  row gap=1.6 align=center {
+    left: col gap=1.2 align=stretch {
+      p1: box "1. Direct Node" color=blue sub="Returns ui.Node first\nPreserves ui.Key" detail="Button, Link, Progress, Meter, ObservedText, Breadcrumb, Toolbar, TextInput, TextArea, ScrollArea"
+      p2: box "2. Scoped Callback" color=cyan sub="Inner ui.Scope\n(c, h, state)" detail="Toggle, Switch, Checkbox, RadioGroup, Listbox, TreeView, Tabs, Disclosure — zero parent rebuilds"
+    }
+    right: col gap=1.2 align=stretch {
+      p3: box "3. Lazy *Parts" color=green sub="Idempotent slot funcs\nOmitted = 0 nodes" detail="Slider, RangeSlider, ColorPicker, FormField, NumberInput, Segmented — caller owns hierarchy"
+      p4: box "4. Attach* Overlay" color=magenta sub="Wires existing ui.Node\nMerges Access" detail="AttachPopover, AttachMenu, AttachTooltip, AttachContextMenu, AttachHoverCard — same build pass"
+    }
+  }
+}
+
+pick#s -> [left.p1#n, right.p3#n]
+left.p1#s -- left.p2#n
+right.p3#s -- right.p4#n
+```
+
 :::tabs{label="Composition patterns"}
 ::tab{label="1. Direct Node" value="node" badge="Simple"}
-`Button`, `Link`, `Progress`, `Meter`, `Breadcrumb`, `Toolbar`, `TextInput`, `TextArea` allocate their root node first (preserving enclosing `ui.Key`) and return a pre-wired `ui.Node`.
+`Button`, `Link`, `Progress`, `Meter`, `ObservedText`, `Breadcrumb`, `Toolbar`, `TextInput`, `TextArea`, `ScrollArea`, `SplitPane`, `Sidebar`, and `PanelGroup` allocate their root node first (preserving enclosing `ui.Key`) and return a pre-wired `ui.Node`.
 
 ```go [primary_button.go]
 func PrimaryButton(c *ui.Ctx, label string, onClick func()) ui.Node {
@@ -92,11 +113,11 @@ func PrimaryButton(c *ui.Ctx, label string, onClick func()) ui.Node {
 }
 ```
 ::
-::tab{label="2. Isolated Callback" value="callback" badge="Scoped"}
-`Toggle`, `Switch`, `Checkbox`, `ToggleButton`, `RadioGroup`, `CheckboxGroup`, `Listbox`, `TreeView` wrap state reads in an inner `ui.Scope` and pass `(c, h, state)` so toggles and focus moves never rebuild the parent scope.
+::tab{label="2. Scoped Callback" value="callback" badge="Scoped"}
+`Toggle`, `Switch`, `Checkbox`, `ToggleButton`, `RadioGroup`, `CheckboxGroup`, `Disclosure`, `Accordion`, `Listbox`, `TreeView`, `Table`, and `Tabs` wrap state reads in an inner `ui.Scope` and pass `(c, h, state)` so toggles, selection changes, and focus moves never rebuild the parent scope.
 ::
 ::tab{label="3. Lazy *Parts Slots" value="parts" badge="Multi-part"}
-`Slider`, `RangeSlider`, `ColorPicker`, `FormField`, `NumberInput`, `Segmented` pass a `*Parts` struct with `Root` plus idempotent slot builders. Slots are created only where and when you call them — omitted slots are never allocated.
+`Slider`, `RangeSlider`, `ColorPicker`, `FormField`, `NumberInput`, and `Segmented` pass a `*Parts` struct with `Root` plus idempotent slot builders. Slots are created only where and when you call them — omitted slots allocate zero nodes, and call order controls child stacking.
 
 ```go [volume_slider.go]
 control.Slider(c, vol, func(c *ui.Ctx, p control.SliderParts) {
@@ -110,45 +131,46 @@ control.Slider(c, vol, func(c *ui.Ctx, p control.SliderParts) {
 ```
 ::
 ::tab{label="4. Attach* Decorators" value="attach" badge="Overlays"}
-`AttachPopover`, `AttachMenu`, `AttachTooltip`, `AttachContextMenu` wire overlay triggers onto an existing `ui.Node` in the same build pass (preserving and merging existing `Access` fields such as `control.Button` Role/Label/TestID/OnAction), keeping handlers in the caller's scope so open/close rebuilds never duplicate trigger listeners.
+`AttachPopover`, `AttachMenu`, `AttachTooltip`, `AttachContextMenu`, and `AttachHoverCard` wire overlay triggers onto an existing `ui.Node` in the same build pass — preserving and merging existing `Access` fields (such as `control.Button` Role, Label, TestID, and `OnAction`) while keeping listeners in the caller's scope.
 ::
 :::
 
-### Lazy `*Parts` Slot Composition
+### How Lazy `*Parts` Slots Work
 
 ```lineform
 @title "Lazy *Parts Slot Composition (control.Slider)"
 
-row gap=2.5 align=center {
-  fn: box "control.Slider" accent detail="Wires drag math, keyboard steps, and RoleSlider"
-  root: group "p.Root (caller-styled)" badge="LAZY SLOTS" {
-    col gap=1.2 align=stretch {
-      track: group "p.Track() — created when called" {
+col gap=1.4 align=center {
+  fn: box "control.Slider" accent sub="Drag capture · keyboard steps · RoleSlider" detail="Computes Fraction and supplies idempotent slot constructors"
+  root: group "p.Root (caller-styled container)" badge="LAZY SLOTS" {
+    row gap=1.4 align=stretch {
+      track: group "p.Track() — built where called" {
         row gap=1.2 align=center {
-          fillbox: box "fill Box" fill=dots detail="Width = Pct(p.Fraction)"
-          thumb: box "p.Thumb()" accent detail="Drag handle positioned along track"
+          fillbox: box "fill Box" fill=dots sub="W = Pct(Fraction)" detail="Caller-owned visual fill bar"
+          thumb: box "p.Thumb()" accent sub="Focusable handle" detail="Drag handle + RoleSlider AT node"
         }
       }
-      omit: box "Omitted optional slot → 0 nodes" border=dashed detail="Idempotent slot getters allocate nothing if never invoked"
+      omit: box "Omitted Slot" border=dashed sub="Never called → 0 nodes" detail="Optional slots allocate nothing when unused"
     }
   }
-  at: box "AT / Pointer" fill=solid detail="Assistive tree and pointer handlers linked via refs"
+  at: box "AT & Pointer Input" fill=solid sub="Linked automatically via refs" detail="Assistive actions and drag capture stay wired regardless of nesting"
 }
 
-fn -> root.track.fillbox "fraction" style=signal
-root.track.fillbox -> root.track.thumb
-fn --> root.omit "skipped"
-root.track.thumb --> at "refs"
+fn#s -> root.track.fillbox#n "fraction" style=signal
+root.track.fillbox#e -> root.track.thumb#w
+fn#s --> root.omit#n "skipped"
+root.track.thumb#s -> at#n "refs"
 ```
 
 ## Scope Isolation and Performance
 
-Every stateful `kit/*` widget isolates its dynamic reads inside [`ui.Scope`](../core/roots-scopes-and-state.md) or `ui.Memo`:
+Every stateful `kit/*` widget isolates dynamic reads inside [`ui.Scope`](/guides/core/roots-scopes-and-state) or `ui.Memo`:
 
-- Typing in `edit.TextInput` / `TextArea`, toggling `control.Switch`, dragging `control.Slider`, or hovering `overlay.Menu` stays local to that widget.
-- `collection.Table` uses per-column `ui.State[float32]` signals so column resizing updates only that column.
-- `overlay.Toaster` arms one `c.WakeAfter` deadline for the earliest expiring toast — zero polling.
-- `nav.Segmented` animates its indicator pill via L1 [`ui.Spring`](../motion/motion.md) + `h.Bind().TranslateX`/`TranslateY`/`Width`/`Height` with zero rebuilds.
+- Typing in `edit.TextInput` / `TextArea`, toggling `control.Switch`, dragging `control.Slider`, or hovering `overlay.Menu` rebuilds only that widget — never its parent scope.
+- `control.ObservedText` isolates `ch.Observe(c)` to a single `ui.Text` node, and `control.Disclosure` / `Accordion` `Fold: true` wraps the panel body in `ui.Memo` so heavy subtrees never rebuild during 120–144 Hz clip-height folding.
+- `collection.Table` uses per-column `ui.State[float32]` signals so dragging a column resize handle updates only that column.
+- `overlay.Toaster` arms one `c.WakeAfter` deadline for the earliest expiring toast — zero 60 Hz polling.
+- `nav.Segmented` animates its floating indicator pill via L1 [`ui.Spring`](/guides/motion/motion) + `Bind()` with zero L2 rebuilds, and `pane.SplitPane` / `Sidebar` / `PanelGroup` isolate pane bodies via `ui.Memo` during sash drags.
 
 ## Generic `[T any]` Identity (`ItemKey` and `RowKey`)
 
@@ -158,17 +180,12 @@ Every stateful `kit/*` widget isolates its dynamic reads inside [`ui.Scope`](../
 ::callout
 +++
 type = "tip"
-title = "Mutable item structs"
+title = "Mutable comparable structs"
 +++
-Provide `ItemKey` / `RowKey` even for comparable structs if fields like `Count` or `Unread` mutate, so selection and expansion track logical identity across sorts and filters.
+Provide `ItemKey` or `RowKey` even for comparable structs if fields like `UnreadCount` or `UpdatedAt` mutate, so selection, focus, and tree expansion follow logical identity across updates, sorts, and filters.
 ::
 
-## Shared Keyboard and Accessibility Model (`kit/focus`)
+## Next Steps
 
-| Symbol | Signature | Behavior |
-| --- | --- | --- |
-| `RovingController` | `focus.RovingController` | Keeps one item at `TabIndex(0)` and siblings at `-1`; handles arrows (RTL-aware), :kbd[Home], :kbd[End], :kbd[PageUp], :kbd[PageDown] |
-| `BeginVirtual` | `BeginVirtual(count, isDisabled)` | Virtualized `O(1)`-memory roving mode for `Listbox`, `Select`, `TreeView` via bounded `refMountSlot` maps |
-| `Typeahead` | `focus.Typeahead` | Printable prefix buffer (`500ms` default reset) with repeated-letter cycling |
-| `DismissReason` | `type DismissReason = ui.DismissReason` | Unified close reason (`Programmatic`, `Escape`, `Outside`, `Selection`, `Blur`) + `OnBeforeDismiss` veto |
-| `HoverDelayGroup` | `focus.HoverDelayGroup` | Virtual-clock warmup/cooldown (`400ms` open / `300ms` `SkipDelay`) for toolbar tooltip groups |
+- Browse all seven packages and the full widget chooser matrix in the [Headless Kit API Reference](/reference/kit).
+- Building a custom accessible widget? Compose [`kit/focus`](/reference/kit/focus) primitives (`RovingController`, `SelectionModel[T]`, `Typeahead`, `DismissReason`, `HoverDelayGroup`) directly — see the [Overlays and Focus Guide](/guides/kit/overlays-and-focus).

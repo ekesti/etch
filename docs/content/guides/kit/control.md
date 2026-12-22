@@ -1,37 +1,21 @@
 +++
 title = "Controls (kit/control)"
 nav_title = "Controls"
-description = "Headless buttons, links, checkboxes, switches, radio groups, sliders, accordions, form fields, and color pickers in kit/control."
+description = "Headless buttons, links, checkboxes, switches, radio groups, sliders, disclosures, ObservedText, form fields, color pickers, calendars, and date pickers in kit/control."
 +++
 
 # Controls (`kit/control`)
 
-Headless interactive controls (`ekesti.dev/etch/kit/control`) :badge[L3]{variant="accent"} :badge[WAI-ARIA]{variant="info"}. See [Headless Kit](./index.md) for composition patterns, scope isolation, and `ItemKey` rules.
+Headless interactive controls (`ekesti.dev/etch/kit/control`) :badge[L3]{variant="accent"} :badge[WAI-ARIA]{variant="info"}. See [Headless Kit](/guides/kit) for the four composition patterns and `ItemKey` rules, and the [`kit/control` API Reference](/reference/kit/control) for exhaustive option structs, defaults, and helper signatures.
 
-## Buttons, Links and Toggles
+## Buttons, Links, Switches and Checkboxes
 
-| Symbol | Signature | Behavior |
-| --- | --- | --- |
-| `control.Button` | `Button(c, onClick, opts ...ButtonOpts) ui.Node` | `RoleButton` (override via `Role`); click, :kbd[Enter], :kbd[Space], middle-click (`OnPress`), AT `AccessPress` |
-| `control.ToggleButton` | `ToggleButton(c, pressed, render, opts ...ToggleButtonOpts) ui.Node` | `RoleToggleButton` + `AccessChecked` inside an isolated `ui.Scope` |
-| `control.Link` | `Link(c, onNavigate, opts ...LinkOpts) ui.Node` | `RoleLink` (+ `Current`); click, :kbd[Enter], `AccessPress` (**not** :kbd[Space]) |
-| `control.Checkbox` | `Checkbox(c, state *ui.State[CheckState], render, opts ...CheckboxOpts) ui.Node` | Tri-state (`CheckUnchecked`, `CheckChecked`, `CheckMixed`); `AllowMixedCycle` cycles all three |
-| `control.Toggle` | `Toggle(c, checked *ui.State[bool], render, opts ...ToggleOpts) ui.Node` | Two-state (`RoleCheckBox` default; override via `Role`); click, :kbd[Space], :kbd[Enter] |
-| `control.Switch` | `Switch(c, checked *ui.State[bool], render, opts ...SwitchOpts) ui.Node` | Thin wrapper over `Toggle` with `RoleSwitch` |
-| `control.CheckboxGroup[T]` | `CheckboxGroup(c, sel, items, render, opts ...CheckboxGroupOpts[T]) ui.Node` | `RoleGroup` with per-item isolated `RoleCheckBox` (`PosInSet`/`SetSize`); pair with `GroupCheckState` |
+`kit/control` splits interactive triggers by WAI-ARIA role and activation semantics:
 
-:::accordion
-::accordion-item{title="Shared ButtonOpts / ToggleButtonOpts / LinkOpts fields"}
-- `Label`, `Description`, `TestID`, `KeyShortcuts`, `Disabled`, `DescribedBy` — common metadata and refs.
-- `Busy`, `Role`, `States`, `OnAction func(input.AccessActionKind)` — `ButtonOpts` only.
-- `PreserveFocus` (`ButtonOpts`, `ToggleButtonOpts`) — keeps focus on previous node (ideal for editor toolbars).
-- `StopPropagation` (`ButtonOpts`, `ToggleButtonOpts`) — stops pointer-down, click, and key-down bubbling.
-- `OnPress func(*ui.InputEvent)` (`ButtonOpts`, `LinkOpts`) — runs before `onClick`/`onNavigate` with button and modifiers.
-- `OnChange func(bool)` (`ToggleButtonOpts`) — called after `pressed` flips.
-- `Current input.AccessCurrent` (`LinkOpts`) — e.g. `input.CurrentPage`.
-- Checkboxes/Toggles/Switches also honor `ReadOnly`, `Invalid`, `DescribedBy`, `ErrorMessage`.
-::
-:::
+- **`Button`** (`RoleButton`) activates on click, middle-click (`OnPress`), :kbd[Enter], :kbd[Space], and AT `AccessPress`. Set `PreserveFocus: true` for editor formatting buttons so clicking never steals focus from a text field.
+- **`Link`** (`RoleLink`) activates on click, middle-click (`OnPress`), and :kbd[Enter] — **never** :kbd[Space] — and supports `Current: input.CurrentPage`.
+- **`ToggleButton`**, **`Toggle`** (default `RoleCheckBox`), **`Switch`** (`RoleSwitch`), and tri-state **`Checkbox`** (`CheckUnchecked` / `CheckChecked` / `CheckMixed`, optional `AllowMixedCycle`) isolate their `*ui.State` reads inside an inner `ui.Scope` so toggling causes zero parent rebuilds.
+- **`CheckboxGroup[T]`** binds a slice of items to a `*focus.SelectionModel[T]`; pair it with `control.GroupCheckState(sel, items, disabled)` to drive a "Select all" tri-state parent `Checkbox`.
 
 ```go [switch_example.go]
 notifications := ui.UseState(c, true)
@@ -59,50 +43,7 @@ control.Switch(c, notifications, func(c *ui.Ctx, h ui.Node, on bool) {
 
 ## `RadioGroup[T]`
 
-```go [radio_signature.go]
-func RadioGroup[T any](
-	c *ui.Ctx,
-	active *ui.State[T],
-	items []T,
-	render func(c *ui.Ctx, h ui.Node, item T, st RadioItemState),
-	opts ...RadioGroupOpts[T],
-) ui.Node
-```
-
-`RoleRadioGroup` with roving `RoleRadio` items (`RadioItemState{Selected, Focused, Disabled bool; Index, Count int}`). Arrows rove and immediately select (unless `ReadOnly`); :kbd[Home] / :kbd[End] jump to first/last enabled.
-
-::param-field
-+++
-name = "Orientation / NoLoop / Dir"
-type = 'focus.Orientation / bool / ui.Dir'
-default = "Horizontal / false / DirAuto"
-+++
-Axis (`Row` vs `Col`), wrap disable, and direction override (`DirAuto` inherits `c.Env().RightToLeft`).
-::
-
-::param-field
-+++
-name = "Disabled / ReadOnly / Invalid / Segment"
-type = 'bool'
-+++
-ARIA states (`Segment` adds `AccessSegment`).
-::
-
-::param-field
-+++
-name = "ItemKey / ItemLabel / ItemDisabled / ItemTestID"
-type = 'funcs'
-+++
-Per-item callbacks (`ItemKey` required if `T` is non-comparable; see [L3 Kit Overview](./index.md)).
-::
-
-::param-field
-+++
-name = "Container / OnChange"
-type = 'func(*ui.Ctx) ui.Node / func(T)'
-+++
-Optional root container builder and selection callback.
-::
+`RadioGroup` pairs `RoleRadioGroup` / `RoleRadio` with [`focus.RovingController`](/reference/kit/focus). Arrow keys rove across enabled items and select immediately (unless `ReadOnly: true`), while :kbd[Home] and :kbd[End] jump to the first and last enabled item. Pass `ItemKey` when `T` is non-comparable.
 
 ```go [radio_group.go]
 plan := ui.UseState(c, "Pro")
@@ -136,68 +77,43 @@ control.RadioGroup(c, plan, plans, func(c *ui.Ctx, h ui.Node, item string, st co
 
 ## `Slider` and `RangeSlider`
 
-```go [slider_signatures.go]
-func Slider(c *ui.Ctx, value *ui.State[float64], render func(*ui.Ctx, SliderParts), opts ...SliderOpts) ui.Node
-func RangeSlider(c *ui.Ctx, low, high *ui.State[float64], render func(*ui.Ctx, RangeSliderParts), opts ...RangeSliderOpts) ui.Node
-```
+`Slider` and dual-thumb `RangeSlider` use the **Lazy `*Parts`** pattern (`Root`, `Track()`, `Thumb()` / `LowThumb()` / `HighThumb()`). Track clicks jump to the pointer (or nearest thumb on `RangeSlider`), dragging captures the pointer, and thumbs expose independent `RoleSlider` accessibility with arrow (`Step`), :kbd[PageUp]/:kbd[PageDown] (`LargeStep`), and :kbd[Home]/:kbd[End] stepping.
 
-Lazy `*Parts` slot builders with pointer capture, track measurement, `RoleSlider`, and AT `ActionIncrement | ActionDecrement | ActionSetValue`. Arrows step by `Step`, :kbd[PageUp] / :kbd[PageDown] by `LargeStep`, :kbd[Home] / :kbd[End] jump to bounds.
-
-::param-field
-+++
-name = "Min / Max / HasMax"
-type = 'float64 / bool'
-default = "0 / 100"
-+++
-Range bounds (`Max` defaults to `100` when `Min==0 && Max==0 && !HasMax`).
-::
-
-::param-field
-+++
-name = "Step / LargeStep"
-type = 'float64'
-default = "1 (span > 1) or span/100"
-+++
-Arrow and page step increments.
-::
-
-::param-field
-+++
-name = "Orientation / Inverted"
-type = 'focus.Orientation / bool'
-default = "Horizontal / false"
-+++
-Slider axis and inverted value direction.
-::
-
-::param-field
-+++
-name = "MinGap / LowLabel / HighLabel"
-type = 'float64 / string'
-+++
-`RangeSliderOpts` minimum separation and thumb ARIA labels.
-::
-
-::param-field
-+++
-name = "ValueText / OnChange / OnChangeEnd"
-type = 'funcs'
-+++
-Spoken AT label and continuous/commit callbacks (`RangeSlider` receives `(low, high)`).
-::
-
-Parts: `SliderParts{Root, Track(), Thumb(), Value, Fraction, Dragging, Disabled}` · `RangeSliderParts{Root, Track(), LowThumb(), HighThumb(), Low, High, LowFraction, HighFraction, DraggingLow, DraggingHigh, Disabled}`.
+- Use `MinGap` on `RangeSliderOpts` to enforce minimum separation between `low` and `high`.
+- Set `HasMax: true` if you intentionally configure `Min: 0, Max: 0` (otherwise zero bounds default to `0..100`).
+- Full `SliderOpts` and `RangeSliderOpts` field details live in the [`kit/control` API Reference](/reference/kit/control).
 
 ## `Progress`, `Meter`, `ObservedText`, `Disclosure` and `Accordion[T]`
 
-| Symbol | Signature | Behavior |
-| --- | --- | --- |
-| `control.Progress` | `Progress(c, value float64, opts ...ProgressOpts) ui.Node` | `RoleProgress` (`0..100` default); `Indeterminate: true` sets `Now = Min - 1` |
-| `control.Meter` | `Meter(c, value float64, opts ...MeterOpts) ui.Node` | `RoleMeter` with `Low`/`High`/`Optimum` (`Has*` flags for explicit `0`) |
-| `control.ClassifyMeter` | `ClassifyMeter(val float64, opts MeterOpts) MeterStatus` | Classifies `MeterOptimum`, `MeterSuboptimum`, `MeterCritical` |
-| `control.ObservedText` | `ObservedText(c, ch ui.Channel, format func(float32) string, opts ...ObservedTextOpts) ui.Node` | Isolated 1-node `ui.Scope` subscribing via `ch.Observe(c)` to format live L1 channels (rolling counters, percentages, scroll readouts) with zero parent rebuilds and zero `l2_anim_heavy_scope` warnings; defaults to `"%.0f"` when `format == nil`, inheriting `ui.EnvTextStyle()` and `ui.EnvFg()` |
-| `control.Disclosure` | `Disclosure(c, open, renderHeader, renderPanel, opts ...DisclosureOpts)` | `RoleDisclosure` + `Controls` + [`ui.Presence`](../motion/presence-and-flip.md) (`Transition`, `Fold`, `KeepMounted`); `Fold: true` smoothly animates clipped layout height with a `ui.Memo`-isolated panel body (zero body rebuilds while folding) and snaps cleanly under `ReduceMotion` |
-| `control.Accordion[T]` | `Accordion(c, openItems, items, renderItem, opts ...AccordionOpts[T])` | Roving `RoleDisclosure` sections; single-open unless `Multiple: true`, `Collapsible: true` allows closing last, and `Fold: true` enables smooth clip-height folding |
+- **`Progress` and `Meter`**: Direct-node gauges (`RoleProgress` and `RoleMeter`, defaulting to `0..100`). `ProgressOpts{Indeterminate: true}` reports `Now = Min - 1` per AT convention; `control.ClassifyMeter(val, opts)` evaluates HTML `<meter>` optimum/low/high thresholds (`MeterOptimum`, `MeterSuboptimum`, `MeterCritical`).
+- **`ObservedText`**: Renders formatted live text from an L1 `ui.Channel` (rolling counters, percentages, scroll readouts) inside a dedicated 1-node `ui.Scope` calling `ch.Observe(c)` — zero parent rebuilds and zero [`l2_anim_heavy_scope`](/reference/tooling/diagnostics) warnings.
+- **`Disclosure` and `Accordion[T]`**: Expandable sections (`RoleDisclosure` + `Controls`) backed by [`ui.Presence`](/guides/motion/presence-and-flip). Enable `Fold: true` to smoothly animate clipped layout height while wrapping the panel body in `ui.Memo` so complex forms inside never rebuild during 120–144 Hz folding (and snap cleanly under `ReduceMotion`). Set `KeepMounted: true` when closed panels must preserve internal scroll or draft state.
+
+```lineform
+@title "Disclosure Fold (ui.Memo) and ObservedText (1-Node Scope)"
+
+row gap=2.0 align=stretch {
+  fold: group "Disclosure / Accordion (Fold: true)" badge="0 BODY REBUILDS" {
+    col gap=1.1 align=stretch {
+      pres: box "ui.Presence" accent sub="L1 Progress [0..1]" detail="Drives enter/exit progress and ReduceMotion snapping"
+      clip: box "2-Node Clip Scope" color=cyan sub="Progress.Observe(c)\nH = Px(natH * p)" detail="Tiny scope ticks height + Opacity binding at 120-144 Hz"
+      memo: box "ui.Memo(bodyGen)" color=green sub="Caller Panel Subtree\n0 rebuilds while folding" detail="Measured once via OnLayout; stays frozen during height animation"
+    }
+  }
+  obs: group "ObservedText" badge="1-NODE SCOPE" {
+    col gap=1.1 align=stretch {
+      parent: box "Parent View Scope" fill=solid sub="Rebuilds: 0 / frame" detail="Passes L1 ui.Channel without calling ch.Observe(c)"
+      leaf: box "Inner 1-Node Scope" color=blue sub="ch.Observe(c) → fmt" detail="Formats live value (default %.0f), inherits EnvTextStyle & EnvFg"
+      txt: box "ui.Text Leaf" fill=dots sub="Zero l2_anim_heavy_scope" detail="Safely under the 20-node animated leaf scope threshold"
+    }
+  }
+}
+
+fold.pres#s -> fold.clip#n "progress" style=signal
+fold.clip#s -> fold.memo#n "cached body"
+obs.parent#s -> obs.leaf#n "channel" style=signal
+obs.leaf#s -> obs.txt#n "formatted"
+```
 
 ```go [observed_text_and_fold.go]
 // Rolling percentage bound to an L1 spring without rebuilding the surrounding view:
@@ -220,14 +136,35 @@ control.Disclosure(c, open,
 
 ## `FormField`
 
-Coordinates `Label()`, `Description()`, `Error()` (`RoleAlert`, auto `c.Alert` unless `NoLiveError`), `LabelText` / `DescriptionText` / `ErrorText` (raw strings mirrored from `FormFieldOpts` so callers never duplicate strings), and `BindControl(h)` (attaches `ControlRef`, `DescribedBy`, `SetInvalid`, `ErrorMessage`). Clicking `Label()` focuses the bound control.
+`FormField` coordinates a field's label, control, hint, and validation error without forcing layout order: clicking `p.Label()` focuses the bound control, `p.Description()` wires `DescribedBy`, `p.Error()` renders a `RoleAlert` and announces non-empty transitions via `c.Alert` (unless `NoLiveError: true`), and `p.LabelText` / `p.DescriptionText` / `p.ErrorText` mirror the strings from `FormFieldOpts` so you never duplicate copy.
+
+```lineform
+@title "FormField Lazy Slots and WAI-ARIA Wiring"
+
+col gap=1.4 align=center {
+  root: box "FormField (p.Root)" accent sub="RoleGroup · LabelText · Invalid" detail="Coordinates refs and live error alerts across lazy slots"
+  row gap=1.4 align=stretch {
+    lbl: box "p.Label()" color=blue sub="LabelRef\nClick → focus control" detail="When opts.Label is empty, links to control via DescribedBy"
+    ctrl: box "p.BindControl(h)" color=green sub="ControlRef\nSetInvalid(p.Invalid)" detail="Attaches ControlRef, DescribedBy, and ErrorMessage to any L3 input"
+  }
+  row gap=1.4 align=stretch {
+    desc: box "p.Description()" color=cyan sub="DescRef\nOmitted if unused" detail="Linked via AddDescribedBy when Description is non-empty"
+    err: box "p.Error()" color=red sub="ErrorRef · RoleAlert\nc.Alert on transition" detail="Linked via AddErrorMessage and forces Invalid = true"
+  }
+}
+
+root#s -> [lbl#n, ctrl#n]
+lbl#e -> ctrl#w "focus" style=signal
+desc#n -> ctrl#s "DescribedBy"
+err#n -> ctrl#s "ErrorMessage" style=signal
+```
 
 ::callout
 +++
 type = "important"
 title = "Slot ordering when opts.Label is empty"
 +++
-Call **`p.Label()` before `p.BindControl(...)`** when `opts.Label == ""` so `BindControl` can link the lazily allocated label ref.
+Call **`p.Label()` before `p.BindControl(...)`** when `FormFieldOpts.Label == ""` so `BindControl` can link the lazily allocated `LabelRef` via `DescribedBy`.
 ::
 
 ```go [email_field.go]
@@ -239,7 +176,7 @@ func EmailField(c *ui.Ctx, email *ui.State[string], errText string) {
 	control.FormField(c, func(c *ui.Ctx, p control.FormFieldParts) {
 		p.Root.Gap(4)
 		p.Label().Body(func() {
-			ui.Text(c, "Email address", ui.TextStyle{Size: 12, Weight: 500})
+			ui.Text(c, p.LabelText, ui.TextStyle{Size: 12, Weight: 500})
 		})
 		p.BindControl(
 			edit.TextInput(c, email, edit.TextInputOpts{
@@ -250,7 +187,7 @@ func EmailField(c *ui.Ctx, email *ui.State[string], errText string) {
 		)
 		if p.HasError {
 			p.Error().Body(func() {
-				ui.Text(c, errText, ui.TextStyle{Size: 11}).Fg(ui.Hex(0xEF4444))
+				ui.Text(c, p.ErrorText, ui.TextStyle{Size: 11}).Fg(ui.Hex(0xEF4444))
 			})
 		}
 	}, control.FormFieldOpts{
@@ -260,18 +197,39 @@ func EmailField(c *ui.Ctx, email *ui.State[string], errText string) {
 }
 ```
 
-## `ColorPicker`
+## `ColorPicker`, `Calendar` and `DatePicker`
 
-```go [color_picker_sig.go]
-func ColorPicker(
-	c *ui.Ctx,
-	color *ui.State[ui.Color],
-	render func(c *ui.Ctx, parts ColorPickerParts),
-	opts ...ColorPickerOpts,
-) ui.Node
+- **`ColorPicker`**: Lazy `*Parts` HSV/Alpha picker (`SVPlane()`, `HueBar()`, optional `AlphaBar()` when `ShowAlpha: true`) driven by immediate [`Node.OnPan`](/guides/motion/scroll-and-pan) (`Slop: -1`) and GPU `FillBrush` gradients. Retains internal hue and saturation when `Val` or `Alpha` hits `0`, and provides pure helpers `RGBToHSV`, `HSVToRGB`, and `FormatHexRGBA`.
+- **`Calendar` and `DatePicker`**: Headless 6×7 month grid (`MonthGrid`) supporting `CalendarSingle` and inclusive `CalendarRange` (`DateRange{Start, End}`). All dates compare at UTC midnight (`NormalizeDate`, `NormalizeMonth`). `DatePicker` pairs a trigger button with an anchored `Node.Portal` calendar that closes automatically after a single selection or completed range and restores focus to the trigger.
+
+```go [due_date_picker.go]
+due := ui.UseState(c, time.Time{})
+
+control.DatePicker(c, control.DatePickerOpts{
+	Selected:    due,
+	Label:       "Due date",
+	Placeholder: "Pick a due date…",
+	RenderTrigger: func(c *ui.Ctx, h ui.Node, st control.DatePickerTriggerState) {
+		h.PadXY(10, 6).Radius(6).Bg(ui.Hex(0x0F172A)).
+			Border(ui.Stroke(1, ui.Hex(0x334155))).
+			Body(func() {
+				ui.Text(c, st.Text, ui.TextStyle{Size: 13})
+			})
+	},
+	RenderPopup: func(c *ui.Ctx, h ui.Node, calendar func()) {
+		h.PadAll(10).Radius(8).Bg(ui.Hex(0x1E293B)).
+			Border(ui.Stroke(1, ui.Hex(0x334155))).
+			Shadow(ui.Shadow{Color: ui.RGBA(0, 0, 0, 0.35), Blur: 14, OffsetY: 6}).
+			Body(calendar)
+	},
+})
 ```
 
-HSV/Alpha picker using immediate [`Node.OnPan`](../motion/scroll-and-pan.md) (`Slop: -1`) and GPU gradient `FillBrush` slots: `SVPlane()`, `HueBar()`, optional `AlphaBar()` (`ShowAlpha: true`). Retains internal hue/sat when `Val`/`Alpha` hits `0`.
+## Common Pitfalls
 
-- **Keys**: `SVPlane` arrows `±0.05` (:kbd[Shift]: `±0.01`); `HueBar` (`0..360`) arrows `±5°` (:kbd[Shift]: `±1°`); `AlphaBar` (`0..100%`) arrows `±5%` (:kbd[Shift]: `±1%`); :kbd[Home] / :kbd[End] jump to bounds.
-- **Helpers**: `control.RGBToHSV(c)`, `control.HSVToRGB(h, s, v, a)`, `control.FormatHexRGBA(c)`.
+- **Visual-only `Bind().Height(...)` on disclosures:** Don't animate disclosure height with `Bind().Height` — it scales only the box visual without reflowing siblings. Use `DisclosureOpts{Fold: true}` or `AccordionOpts{Fold: true}`.
+- **Calling `ch.Observe(c)` in a parent scope:** Always render animated numbers through `control.ObservedText` to avoid `l2_anim_heavy_scope` warnings.
+- **Explicit zero bounds:** Set `HasMax: true` on `SliderOpts` / `RangeSliderOpts` and `HasLow` / `HasHigh` / `HasOptimum` on `MeterOpts` whenever passing `0` intentionally.
+- **Deterministic `Calendar` tests:** Pass an explicit `CalendarOpts.Today` timestamp in `uitest` specs so tests never drift across time zones or midnight boundaries.
+
+Full symbol signatures, option fields, keyboard bindings, and defaults: [`kit/control` API Reference](/reference/kit/control).

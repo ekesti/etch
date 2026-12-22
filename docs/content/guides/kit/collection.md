@@ -6,91 +6,37 @@ description = "Virtualized Listbox, Select, Combobox, CommandPalette, Table with
 
 # Collections (`kit/collection`)
 
-Headless data-display and selection widgets (`ekesti.dev/etch/kit/collection`) :badge[L3]{variant="accent"} :badge[WAI-ARIA]{variant="info"}. See [Headless Kit](./index.md) for scope isolation and `ItemKey`/`RowKey` identity rules.
+Headless data-display, selection, and reordering widgets (`ekesti.dev/etch/kit/collection`) :badge[L3]{variant="accent"} :badge[WAI-ARIA]{variant="info"}. See [Headless Kit](/guides/kit) for scope isolation and `ItemKey`/`RowKey` identity rules, and the [`kit/collection` API Reference](/reference/kit/collection) for exhaustive option structs, state controllers, and method signatures.
 
-## Virtualized Viewport Windowing (`ui.ForN` + `refMountSlot`)
+## Virtualized Viewport Windowing (`ui.ForN` and `refMountSlot`)
 
-Passing `Scroll *ui.ScrollState` and a fixed `ItemHeight` / `RowHeight` switches `Listbox`, `Select`, `Combobox`, `Table`, and `TreeView` to `O(visible)` rendering. Only visible rows plus `Overscan` buffers mount; `refMountSlot` tracks live refs in a bounded map and evicts them on unmount so keyboard jumps (`pendingFocusIdx`) never leak memory.
+Passing both `Scroll *ui.ScrollState` and a fixed `ItemHeight` (or `RowHeight`) switches `Listbox`, `Select`, `Combobox`, `Table`, and `TreeView` to pull-based `O(visible)` rendering via [`ui.ForN`](/guides/core/layout). Only visible rows plus `Overscan` buffers mount; `focus.RovingController.BeginVirtual` tracks logical focus in `O(1)` memory, while a bounded `refMountSlot` map tracks live refs and evicts them on unmount so keyboard jumps (`pendingFocusIdx`) scroll offscreen rows into view and apply focus on mount without leaking memory.
 
 ```lineform
 @title "Virtualized Viewport Windowing (O(visible) Rows)"
 
-row gap=3.2 align=center {
-  scroll: record "Virtual Scroll Window" accent detail="ui.ForN realizes only visible rows + overscan buffers in O(visible) memory" {
+col gap=1.5 align=center {
+  scroll: record "Virtual Scroll Window (ui.ForN)" accent detail="Realizes only visible rows + overscan buffers in O(visible) memory" {
     pre: "prefixH · unmounted (0 nodes)"
     ov1: "Top Overscan · mounted off-screen" color=blue
     vis: "Visible Viewport · Row i..i+k (refMountSlot)" color=cyan badge="LIVE"
     ov2: "Bottom Overscan · mounted off-screen" color=blue
     suf: "suffixH · unmounted (0 nodes)"
   }
-  col gap=1.8 align=stretch {
-    ctrl: box "RovingController" accent detail="BeginVirtual(N) tracks logical focus in O(1) memory"
-    jump: box "pendingFocusIdx" fill=hatch detail="Scrolls target row into view, then applies focus on mount"
+  row gap=1.8 align=stretch {
+    ctrl: box "RovingController" accent sub="BeginVirtual(N)\nO(1) focus memory" detail="Tracks logical active index without allocating an O(N) ref slice"
+    jump: box "pendingFocusIdx" fill=hatch sub="Scroll into view\nFocus on mount" detail="Scrolls target row into viewport, then focuses once refMountSlot mounts it"
   }
 }
 
-ctrl#w -> scroll.vis#e "focus" style=signal
-jump --> ctrl "restore"
-jump#w --> scroll.ov2#e "scroll into view"
+ctrl#n -> scroll.vis#s "focus" style=signal
+jump#w --> ctrl#e "restore"
+jump#n --> scroll.ov2#s "scroll to row"
 ```
 
-## `collection.Listbox[T]`
+## `Listbox[T]`
 
-```go [listbox_sig.go]
-func Listbox[T any](
-	c *ui.Ctx,
-	active *ui.State[T],
-	items []T,
-	render func(c *ui.Ctx, h ui.Node, item T, st ListboxItemState),
-	opts ...ListboxOpts[T],
-) ui.Node
-```
-
-`RoleList` / `RoleListItem` with single/multi-select, roving tabindex, typeahead, and optional virtualization. `ListboxItemState{Selected, Focused, Disabled bool; Index, Count int}`.
-
-::param-field
-+++
-name = "Orientation / SelectionMode / Selection"
-type = 'focus.Orientation / SelectionMode / *SelectionModel[T]'
-default = "Vertical"
-+++
-Axis, selection mode (`Single`, `Multiple`, `None`), or external model (overrides `SelectionMode`).
-::
-
-::param-field
-+++
-name = "Scroll / ItemHeight / ViewportHeight / Overscan"
-type = '*ui.ScrollState / float32 / int'
-+++
-Setting `Scroll != nil && ItemHeight > 0` enables vertical `ui.ForN` virtualization.
-::
-
-::param-field
-+++
-name = "ItemKey / ItemDisabled / ItemLabel / ItemTestID"
-type = 'funcs'
-+++
-Identity, disable state, ARIA/typeahead label, and test ID.
-::
-
-::param-field
-+++
-name = "Loop / Disabled / Invalid / TypeaheadReset"
-type = 'bool / time.Duration'
-default = "500ms reset"
-+++
-Wrapping, ARIA states, and typeahead timeout.
-::
-
-::param-field
-+++
-name = "OnChange / OnActivate"
-type = 'func([]T) / func(T)'
-+++
-Selection callback and :kbd[Enter] / double-click activation.
-::
-
-Keys: Arrows, :kbd[Home], :kbd[End], :kbd[PageUp], :kbd[PageDown]; in multi-select, :kbd[Shift]+Arrow/Click extends range, :kbd[⌘]/:kbd[Ctrl]+Click or :kbd[Space] toggles, :kbd[⌘]/:kbd[Ctrl]+:kbd[A] selects all.
+`Listbox` builds a `RoleList` / `RoleListItem` container supporting single-select, multi-select (`Shift` range, `Cmd`/`Ctrl` toggle, `Cmd`/`Ctrl`+`A` select all), roving tabindex, typeahead search, and optional `ui.ForN` virtualization.
 
 ```go [virtualized_listbox.go]
 active := ui.UseState(c, items[0])
@@ -120,22 +66,38 @@ collection.Listbox(c, active, items,
 ).W(ui.Px(220)).Radius(8).Bg(ui.Hex(0x0F172A))
 ```
 
-## `collection.Select[T]`
+## `Select[T]`, `Combobox[T]` and `CommandPalette`
 
-```go [select_sig.go]
-func Select[T any](
-	c *ui.Ctx,
-	value *ui.State[T],
-	items []T,
-	renderTrigger func(c *ui.Ctx, p SelectTriggerParts[T]),
-	renderOption func(c *ui.Ctx, h ui.Node, item T, st ListboxItemState),
-	opts ...SelectOpts[T],
-) ui.Node
+These three pickers share the same option-list mental model while differing in where keyboard focus lives while the popup is open:
+
+- **`Select[T]`** pairs a `RolePopUpButton` trigger with an anchored listbox portal. While closed, printable typing runs closed-trigger typeahead; when open, roving focus moves into the popup list and returns cleanly to the trigger on :kbd[Enter], :kbd[Space], or :kbd[Esc].
+- **`Combobox[T]`** composes `edit.TextInput` (`RoleComboBox` via `TextInputOpts.RenderText`) with an anchored portal (or `Inline: true` embedded list). Keyboard focus **stays in the input** so typing filters continuously while :kbd[↑]/:kbd[↓] move option highlight (`st.Highlighted`).
+- **`CommandPalette`** composes [`overlay.Dialog`](/guides/kit/overlays-and-focus) (modal backdrop, focus trap, focus restoration) with `edit.TextInput` (full UTF-16 IME, caret, clipboard), keying filtered rows stably by `CommandItem.ID` and rendering optional section headers via `RenderGroup`.
+
+```lineform
+@title "Select, Combobox and CommandPalette Trigger-to-Portal Focus Flow"
+
+col gap=1.2 align=stretch {
+  sel: group "Select[T] — Popup Takes Focus" badge="POPUP FOCUS" dir=lr gap=1.8 align=center {
+    st: box "Trigger Button" color=blue sub="RolePopUpButton\nClosed typeahead" detail="Restores focus quietly on click or visibly on Enter/Esc"
+    sp: box "Anchored Portal" color=cyan sub="RoleList moves focus\nEnter / Esc closes" detail="Suppresses trigger click on outside dismiss to prevent instant reopen"
+  }
+  cb: group "Combobox[T] — Input Keeps Focus" badge="INPUT FOCUS" dir=lr gap=1.8 align=center {
+    ci: box "edit.TextInput" color=green sub="RoleComboBox\nKeeps focus & IME" detail="Typing filters options continuously; arrows move highlight only"
+    cp: box "Portal / Inline" color=cyan sub="Highlighted row\nEnter commits" detail="Optional AllowCustomValue and ClearOnEscape"
+  }
+  cmd: group "CommandPalette — Modal Focus Trap" badge="MODAL TRAP" dir=lr gap=1.8 align=center {
+    cd: box "overlay.Dialog" accent sub="FocusTrap + Backdrop\nReturnFocus on close" detail="Modal launcher invoked by shortcut or button"
+    cl: box "Input + Groups" fill=dots sub="Keyed by Item.ID\nEsc / Enter closes" detail="Filters Label + Keywords; keeps focus in search input"
+  }
+}
+
+sel.st#e <-> sel.sp#w "open / restore" style=signal
+cb.ci#e -> cb.cp#w "highlight" style=signal
+cmd.cd#e -> cmd.cl#w "trap focus" style=signal
 ```
 
-`RolePopUpButton` trigger (`HasPopup: PopupListBox`, `AccessExpanded`, `Controls`) paired with an anchored [`Node.Portal`](../core/flyouts-and-portals.md) listbox. Supports virtualization (`Scroll`, `ItemHeight`, `MaxHeight`), typeahead selection while closed, and focus restoration on :kbd[Enter]/:kbd[Space]/:kbd[Esc].
-
-Parts: `SelectTriggerParts[T]{Handle, Value, HasValue, Label, Placeholder, Open, Disabled, ReadOnly, Invalid}` · `SelectPopupParts{List, Options(), Count}`.
+::code-group
 
 ```go [region_select.go]
 region := ui.UseState(c, "us-east-1")
@@ -147,7 +109,7 @@ collection.Select(c, region, regions,
 		if p.HasValue {
 			label = p.Label
 		}
-		p.Node.Size(ui.Px(200), ui.Px(32)).PadXY(10, 0).Radius(6).
+		p.Handle.Size(ui.Px(200), ui.Px(32)).PadXY(10, 0).Radius(6).
 			Cross(ui.AlignCenter).Justify(ui.AlignSpaceBetween).
 			Bg(ui.Hex(0x0F172A)).Border(ui.Stroke(1, ui.Hex(0x334155))).
 			Body(func() {
@@ -178,21 +140,6 @@ collection.Select(c, region, regions,
 	},
 )
 ```
-
-## `collection.Combobox[T]`
-
-```go [combobox_sig.go]
-func Combobox[T any](
-	c *ui.Ctx,
-	value *ui.State[T],
-	query *ui.State[string],
-	items []T,
-	renderOption func(c *ui.Ctx, h ui.Node, item T, st ComboboxItemState),
-	opts ...ComboboxOpts[T],
-) ui.Node
-```
-
-Composes `edit.TextInput` (`RoleComboBox`, via `TextInputOpts.RenderText`) with a portal option list (or `Inline: true` for embedded pickers). Focus stays in the input while :kbd[↑] / :kbd[↓] highlight options (`ComboboxItemState{Highlighted, Selected, Disabled, Index, Count}`). Key options: `Filter` (default case-insensitive substring), `OpenOnFocus`, `AllowCustomValue`, `ClearOnEscape`, `RenderInput`, `RenderPopup`, `Scroll`/`ItemHeight`/`MaxHeight`.
 
 ```go [city_combobox.go]
 city := ui.UseState(c, "")
@@ -228,84 +175,61 @@ collection.Combobox(c, city, query, cities,
 	Bg(ui.Hex(0x0F172A)).Border(ui.Stroke(1, ui.Hex(0x334155)))
 ```
 
-## `collection.CommandPalette`
+```go [command_palette.go]
+open := ui.UseState(c, false)
+query := ui.UseState(c, "")
 
-```go [command_palette_sig.go]
-func CommandPalette(
-	c *ui.Ctx,
-	open *ui.State[bool],
-	query *ui.State[string],
-	items []CommandItem,
-	opts ...CommandPaletteOpts,
-)
+collection.CommandPalette(c, open, query, commands, collection.CommandPaletteOpts{
+	Label:       "Command palette",
+	Placeholder: "Type a command…",
+	Transition:  ui.TransitionDefault(),
+	RenderPanel: func(c *ui.Ctx, p collection.CommandPaletteParts) {
+		p.Backdrop.Bg(ui.Mix(c, ui.Transparent(), ui.RGBA(0, 0, 0, 0.5), p.State.Progress))
+		panel := p.Panel.W(ui.Px(460)).PadAll(12).Gap(8).Radius(10).
+			Bg(ui.Hex(0x0F172A)).Border(ui.Stroke(1, ui.Hex(0x334155)))
+		panel.Bind().Opacity(p.State.Progress)
+		panel.Body(func() {
+			p.RenderInput()
+			p.RenderList()
+		})
+	},
+})
 ```
 
-Headless modal command palette composing `overlay.Dialog` (modal backdrop, focus trap, :kbd[Esc]/outside dismissal, focus restoration) and `edit.TextInput` (full UTF-16 IME/CJK, caret, selection, and clipboard support). Keys filtered rows stably by `CommandItem.ID`, exposes `RoleDialog`, `RoleComboBox`, `RoleList`, and `RoleListItem`, and supports grouped sections, custom `Filter`, and keyboard navigation (:kbd[↑]/:kbd[↓]/:kbd[Home]/:kbd[End]/:kbd[Enter]/:kbd[Esc]).
+::
 
-## `collection.Table[T]` and `GridMode`
+## `Table[T]`, `GridMode` and `TreeView[T]`
 
-```go [table_sig.go]
-func Table[T any](
-	c *ui.Ctx,
-	rows []T,
-	cols []TableColumn,
-	state *TableState,
-	renderHeader func(c *ui.Ctx, p TableHeaderCellParts),
-	renderCell func(c *ui.Ctx, p TableCellParts[T]),
-	opts ...TableOpts[T],
-) ui.Node
+- **`Table[T]`** (`UseTableState`) builds a `RoleTable` (or `RoleGrid` with 2D arrow cell focus when `GridMode: true`) featuring a `ui.StickyTop(0)` header, `RowKey`-keyed selection that survives sorts and filters, and **per-column `ui.State[float32]` width signals** so dragging a column's `ResizeHandle` rebuilds only that column's cells (never adjacent columns).
+- **`TreeView[T]`** (`UseTreeState` / `UseKeyedTreeState`) lazily flattens expanded descendants on each build (cycle- and duplicate-safe) into `RoleTree` / `RoleTreeItem` rows with 1-based `Level`, `PosInSet`, and `SetSize`. Call `treeSt.Reveal(item)` to scroll any expanded descendant into view — even inside a virtualized `ScrollState` tree.
+
+```lineform
+@title "Table Per-Column Resize Isolation and TreeView Lazy Flatten/Reveal"
+
+row gap=1.8 align=stretch {
+  tbl: group "Table[T] Column Isolation" badge="1 COL REBUILD" {
+    col gap=1.1 align=stretch {
+      drag: box "ResizeHandle Drag" accent sub="Col 1 State[float32]" detail="Keyboard ±10 DIP (Shift ±25) or pointer capture drag"
+      c1: box "Col 1 Header + Cells" color=cyan sub="Subscribed → rebuilds" detail="Only cells in the resized column read its width signal"
+      c0: box "Sibling Columns" fill=dots sub="0 rebuilds" detail="Other columns stay untouched during drag"
+    }
+  }
+  tree: group "TreeView[T] Flatten & Reveal" badge="CYCLE-SAFE" {
+    col gap=1.1 align=stretch {
+      exp: box "TreeState[T]" color=blue sub="Expand / Collapse\nReveal(target)" detail="Keyed by ItemKey (or == for comparable T)"
+      flat: box "Lazy Visible Slice" color=green sub="Expanded nodes only\n1-based Level/Pos" detail="Flattens visible hierarchy on demand and feeds ui.ForN"
+      scr: box "Scroll / Mount Row" fill=dots sub="Reveals target row" detail="Adjusts ScrollState offset or scrolls plain row into view"
+    }
+  }
+}
+
+tbl.drag#s -> tbl.c1#n "width" style=signal
+tbl.drag#s --> tbl.c0#n "isolated"
+tree.exp#s -> tree.flat#n "visible" style=signal
+tree.flat#s -> tree.scr#n "Reveal"
 ```
 
-`RoleTable` (or `RoleGrid` when `GridMode: true`) with sticky header (`ui.StickyTop(0)`), per-column width signals (resizing updates only that column; arrows ±10 DIP, :kbd[Shift] ±25 DIP), keyed row selection (`RowKey`), 2D cell navigation in `GridMode`, and virtualization (`Scroll != nil && RowHeight > 0`).
-
-::param-field
-+++
-name = "ID / Label"
-type = 'string'
-+++
-`TableColumn` identifier and header label.
-::
-
-::param-field
-+++
-name = "Width / MinWidth / MaxWidth"
-type = 'float32'
-default = "120 / 32 / 0"
-+++
-`TableColumn` width bounds in DIPs.
-::
-
-::param-field
-+++
-name = "Sortable / Resizable"
-type = 'bool'
-+++
-Enables sort header toggling and `ResizeHandle` splitter.
-::
-
-::param-field
-+++
-name = "RowKey / Scroll / RowHeight / ViewportHeight / Overscan"
-type = 'func / *ScrollState / float32 / int'
-+++
-`TableOpts[T]` identity and virtualization config.
-::
-
-::param-field
-+++
-name = "GridMode"
-type = 'bool'
-default = "false"
-+++
-Switches to `RoleGrid` with 2D arrow / :kbd[Home] / :kbd[End] cell focus.
-::
-
-| Symbol | Signature | Behavior |
-| --- | --- | --- |
-| `NewTableState` | `NewTableState(cols, mode) *TableState` | Allocates sort, width, selection, and version state |
-| `Sort` / `SetSort` | `Sort(c) (string, SortDir)` | Reactive sort column/direction (`SortNone`, `SortAsc`, `SortDesc`) |
-| `Selection` | `Selection() *focus.SelectionModel[string]` | Keyed row selection surviving sorts/filters |
-| `ColWidths` / `Version` / `BumpVersion` | controller helpers | Width signals and table data version |
+::code-group
 
 ```go [file_table.go]
 func FileTable(c *ui.Ctx, sortedRows []FileRow, cols []collection.TableColumn, resort func(string, collection.SortDir)) {
@@ -314,13 +238,13 @@ func FileTable(c *ui.Ctx, sortedRows []FileRow, cols []collection.TableColumn, r
 
 	collection.Table(c, sortedRows, cols, tblState,
 		func(c *ui.Ctx, p collection.TableHeaderCellParts) {
-			p.Node.PadXY(8, 6).Body(func() {
+			p.Handle.PadXY(8, 6).Body(func() {
 				ui.Text(c, p.Column.Label, ui.TextStyle{Size: 12, Weight: 600})
 			})
 			p.ResizeHandle.Bg(ui.RGBA(1, 1, 1, 0.12))
 		},
 		func(c *ui.Ctx, p collection.TableCellParts[FileRow]) {
-			p.Node.PadXY(8, 0).Cross(ui.AlignCenter).Body(func() {
+			p.Handle.PadXY(8, 0).Cross(ui.AlignCenter).Body(func() {
 				ui.Text(c, cellText(p.Row, p.Column.ID), ui.TextStyle{Size: 13})
 			})
 		},
@@ -334,30 +258,6 @@ func FileTable(c *ui.Ctx, sortedRows []FileRow, cols []collection.TableColumn, r
 	).Fill()
 }
 ```
-
-## `collection.TreeView[T]` and `TreeState[T]`
-
-```go [treeview_sig.go]
-func TreeView[T any](
-	c *ui.Ctx,
-	roots []T,
-	state *TreeState[T],
-	renderNode func(c *ui.Ctx, h ui.Node, item T, st TreeNodeState),
-	opts ...TreeOpts[T],
-) ui.Node
-```
-
-Flattens visible expanded descendants on demand (cycle/duplicate-safe) into `RoleTree`/`RoleTreeItem` with optional virtualization (`Scroll != nil && RowHeight > 0`).
-
-| Symbol | Signature | Behavior |
-| --- | --- | --- |
-| `NewTreeState` / `NewKeyedTreeState` | `(mode, [keyFn,] initialExpanded...)` | Creates expansion + selection controller |
-| `Expand` / `Collapse` / `Toggle` | `(item T)` | Mutates node expansion |
-| `ExpandAll` / `CollapseAll` | `ExpandAll(roots, getChildren)` | Bulk expansion |
-| `Reveal` | `Reveal(item T)` | Scrolls expanded descendant into view on next build (even when virtualized) |
-| `IsExpanded` / `ExpandedItems` / `Selection` / `Version` | query/reactivity | Reads expansion and selection |
-
-Keys: :kbd[↑]/:kbd[↓]/:kbd[Home]/:kbd[End]/:kbd[PageUp]/:kbd[PageDown] rove (+ :kbd[Shift] multi-select); :kbd[→] expands or enters first child; :kbd[←] collapses or moves to parent; :kbd[*] expands siblings; :kbd[Space]/:kbd[Enter] selects/activates; typeahead jumps.
 
 ```go [file_tree.go]
 type FileNode struct {
@@ -406,3 +306,42 @@ func FileTree(c *ui.Ctx, roots []FileNode, onOpen func(FileNode)) {
 	).Fill()
 }
 ```
+
+::
+
+## `Sortable[T]` and `TagInput`
+
+- **`Sortable[T]`** adds pointer drag-and-drop with live `DropBefore`/`DropAfter`/`DropIndex` indicators, optional explicit drag handles (`UseDragHandle: true` + `st.DragHandle(h)`), and :kbd[Alt]+Arrow keyboard reordering. Produce the reordered slice immutably with `collection.MoveItem(items, from, to)` inside `OnMove`.
+- **`TagInput`** composes removable inline chips (`TagChipParts.Remove(btn)`) with an embedded `edit.TextInput`, committing tokens on :kbd[Enter] or configured `Delimiters` (default `","`), splitting pasted delimiter lists, popping the last tag on :kbd[Backspace] when empty, reporting rejected inputs (`"empty"`, `"max"`, `"duplicate"`) via `OnReject`, and supporting an optional anchored `Suggestions` popup.
+
+```go [sortable_and_tags.go]
+// Reorderable list using MoveItem:
+collection.Sortable(c, items.Get(c), func(c *ui.Ctx, h ui.Node, item Task, st collection.SortableItemState) {
+	h.PadXY(10, 6).Radius(6).Body(func() {
+		ui.Text(c, item.Title, ui.TextStyle{Size: 13})
+	})
+}, collection.SortableOpts[Task]{
+	ItemKey: func(t Task) string { return t.ID },
+	OnMove: func(from, to int) {
+		items.Set(collection.MoveItem(items.Peek(), from, to))
+	},
+})
+
+// Token chip field with suggestions:
+collection.TagInput(c, collection.TagInputOpts{
+	Tags:        labels,
+	Placeholder: "Add label…",
+	Suggestions: []string{"bug", "docs", "performance", "ui"},
+	MaxTags:     8,
+})
+```
+
+## Common Pitfalls
+
+- **Unbounded virtualized containers:** Always constrain height (`.Fill()`, `.H(...)`, `ViewportHeight`, or `MaxHeight`) when passing `Scroll` + `ItemHeight`/`RowHeight`, otherwise the scrollport expands to `1e6` DIPs and mounts every row.
+- **Mismatched row heights:** Ensure rendered row heights match `ItemHeight` / `RowHeight` exactly so scrollbar travel and `Reveal` / keyboard-jump offsets stay aligned.
+- **In-place table or sortable slice mutations:** Call `TableState.BumpVersion()` after in-place row edits, and always assign a new slice via `collection.MoveItem` inside `SortableOpts.OnMove`.
+- **Expanding ancestors before `TreeState.Reveal`:** `Reveal(item)` scrolls `item` into view once it appears in the visible projection; expand parent nodes first.
+- **`Handle` field on parts structs:** Use `p.Handle` (not `p.Node`) on `SelectTriggerParts`, `TableHeaderCellParts`, `TableRowParts`, `TableCellParts`, and `TagChipParts`.
+
+Full option structs, state controllers, and method signatures: [`kit/collection` API Reference](/reference/kit/collection).

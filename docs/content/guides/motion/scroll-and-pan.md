@@ -1,51 +1,56 @@
 +++
 title = "Scroll, Sticky, and Pan"
 nav_title = "Scroll and Pan"
-description = "GPU-bound inertial scrolling, scroll-linked channels, sticky headers, and pointer pan gestures."
+description = "Mental models and recipes for GPU-bound inertial Node.Scroll, the 1e6 scrollport rules, trackpad dominant-axis routing, sticky headers, and Node.OnPan drag gestures."
 +++
 
 # Scroll, Sticky, and Pan
 
-Scrolling, rubber-band overscroll, momentum edge capture, discrete wheel smoothing, and sticky clamping run directly inside [`ChannelBank`](./motion.md) :badge[L1]{variant="tip"} with zero L2 rebuilds. Package `ui` also provides `Node.OnPan` drag gestures. For headless scrollbars and resizable split views, see [`kit/pane`](../kit/pane.md).
+Scrolling, rubber-band overscroll, momentum edge capture, discrete mouse-wheel smoothing, dominant-axis gesture locking, and sticky header clamping execute directly inside [`ChannelBank`](./motion.md) and `hit.Router` :badge[L1]{variant="tip"} with **zero L2 rebuilds**. Package `ui` also provides pointer-captured 2D drag gestures via `Node.OnPan`.
 
-## Scroll Geometry, Sticky Clamping and Rubber-Band Physics
+For exhaustive `ScrollOpts`, `*ui.ScrollState`, `ScrollIntoOpts`, `StickyOpts`, `PanOpts`, and `PanEvent` definitions, see the [Scroll and Pan Reference](/reference/motion/scroll-and-pan). For styled scrollbars and resizable split panes, see [`kit/pane`](/guides/kit/pane) and [`/reference/kit/pane`](/reference/kit/pane).
+
+## GPU-Bound Scrolling and the `1e6` Scrollport Rules
+
+Calling `.Scroll()` defaults to vertical scrolling (`ui.ScrollVertical`) and automatically clips children with `ui.ClipRect` (add `.Clip(ui.ClipRounded)` only when pairing `.Scroll()` with `.Radius(...)`).
 
 ```lineform
 @title "Scroll Geometry, Sticky Clamping & Rubber-Band Physics"
 
-row gap=3.5 align=center {
+row gap=3.0 align=center {
   col gap=1.2 align=stretch {
-    over_top: box "Overscroll (32..180 DIP)" border=dashed detail="Rubber-band limit above MinOffset"
+    over_top: box "Overscroll (32..180 DIP)" border=dashed detail="Hyperbolic rubber-band limit above MinOffset"
     vp: group "Viewport (ClipRect / ClipRounded)" badge="BOUNDED" {
-      col gap=1 align=stretch {
-        sticky: box "StickyTop(0) · ZOrder(10)" accent detail="Clamped within parent section bounds"
+      col gap=1.0 align=stretch {
+        sticky: box "StickyTop(0) · ZOrder(10)" accent detail="Clamped in L1 within parent section bounds"
         sec: group "Section Bounds" {
           col gap=0.8 align=stretch {
-            r1: box "Row (Hug / Px)" fill=dots
+            r1: box "Row (Hug / Px)" fill=dots detail="Size scroll-axis children with Hug, Auto, or Px"
             r2: box "Row (Hug / Px)" fill=dots
           }
         }
       }
     }
-    over_bot: box "ContentSize Below Fold" fill=hatch detail="Clamped to [MinOffset, MaxOffset]"
+    over_bot: box "Content Below Fold" fill=hatch detail="Clamped to [MinOffset, MaxOffset]"
   }
-  col gap=1.8 align=stretch {
-    phys: box "motion.ScrollState" accent detail="Wheel decay 10.0/s, edge bounce spring 280/34"
-    chan: box "OffsetY / ProgressY" detail="Live ui.Channel patched on GPU with zero L2 rebuilds"
-    trap: box "scrollUnbounded = 1e6" fill=hatch color=red detail="Never place Fill, Pct, or Spacer along the scroll axis"
+  col gap=1.6 align=stretch {
+    phys: box "motion.ScrollState" accent sub="10.0/s glide · 280/34 bounce" detail="Runs in L1 ChannelBank with zero L2 rebuilds"
+    chan: box "OffsetY / ProgressY" sub="Live L1 ui.Channel" detail="Bind to scrollbars, parallax, or shadows via Node.Bind()"
+    trap: box "scrollUnbounded = 1e6" fill=hatch color=red sub="No Fill / Pct / Spacer on axis" detail="Scroll axis passes 1e6 DIP constraint to children"
   }
 }
 
 phys --> over_top "bounce"
-phys -> vp.sticky "clamp" style=signal
+phys -> vp.sticky "L1 clamp" style=signal
 vp.sticky --> vp.sec.r1 --> vp.sec.r2
 vp.sec.r2 -> chan style=signal
-trap --> over_bot "unbounded axis"
+trap --> over_bot "1e6 trap"
 ```
 
-## GPU-Bound Scrolling (`Node.Scroll` and `ui.ScrollState`)
-
-`.Scroll()` automatically clips children with `ui.ClipRect` unless an explicit clip mode is set (add `.Clip(ui.ClipRounded)` only when pairing with `.Radius(...)`).
+::callout{type="warning" title="Two mandatory scrollport layout rules"}
+1. **Bound the scroll axis.** A vertical `.Scroll()` with `H(ui.Auto)` or `H(ui.Hug)` expands to hug all children (`maxScroll == 0`), never scrolls, and disables `ui.For` / `ui.ForN` virtualization. Always constrain with `Px`, `Fill`/`Flex` inside a bounded ancestor, or `MaxH`/`MaxW`.
+2. **Never place `ui.Fill`, `ui.Pct(...)`, or `ui.Spacer` along the scroll axis (`1e6` DIP trap).** `.Scroll()` passes `scrollUnbounded = 1e6` DIPs along each enabled scroll axis, inflating those children to **1,000,000 DIPs**. Size scroll-axis children with `Hug`, `Auto`, or `Px`.
+::
 
 ```go [scroll_list.go]
 scroll := ui.Use[ui.ScrollState](c)
@@ -60,149 +65,70 @@ ui.Col(c).
 	}).
 	Body(func() {
 		for i := range 100 {
-			ui.Text(c, fmt.Sprintf("Row %d", i), ui.TextStyle{Size: 14}).PadAll(8)
+			ui.Textf(c, "Row %d", i).FontSize(14).PadAll(8)
 		}
 	})
 ```
 
-::callout
-+++
-type = "warning"
-title = "Two scrollport layout rules (ui/layout.go)"
-+++
-1. **Bound the scroll axis.** A vertical `.Scroll()` with `H(ui.Auto)` / `H(ui.Hug)` expands to hug all children (`maxScroll == 0`), never scrolls, and disables `ui.For` virtualization. Use `Px`, `Flex(1)`/`Fill` inside a bounded parent, or `MaxH`.
-2. **Never place `Fill`, `Pct`, or `ui.Spacer` along the scroll axis (**`1e6` DIP trap**).** `.Scroll()` passes `scrollUnbounded = 1e6` DIPs on its scroll axis, inflating those children to 1,000,000 DIPs. Size scroll-axis children with `Hug`, `Auto`, or `Px`.
-::
+## Trackpad Dominant-Axis Routing, Wheel Smoothing, and Edge Bounce
 
-- **Trackpad / touch**: 1:1 tracking inside `[MinOffset, MaxOffset]`, hyperbolic rubber-band resistance (`OverscrollResist: 0.55`, auto `OverscrollLimit = clamp(viewport * 0.30, 32, 180)` DIPs), and momentum edge capture into the bounce spring.
-- **Discrete wheel**: Exponential smoothing (`defaultWheelFriction = 10.0` `1/s`, i.e. `1/100ms`), accumulating same-direction clicks and resetting on reversal. Clamps at edges by default; set `WheelOverscroll: true` for opt-in non-sticky edge rubber-banding (bounded to `0.35 * OverscrollLimit`, releasing into a crisp critically-damped return spring after `60ms` of notch quiet).
-- **Reduce motion**: Wheel smoothing, bounce, and programmatic springs snap straight to the clamped target.
+Etch's L1 `hit.Router` and `motion.ScrollState` handle trackpads and discrete mouse wheels through separate, hardware-accurate paths:
 
-### `ui.ScrollOpts`
+- **Dominant-axis routing and target lock (`hit.Router`):** Holding `Shift` with a vertical mouse wheel swaps `DY -> DX` in L1. On any scroll event, L1 picks the innermost scroll container matching the dominant axis (`|dx| > |dy|` vs `|dy| > |dx|`) that can still consume in that direction — chaining upward if the inner container is already at its edge. Once a trackpad gesture starts (`ScrollPhaseBegan`/`Changed`), L1 **locks the target node** across the entire gesture and hands that lock off to OS momentum (`r.momentum`) on release so diagonal drift never hijacks another pane. On macOS, unconsumed horizontal two-finger swipes pass through cleanly for back/forward navigation.
+- **Trackpad / touch (`Precise: true`):** 1:1 tracking inside `[0, maxScroll]`, hyperbolic rubber-band resistance (`OverscrollResist: 0.55`, auto limit `clamp(vp*0.30, 32, 180)` DIPs), and momentum edge capture directly into the bounce spring (`280 / 34`).
+- **Discrete mouse wheel (`Precise: false`):** Exact overdamped 2-time-constant glide (`100ms` slow / `25ms` quick), accumulating same-direction clicks and resetting velocity on reversal. Clamps cleanly at edges by default; set `WheelOverscroll: true` for opt-in non-sticky edge rubber-banding (`0.35 * limit`, rebounding after `60ms` of notch quiet).
+- **ReduceMotion:** Wheel smoothing, edge bounce, and programmatic springs snap straight to the clamped target.
 
-::param-field
-+++
-name = "State"
-type = '*ui.ScrollState'
-+++
-External zero-value embeddable controller (e.g. `ui.Use[ui.ScrollState](c)`, `&ui.ScrollState{}`, or an embedded struct field). Omit for uncontrolled scrolling.
-::
+```lineform
+@title "Trackpad Dominant-Axis Lock vs Discrete Wheel & Edge Bounce"
 
-::param-field
-+++
-name = "Axes"
-type = 'ui.ScrollAxes'
-default = "ScrollVertical"
-+++
-`ScrollVertical`, `ScrollHorizontal`, `ScrollBoth`, or `ScrollNone`.
-::
+col gap=1.6 align=center {
+  route: box "L1 hit.Router (PointerScroll)" accent sub="Shift+Wheel swap · domX vs domY · Chaining" detail="Selects innermost consumable scroller on dominant axis; skips fallback for macOS swipe-back"
+  row gap=2.0 align=stretch {
+    tp: group "Trackpad / Touch (Precise)" badge="TARGET LOCK" {
+      col gap=1.0 align=stretch {
+        lock: box "1:1 Track + Gesture Lock" accent sub="Locks r.scroll → r.momentum" detail="Never jumps to sibling scrollers mid-swipe or during OS coasting"
+        rub: box "Hyperbolic Rubber-Band" fill=dots sub="Resist 0.55 · 32..180 DIP" detail="Captures momentum impact velocity at edges into bounce spring"
+      }
+    }
+    wh: group "Discrete Wheel (!Precise)" badge="SMOOTH GLIDE" {
+      col gap=1.0 align=stretch {
+        glide: box "2-Constant Glide" sub="100ms slow · 25ms quick" detail="Accumulates same-direction notches; resets velocity on reversal"
+        edge: box "Edge Clamp / WheelOverscroll" fill=hatch sub="Optional 0.35x bounce (60ms)" detail="Clamps by default; WheelOverscroll: true rebounds after 60ms quiet"
+      }
+    }
+  }
+  bounce: box "Return / Snap Spring (280 / 34) → Settled (0 CPU)" fill=solid sub="SnapPoints > SnapInterval · ReduceMotion snaps" detail="Bounces past-edge offsets back to [0, maxScroll] or nearest snap point"
+}
 
-::param-field
-+++
-name = "Friction"
-type = 'float64'
-default = "10.0"
-+++
-Discrete wheel decay rate in `1/s` (`1 / 100ms`, `motion/scroll.go`).
-::
+route#w -> tp.lock#n "Precise" style=signal
+route#e -> wh.glide#n "Notch"
+tp.lock -> tp.rub
+wh.glide -> wh.edge
+tp.rub#s -> bounce#w "release / impact" style=signal
+wh.edge#s -> bounce#e "settle / rebound"
+```
 
-::param-field
-+++
-name = "BounceStiffness / BounceDamping"
-type = 'float64'
-default = "280 / 34"
-+++
-Overscroll and snap return spring parameters.
-::
+## Scroll-Linked Channels and `ScrollIntoView`
 
-::param-field
-+++
-name = "Spring"
-type = 'ui.SpringSpec'
-+++
-Overrides `BounceStiffness`/`BounceDamping` when `Stiffness > 0` and sets default spring for animated `ScrollIntoView`.
-::
+`*ui.ScrollState` commands (`ScrollTo`, `AnimateTo`, `ScrollBy`, `ApplyScroll`, `Offset`, `ContentSize`, `ViewportSize`) and `(*ui.Ref).ScrollIntoView` are **goroutine-safe** (calls before first layout queue automatically). During build passes on the UI thread, read live L1 channels via `OffsetX/Y(c)` and `ProgressX/Y(c)` to drive reading bars, parallax headers, or header shadows with **zero L2 rebuilds** (never call `State.Set` inside `ScrollOpts.OnOffset`).
 
-::param-field
-+++
-name = "OverscrollResist"
-type = 'float64'
-default = "0.55"
-+++
-Rubber-band compression coefficient.
-::
-
-::param-field
-+++
-name = "OverscrollLimit"
-type = 'float64'
-default = "0 (auto)"
-+++
-Max overscroll DIPs (`0` = `clamp(viewport * 0.30, 32, 180)`).
-::
-
-::param-field
-+++
-name = "WheelOverscroll"
-type = 'bool'
-default = "false"
-+++
-Enables non-sticky L1 rubber-band overscroll for discrete mouse-wheel notches (`!precise`). When `false`, discrete wheel notches clamp at `[0, maxScroll]`.
-::
-
-::param-field
-+++
-name = "SnapIntervalX / SnapIntervalY"
-type = 'float32'
-+++
-Uniform snap grid interval in DIPs per axis.
-::
-
-::param-field
-+++
-name = "SnapPointsX / SnapPointsY"
-type = '[]float32'
-+++
-Explicit sorted snap target offsets (takes precedence over interval).
-::
-
-::param-field
-+++
-name = "OnOffset"
-type = 'func(x, y float32)'
-+++
-Invoked when scroll offset changes. Avoid mutating root `ui.State` inside; prefer L1 `OffsetY(c)` / `ProgressY(c)`.
-::
-
-### `*ui.ScrollState` and Scroll-Linked Channels
-
-`*ui.ScrollState` mutation and query methods are mutex-protected and **goroutine-safe** (commands before first layout are queued). `OffsetX/Y(c)` and `ProgressX/Y(c)` require an active UI-thread `*ui.Ctx`.
-
-| Symbol | Signature | Behavior |
-| --- | --- | --- |
-| `ui.Use[ui.ScrollState](c)` / `&ui.ScrollState{}` | zero-value embeddable | Embed directly in a struct, allocate with `&ui.ScrollState{}`, or retain inline via `ui.Use[ui.ScrollState](c)` (auto-releases L1 channels on unmount) |
-| `s.ScrollTo` | `func(x, y float32)` | Jumps to clamped `(x, y)` DIPs |
-| `s.AnimateTo` | `func(x, y float32, opts ...SpringSpec)` | Springs to clamped `(x, y)` DIPs |
-| `s.ScrollBy` | `func(dx, dy float32)` | Relative jump by `(dx, dy)` DIPs |
-| `s.ApplyScroll` | `func(dx, dy float32, phase input.ScrollPhase, precise bool)` | Feeds synthetic delta into physics pipeline |
-| `s.Offset` | `func() (x, y float32)` | Latest live L1 offset in DIPs |
-| `s.ContentSize` / `s.ViewportSize` | `func() (w, h float32)` | Last measured extent in DIPs |
-| `s.OffsetX` / `s.OffsetY` | `func(c *Ctx) Channel` | Live L1 scroll offset channel (zero L2 rebuilds) |
-| `s.ProgressX` / `s.ProgressY` | `func(c *Ctx) Channel` | Live L1 `[0..1]` progress channel (`offset / maxOffset`) |
+::code-group
 
 ```go [scroll_progress.go]
 scroll := ui.Use[ui.ScrollState](c)
 prog := scroll.ProgressY(c)
-_ = scroll.OffsetY(c).Smoothstep(c, 0, 24) // e.g. header shadow opacity
+shadowOp := scroll.OffsetY(c).Smoothstep(c, 0, 24)
 
-bar := ui.Box(c).H(ui.Px(3)).W(ui.Fill).Bg(ui.Hex(0x3B82F6)).
-	TransformOrigin(0, 0.5)
-bar.Bind().ScaleX(prog)
+// Thin top reading bar scaled purely in L1:
+ui.Box(c).H(ui.Px(3)).W(ui.Fill).Bg(ui.Hex(0x3B82F6)).
+	TransformOrigin(0, 0.5).
+	Bind().ScaleX(prog)
+
+// Sticky header shadow fading in over the first 24 DIPs of scroll:
+ui.Row(c).W(ui.Fill).Shadow(ui.Shadow{Color: ui.HexA(0x00000040), Blur: 12, OffsetY: 4}).
+	Bind().ShadowOpacity(shadowOp)
 ```
-
-### `ScrollIntoView`
-
-Goroutine-safe on `*ui.Ref` (runs inline on the UI thread and marshals automatically off-thread); walks nested scroll containers up to any portal boundary:
 
 ```go [scroll_into_view.go]
 targetRef.ScrollIntoView(ui.ScrollIntoOpts{
@@ -212,17 +138,11 @@ targetRef.ScrollIntoView(ui.ScrollIntoOpts{
 })
 ```
 
+::
+
 ## Sticky Headers (`Node.Sticky`)
 
-Pins a descendant inside `.Scroll(...)` purely in L1, clamped within its direct parent section bounds (just like CSS `position: sticky`). Direct children of the scroll container stay pinned across the entire scroll range.
-
-| Symbol | Signature | Behavior |
-| --- | --- | --- |
-| `ui.StickyTop` | `func(dp float32) StickyOpts` | Pins top edge with `dp` inset |
-| `ui.StickyBottom` | `func(dp float32) StickyOpts` | Pins bottom edge with `dp` inset |
-| `ui.StickyLeft` | `func(dp float32) StickyOpts` | Pins left edge with `dp` inset |
-| `ui.StickyRight` | `func(dp float32) StickyOpts` | Pins right edge with `dp` inset |
-| `ui.StickyOpts` | `{Top, Bottom, Left, Right float32; PinTop, PinBottom, PinLeft, PinRight bool}` | Combine axes (e.g. frozen table corner). `PinTop` beats `PinBottom`; `PinLeft` beats `PinRight`. |
+`Node.Sticky` pins a descendant inside `.Scroll(...)` purely in L1, clamped within its **direct parent section's bounds** just like CSS `position: sticky` (direct children of the scroll container stay pinned across the entire scroll range). Use `ui.StickyTop(dp)`, `StickyBottom(dp)`, `StickyLeft(dp)`, `StickyRight(dp)`, or combine axes in `ui.StickyOpts` for frozen table corners (`PinTop` beats `PinBottom`; `PinLeft` beats `PinRight`).
 
 ```go [sticky_sections.go]
 ui.Col(c).Size(ui.Fill, ui.Px(400)).Scroll().Body(func() {
@@ -243,73 +163,35 @@ ui.Col(c).Size(ui.Fill, ui.Px(400)).Scroll().Body(func() {
 })
 ```
 
-## Drag-to-Pan (`Node.OnPan`)
+## Drag-to-Pan Gestures (`Node.OnPan`)
 
-Pointer-captured drag gestures with slop disambiguation, EMA-smoothed velocity (`0.55*prev + 0.45*inst`), automatic cursor switching, and click fallback when release happens before `Slop`.
+`Node.OnPan(ui.PanOpts{...})` implements a pointer-captured 2D drag recognizer with circular slop disambiguation (default `4` DIPs; set `< 0` for immediate drag start), automatic `CursorGrab` / `CursorGrabbing` swapping, EMA-smoothed velocity (`0.55*prev + 0.45*inst`), and an `OnClick` fallback when the pointer releases before crossing `Slop`.
 
-### `ui.PanOpts`
+```lineform
+@title "Node.OnPan Slop Disambiguation, Capture, EMA Velocity & Click Fallback"
 
-::param-field
-+++
-name = "Button"
-type = 'int'
-default = "0"
-+++
-Mouse button index (`0` = primary).
-::
+col gap=1.6 align=center {
+  down: box "OnPointerDown (Button Match)" accent sub="SetCapture · record StartX/Y" detail="Marks node Opaque + FlagCapturable and suppresses propagation"
+  slop: diamond "hypot(DX, DY)\n>= Slop (4 DIP)?" detail="Checks circular distance on OnPointerMove; Slop < 0 starts immediately"
+  row gap=2.2 align=start {
+    clk: box "OnPointerUp Before Slop" sub="ReleaseCapture → OnClick" detail="Fires PanOpts.OnClick fallback without emitting PanStart"
+    drag: group "Active Pan Gesture" badge="CAPTURED" {
+      col gap=1.0 align=stretch {
+        start: box "PanStart + DragCursor" accent sub="Step = (DX, DY)" detail="Switches cursor to DragCursor and fires PanStart once"
+        move: box "PanMove + EMA Velocity" fill=dots sub="v = 0.55·prev + 0.45·inst" detail="Streams StepX/StepY and smoothed VelX/VelY for 0.5ms < dt < 250ms"
+        end: box "PanEnd / PanCancel" fill=solid sub="ReleaseCapture + IdleCursor" detail="Restores idle Cursor; Disabled mid-drag fires PanCancel"
+      }
+    }
+  }
+}
 
-::param-field
-+++
-name = "Slop"
-type = 'float32'
-default = "4"
-+++
-DIP threshold before `PanStart`. Set `< 0` (e.g. `-1`) for immediate drag start.
-::
+down#s -> slop#n
+slop#w -> clk#n "No + Up"
+slop#e -> drag.start#n "Yes" style=signal
+drag.start -> drag.move -> drag.end style=signal
+```
 
-::param-field
-+++
-name = "Disabled"
-type = 'bool'
-default = "false"
-+++
-Disables panning (inherits `ui.EnvDisabled`).
-::
-
-::param-field
-+++
-name = "Cursor / DragCursor"
-type = 'input.Cursor'
-default = "CursorGrab / CursorGrabbing"
-+++
-Idle and active drag cursors.
-::
-
-::param-field
-+++
-name = "OnPan"
-type = 'func(*ui.PanEvent)'
-+++
-Fires for `PanStart`, `PanMove`, `PanEnd`, `PanCancel`.
-::
-
-::param-field
-+++
-name = "OnClick"
-type = 'func(*ui.InputEvent)'
-+++
-Fires on release if pointer never crossed `Slop`.
-::
-
-::param-field
-+++
-name = "OnHover"
-type = 'func(bool)'
-+++
-Optional hover callback.
-::
-
-`ui.PanEvent` fields: `Phase` (`PanPhase`), `WindowX`/`WindowY`, `StartX`/`StartY`, `DX`/`DY` (cumulative), `StepX`/`StepY` (incremental), `VelX`/`VelY` (DIPs/s), `Button`, `Mods`, `Timestamp`.
+Pair `Node.OnPan` with an L1 `ui.Spring` (setting `Instant: true` during drag for 1:1 tracking and releasing into a `.ForDIP()` glide spring on `PanEnd`):
 
 ```go [pan_zoom_canvas.go]
 type panZoomState struct {
@@ -332,13 +214,13 @@ func PanZoomCanvas(c *ui.Ctx, content func()) ui.Node {
 				case ui.PanStart:
 					st.Drag.Set(true)
 				case ui.PanMove:
-					st.PanX.Set(st.PanX.Peek() + ev.StepX)
-					st.PanY.Set(st.PanY.Peek() + ev.StepY)
+					st.PanX.Update(func(v float32) float32 { return v + ev.StepX })
+					st.PanY.Update(func(v float32) float32 { return v + ev.StepY })
 				case ui.PanEnd, ui.PanCancel:
 					st.Drag.Set(false)
 					if ev.Phase == ui.PanEnd {
-						st.PanX.Set(st.PanX.Peek() + ev.VelX*0.12)
-						st.PanY.Set(st.PanY.Peek() + ev.VelY*0.12)
+						st.PanX.Update(func(v float32) float32 { return v + ev.VelX*0.12 })
+						st.PanY.Update(func(v float32) float32 { return v + ev.VelY*0.12 })
 					}
 				}
 			},
@@ -346,8 +228,9 @@ func PanZoomCanvas(c *ui.Ctx, content func()) ui.Node {
 		Input(ui.Input{
 			OnScroll: func(ev *ui.InputEvent) {
 				if ev.Mods&(input.ModCtrl|input.ModSuper) != 0 {
-					next := min(max(st.Zoom.Peek()*(1-ev.DY*0.002), 0.25), 4.0)
-					st.Zoom.Set(next)
+					st.Zoom.Update(func(z float32) float32 {
+						return min(max(z*(1-ev.DY*0.002), 0.25), 4.0)
+					})
 					ev.StopPropagation()
 				}
 			},
@@ -356,15 +239,17 @@ func PanZoomCanvas(c *ui.Ctx, content func()) ui.Node {
 			ui.Scope(c, func(c *ui.Ctx) {
 				panSpec := ui.SpringSnappy().ForDIP()
 				if st.Drag.Get(c) {
-					panSpec.Instant = true // 1:1 tracking during drag, spring glide on release
+					panSpec.Instant = true
 				}
 				x := ui.Spring(c, st.PanX.Get(c), panSpec)
 				y := ui.Spring(c, st.PanY.Get(c), panSpec)
 				z := ui.Spring(c, st.Zoom.Get(c), ui.SpringSnappy())
 
-				canvas := ui.Box(c).TransformOrigin(0, 0)
-				canvas.Bind().TranslateX(x).TranslateY(y).Scale(z)
-				canvas.Body(content)
+				ui.Box(c).
+					TransformOrigin(0, 0).
+					Bind().
+					TranslateX(x).TranslateY(y).Scale(z).
+					Body(content)
 			})
 		})
 }
@@ -373,8 +258,11 @@ func PanZoomCanvas(c *ui.Ctx, content func()) ui.Node {
 ## Pitfalls
 
 | Pitfall | Detail | Fix |
-| --- | --- | --- |
-| **Goroutine safety** | `*ui.ScrollState` commands and `*ui.Ref` commands (`ScrollIntoView`, `Focus`, `Blur`, `RequestDraw`) are goroutine-safe; channel bindings `OffsetX/Y(c)` and `ProgressX/Y(c)` require an active UI-thread `*ui.Ctx`. | Call `OffsetX/Y(c)` and `ProgressX/Y(c)` only during build passes. |
-| **Sticky clipping and paint order** | `.Clip(ui.ClipRounded)` on an inner section moves with the section; missing `ZOrder` lets siblings paint over sticky headers; lookup stops at `Node.Portal`. | Put `.Clip(ui.ClipRounded)` on `.Scroll()`, and set opaque `.Bg(...)` + positive `.ZOrder(10)` on sticky headers. |
-| **`ui.For` vs `ui.ForN`** | Both share the same virtualized scroll engine inside a bounded `.Scroll()` container (`O(log N)` Fenwick tree for variable heights, `O(1)` when `UniformExtent > 0`). | Use `ui.For` for keyed slices; use `ui.ForN(c, count, render, ui.ForOpts{UniformExtent: rowH, Overscan: ...})` for count-indexed data sets of 100k–1M+ fixed rows. |
-| **Layout audits** | Catch `parent_overflow`, `clipped_empty`, and accidental `1e6` DIP children. | Run `go tool etch ctl audit layout`. |
+| :--- | :--- | :--- |
+| **Goroutine vs UI-thread split** | `*ui.ScrollState` commands and `Ref.ScrollIntoView` are goroutine-safe; `OffsetX/Y(c)` and `ProgressX/Y(c)` require an active UI-thread `*ui.Ctx`. | Only call `OffsetX/Y(c)` and `ProgressX/Y(c)` during build passes. |
+| **Sticky clipping and z-order** | `.Clip(ui.ClipRounded)` on an inner section scrolls away with the section; missing `ZOrder` lets rows paint over headers; lookup stops at `Node.Portal`. | Put `.Clip(ui.ClipRounded)` on `.Scroll()`, and set opaque `.Bg(...)` + positive `.ZOrder(10)` on sticky headers. |
+| **`OnPan` is 2D (no built-in axis lock)** | `Node.OnPan` reports full 2D `(DX, DY, StepX, StepY)` and installs its own `Node.Input` hook. | Project single-axis drags inside `OnPan` (or use [`kit/pane.SplitPane`](/reference/kit/pane)), and pass `PanOpts.OnClick` / `OnHover` instead of chaining separate handlers. |
+| **Virtualized lists (`ui.For` vs `ui.ForN`)** | Both virtualize inside a bounded `.Scroll()` container (`O(log N)` Fenwick tree for variable heights, `O(1)` when `UniformExtent > 0`, refilling after `> 25%` overscan travel). | Use `ui.For` for keyed slices; use `ui.ForN` with `ForOpts{UniformExtent: rowH}` for 100k+ uniform rows. |
+| **Silent `1e6` scrollport bugs** | Unbounded containers or `Fill`/`Spacer` scroll children silently inflate layout. | Run `go tool etch ctl audit layout` to detect `parent_overflow`, `clipped_empty`, and `1e6` children. |
+
+For full signatures, defaults, and testing recipes, see the [Scroll and Pan Reference](/reference/motion/scroll-and-pan).

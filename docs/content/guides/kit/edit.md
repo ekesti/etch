@@ -1,108 +1,86 @@
 +++
 title = "Text Editing (kit/edit)"
 nav_title = "Text Editing"
-description = "UTF-16 IME TextBuffer, single-line TextInput, multiline TextArea, NumberInput, and validated form composition in kit/edit."
+description = "UTF-16 IME TextBuffer, L1 sparse caret blink, large-doc auto-promotion, TextInput, TextArea, NumberInput, and validated form composition in kit/edit."
 +++
 
 # Text Editing (`kit/edit`)
 
-Headless UTF-16 IME text and numeric editors (`ekesti.dev/etch/kit/edit`) :badge[L3]{variant="accent"} :badge[UTF-16 IME]{variant="tip"}. See [Headless Kit](./index.md) for composition patterns and [Text and Rich Text](../core/text-and-rich-text.md) for shaping fundamentals.
+Headless UTF-16 IME text and numeric editors (`ekesti.dev/etch/kit/edit`) :badge[L3]{variant="accent"} :badge[UTF-16 IME]{variant="tip"}. See [Headless Kit](/guides/kit) for composition patterns, [Text and Rich Text](/guides/core/text-and-rich-text) for shaping fundamentals, and the [`kit/edit` API Reference](/reference/kit/edit) for the full 60-method `TextBuffer` surface, option structs, and platform shortcut tables.
 
-Desktop editing backed by [`gfx/text`](../core/text-and-rich-text.md) shaping, UTF-16 IME (`input.TextInputClient`), char/word/line pointer selection, clipboard, context menus, and undo/redo coalescing.
+## How `TextBuffer` Works
 
-## `edit.TextBuffer`
+`edit.TextBuffer` (`NewTextBuffer` / `UseTextBuffer`) implements `input.TextInputClient` and powers both `TextInput` and `TextArea`. You can let those widgets allocate an internal buffer automatically, or pass a shared external `*TextBuffer` via `opts.Buffer` (unset widget options never clobber caller-configured fields on an external buffer).
 
-Reusable controller implementing `input.TextInputClient` (pass via `opts.Buffer` or let `TextInput`/`TextArea` manage one).
+- **UTF-16 IME & undo coalescing:** OS IME ranges (`SetMarkedText`, `BoundsForRange`, `IndexForPoint`) use UTF-16 code units, while Go helpers (`RuneSelection`, `RuneToUTF16`, `UTF16ToRune`) bridge rune offsets cleanly. Contiguous single-character typing coalesces automatically; group multi-step programmatic edits with `BeginTransaction()` / `CommitHistory()`, and IME commits land as a single undo step.
+- **L1 sparse caret blink (`530ms`):** Caret opacity runs on an L1 repeating `CurveStep` tween (`Duration: 2 * 530ms`, exposed as `CaretOpacity ui.Channel`) with sparse `NextWake` scheduling — **0 Elem churn, 0 scene-item churn, and 0 offscreen layers** between blinks. Blinking pauses solid during active selection, pointer drag, blur, or `ReduceMotion`, and resets solid for `530ms` on every edit.
+- **Automatic large-document promotion:** Unmasked multiline `TextArea` buffers scale transparently without changing APIs: small documents shape via `ui.Text` + `*text.Layout`; at **`>= 4096` UTF-16 units** rendering promotes to incremental rope-backed `ui.TextSource`; at **`>= 16 KB`** with newlines hit-testing and line metrics promote to paragraph-cached `text.DocLayout`.
 
-::param-field
-+++
-name = "Multiline"
-type = 'bool'
-default = "false"
-+++
-Normalizes `\r\n`/`\r` to `\n`; strips newlines when `false`.
-::
+```lineform
+@title "TextBuffer IME, L1 Sparse Caret Blink and Large-Doc Promotion"
 
-::param-field
-+++
-name = "ReadOnly"
-type = 'bool'
-default = "false"
-+++
-Blocks mutating edits while preserving selection and copy.
-::
+col gap=1.4 align=center {
+  in: box "Keys · Pointer · OS IME" fill=solid sub="UTF-16 TextInputClient" detail="Typing, selection drags, clipboard, and CJK/dead-key IME composition"
+  buf: box "edit.TextBuffer" accent sub="Undo coalescing · Filter\nui.State[string] sync" detail="Single source of truth for text, UTF-16/rune selection, and marked ranges"
+  row gap=1.4 align=stretch {
+    blink: group "L1 Sparse Caret Blink" badge="0 L2 CHURN" {
+      col gap=1.0 align=stretch {
+        tw: box "ui.Tween (CurveStep)" color=cyan sub="530ms on / 530ms off" detail="Sparse NextWake timer; pauses solid on select, drag, or ReduceMotion"
+        op: box "CaretOpacity" fill=dots sub="Bind().Opacity()" detail="Patched in L1 GPU pool with zero Elem or scene-item churn"
+      }
+    }
+    scale: group "Multiline Scaling Tiers" badge="AUTO-PROMOTE" {
+      col gap=1.0 align=stretch {
+        t1: box "< 4096 UTF-16" color=blue sub="ui.Text + text.Layout" detail="Fast single-layout path for ordinary fields and notes"
+        t2: box ">= 4096 UTF-16" color=green sub="ui.TextSource (rope)" detail="Incremental rope rendering for unmasked multiline TextArea"
+        t3: box ">= 16 KB (+ newlines)" color=magenta sub="text.DocLayout" detail="Paragraph-cached shaping, BoundsForRange, and LineBoxes"
+      }
+    }
+  }
+}
 
-::param-field
-+++
-name = "MaxLength"
-type = 'int'
-default = "0 (unlimited)"
-+++
-Max length in Unicode runes.
-::
-
-::param-field
-+++
-name = "MaskChar"
-type = 'rune'
-default = "0"
-+++
-Masks `DisplayText()` (e.g. `'•'`) while preserving real `Text()`.
-::
-
-::param-field
-+++
-name = "MaxUndo"
-type = 'int'
-default = "100"
-+++
-Max undo deltas (`< 0` disables undo).
-::
-
-::param-field
-+++
-name = "Filter / OnChange"
-type = 'func(string) string / func(string)'
-+++
-Incoming text filter and mutation callback.
-::
-
-- **Large-doc scaling**: Unmasked multiline buffers automatically switch to incremental `ui.TextSource` at `>= 4096` UTF-16 units, and paragraph-cached `text.DocLayout` at `>= 16 KB` with newlines.
-- **Undo and IME**: Contiguous single-char edits coalesce; group programmatic changes with `BeginTransaction()` / `CommitHistory()`. IME commits produce one clean undo step.
-
-## `edit.TextInput` and `edit.TextArea`
-
-```go [text_signatures.go]
-func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Node
-func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node
+in#s -> buf#n "edits" style=signal
+buf#s -> blink.tw#n "reset seq"
+blink.tw#s -> blink.op#n
+buf#s -> scale.t1#n "shape" style=signal
+scale.t1#s -> scale.t2#n ">=4096"
+scale.t2#s -> scale.t3#n ">=16KB"
 ```
 
-Both bind bidirectionally to `value` inside an inner `ui.Memo` and return the root node (`Row` / `Col`).
+## `TextInput`, `TextArea` and `NumberInput`
 
-| Option | Applies To | Behavior |
-| --- | --- | --- |
-| `Buffer *TextBuffer` | Both | External buffer (unset opts never clobber caller-set fields) |
-| `Purpose`, `Password`, `MaskChar` | `TextInput` | IME/AT hint; masks text (`'•'`), sets `AccessPassword`, blocks Cut/Copy |
-| `Dir`, `Placeholder`, `Style` | Both | Text direction, placeholder, base font style (auto-scaled by `c.TextScale()`) |
-| `AcceptTab`, `NoWrap`, `Scroll` | `TextArea` | Inserts `\t`, disables soft wrap, attaches GPU scrolling following caret |
-| `OnSubmit`, `OnCancel`, `OnTextInput` | Both | `OnSubmit`: :kbd[Enter] (`TextInput`) / :kbd[⌘] :kbd[Enter] or :kbd[Ctrl] :kbd[Enter] (`TextArea`); `OnCancel`: :kbd[Esc]; `OnTextInput`: raw text event hook |
-| `Render`, `RenderText`, `RenderContextMenu` | `Render`/`RenderContextMenu` (Both), `RenderText` (`TextInput`) | `RenderText` customizes only the text node (e.g. `ui.RichText` query highlighting or `RoleComboBox` access) while preserving built-in selection, IME underlines, `TranslateX(-ScrollX)`, caret blink, and `OnTextLayout`; `Render` replaces the full inner renderer |
+Both `TextInput` (root `ui.Row`, submits on :kbd[Enter]) and `TextArea` (root `ui.Box`, submits on :kbd[⌘]/:kbd[Ctrl]+:kbd[Enter]) allocate their root node first for `ui.Key` stability and isolate `value.Get(c)` inside an inner `ui.Scope` so steady typing never rebuilds parent scopes.
 
-:::accordion
-::accordion-item{title="Platform keyboard shortcuts (TextInput and TextArea)"}
-| Action | macOS | Windows / Linux |
-| --- | --- | --- |
-| Word move / delete | :kbd[⌥] :kbd[←] / :kbd[→], :kbd[⌥] :kbd[Backspace] / :kbd[Delete] | :kbd[Ctrl] :kbd[←] / :kbd[→], :kbd[Ctrl] :kbd[Backspace] / :kbd[Delete] |
-| Line start / end | :kbd[⌘] :kbd[←] / :kbd[→], :kbd[Home] / :kbd[End] | :kbd[Home] / :kbd[End] |
-| Document start / end | :kbd[⌘] :kbd[↑] / :kbd[↓], :kbd[⌘] :kbd[Home] / :kbd[End] | :kbd[Ctrl] :kbd[Home] / :kbd[End] |
-| Emacs bindings | :kbd[Ctrl] :kbd[A] / :kbd[E] / :kbd[B] / :kbd[F] / :kbd[P] / :kbd[N] / :kbd[D] / :kbd[H] / :kbd[K] | — |
-| Clipboard / Select All | :kbd[⌘] :kbd[X] / :kbd[C] / :kbd[V] / :kbd[A] | :kbd[Ctrl] :kbd[X] / :kbd[C] / :kbd[V] / :kbd[A] |
-| Undo / Redo | :kbd[⌘] :kbd[Z] / :kbd[⌘] :kbd[⇧] :kbd[Z] | :kbd[Ctrl] :kbd[Z] / :kbd[Ctrl] :kbd[⇧] :kbd[Z] / :kbd[Ctrl] :kbd[Y] |
-| Context menu | Right-click, :kbd[Ctrl]+Click, :kbd[⇧] :kbd[F10], `KeyContextMenu` | Right-click, :kbd[⇧] :kbd[F10], `KeyContextMenu` |
+- **Choose `RenderText` over `Render` on `TextInput` whenever possible:** `RenderText` replaces **only** the text node (for example, `ui.RichText` search highlighting or `RoleComboBox` access overrides) while automatically preserving selection rectangles, IME underlines, `TranslateX(-ScrollX)`, `CaretOpacity`, and `OnTextLayout`. Reach for `Render` only when you need custom interior chrome — and always attach `st.OnTextLayout` to your text node's `.OnLayout`.
+- **`NumberInput`** follows the lazy `*Parts` pattern (`Input()`, `IncrementBtn()`, `DecrementBtn()`, `ScrubHandle()`) with `RoleStepper` accessibility, optional mouse-wheel stepping (`AllowWheel`), horizontal drag scrubbing (`AllowScrub`, `ScrubSensitivity` default `4` DIPs/step, :kbd[Shift] for `LargeStep`, :kbd[Alt] for `0.1*Step`), and blur clamping (disable via `NoClampOnBlur`).
 
-Caret blinking pauses while selecting, dragging, unfocused, or under `ReduceMotion`.
-::
-:::
+```lineform
+@title "TextInput RenderText vs Render Layering and NumberInput Flow"
+
+row gap=1.8 align=stretch {
+  ti: group "TextInput Customization" badge="PREFER RenderText" {
+    col gap=1.1 align=stretch {
+      rt: box "RenderText Hook" color=green sub="Swaps text leaf only\n(RichText / ComboBox)" detail="Keeps selection rects, IME underlines, ScrollX, CaretOpacity, OnTextLayout"
+      rd: box "Full Render Hook" color=yellow sub="Caller owns inner tree\nMust wire OnTextLayout" detail="Full custom layout; caller binds CaretOpacity and selection rects manually"
+      chrome: box "Built-in Editing Chrome" fill=dots sub="Selection · IME · Blink" detail="Maintained automatically by TextInput unless full Render overrides it"
+    }
+  }
+  ni: group "NumberInput (*Parts)" badge="LAZY SLOTS" {
+    col gap=1.1 align=stretch {
+      scrub: box "ScrubHandle() / Wheel" color=cyan sub="OnPan · Shift/Alt step" detail="Horizontal drag scrub (4 DIPs/step) and focused wheel stepping"
+      step: box "Input() · +/- Btns" color=blue sub="RoleStepper · Up/Down" detail="Editable text field plus accessible increment and decrement buttons"
+      clamp: box "Parse → Clamp → Format" accent sub="HasMin/Max/Precision" detail="Commits on Enter or blur (unless NoClampOnBlur) into State[float64]"
+    }
+  }
+}
+
+ti.rt#s -> ti.chrome#n "keeps" style=signal
+ti.rd#s --> ti.chrome#n "replaces"
+ni.scrub#s -> ni.step#n "delta"
+ni.step#s -> ni.clamp#n "commit" style=signal
+```
+
+### Styling Recipes
 
 ::code-group
 
@@ -161,72 +139,6 @@ edit.TextArea(c, notes, edit.TextAreaOpts{
 	Bg(ui.Hex(0x0F172A)).Border(ui.Stroke(1, ui.Hex(0x334155)))
 ```
 
-::
-
-## `edit.NumberInput`
-
-```go [number_input_sig.go]
-func NumberInput(
-	c *ui.Ctx,
-	value *ui.State[float64],
-	render func(c *ui.Ctx, parts NumberInputParts),
-	opts ...NumberInputOpts,
-) ui.Node
-```
-
-Lazy `*Parts` numeric stepper (`Input()`, `IncrementBtn()`, `DecrementBtn()`, `ScrubHandle()`) with `RoleStepper` AT support, wheel stepping, and horizontal drag scrubbing.
-
-::param-field
-+++
-name = "Min / Max / HasMin / HasMax"
-type = 'float64 / bool'
-+++
-Numeric bounds (`HasMin`/`HasMax` enable explicit `0`).
-::
-
-::param-field
-+++
-name = "Step / LargeStep"
-type = 'float64'
-default = "1 / 10*Step"
-+++
-:kbd[↑] / :kbd[↓] and :kbd[PageUp] / :kbd[PageDown] increments.
-::
-
-::param-field
-+++
-name = "Precision / HasPrecision"
-type = 'int / bool'
-+++
-Fixed decimal places (`HasPrecision: true, Precision: 0` for integers).
-::
-
-::param-field
-+++
-name = "NoClampOnBlur"
-type = 'bool'
-default = "false"
-+++
-Disables revert-invalid / clamp-to-bounds on blur.
-::
-
-::param-field
-+++
-name = "AllowWheel / AllowScrub / ScrubSensitivity"
-type = 'bool / float64'
-default = "4 DIPs/step"
-+++
-Wheel stepping and drag scrubbing on `ScrubHandle()` (:kbd[Shift]: `LargeStep`, :kbd[Alt]: `0.1*Step`).
-::
-
-::param-field
-+++
-name = "Format / Parse / ValueText"
-type = 'funcs'
-+++
-Custom display formatting, parsing, and spoken AT value text.
-::
-
 ```go [opacity_number_input.go]
 opacity := ui.UseState(c, 80.0)
 
@@ -261,7 +173,11 @@ edit.NumberInput(c, opacity, func(c *ui.Ctx, p edit.NumberInputParts) {
 })
 ```
 
+::
+
 ## Recipe: Validated Form
+
+Combine `control.FormField`, `edit.TextInput`, `control.Switch`, `control.Checkbox`, and `*ui.Ref` focus targeting so validation errors announce automatically and jump focus straight to the first invalid field:
 
 ```go [signup_form.go]
 type signupErrors struct {
@@ -421,3 +337,12 @@ func SignupForm(c *ui.Ctx, onCreate func(email, password string, updates bool)) 
 		})
 }
 ```
+
+## Common Pitfalls
+
+- **Omitting `st.OnTextLayout` in custom `Render`:** Caret rects, selection highlights, pointer hit-testing, and OS IME candidate positioning all depend on `st.OnTextLayout`. Prefer `RenderText` on `TextInput` unless you truly need custom chrome.
+- **Unbounded `TextArea` with `Scroll`:** Always constrain `TextArea`'s height (`.H(ui.Px(...))` or `.Fill()`) so the scrollport stays bounded instead of expanding to `1e6` DIPs.
+- **Reading `value.Get(c)` in the parent scope:** Read the draft with `value.Peek()` inside submit handlers (as `SignupForm` does above) so typing stays isolated to the input's inner scope.
+- **Explicit zero bounds on `NumberInput`:** Pair `Min: 0`, `Max: 0`, or `Precision: 0` with `HasMin: true`, `HasMax: true`, or `HasPrecision: true`.
+
+Full `TextBuffer` methods, option fields, context-menu hooks, and macOS/Windows/Linux shortcut tables: [`kit/edit` API Reference](/reference/kit/edit).
