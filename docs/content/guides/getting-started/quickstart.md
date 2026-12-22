@@ -1,12 +1,34 @@
 +++
 title = "Quickstart"
 nav_title = "Quickstart"
-description = "Go from an empty directory to a GPU-rendered desktop application in pure Go—starting with a 25-line counter and upgrading to dark mode, accessible controls, GPU hover motion, native menus, live reload, and release bundles."
+description = "Go from an empty directory to a GPU-rendered desktop application in pure Go—starting with a 25-line counter and upgrading to dark mode, fine-grained ui.Scope, accessible controls, GPU hover motion, native menus, live reload, and release bundles."
 +++
 
 # Quickstart
 
-Build a 25-line GPU-rendered counter :badge[CGO_ENABLED=0]{variant="accent"} :badge[Go 1.27.3+]{variant="info"}, upgrade it with dark mode, accessible buttons, hover springs, native menus, live reload, and release bundles. Requires Go 1.27.3+ ([Installation](./installation.md)).
+Build a 25-line GPU-rendered counter :badge[CGO_ENABLED=0]{variant="accent"} :badge[Go 1.27.3+]{variant="info"}, then upgrade it with dark mode, fine-grained `ui.Scope`, accessible buttons, L1 hover springs, native menus, live reload, and release bundles. Requires Go 1.27.3+ ([Installation](/guides/getting-started/installation)).
+
+## 3-Part Etch App Anatomy
+
+Every Etch application follows the same three-part structure:
+
+1. **Application lifecycle ([`etch.App`](/guides/core/app-and-windows)):** Create windows inside `etch.App.WhenReady`, then call `etch.App.Run()` as the final statement of `main()`.
+2. **Retained root (`ui.New`):** Pass a root builder `func(c *ui.Ctx)` to `ui.New` and attach `root.Content()` to `etch.WindowOptions.Content`.
+3. **Reactive state (`ui.State[T]`):** Read inside builders with `st.Get(c)` to subscribe only the enclosing `ui.Scope`; mutate from any event handler or goroutine with atomic `st.Update(fn)` or `st.Set(v)`.
+
+```lineform
+@title "3-Part Etch App Anatomy"
+
+col gap=1.3 align=center {
+  app: box "1. etch.App" sub="WhenReady -> NewWindow -> Run()" fill=solid
+  root: box "2. ui.Root (ui.New)" sub="func(c *ui.Ctx) -> root.Content()" accent
+  state: box "3. ui.State[T]" sub="Get(c) subscribes · Update/Set wakes" fill=dots
+}
+
+app#s -> root#n "attaches Content" style=signal
+root#s -> state#n "Get(c)" style=signal accent
+state#e -> root#e "wakes scope" style=dashed
+```
 
 ::::steps
 :::step{title="Create the Module"}
@@ -19,20 +41,13 @@ go get ekesti.dev/etch
 go get -tool ekesti.dev/etch/cmd/etch
 ```
 :::
-:::step{title="Build a Minimal 25-Line Counter (etch + ui)"}
-Every Etch app follows the same three-part structure:
-
-1. **Application lifecycle ([`etch.App`](../core/app-and-windows.md))**: Create your windows inside `etch.App.WhenReady`, then call `etch.App.Run()` as the final statement of `main()`.
-2. **Retained root (`ui.New`)**: Pass a root builder function `func(c *ui.Ctx)`{.ts-type} to `ui.New`, then attach `root.Content()` to `etch.WindowOptions.Content`.
-3. **Reactive state (`ui.State[T]`{.ts-type})**: Read state inside builders with `st.Get(c)` to subscribe; mutate state from any event handler or goroutine with `st.Set(v)` (or `st.Touch()` after an in-place mutation).
-
+:::step{title="Build a Minimal 25-Line Counter (etch and ui)"}
 Create `main.go`:
 
 ```go [main.go]
 package main
 
 import (
-	"fmt"
 	"log"
 
 	"ekesti.dev/etch"
@@ -44,9 +59,9 @@ func main() {
 
 	root := ui.New(func(c *ui.Ctx) {
 		ui.Col(c).Fill().Center().Gap(16).Bg(ui.Hex(0xF8FAFC)).Body(func() {
-			ui.Text(c, fmt.Sprintf("Count: %d", count.Get(c))).FontSize(36).Weight(700).Fg(ui.Hex(0x0F172A))
+			ui.Textf(c, "Count: %d", count.Get(c)).FontSize(36).Weight(700).Fg(ui.Hex(0x0F172A))
 			ui.Box(c).PadXY(18, 10).Bg(ui.Hex(0x4F46E5)).Radius(10).
-				OnClick(func(*ui.InputEvent) { count.Set(count.Peek() + 1) }).
+				OnClick(func(*ui.InputEvent) { count.Update(func(n int) int { return n + 1 }) }).
 				Body(func() { ui.Text(c, "Increment +1").FontSize(14).Weight(600).Fg(ui.Hex(0xFFFFFF)) })
 		})
 	})
@@ -60,21 +75,45 @@ func main() {
 }
 ```
 
-Run it right away with:
+Run it immediately with:
 
 ```sh [terminal]
 go tool etch dev
 ```
 
-You now have a native, GPU-rendered desktop window that responds to clicks and automatically hot-reloads whenever you save `main.go`.
+You now have a native, GPU-rendered desktop window that responds to clicks and hot-reloads whenever you save `main.go`.
 :::
 :::step{title="Upgrade to Production Polish"}
-Now upgrade `main.go` to a polished desktop app with:
+Now upgrade `main.go` to demonstrate how Etch separates **L2 reactive scope updates** from **L1 GPU motion**:
+
+```lineform
+@title "Counter Fine-Grained Scope & L1 Hover Isolation"
+
+row gap=2.2 align=stretch {
+  l2: group "Click Path (L2 Leaf)" badge="ON CLICK" {
+    col gap=1.0 align=stretch {
+      c_ev: box "Button OnClick" sub="count.Update(+1)" fill=solid
+      c_sc: box "Inner ui.Scope" sub="rebuilds ui.Textf only" accent
+      c_seg: box "Retained Segment" sub="outer card untouched" fill=dots
+    }
+  }
+  l1: group "Hover Path (L1 Only)" badge="ON HOVER" {
+    col gap=1.0 align=stretch {
+      h_ev: box "Pointer Enter" sub="L1 hit.Router" fill=solid
+      h_int: box "Node.Interactive" sub="SpringSnappy lease" accent
+      h_gpu: box "GPUScene Patch" sub="0 L2 Go rebuilds" fill=dots
+    }
+  }
+}
+
+l2.c_ev#s -> l2.c_sc#n -> l2.c_seg#n style=signal
+l1.h_ev#s -> l1.h_int#n -> l1.h_gpu#n style=signal accent
+```
 
 - **Automatic Light/Dark theming** (`c.Env().Dark` + `BackgroundColor: "light-dark(...)"` to eliminate startup flash)
-- **Fine-grained rebuild isolation** (`ui.Scope` so clicking `+` updates only the number, never the outer card)
+- **Fine-grained rebuild isolation** (`ui.Scope` so clicking `+` updates only `ui.Textf`, never the outer card)
 - **Accessible headless buttons** (`kit/control.Button` for keyboard :kbd[Enter] / :kbd[Space], focus, cursor, and ARIA `RoleButton`)
-- **Smooth hover animations** (`.Interactive(ui.Interactive{Hover: ..., Spring: ui.SpringSnappy()})` running on the GPU without rebuilding Go UI)
+- **Zero-rebuild hover springs** (`.Interactive(ui.Interactive{Hover: ..., Spring: ui.SpringSnappy()})`)
 - **Native application menus and window shortcuts** (`sys/menu` + `ui.OnWindowShortcut`)
 
 Replace `main.go` with:
@@ -83,7 +122,6 @@ Replace `main.go` with:
 package main
 
 import (
-	"fmt"
 	"log"
 
 	"ekesti.dev/etch"
@@ -97,12 +135,11 @@ func main() {
 	etch.App.SetName("Counter")
 
 	count := ui.NewState(0)
-	increment := func() { count.Set(count.Peek() + 1) }
-	decrement := func() { count.Set(count.Peek() - 1) }
+	increment := func() { count.Update(func(n int) int { return n + 1 }) }
+	decrement := func() { count.Update(func(n int) int { return n - 1 }) }
 	reset := func() { count.Set(0) }
 
-	// Install a native application menu bar (macOS screen-top bar, Windows menu bar).
-	// On Linux, SetAppMenu is a no-op and shortcuts run in-window via ui.OnWindowShortcut.
+	// Native menu bar on macOS/Windows; Linux uses in-window ui.OnWindowShortcut below.
 	menu.SetAppMenu(menu.NewMenu([]*menu.MenuItem{
 		{Role: menu.RoleAppMenu},
 		{
@@ -128,7 +165,7 @@ func main() {
 		ui.OnWindowShortcut(c, input.KeyMinus, input.ModPrimary, decrement)
 		ui.OnWindowShortcut(c, input.KeyR, input.ModPrimary, reset)
 
-		ui.Provide(c, ui.EnvFg(), fg, func() {
+		ui.WithFg(c, fg, func() {
 			ui.Col(c).Fill().Bg(bg).Center().PadAll(24).Body(func() {
 				// Styled card with continuous squircle corners, subtle border, and analytic shadow.
 				ui.Col(c).
@@ -148,11 +185,10 @@ func main() {
 					Body(func() {
 						ui.Text(c, "Etch 1.0 Counter").FontSize(13).Weight(600).Fg(muted)
 
-						// Scope isolates counter reads so clicking buttons never rebuilds the outer card.
-						// Text inherits fg reactively from ui.Provide(c, ui.EnvFg(), fg, ...) above on light/dark theme switches.
+						// Scope isolates count reads so clicks never rebuild the outer card;
+						// Textf inherits fg reactively from ui.WithFg above on light/dark toggles.
 						ui.Scope(c, func(c *ui.Ctx) {
-							n := count.Get(c)
-							ui.Text(c, fmt.Sprintf("%d", n)).
+							ui.Textf(c, "%d", count.Get(c)).
 								FontSize(56).
 								Weight(700).
 								TestID("counter-value")
@@ -238,9 +274,9 @@ func palette(dark bool) (bg, cardBg, fg, muted, border, accent, accentHover ui.C
 ```
 :::
 :::step{title="Run with Live Reload and Inspect with go tool etch ctl"}
-Edit any color, padding, or text in `main.go` and save. In Standard Dev Mode (`go tool etch dev`), Etch compiles your changes in the background (**Build-Before-Swap**): if there is a compile error, the running window stays open and interactive while errors print in your terminal; when the build succeeds, Etch swaps in the new binary and preserves window geometry, scroll positions, and focus automatically.
+Save any edit in `main.go`. In Standard Dev Mode (`go tool etch dev`), Etch compiles in the background (**Build-Before-Swap**), keeping the live window interactive on compile errors and preserving geometry, scroll, and focus across swaps. Pass `--live` to keep the OS window and GPU context alive in a host process while reloading the app worker over shared memory.
 
-For zero-flicker hot reload where the OS window and GPU context stay alive in a persistent host process while the app worker reloads over shared memory, pass `--live`. While running, open a second terminal to inspect the live app with [`go tool etch ctl`](../tooling-and-testing/ctl-automation-and-probing.md):
+Both humans and coding agents can inspect and verify the live app from a second terminal using [`go tool etch ctl`](/guides/tooling-and-testing/ctl-automation-and-probing) ([CTL Reference](/reference/tooling/ctl)):
 
 ::code-group
 
@@ -257,18 +293,18 @@ go tool etch dev --live
 go tool etch ctl tree
 
 # Toggle dark mode or RTL dynamically without changing OS settings
-go tool etch ctl env set dark
-go tool etch ctl env set rtl
+go tool etch ctl env dark on
+go tool etch ctl env rtl on
 go tool etch ctl env reset
 
-# Inspect frame timings and GPU backend diagnostics
-go tool etch ctl status
+# Run layout, idle, and warning audits in one call
+go tool etch ctl --json --no-color chain 'audit layout' 'audit idle' 'warnings'
 ```
 
 ::
 :::
 :::step{title="Build a Release Binary or OS Bundle (go tool etch build)"}
-Build a stripped standalone executable, a native OS bundle (`.app` on macOS, `-H=windowsgui` `.exe` with embedded icon/version resources on Windows, `.AppDir` on Linux), or cross-compile for every platform from the same machine (`CGO_ENABLED=0`):
+Build a stripped standalone binary or cross-compile native OS bundles from any host (`CGO_ENABLED=0`; full flag list in [CLI Reference](/reference/tooling/cli)):
 
 ::code-group
 
@@ -292,8 +328,10 @@ go tool etch build --bundle --platform linux/amd64 -o dist/Counter.AppDir
 
 ## Key Mechanics
 
-- **`c.Env().Dark`** auto-subscribes the active scope to OS light/dark toggles.
+- **`c.Env().Dark`** auto-subscribes the active scope to OS light/dark toggles ([Styling and Chrome Reference](/reference/core/styling-and-chrome)).
 - **`BackgroundColor: "light-dark(#f8fafc, #0f172a)"`** paints the native window before frame 0 (no startup flash).
-- **`ui.Scope`** isolates `count.Get(c)` so clicks never rebuild the outer card.
-- **`control.Button`** wires focus, pointer click, :kbd[Enter] / :kbd[Space], cursor, and `RoleButton` ARIA while leaving styling to you.
-- **`.Interactive(ui.Interactive{...})`** animates hover, press, and focus-visible states on L1 with **zero Go UI rebuilds** and zero idle channels (see [Motion](../motion/motion.md)).
+- **`ui.Scope` + `ui.Textf`** isolates `count.Get(c)` so clicks never rebuild the outer card ([Roots, Scopes, and State Reference](/reference/core/roots-scopes-and-state)).
+- **`control.Button`** wires focus, pointer click, :kbd[Enter] / :kbd[Space], cursor, and `RoleButton` ARIA while leaving styling to you ([Kit Control Reference](/reference/kit/control)).
+- **`.Interactive(ui.Interactive{...})`** animates hover, press, and focus-visible states on L1 with **zero Go UI rebuilds** and zero idle channels ([Motion Guide](/guides/motion/motion)).
+
+Next: build a complete multi-pane app with split panes, editors, FLIP lists, native dialogs, and headless tests in the [Notes App Tutorial](/guides/getting-started/tutorial-notes-app).

@@ -61,7 +61,7 @@ title = "Reference"
 links = [
   { label = "API reference", to = "/reference" },
   { label = "Architecture", to = "/architecture" },
-  { label = "CLI reference", to = "/reference/cli" },
+  { label = "CLI reference", to = "/reference/tooling/cli" },
   { label = "Agent guide", to = "/agent-guide" },
   { label = "Contributing", to = "/contributing" },
   { label = "GitHub", to = "https://github.com/ekesti/etch" },

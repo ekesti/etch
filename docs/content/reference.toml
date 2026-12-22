@@ -16,13 +16,6 @@ search = true
   "graphics",
   "platform",
   "tooling",
-  "etch-and-ui-api",
-  "motion-and-testing-api",
-  "kit-api",
-  "gfx-api",
-  "sys-api",
-  "native-api",
-  "cli",
 ]
 "core" = [
   "app-and-windows",

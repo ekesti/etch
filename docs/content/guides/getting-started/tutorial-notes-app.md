@@ -1,21 +1,23 @@
 +++
 title = "Tutorial: Build a Multi-Pane Notes App"
 nav_title = "Notes App Tutorial"
-description = "Build Folio, a complete pure-Go multi-pane desktop Notes app with reactive state, keyed FLIP lists, split panes, editors, native menus and dialogs, headless ui/uitest tests, plus optional i18n and custom WGSL shaders."
+description = "Build Folio, a complete pure-Go multi-pane desktop Notes app with fine-grained reactive state, keyed FLIP lists, split panes, editors, native menus and dialogs, headless ui/uitest tests, plus optional i18n and custom WGSL shaders."
 +++
 
 # Tutorial: Build a Multi-Pane Notes App
 
 Build **Folio**, a pure-Go multi-pane Notes app :badge[CGO_ENABLED=0]{variant="accent"} :badge[L2 + L3]{variant="info"}. Steps **1–6** produce a tested, bundled desktop app; Steps **7–8** add optional compiled `i18n` and a custom `.etch.wgsl` shader.
 
+For coding agents automating edits or verifying layout/parity gates, pair this tutorial with the [Agent Guide](/agent-guide) and the nested [API Reference](/reference).
+
 ## Step-to-Topic Quick Index
 
-| Step | Topic and Anchor | Files | Key APIs / Commands |
+| Step | Topic and Anchor | Files | Key APIs and Commands |
 | :--- | :--- | :--- | :--- |
 | **Step 1** | [Project Layout and `etch.json`](#step-1-project-layout-and-etchjson) | `go.mod`, `etch.json` | `go mod init`, `go get -tool`, `etch.json` |
-| **Step 2** | [Reactive State Model](#step-2-reactive-state-model-notesmodelgo) | `notes/model.go` | `ui.NewState`, zero-value `ui.ScrollState`, `ShowToast` revision counter |
-| **Step 3** | [Multi-Pane UI, Editors, Motion and FLIP](#step-3-multi-pane-ui-lists-editors-motion-presence-and-flip-notesviewgo) | `notes/view.go` | `ui.Provide`, `ui.Scope`, `ui.For`, `pane.SplitPane`, `pane.ScrollArea`, `edit.TextInput`, `edit.TextArea`, `ui.Grid`, `ui.Presence`, `c.WakeAfter`, `h.Animate` |
-| **Step 4** | [Native Menus, Dialogs and Entry Point](#step-4-native-menus-dialogs-and-entry-point-maingo) | `main.go` | `etch.App`, `etch.NewWindow`, `sys/menu`, `sys/dialog` |
+| **Step 2** | [Reactive State Model](#step-2-reactive-state-model-notesmodelgo) | `notes/model.go` | `ui.NewState`, `State.Update`, zero-value `ui.ScrollState`, `ShowToast` revision counter |
+| **Step 3** | [Multi-Pane UI, Editors, Motion, and FLIP](#step-3-multi-pane-ui-lists-editors-motion-presence-and-flip-notesviewgo) | `notes/view.go` | `ui.Provide`, `ui.Scope`, `ui.For`, `pane.SplitPane`, `pane.ScrollArea`, `edit.TextInput`, `edit.TextArea`, `ui.Grid`, `ui.Presence`, `c.WakeAfter`, `h.Animate` |
+| **Step 4** | [Native Menus, Dialogs, and Entry Point](#step-4-native-menus-dialogs-and-entry-point-maingo) | `main.go` | `etch.App`, `etch.NewWindow`, `sys/menu`, `sys/dialog` |
 | **Step 5** | [Headless Deterministic Tests (`ui/uitest`)](#step-5-headless-deterministic-tests-with-uiuitest) | `notes/view_test.go` | `uitest.NewTestRoot`, `ClickTestID`, `TypeInto`, `Settle`, `AssertNoDevWarnings`, `AssertAuditRebuildParity` |
 | **Step 6** | [Bundle and Package for Release](#step-6-bundle-and-package-for-release) | `dist/` | `go tool etch build --bundle`, `go tool etch package` |
 | **Step 7** :badge[Optional]{variant="info"} | [Compiled `i18n` Localization Catalogs](#step-7-optional-compiled-i18n-localization-catalogs) | `locales/*.json` | `go tool etch i18n gen`, `go tool etch i18n check --strict`, `sys/locale` |
@@ -23,7 +25,7 @@ Build **Folio**, a pure-Go multi-pane Notes app :badge[CGO_ENABLED=0]{variant="a
 
 ## Step 1: Project Layout and `etch.json`
 
-Create the module and folder structure *(optional Steps 7 and 8 add `locales/` and `shaders/` directories later)*:
+Create the module and folder structure *(optional Steps 7 and 8 add `locales/` and `shaders/` later)*:
 
 ::file-tree
 +++
@@ -38,7 +40,7 @@ title = "folio/"
   - `view_test.go` — Deterministic headless `ui/uitest` suite
 ::
 
-Initialize the module, add the project-scoped `etch` CLI tool, and create `etch.json` so [`go tool etch dev`](../tooling-and-testing/live-mode-and-devtools.md) and `go tool etch build --bundle` pick up your app metadata automatically:
+Initialize the module, add the project-scoped `etch` CLI tool, and create `etch.json` so [`go tool etch dev`](/guides/tooling-and-testing/live-mode-and-devtools) and `go tool etch build --bundle` pick up your app metadata automatically:
 
 ::code-group
 
@@ -71,15 +73,47 @@ go get -tool ekesti.dev/etch/cmd/etch
 
 ::
 
-See the [CLI Reference](../../reference/cli.md) for the full `etch.json` schema.
+See the [CLI Reference](/reference/tooling/cli) for the full `etch.json` schema.
 
 ## Step 2: Reactive State Model (`notes/model.go`)
 
 Design the model so **fine-grained mutations only wake the scopes that depend on them**:
 
-- Each `Note` holds its own `Title *ui.State[string]`{.ts-type}, `Body *ui.State[string]`{.ts-type}, and `Pinned *ui.State[bool]`{.ts-type}. Typing in the editor updates only the active note's `Body` and the sidebar row's preview—never rebuilding every other row in the list.
-- List membership (`Notes *ui.State[[]*Note]`{.ts-type}), search query (`Query *ui.State[string]`{.ts-type}), selection (`SelectedID *ui.State[int]`{.ts-type}), split ratio (`SplitRatio *ui.State[float32]`{.ts-type}), and toast banner state (`ToastText`, `ToastRev`) live on `Store`.
-- `ShowToast(msg)` increments `ToastRev` every time a toast fires so [`c.WakeAfter`](../core/roots-scopes-and-state.md) resets the 2.4 s auto-dismiss deadline cleanly if a second toast arrives while the first is still visible.
+```lineform
+@title "Fine-Grained Store & Note State Graph"
+
+row gap=2.4 align=center {
+  col gap=1.2 align=stretch {
+    st: record "Store (Shared Cells)" {
+      notes: "Notes []*Note" color=cyan
+      sel: "SelectedID int" color=cyan
+      query: "Query string" color=cyan
+      ratio: "SplitRatio float32" color=blue
+      toast: "ToastText · ToastRev" color=yellow
+    }
+    note: record "Per-Note Cells" accent {
+      title: "Title string" color=green
+      body: "Body string" color=green
+      pin: "Pinned bool" color=green
+    }
+  }
+  col gap=1.0 align=stretch {
+    list: box "Sidebar ui.For" sub="Notes · Query · SelectedID"
+    row_u: box "Single NoteRow" sub="Title · Body · Pinned" accent
+    ed_u: box "Editor & Metrics" sub="Selected · Body only" accent
+    tst_u: box "Toast Scope" sub="ToastText · ToastRev" fill=dots
+  }
+}
+
+st.notes#e -> list#w style=signal
+st.toast#e -> tst_u#w style=signal
+note.title#e -> row_u#w style=signal accent
+note.body#e -> ed_u#w style=signal accent
+```
+
+- Each `Note` holds its own `Title *ui.State[string]`, `Body *ui.State[string]`, and `Pinned *ui.State[bool]`. Typing in the editor updates only the active note's `Body` and its sidebar row preview—never rebuilding sibling rows.
+- List membership (`Notes`), search query (`Query`), selection (`SelectedID`), split ratio (`SplitRatio`), embedded zero-value `ScrollState`s, and toast state (`ToastText`, `ToastRev`) live on `Store`.
+- `ShowToast(msg)` atomically increments `ToastRev` via `State.Update` so [`c.WakeAfter`](/reference/core/roots-scopes-and-state) resets the 2.4 s auto-dismiss deadline whenever a second toast arrives.
 
 Create `notes/model.go`:
 
@@ -130,7 +164,7 @@ func NewStore() *Store {
 
 func (s *Store) ShowToast(msg string) {
 	s.ToastText.Set(msg)
-	s.ToastRev.Set(s.ToastRev.Peek() + 1)
+	s.ToastRev.Update(func(v uint64) uint64 { return v + 1 })
 }
 
 func (s *Store) CreateNote(title, body string) *Note {
@@ -152,7 +186,7 @@ func (s *Store) TogglePin(id int) {
 	list := slices.Clone(s.Notes.Peek())
 	for _, n := range list {
 		if n.ID == id {
-			n.Pinned.Set(!n.Pinned.Peek())
+			n.Pinned.Update(func(v bool) bool { return !v })
 			break
 		}
 	}
@@ -213,19 +247,76 @@ func (s *Store) Filtered(all []*Note, query string) []*Note {
 }
 ```
 
-See [Roots, Scopes, and State](../core/roots-scopes-and-state.md).
+See [Roots, Scopes, and State](/guides/core/roots-scopes-and-state) ([Reference](/reference/core/roots-scopes-and-state)).
 
 ## Step 3: Multi-Pane UI, Lists, Editors, Motion, Presence, and FLIP (`notes/view.go`)
 
-Now assemble the UI in `notes/view.go`. Notice how each feature fits naturally:
+Folio composes L2 layout primitives (`ZStack`, `Col`, `Row`, `Grid`, `ui.For`, `ui.Presence`) with L3 headless `kit/*` widgets (`pane.SplitPane`, `pane.ScrollArea`, `edit.TextInput`, `edit.TextArea`, `control.Button`):
 
-- **`ui.Provide` + `themeCtx`**: Pushes the Light/Dark theme palette down from the root scope so every descendant `ui.Scope` and `ui.For` row invalidates cleanly when OS dark mode changes.
-- **`pane.SplitPane`**: Resizable two-pane layout with mouse drag, keyboard arrows / :kbd[Home] / :kbd[End] / :kbd[Enter] sash control, `MinFirst`/`MinSecond` constraints, and full ARIA `RoleSplitter` semantics.
-- **`pane.ScrollArea`**: GPU-accelerated scrollable sidebar with auto-hiding overlay scrollbars.
-- **`ui.For` + `h.Animate`**: Keyed list items (`func(n *Note) int { return n.ID }`) automatically reuse retained subtrees across reorders. Calling `.Animate(ui.Anim{Props: ui.AnimVisual | ui.AnimPos, Spring: ui.SpringSnappy()})` FLIP-animates rows smoothly into their new positions when you pin/unpin or add/delete notes—without rebuilding Go UI during the spring motion.
-- **`edit.TextInput` and `edit.TextArea`**: Headless single-line and multiline editors with full IME, selection, undo/redo, clipboard, and accessibility support. Both isolate text revisions inside internal scopes so typing never rebuilds parent layouts.
-- **`ui.Grid`**: A 3-column metrics strip (`Words`, `Characters`, `Lines`) using `ui.TrackFr(1)`.
-- **`ui.Presence` + `c.WakeAfter`**: Keeps the floating toast banner mounted during its declarative `From` spring exit animation, unmounts cleanly on settle, and re-arms its 2.4 s auto-dismiss deadline via `c.WakeAfter(...)` whenever `store.ToastRev` increments. *(For multi-toast queues with actions and swipe-to-dismiss, see [`kit/overlay.Toaster`](../kit/overlays-and-focus.md).)*
+```lineform
+@title "Folio Multi-Pane Component Tree"
+
+col gap=1.3 align=center {
+  z: box "ui.ZStack (notes.Root)" sub="Provide(themeCtx)" fill=solid
+  row gap=2.0 align=center {
+    sp: box "pane.SplitPane" sub="store.SplitRatio"
+    toast: box "ui.Presence Toast" sub="c.WakeAfter 2.4s" fill=hatch
+  }
+  row gap=1.8 align=stretch {
+    side: group "Sidebar Pane" {
+      col gap=0.9 align=stretch {
+        s1: box "edit.TextInput" sub="Filter notes"
+        s2: box "ScrollArea + ui.For" sub="keyed FLIP rows" accent
+      }
+    }
+    ed: group "Editor Pane" {
+      col gap=0.9 align=stretch {
+        e1: box "Title + Toolbar" sub="Pin · Export · Delete"
+        e2: box "TextArea + ui.Grid" sub="Words · Chars · Lines" accent
+      }
+    }
+  }
+}
+
+z#s -> [sp#n, toast#n] style=signal
+sp#s -> [side.s1#n, ed.e1#n] style=signal accent
+side.s1#s -> side.s2#n style=dashed
+ed.e1#s -> ed.e2#n style=dashed
+```
+
+Both animations in Folio run in **L1 `ChannelBank` with zero L2 Go rebuilds** while in flight:
+
+```lineform
+@title "ui.For FLIP Reorder & ui.Presence Toast Lifecycle"
+
+row gap=2.2 align=stretch {
+  flip: group "Pin Reorder (ui.For FLIP)" badge="L1 MOTION" {
+    col gap=0.9 align=stretch {
+      f1: box "TogglePin(id)" sub="sorts slice; keys stay" fill=solid
+      f2: box "ui.For Reconcile" sub="reuses keyed NoteRow"
+      f3: box "Node.Animate" sub="AnimVisual | AnimPos" accent
+      f4: box "L1 FLIP Spring" sub="0 L2 rebuilds in flight" fill=dots
+    }
+  }
+  pres: group "Toast Banner (ui.Presence)" badge="WAKEAFTER" {
+    col gap=0.9 align=stretch {
+      p1: box "ShowToast(msg)" sub="ToastRev.Update(+1)" fill=solid
+      p2: box "c.WakeAfter(2.4s)" sub="resets single deadline"
+      p3: box "Presence Exit" sub="From Opacity(0) + Y(16)" accent
+      p4: box "Unmount on Settle" sub="0 idle channels" fill=dots
+    }
+  }
+}
+
+flip.f1#s -> flip.f2#n -> flip.f3#n -> flip.f4#n style=signal
+pres.p1#s -> pres.p2#n -> pres.p3#n -> pres.p4#n style=signal accent
+```
+
+- **`ui.Provide` + `themeCtx`:** Pushes the Light/Dark palette down from the root scope so every descendant `ui.Scope` and `ui.For` row invalidates cleanly on theme toggles.
+- **`pane.SplitPane` + `pane.ScrollArea`:** Resizable two-pane layout with keyboard/mouse sash control and GPU-accelerated overlay scrollbars ([Kit Pane Reference](/reference/kit/pane)).
+- **`ui.For` + `h.Animate`:** Keyed rows (`func(n *Note) int { return n.ID }`) reuse retained subtrees across reorders; `.Animate(ui.Anim{Props: ui.AnimVisual | ui.AnimPos, Spring: ui.SpringSnappy()})` FLIP-animates rows smoothly on L1 ([Presence and FLIP Reference](/reference/motion/presence-and-flip)).
+- **`edit.TextInput` and `edit.TextArea`:** Headless editors with UTF-16 IME, undo/redo, selection, clipboard, and isolated internal scopes ([Kit Edit Reference](/reference/kit/edit)).
+- **`ui.Presence` + `c.WakeAfter`:** Keeps the floating toast mounted during its declarative `From` spring exit and unmounts cleanly on L1 settle. *(For multi-toast queues with actions and swipe-to-dismiss, see [`kit/overlay.Toaster`](/reference/kit/overlay).)*
 
 Create `notes/view.go`:
 
@@ -290,7 +381,7 @@ func Root(c *ui.Ctx, store *Store, act Actions) {
 		store.CreateNote("", "")
 	}, ui.ShortcutOpts{AllowInTextInput: true})
 
-	// Provide theme via EnvKey so descendant ui.Scopes and ui.For rows share the palette cleanly.
+	// Provide theme via EnvKey so descendant ui.Scope and ui.For rows share the palette cleanly.
 	ui.Provide(c, themeCtx, th, func() {
 		ui.ZStack(c).Fill().Bg(th.bg).Body(func() {
 			pane.SplitPane(
@@ -589,7 +680,7 @@ func toolbarButton(c *ui.Ctx, label, testID string, th theme, onClick func()) ui
 func metricCell(c *ui.Ctx, label string, value int, th theme) {
 	ui.Row(c).Gap(6).Cross(ui.AlignCenter).Body(func() {
 		ui.Text(c, label).FontSize(11).Fg(th.muted)
-		ui.Text(c, fmt.Sprintf("%d", value)).FontSize(11).Weight(600).Fg(th.fg)
+		ui.Textf(c, "%d", value).FontSize(11).Weight(600).Fg(th.fg)
 	})
 }
 
@@ -612,11 +703,11 @@ func boolToFloat(b bool) float32 {
 }
 ```
 
-Deep dives: [Layout](../core/layout.md) · [Kit Overview](../kit/index.md) · [Controls and Edit](../kit/control.md) · [Motion](../motion/motion.md) · [Presence and FLIP](../motion/presence-and-flip.md) · [Scroll and Pan](../motion/scroll-and-pan.md).
+Deep dives: [Layout](/guides/core/layout) · [Kit Overview](/guides/kit) · [Controls](/guides/kit/control) · [Motion](/guides/motion/motion) · [Presence and FLIP](/guides/motion/presence-and-flip) · [Scroll and Pan](/guides/motion/scroll-and-pan).
 
 ## Step 4: Native Menus, Dialogs, and Entry Point (`main.go`)
 
-Wire `sys/menu` and `sys/dialog` in `main.go`. Notice how `dialog.Save` and `dialog.Message` are safe to call from a background goroutine so file/confirmation sheets never block event delivery, while calling `store.ShowToast(...)` (which mutates `ui.State`) from that goroutine safely wakes the UI thread.
+Wire `sys/menu` and `sys/dialog` in `main.go`. `dialog.Save` and `dialog.Message` are safe to call from a background goroutine so native sheets never block event delivery, while calling `store.ShowToast(...)` from that goroutine safely wakes the toast `ui.Scope`.
 
 Create `main.go`:
 
@@ -747,11 +838,11 @@ func main() {
 }
 ```
 
-Run with `go tool etch dev --live` and try pinning notes, resizing the split pane, or `go tool etch ctl env set dark`. Deep dives: [Menus, Dialogs, and Clipboard](../platform-and-system/menus-dialogs-and-clipboard.md) · [App and Windows](../core/app-and-windows.md).
+Run with `go tool etch dev --live` and try pinning notes, resizing the split pane, or `go tool etch ctl env dark on`. Deep dives: [Menus, Dialogs, and Clipboard](/guides/platform-and-system/menus-dialogs-and-clipboard) · [App and Windows](/guides/core/app-and-windows).
 
 ## Step 5: Headless Deterministic Tests with `ui/uitest`
 
-Because `notes.Root` is pure UI code with zero OS-window dependency, you can test full user flows—creating notes, typing into `TextInput`/`TextArea`, filtering, pinning with FLIP motion, settling animations, and verifying incremental-vs-full render parity—on any headless CI machine using `ui/uitest`.
+Because `notes.Root` is pure UI code with zero OS-window dependency, you can test full user flows—creating notes, typing into `TextInput`/`TextArea`, filtering, pinning with FLIP motion, settling animations, and verifying incremental-vs-full render parity—on any headless CI runner using `ui/uitest`.
 
 Create `notes/view_test.go`:
 
@@ -826,15 +917,15 @@ Run the headless zero-CGO test suite:
 
 ```sh [terminal]
 CGO_ENABLED=0 go test -v ./...
-# Optional: when a C toolchain is available, run Go's race detector with CGO_ENABLED=1:
+# Optional when a C toolchain is available:
 # CGO_ENABLED=1 go test -race -v ./...
 ```
 
-See [Testing with `uitest`](../tooling-and-testing/testing-with-uitest.md) (virtual clocks, `MockFlyoutHost`, golden images).
+See [Testing with `uitest`](/guides/tooling-and-testing/testing-with-uitest) and the [UITest Reference](/reference/tooling/uitest).
 
 ## Step 6: Bundle and Package for Release
 
-`go tool etch build --bundle` strips symbols (`-s -w`), embeds icons/resources, and writes a native OS bundle (and automatically runs `go tool etch i18n gen` / `go tool etch shaders` if you add the optional extensions below):
+`go tool etch build --bundle` strips symbols (`-s -w`), embeds icons and resources, writes a native OS bundle, and automatically runs `go tool etch i18n gen` and `go tool etch shaders` if present:
 
 ```sh [release.sh]
 # Build native bundle for the current OS into dist/<os>-<arch>/
@@ -852,7 +943,7 @@ go tool etch package --checksums dist/darwin-universal/Folio.app
 go tool etch package --format tar.gz,deb --arch amd64 dist/linux-amd64/Folio.AppDir
 ```
 
-You now have a complete, tested, cross-platform desktop application! Continue to the optional extensions below to add compiled multi-locale `i18n` and a custom GPU shader.
+See the [CLI Reference](/reference/tooling/cli) for signing, notarization, and release packaging details.
 
 ## Optional Extensions
 
@@ -931,10 +1022,10 @@ go tool etch i18n gen
 go tool etch i18n check --strict
 ```
 
-`go tool etch i18n gen` generates package `locales` with `locales.In(locale)` returning a typed `Messages` struct (`AppTitle()`, `NoteCount(n int)`, `ConfirmDeleteTitle(title string)`, etc.) and automatically calls `i18n.RegisterCatalog(...)` in `init()`.
+`go tool etch i18n gen` generates package `locales` with `locales.In(locale)` returning a typed `Messages` struct (`AppTitle()`, `NoteCount(n int)`, `ConfirmDeleteTitle(title string)`, etc.) and registers the catalog in `init()`.
 :::
 :::step{title="Wire locales into notes/view.go via EnvKey"}
-Wire `locales` into `notes/view.go` via `ui.EnvKey[locales.Messages]`{.ts-type} (so switching locales updates every inner `ui.Scope` and `ui.For` row cleanly):
+Wire `locales` into `notes/view.go` via `ui.EnvKey[locales.Messages]` so switching locales updates every inner `ui.Scope` and `ui.For` row cleanly:
 
 ```go [notes/view.go]
 // In notes/view.go — import "example.com/folio/locales"
@@ -951,7 +1042,7 @@ ui.Provide(c, themeCtx, th, func() {
 })
 ```
 
-Then read `msg := msgCtx.Get(c)` inside `renderSidebar`, `renderNoteRow`, `renderEditor`, and the footer counter `ui.Scope` (replacing `"Folio Notes"` with `msg.AppTitle()`, `noteCountText(count)` with `msg.NoteCount(count)`, etc.).
+Read `msg := msgCtx.Get(c)` inside `renderSidebar`, `renderNoteRow`, `renderEditor`, and the footer counter `ui.Scope` (replacing `"Folio Notes"` with `msg.AppTitle()`, `noteCountText(count)` with `msg.NoteCount(count)`, etc.).
 :::
 :::step{title="Add a Language menu in main.go"}
 In `main.go`, import `"example.com/folio/locales"` and `"ekesti.dev/etch/sys/locale"`, use `locales.In(locale.Locale())` inside `exportNote` and `confirmDelete`, and add a **Language** menu to `menu.SetAppMenu`:
@@ -966,21 +1057,21 @@ In `main.go`, import `"example.com/folio/locales"` and `"ekesti.dev/etch/sys/loc
 },
 ```
 
-Test live locale switching at runtime via the Language menu or `go tool etch ctl i18n locale zh-Hans`!
+Test live locale switching via the Language menu or `go tool etch ctl i18n locale zh-Hans`!
 :::
 ::::
 
 ::callout
 +++
 type = "note"
-title = "Regenerating catalogs before raw go build / go test"
+title = "Regenerating catalogs before raw go build or go test"
 +++
-`go tool etch dev` and `go tool etch build` regenerate `locales/catalog_gen.go` automatically, but raw `go build` / `go test` do not—run `go tool etch i18n gen` after editing `locales/*.json`. See [i18n and Localization](../platform-and-system/i18n-and-localization.md) for the full guide.
+`go tool etch dev` and `go tool etch build` regenerate `locales/catalog_gen.go` automatically, but raw `go build` / `go test` do not — run `go tool etch i18n gen` after editing `locales/*.json`. See [i18n and Localization](/guides/platform-and-system/i18n-and-localization) and [i18n Reference](/reference/platform/i18n-and-locale).
 ::
 
 ### Step 8 (Optional): Custom `.etch.wgsl` AOT Shader with Typed `Params`
 
-Add a subtle GPU-accelerated header accent banner behind the editor title bar using Etch 1.0's pure-Go AOT WGSL shader pipeline (`go tool etch shaders`).
+Add a subtle GPU-accelerated header accent banner behind the editor title bar using Etch's pure-Go AOT WGSL shader pipeline (`go tool etch shaders`).
 
 ::::steps
 :::step{title="Create shaders/paper_glow.etch.wgsl and shaders/doc.go"}
@@ -1060,7 +1151,7 @@ Re-run `CGO_ENABLED=0 go test -v ./...` to confirm the full integrated app (incl
 ::callout
 +++
 type = "note"
-title = "Recompiling shaders before raw go build / go test"
+title = "Recompiling shaders before raw go build or go test"
 +++
-`go tool etch dev` and `go tool etch build` compile `*.etch.wgsl` automatically, but raw `go build` / `go test` do not—run `go tool etch shaders` after editing any `.etch.wgsl` file. See [WGSL AOT Shaders](../graphics-and-shaders/shaders-wgsl-aot.md) for the complete specification.
+`go tool etch dev` and `go tool etch build` compile `*.etch.wgsl` automatically, but raw `go build` / `go test` do not — run `go tool etch shaders` after editing any `.etch.wgsl` file. See [WGSL Shaders and AOT Pipeline](/guides/graphics-and-shaders/shaders-wgsl-aot) and [WGSL Shaders Reference](/reference/graphics/shaders-wgsl).
 ::

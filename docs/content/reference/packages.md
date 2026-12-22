@@ -11,98 +11,111 @@ Directory of all **34 public packages** in `ekesti.dev/etch` :badge[L3–L0]{var
 ## Semantic-Tier Import DAG
 
 ```lineform
-@title "Semantic-Tier Import DAG"
+@title "Semantic-Tier Import DAG (TestSemanticTierImportDAG)"
 
-grid cols=3 col_gap=2.8 row_gap=1.2 align=stretch {
-  ex: box "examples/*" sub="no native / uitest" col=1 row=1
-  cmd: box "cmd/etch" sub="CLI toolchain" col=1 row=2 fill=solid
-  native: box "native/*" sub="OS escape hatches" col=1 row=3 fill=hatch
+grid cols=3 col_gap=1.8 row_gap=1.6 align=stretch {
+  ex: box "examples/*" sub="public only · no native" col=1 row=1 detail="Public cross-platform APIs only; forbids internal/*, native/*, and ui/uitest (tests forbid internal/* and native/*)"
+  l3: box "L3 · kit/*" sub="7 pkgs · no etch/internal" col=2 row=1 fill=dots detail="Public packages only (ui, motion, gfx/*, sys/*, i18n, kit/*); forbids internal/*, ui/uitest, and root etch"
+  uitest: box "ui/uitest" sub="ui · int* · no etch/kit" col=3 row=1 accent detail="Headless test harness; allows whitelisted ui internal bridges, forbids root etch, kit/*, native/*, and cmd/*"
 
-  l3: box "L3 · kit/*" sub="7 headless pkgs · no internal/*" col=2 row=1 fill=dots
-  l2: box "L2 · ui · ui/uitest" sub="retained UI & test harness" col=2 row=2 accent
-  core: box "Core · etch · motion · sys/* · i18n" sub="app runtime & OS services" col=2 row=3
-  leaf: box "Leaf · gfx/geom · sys/transfer" sub="zero module imports" col=2 row=4 fill=solid
+  nat: box "native/macos · win · linux" sub="macos/win +etch · linux no etch" col=1 row=2 fill=hatch detail="OS escape hatches: all bridge internal/gpu/* and internal/os/{driver,host}; macos and windows may import root etch, linux may not"
+  ui: box "L2 · ui" sub="etch · motion · gfx · sys" col=2 row=2 accent detail="Retained arena UI importing etch, motion, gfx/*, sys/*, i18n, and whitelisted internal/{gfx,rt,probe,uibridge,os/input,os/host}"
+  cmd: box "cmd/etch" sub="13 CLI subcommands" col=3 row=2 fill=solid detail="Pure-Go developer CLI, live host, shader/i18n codegen, and packager"
 
-  int: box "internal/*" sub="rt · gpu · os · devhost (blocked external)" col=3 row=2 fill=hatch color=red
-  gfx: box "gfx/{gpu,svg,text}" sub="only gfx/* & internal/gfx/*" col=3 row=3
+  sys_e: box "sys/dialog · menu · shell" sub="imports root etch" col=1 row=3 detail="System packages permitted by isAllowedRootEtchImporter to import root etch"
+  etch: box "etch (Root Host)" sub="rt · os/host · gfx · sys" col=2 row=3 fill=solid detail="Root app/window host importing internal/rt, internal/os/{bootstrap,content,driver,host}, devhost/{client,devparam}, gfx/*, and sys/* (never internal/gpu or OS backends)"
+  sys_o: box "sys/* (other) · i18n" sub="no etch · rt · gpu" col=3 row=3 detail="Other sys/* packages and i18n — forbidden from importing root etch, ui, kit, native, internal/rt, or internal/gpu"
+
+  l1: box "L1 · motion · rt" sub="motion: geom + input" col=1 row=4 fill=grid detail="motion imports only gfx/geom & sys/input; internal/rt imports motion, gfx/*, internal/{gfx,gpu,os/{driver,host,input}}"
+  l0: box "L0 · gfx/gpu · svg · text" sub="gfx/* & internal/gfx/*" col=2 row=4 fill=hatch detail="Graphics packages restricted to gfx/* and internal/gfx/* only"
+  int: box "internal/gpu · os" sub="blocked external" col=3 row=4 color=red fill=hatch detail="internal/gpu/* (Metal/D3D12/Vulkan/Software) and internal/os/* — external imports blocked by Go and TestSemanticTierImportDAG"
+
+  leaf: box "Leaf · gfx/geom · sys/transfer" sub="zero module imports (stdlib only)" col=1 row=5 col_span=3 fill=solid detail="Zero ekesti.dev/etch/* imports; safe dependency floor for every tier"
 }
 
-l3#s -> l2#n style=signal
-l2#s -> core#n style=signal
-core#s -> leaf#n
-l2#e --> int#w "whitelisted" color=red
-l2#e -> gfx#w
-gfx#s -> leaf#e
-ex#e --> l3#w
-cmd#e --> core#w
-native#e -> core#w
+ex#e -> l3#w style=dashed
+l3#s -> ui#n style=signal
+uitest#w -> ui#n:0.8 style=signal
+cmd#s -> sys_o#n style=dashed
+nat#e -> etch#n:0.2 style=signal
+sys_e#e -> etch#w style=signal
+ui#s -> etch#n style=signal
+etch#e -> sys_o#w style=signal
+etch#s:0.25 -> l1#n:0.75 style=signal
+etch#s:0.5 -> l0#n style=signal
+etch#s:0.75 -> int#n:0.25 "os/host" color=red style=dashed
+l1#e -> l0#w style=signal
+sys_o#s -> l0#n:0.8
+l1#s -> leaf#n:0.17 style=signal
+l0#s -> leaf#n:0.5 style=signal
+int#s -> leaf#n:0.83 "geom" style=dashed color=red
 ```
 
 ## Complete Public Package Index
 
-### Core Application, UI, Motion and Testing
+### Core Application, UI, Motion, and Testing
 
 | Package | Tier | Summary |
 | :--- | :--- | :--- |
-| [`ekesti.dev/etch`](./etch-and-ui-api.md#etch) | App / Windowing | `App`, native `Window`, `NewFlyout`, `Screen`, `Content`, `RunOnMain`, OS drag-out, window state. ([App and Windows](../guides/core/app-and-windows.md)) |
-| [`ekesti.dev/etch/ui`](./etch-and-ui-api.md#ui) | L2 UI | `Root`, `Ctx`, `Node`, `Scope`, `Memo`, `State[T]`, Flex/Grid, styling, input/IME/a11y, `Canvas`, motion, `DevRoot`. ([Core App and UI](../guides/core/index.md)) |
-| [`ekesti.dev/etch/motion`](./motion-and-testing-api.md#motion) | Motion | Pure-Go `SpringSpec`/`State`, `TweenSpec`/`State`, `TransitionSpec`/`State`, `ScrollSpec`/`State`. ([Motion](../guides/motion/motion.md)) |
-| [`ekesti.dev/etch/ui/uitest`](./motion-and-testing-api.md#uiuitest) | Testing | Headless `TestRoot`, node queries, synthetic events, virtual clock, `MockFlyoutHost`, goldens. ([Testing](../guides/tooling-and-testing/testing-with-uitest.md)) |
+| [`ekesti.dev/etch`](/reference/core/app-and-windows) | App / Windowing | `App`, native `Window`, `NewFlyout` ([Overlays](/reference/core/overlays)), `Screen`, `Content`, `RunOnMain`, OS drag-out, window state. ([App and Windows](/guides/core/app-and-windows)) |
+| [`ekesti.dev/etch/ui`](/reference/core) | L2 UI | `Root`, `Ctx`, `Node`, `Scope`, `Memo`, `State[T]` ([Roots & State](/reference/core/roots-scopes-and-state)), [Layout](/reference/core/layout), [Styling](/reference/core/styling-and-chrome), [Text](/reference/core/text), [Input & Access](/reference/core/input-focus-and-access), [Overlays](/reference/core/overlays), [Motion](/reference/motion/specs-and-channels), [Canvas](/reference/graphics/geom-and-canvas), and [`DevRoot`](/reference/tooling/diagnostics). ([Core Guides](/guides/core)) |
+| [`ekesti.dev/etch/motion`](/reference/motion/specs-and-channels) | L1 Motion | Pure-Go `SpringSpec`/`State`, `TweenSpec`/`State`, `TransitionSpec`/`State`, `ScrollSpec`/`State`. ([Motion](/guides/motion/motion)) |
+| [`ekesti.dev/etch/ui/uitest`](/reference/tooling/uitest) | Testing | Headless `TestRoot`, node queries, synthetic events, virtual clock, `MockFlyoutHost`, goldens, parity checks. ([Testing](/guides/tooling-and-testing/testing-with-uitest)) |
 
 ### L3 Headless Component Kit (`kit/*`)
 
 | Package | Tier | Summary |
 | :--- | :--- | :--- |
-| [`ekesti.dev/etch/kit`](./kit-api.md) | L3 Overview | Package documentation index for optional L3 headless primitives (no runtime symbols). ([Kit Overview](../guides/kit/index.md)) |
-| [`ekesti.dev/etch/kit/control`](./kit-api.md#kitcontrol) | L3 Kit | `Button`, `Link`, `Checkbox`, `Switch`, `RadioGroup`, `Slider`, `Progress`, `Meter`, `Accordion`, `FormField`, `ColorPicker`, `Calendar`, `DatePicker`. ([Controls](../guides/kit/control.md)) |
-| [`ekesti.dev/etch/kit/edit`](./kit-api.md#kitedit) | L3 Kit | `gfx/text`-backed `TextBuffer` (UTF-16/IME, undo/redo), `TextInput`, `TextArea`, `NumberInput`. ([Text Editing](../guides/kit/edit.md)) |
-| [`ekesti.dev/etch/kit/collection`](./kit-api.md#kitcollection) | L3 Kit | `Listbox`, `Select`, `Combobox`, `CommandPalette`, `Table`, `TreeView`, `Sortable`, `TagInput`. ([Collections](../guides/kit/collection.md)) |
-| [`ekesti.dev/etch/kit/nav`](./kit-api.md#kitnav) | L3 Kit | `Tabs`, `Toolbar` (`CurrentToolbar`/`RegisterToolbarItem`), `Breadcrumb`, `Segmented`. ([Navigation](../guides/kit/nav.md)) |
-| [`ekesti.dev/etch/kit/overlay`](./kit-api.md#kitoverlay) | L3 Kit | `Popover`, `HoverCard`, `Tooltip`, `Menu`, `AttachMenu`, `ContextMenu`, `MenuBar`, `Dialog`, `AlertDialog`, `Sheet`, `Toaster`. ([Overlays and Focus](../guides/kit/overlays-and-focus.md)) |
-| [`ekesti.dev/etch/kit/pane`](./kit-api.md#kitpane) | L3 Kit | `SplitPane`, `PanelGroup`, `Sidebar`, `ScrollArea`. ([Panes](../guides/kit/pane.md)) |
-| [`ekesti.dev/etch/kit/focus`](./kit-api.md#kitfocus) | L3 Kit | Roving focus controllers, WAI-ARIA typeahead, selection models, dismiss reasons, hover-delay groups. ([Overlays and Focus](../guides/kit/overlays-and-focus.md)) |
+| [`ekesti.dev/etch/kit`](/reference/kit) | L3 Overview | Package documentation index for optional L3 headless primitives (no runtime symbols). ([Kit Overview](/guides/kit)) |
+| [`ekesti.dev/etch/kit/control`](/reference/kit/control) | L3 Kit | `Button`, `Link`, `Checkbox`, `Switch`, `RadioGroup`, `Slider`, `Progress`, `Meter`, `ObservedText`, `Disclosure`, `Accordion`, `FormField`, `ColorPicker`, `Calendar`, `DatePicker`. ([Controls](/guides/kit/control)) |
+| [`ekesti.dev/etch/kit/edit`](/reference/kit/edit) | L3 Kit | `gfx/text`-backed `TextBuffer` (UTF-16/IME, undo/redo), `TextInput`, `TextArea`, `NumberInput`. ([Text Editing](/guides/kit/edit)) |
+| [`ekesti.dev/etch/kit/collection`](/reference/kit/collection) | L3 Kit | `Listbox`, `Select`, `Combobox`, `CommandPalette`, `Table`, `TreeView`, `Sortable`, `TagInput`. ([Collections](/guides/kit/collection)) |
+| [`ekesti.dev/etch/kit/nav`](/reference/kit/nav) | L3 Kit | `Tabs`, `Toolbar` (`CurrentToolbar`/`RegisterToolbarItem`), `Breadcrumb`, `Segmented`. ([Navigation](/guides/kit/nav)) |
+| [`ekesti.dev/etch/kit/overlay`](/reference/kit/overlay) | L3 Kit | `Popover`, `HoverCard`, `Tooltip`, `Menu`, `AttachMenu`, `ContextMenu`, `MenuBar`, `Dialog`, `AlertDialog`, `Sheet`, `Toaster`. ([Overlays and Focus](/guides/kit/overlays-and-focus)) |
+| [`ekesti.dev/etch/kit/pane`](/reference/kit/pane) | L3 Kit | `SplitPane`, `PanelGroup`, `Sidebar`, `ScrollArea`. ([Panes](/guides/kit/pane)) |
+| [`ekesti.dev/etch/kit/focus`](/reference/kit/focus) | L3 Kit | Roving focus controllers, WAI-ARIA typeahead, selection models, dismiss reasons, hover-delay groups. ([Overlays and Focus](/guides/kit/overlays-and-focus)) |
 
 ### Graphics and Text (`gfx/*`)
 
 | Package | Tier | Summary |
 | :--- | :--- | :--- |
-| [`ekesti.dev/etch/gfx/geom`](./gfx-api.md#gfxgeom) | Leaf | Zero-dependency 2D geometry (`Point`, `Size`, `Insets`, `RectF`, `Transform2D`). ([Canvas and SVG](../guides/graphics-and-shaders/canvas-images-and-svg.md)) |
-| [`ekesti.dev/etch/gfx/gpu`](./gfx-api.md#gfxgpu) | GPU | `ImageHandle`, `MaterialHandle`, `TextureHandle`, `ShaderAsset`, `MaterialDesc`, `ExternalTextureDesc`. ([Shaders](../guides/graphics-and-shaders/shaders-wgsl-aot.md)) |
-| [`ekesti.dev/etch/gfx/svg`](./gfx-api.md#gfxsvg) | Graphics | Pure-Go SVG parser, CSS cascade, path/stroke/paint compiler (`Doc`, `Parse`, `PathBuilder`). ([Canvas and SVG](../guides/graphics-and-shaders/canvas-images-and-svg.md)) |
-| [`ekesti.dev/etch/gfx/text`](./gfx-api.md#gfxtext) | Graphics | Native shaping (CoreText/DirectWrite/Pango), wrapping, `DocLayout`, caret/selection, glyph outlines. ([Text](../guides/core/text-and-rich-text.md)) |
+| [`ekesti.dev/etch/gfx/geom`](/reference/graphics/geom-and-canvas) | Leaf | Zero-dependency 2D geometry (`Point`, `Size`, `Insets`, `RectF`, `Transform2D`). ([Canvas and SVG](/guides/graphics-and-shaders/canvas-images-and-svg)) |
+| [`ekesti.dev/etch/gfx/gpu`](/reference/graphics/external-textures-and-backends) | L0 GPU | `ImageHandle`, `MaterialHandle`, `TextureHandle`, `ShaderAsset`, `MaterialDesc` ([Shaders](/reference/graphics/shaders-wgsl)), `ExternalTextureDesc`. ([Shaders](/guides/graphics-and-shaders/shaders-wgsl-aot)) |
+| [`ekesti.dev/etch/gfx/svg`](/reference/graphics/svg) | L0 Graphics | Pure-Go SVG parser, CSS cascade, path/stroke/paint compiler (`Doc`, `Parse`, `NewDoc`, `PathBuilder`). ([Canvas and SVG](/guides/graphics-and-shaders/canvas-images-and-svg)) |
+| [`ekesti.dev/etch/gfx/text`](/reference/core/text) | L0 Graphics | Native shaping (CoreText/DirectWrite/Pango), wrapping, `DocLayout`, caret/selection, glyph outlines. ([Text](/guides/core/text-and-rich-text)) |
 
 ### System Services (`sys/*`) and Localization (`i18n`)
 
 | Package | Tier | Summary |
 | :--- | :--- | :--- |
-| [`ekesti.dev/etch/sys/clipboard`](./sys-api.md#sysclipboard) | System | Multi-format read/write (text, HTML, image, files, custom MIME/UTI) and change watching. ([Menus and Clipboard](../guides/platform-and-system/menus-dialogs-and-clipboard.md)) |
-| [`ekesti.dev/etch/sys/dialog`](./sys-api.md#sysdialog) | System | Native file open/save, directory picker, and alert/confirmation dialogs. ([Menus and Clipboard](../guides/platform-and-system/menus-dialogs-and-clipboard.md)) |
-| [`ekesti.dev/etch/sys/input`](./sys-api.md#sysinput) | System | Keycodes, `ModPrimary`, pointer/touch events, IME `TextInputClient`, UTF-16 helpers, a11y roles. ([Input and Focus](../guides/core/input-focus-and-dnd.md)) |
-| [`ekesti.dev/etch/sys/locale`](./sys-api.md#syslocale) | System | OS locale, preferred languages, region settings, change listeners. ([i18n](../guides/platform-and-system/i18n-and-localization.md)) |
-| [`ekesti.dev/etch/sys/menu`](./sys-api.md#sysmenu) | System | Declarative native menu bars and context menus, roles, accelerators, icons, live mutation. ([Menus and Clipboard](../guides/platform-and-system/menus-dialogs-and-clipboard.md)) |
-| [`ekesti.dev/etch/sys/paths`](./sys-api.md#syspaths) | System | Standard OS dirs for config, cache, data, logs, resources, temp, user folders. ([Shell and Desktop](../guides/platform-and-system/shell-and-desktop.md)) |
-| [`ekesti.dev/etch/sys/proxy`](./sys-api.md#sysproxy) | System | Zero-CGO OS & environment HTTP/HTTPS/SOCKS5 proxy resolver (CFNetwork, WinHTTP, GNOME/KDE). ([Shell and Desktop](../guides/platform-and-system/shell-and-desktop.md)) |
-| [`ekesti.dev/etch/sys/shell`](./sys-api.md#sysshell) | System | Capability probes, tray, notifications, deeplinks, single-instance, login, power, network, secrets, hotkeys. ([Shell and Desktop](../guides/platform-and-system/shell-and-desktop.md)) |
-| [`ekesti.dev/etch/sys/spelling`](./sys-api.md#sysspelling) | System | Native spell-checking, suggestions, learned words (macOS; no-op elsewhere). ([Shell and Desktop](../guides/platform-and-system/shell-and-desktop.md)) |
-| [`ekesti.dev/etch/sys/theme`](./sys-api.md#systheme) | System | OS appearance (light/dark), accent color, high-contrast, reduced-motion, observers. ([Shell and Desktop](../guides/platform-and-system/shell-and-desktop.md)) |
-| [`ekesti.dev/etch/sys/transfer`](./sys-api.md#systransfer) | Leaf | Zero-dep DnD and clipboard types (`Data`, `Item`, `Representation`, `Format`, `Operation`, `Offer`). ([Menus and Clipboard](../guides/platform-and-system/menus-dialogs-and-clipboard.md)) |
-| [`ekesti.dev/etch/sys/updater`](./sys-api.md#sysupdater) | System | Ed25519-signed auto-updater with VCDIFF deltas, ETag cache, anti-rollback `Sequence`, lazy/atomic swap. ([CLI Reference](./cli.md#etch-keygen)) |
-| [`ekesti.dev/etch/sys/watch`](./sys-api.md#syswatch) | System | Zero-CGO recursive OS filesystem watcher (FSEvents, `ReadDirectoryChangesW`, `inotify`/`epoll`). ([Shell and Desktop](../guides/platform-and-system/shell-and-desktop.md)) |
-| [`ekesti.dev/etch/i18n`](./sys-api.md#i18n) | Localization | Catalogs, interpolation, CLDR plurals, number/date/relative-time formatting, pseudo-l10n. ([i18n](../guides/platform-and-system/i18n-and-localization.md)) |
+| [`ekesti.dev/etch/sys/clipboard`](/reference/platform/menus-dialogs-clipboard#sysclipboard) | System | Multi-format read/write (text, HTML, image, files, custom MIME/UTI) and change watching. ([Menus and Clipboard](/guides/platform-and-system/menus-dialogs-and-clipboard)) |
+| [`ekesti.dev/etch/sys/dialog`](/reference/platform/menus-dialogs-clipboard#sysdialog) | System | Native file open/save, directory picker, and alert/confirmation dialogs. ([Menus and Clipboard](/guides/platform-and-system/menus-dialogs-and-clipboard)) |
+| [`ekesti.dev/etch/sys/input`](/reference/platform/input-and-a11y) | System | Keycodes, `ModPrimary`, pointer/touch events, IME `TextInputClient`, UTF-16 helpers, a11y roles. ([Input and Focus](/guides/core/input-focus-and-dnd)) |
+| [`ekesti.dev/etch/sys/locale`](/reference/platform/i18n-and-locale#syslocale) | System | OS locale, preferred languages, region settings, change listeners. ([i18n](/guides/platform-and-system/i18n-and-localization)) |
+| [`ekesti.dev/etch/sys/menu`](/reference/platform/menus-dialogs-clipboard#sysmenu) | System | Declarative native menu bars and context menus, roles, accelerators, icons, live mutation. ([Menus and Clipboard](/guides/platform-and-system/menus-dialogs-and-clipboard)) |
+| [`ekesti.dev/etch/sys/paths`](/reference/platform/shell-and-system#syspaths) | System | Standard OS dirs for config, cache, data, logs, resources, temp, user folders. ([Shell and Desktop](/guides/platform-and-system/shell-and-desktop)) |
+| [`ekesti.dev/etch/sys/proxy`](/reference/platform/shell-and-system#sysproxy) | System | Zero-CGO OS and environment HTTP/HTTPS/SOCKS5 proxy resolver (CFNetwork, WinHTTP, GNOME/KDE). ([Shell and Desktop](/guides/platform-and-system/shell-and-desktop)) |
+| [`ekesti.dev/etch/sys/shell`](/reference/platform/shell-and-system#sysshell) | System | Capability probes, tray, notifications, deeplinks, single-instance, login, power, network, secrets, hotkeys. ([Shell and Desktop](/guides/platform-and-system/shell-and-desktop)) |
+| [`ekesti.dev/etch/sys/spelling`](/reference/platform/shell-and-system#sysspelling) | System | Native spell-checking, suggestions, learned words (macOS; no-op elsewhere). ([Shell and Desktop](/guides/platform-and-system/shell-and-desktop)) |
+| [`ekesti.dev/etch/sys/theme`](/reference/platform/shell-and-system#systheme) | System | OS appearance (light/dark), accent color, high-contrast, reduced-motion, observers. ([Shell and Desktop](/guides/platform-and-system/shell-and-desktop)) |
+| [`ekesti.dev/etch/sys/transfer`](/reference/platform/menus-dialogs-clipboard#systransfer) | Leaf | Zero-dep DnD and clipboard types (`Data`, `Item`, `Representation`, `Format`, `Operation`, `Offer`). ([Menus and Clipboard](/guides/platform-and-system/menus-dialogs-and-clipboard)) |
+| [`ekesti.dev/etch/sys/updater`](/reference/platform/shell-and-system#sysupdater) | System | Ed25519-signed auto-updater with VCDIFF deltas, ETag cache, anti-rollback `Sequence`, lazy/atomic swap. ([`etch keygen`](/reference/tooling/cli#etch-keygen)) |
+| [`ekesti.dev/etch/sys/watch`](/reference/platform/shell-and-system#syswatch) | System | Zero-CGO recursive OS filesystem watcher (FSEvents, `ReadDirectoryChangesW`, `inotify`/`epoll`). ([Shell and Desktop](/guides/platform-and-system/shell-and-desktop)) |
+| [`ekesti.dev/etch/i18n`](/reference/platform/i18n-and-locale#i18n) | Localization | Catalogs, interpolation, CLDR plurals, number/date/relative-time formatting, pseudo-l10n. ([i18n](/guides/platform-and-system/i18n-and-localization)) |
 
 ### OS Escape Hatches (`native/*`)
 
 | Package | Tier | Summary |
 | :--- | :--- | :--- |
-| [`ekesti.dev/etch/native/macos`](./native-api.md#nativemacos) | Native · macOS | `Dock`, `ActivationPolicy`, macOS `Vibrancy*` and Liquid Glass (`GlassSupported`, `SetWindowGlass`), Metal/IOSurface interop (stubs elsewhere). ([Native Platform](../guides/platform-and-system/native-platform.md)) |
-| [`ekesti.dev/etch/native/windows`](./native-api.md#nativewindows) | Native · Windows | DWM Mica/Acrylic/Tabbed `Vibrancy*`, `JumpList`, `SetThumbBar`, D3D12/DXGI shared texture interop (stubs elsewhere). ([Native Platform](../guides/platform-and-system/native-platform.md)) |
-| [`ekesti.dev/etch/native/linux`](./native-api.md#nativelinux) | Native · Linux | `VulkanHandles` (`VulkanContext`), `SupportsDMABuf`, `WithVulkanQueue` (stubs elsewhere). ([Native Platform](../guides/platform-and-system/native-platform.md)) |
+| [`ekesti.dev/etch/native/macos`](/reference/platform/native#native-macos) | Native · macOS | `Dock`, `ActivationPolicy`, macOS `Vibrancy*` and Liquid Glass (`GlassSupported`, `SetWindowGlass`), Metal/IOSurface interop (stubs elsewhere). ([Native Platform](/guides/platform-and-system/native-platform)) |
+| [`ekesti.dev/etch/native/windows`](/reference/platform/native#native-windows) | Native · Windows | DWM Mica/Acrylic/Tabbed `Vibrancy*`, `JumpList`, `SetThumbBar`, D3D12/DXGI shared texture interop (stubs elsewhere). ([Native Platform](/guides/platform-and-system/native-platform)) |
+| [`ekesti.dev/etch/native/linux`](/reference/platform/native#native-linux) | Native · Linux | `VulkanHandles` (`VulkanContext`), `SupportsDMABuf`, `WithVulkanQueue` (stubs elsewhere). ([Native Platform](/guides/platform-and-system/native-platform)) |
 
 ### Developer CLI (`cmd/*`)
 
 | Package | Tier | Summary |
 | :--- | :--- | :--- |
-| `ekesti.dev/etch/cmd/etch` | CLI | `etch` (`dev`, `ctl`, `trace`, `build`, `shaders`, `icon`, `sign`, `notarize`, `package`, `keygen`, `release`, `i18n`, `version`, `completion`). ([CLI Reference](./cli.md)) |
+| [`ekesti.dev/etch/cmd/etch`](/reference/tooling/cli) | CLI | 13 subcommands: `dev`, [`ctl`](/reference/tooling/ctl), `trace`, `build` (`--bundle`/`--release`), `keygen`, `shaders`, `icon`, `sign`, `notarize`, `package`, `i18n`, `version`, `completion`. ([Tooling Guides](/guides/tooling-and-testing)) |
 
 ## Enforced Boundary Rules
 
@@ -112,19 +125,21 @@ native#e -> core#w
 | `gfx/*` (`gpu`, `svg`, `text`) | `gfx/*`, `internal/gfx/*` | `etch`, `ui`, `kit`, `motion`, `sys`, `native`, `i18n`, `internal/rt`, `internal/gpu`, `internal/os` |
 | `motion` | `gfx/geom`, `sys/input` | Everything else |
 | `sys/input` | `gfx/geom`, `sys/transfer`, `internal/os/input` | Everything else |
-| `sys/*` (other) | `gfx/*`, `sys/*`, `etch` (`dialog`/`menu`/`shell`), non-OS internal helpers | `ui`, `kit`, `native`, `internal/rt`, `internal/gpu`, `internal/os/{darwin,windows,linux,mock}` |
-| `i18n` | `sys/*`, `internal/i18nicu`, `internal/localeutil` | `etch`, `ui`, `kit`, `native`, `internal/rt`, `internal/gpu`, `internal/os/{darwin,windows,linux,mock}` |
-| Root `etch` | `gfx/*`, `sys/*`, `internal/rt`, `internal/os/{bootstrap,content,driver,host}`, `internal/devhost/{client,devparam}` | `ui`, `kit`, `native`, `examples`, `internal/gpu`, `internal/os/{darwin,windows,linux,mock}` |
-| `ui` | `etch`, `gfx/*`, `motion`, `sys/*`, `i18n`, whitelisted bridges (`internal/{gfx,rt,probe,uibridge}/*`, `internal/os/{input,host}`) | `kit/*`, `native/*`, `internal/gpu/*`, `internal/os/{darwin,windows,linux,mock}`, `internal/devhost/*`, `cmd/*` |
-| `ui/uitest` | Same as `ui` (excl. `cmd/*`) | `kit/*`, `native/*`, `cmd/*` |
-| `kit/*` | Public packages only (`ui`, `motion`, `gfx/*`, `sys/*`, `i18n`, `kit/*`) | Any `internal/*`, `ui/uitest`, root `etch` |
-| `native/*` | `etch` (`macos`/`windows`), `gfx/*`, `sys/*` | `ui`, `kit`, `internal/rt`, `internal/os/{darwin,windows,linux,mock}` |
-| `examples/*` | Public cross-platform APIs only | Any `internal/*`, `native/*`, `ui/uitest` |
+| `sys/dialog`, `sys/menu`, `sys/shell` | Root `etch`, `gfx/*`, `sys/*`, non-OS internal helpers | `ui`, `kit`, `native`, `internal/rt`, `internal/gpu`, `internal/os/{darwin,windows,linux,mock}`, `internal/devhost/*`, `cmd/*` |
+| `sys/*` (other) | `gfx/*`, `sys/*`, non-OS internal helpers | Root `etch`, `ui`, `kit`, `native`, `internal/rt`, `internal/gpu`, `internal/os/{darwin,windows,linux,mock}`, `internal/devhost/*`, `cmd/*` |
+| `i18n` | `sys/*`, `internal/i18nicu`, `internal/localeutil` | Root `etch`, `ui`, `kit`, `native`, `internal/rt`, `internal/gpu`, `internal/os/{darwin,windows,linux,mock}`, `internal/devhost/*`, `cmd/*` |
+| Root `etch` | `gfx/*`, `sys/*`, `internal/rt`, `internal/os/{bootstrap,content,driver,host}`, `internal/devhost/{client,devparam}` | `ui`, `kit`, `native`, `examples`, `internal/gpu`, `internal/os/{darwin,windows,linux,mock}`, `cmd/*` |
+| `ui` | Root `etch`, `gfx/*`, `motion`, `sys/*`, `i18n`, whitelisted bridges (`internal/{gfx,rt,probe,uibridge}/*`, `internal/os/{input,host}`) | `kit/*`, `native/*`, `internal/gpu/*`, `internal/os/{darwin,windows,linux,mock}`, `internal/devhost/*`, `cmd/*` |
+| `ui/uitest` | `ui`, `gfx/*`, `motion`, `sys/*`, `i18n`, whitelisted `ui` internal bridges | **Root `etch`**, `kit/*`, `native/*`, `internal/gpu/*`, `internal/os/{darwin,windows,linux,mock}`, `internal/devhost/*`, `cmd/*` |
+| `kit/*` | Public packages only (`ui`, `motion`, `gfx/*`, `sys/*`, `i18n`, `kit/*`) | Any `internal/*`, `ui/uitest`, **root `etch`** |
+| `native/macos`, `native/windows` | Root `etch`, `gfx/*`, `sys/*`, `internal/gpu/*`, `internal/os/{driver,host}` | `ui`, `kit`, `internal/rt`, `internal/os/{darwin,windows,linux,mock}`, `internal/devhost/*`, `cmd/*` |
+| `native/linux` | `gfx/*`, `sys/*`, `internal/gpu/*`, `internal/os/{driver,host}` | **Root `etch`**, `ui`, `kit`, `internal/rt`, `internal/os/{darwin,windows,linux,mock}`, `internal/devhost/*`, `cmd/*` |
+| `examples/*` | Public cross-platform APIs only | Any `internal/*`, `native/*`, `ui/uitest` (`examples/*_test.go` forbids `internal/*` and `native/*`) |
 
 ::callout
 +++
 type = "tip"
-title = "Why kit/* cannot import internal/*"
+title = "Why kit/* cannot import internal/* or root etch"
 +++
-Every `kit/*` widget runs strictly on the same public `ui`, `motion`, `gfx/*`, and `sys/*` APIs your app uses — custom components you build get identical performance, virtualization, and WAI-ARIA fidelity.
+Every `kit/*` widget runs strictly on the same public `ui`, `motion`, `gfx/*`, and `sys/*` APIs your app uses — custom components you build get identical performance, virtualization, and WAI-ARIA fidelity, and run cleanly inside headless `ui/uitest` without OS window dependencies.
 ::
