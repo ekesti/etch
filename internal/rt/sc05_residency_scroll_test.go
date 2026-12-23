@@ -378,17 +378,48 @@ func TestScrollGestureSubpixelSmoothnessAndL2WheelPacing(t *testing.T) {
 			t.Fatalf("during active trackpad scroll: ty = %v, want unsnapped ~-0.35", gotActive)
 		}
 
-		// Once fingers lift (ScrollPhaseEnded), RT-18 settle snap quantizes -0.35 -> -0.5 (nearest 0.5 DIP = 1px).
+		// Finger lift (!Momentum && ScrollPhaseEnded) must bridge smoothly into
+		// momentum without a 1-frame snap-then-unsnap flash.
 		surf.HandleEvent(input.SurfaceEvent{
 			Kind: input.PointerScroll, X: 50, Y: 50, DY: 0,
-			Precise: true, ScrollPhase: input.ScrollPhaseEnded,
+			Precise: true, Momentum: false, ScrollPhase: input.ScrollPhaseEnded,
 		}, 116*time.Millisecond)
 		if _, err := surf.StepFrame(8*time.Millisecond, 124*time.Millisecond); err != nil {
 			t.Fatal(err)
 		}
+		if gotLift := surf.WorkScene().Transforms[scrollXF].H[1][3]; gotLift > -0.34 || gotLift < -0.36 {
+			t.Fatalf("right after finger lift: ty = %v, want unsnapped bridge ~-0.35", gotLift)
+		}
+
+		// Slow momentum tail with a 110ms inter-event gap (> 80ms Pacer grace):
+		// must stay unsnapped across the gap so text never snaps backwards mid-tail!
+		surf.HandleEvent(input.SurfaceEvent{
+			Kind: input.PointerScroll, X: 50, Y: 50, DY: 0.25,
+			Precise: true, Momentum: true, ScrollPhase: input.ScrollPhaseChanged,
+		}, 140*time.Millisecond)
+		if _, err := surf.StepFrame(16*time.Millisecond, 156*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		// Step at +95ms (past Pacer's 80ms grace, still inside 300ms momentum snap grace).
+		if _, err := surf.StepFrame(95*time.Millisecond, 251*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		if gotGap := surf.WorkScene().Transforms[scrollXF].H[1][3]; gotGap > -0.59 || gotGap < -0.61 {
+			t.Fatalf("across 95ms momentum tail gap: ty = %v, want unsnapped ~-0.60 (no mid-tail snap jitter)", gotGap)
+		}
+
+		// Once momentum genuinely ends (Momentum && ScrollPhaseEnded), RT-18 settle snap
+		// quantizes -0.60 -> -0.50 cleanly once.
+		surf.HandleEvent(input.SurfaceEvent{
+			Kind: input.PointerScroll, X: 50, Y: 50, DY: 0,
+			Precise: true, Momentum: true, ScrollPhase: input.ScrollPhaseEnded,
+		}, 260*time.Millisecond)
+		if _, err := surf.StepFrame(8*time.Millisecond, 268*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
 		gotSettled := surf.WorkScene().Transforms[scrollXF].H[1][3]
 		if gotSettled != -0.5 {
-			t.Fatalf("after ScrollPhaseEnded: ty = %v, want snapped -0.5", gotSettled)
+			t.Fatalf("after momentum ScrollPhaseEnded: ty = %v, want snapped -0.5", gotSettled)
 		}
 	})
 

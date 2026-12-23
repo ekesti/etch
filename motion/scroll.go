@@ -14,7 +14,7 @@ type ScrollSpec struct {
 	Friction                           float64 // discrete wheel slow decay rate (1/s, default 10.0 = 1/100ms)
 	BounceStiffness, BounceDamping     float64 // overscroll/snap return spring (default 280/34)
 	BounceMass                         float64 // return spring mass (default 1)
-	BounceSettleEps, BounceVelEps      float64 // DIP settle tolerances (default 0.25/1.0)
+	BounceSettleEps, BounceVelEps      float64 // DIP settle tolerances (default 0.05/0.5)
 	OverscrollResist, OverscrollLimit  float64 // rubber-band coeff (default 0.55) & max DIPs (0 = auto)
 	WheelOverscroll                    bool    // opt-in non-sticky rubber-band overscroll for discrete mouse wheels
 	SnapInterval                       float32
@@ -33,8 +33,8 @@ const (
 	maxBounceMass        = 1e6
 	maxScrollStepDT      = 10 * time.Second
 	wheelTakeRatio       = 0.25 // wheelTake / wheelSlow (25ms / 100ms)
-	wheelSettleEps       = float32(0.25)
-	wheelStillVel        = float32(8.0)
+	wheelSettleEps       = float32(0.05)
+	wheelStillVel        = float32(2.0)
 	rubberBandCoeff      = 0.55
 	maxReleaseSpeed      = float32(1200)
 	gestureRunGap        = 100 * time.Millisecond
@@ -74,8 +74,8 @@ func resolveScrollSpec(s ScrollSpec) ScrollSpec {
 	} else if s.BounceMass > maxBounceMass {
 		s.BounceMass = maxBounceMass
 	}
-	s.BounceSettleEps = posOr(s.BounceSettleEps, 0.25)
-	s.BounceVelEps = posOr(s.BounceVelEps, 1.0)
+	s.BounceSettleEps = posOr(s.BounceSettleEps, 0.05)
+	s.BounceVelEps = posOr(s.BounceVelEps, 0.5)
 	s.OverscrollResist = min(max(posOr(s.OverscrollResist, rubberBandCoeff), minOverscrollResist), maxOverscrollResist)
 	s.OverscrollLimit = min(posOr(s.OverscrollLimit, 0), maxOverscrollLimit)
 	if s.SnapInterval = sanitizeFloat32(s.SnapInterval); !(s.SnapInterval > 0) {
@@ -85,8 +85,8 @@ func resolveScrollSpec(s ScrollSpec) ScrollSpec {
 }
 
 func resolveScrollSpring(spec SpringSpec) SpringSpec {
-	spec.SettleEps = posOr(spec.SettleEps, 0.25)
-	spec.VelocityEps = posOr(spec.VelocityEps, 1.0)
+	spec.SettleEps = posOr(spec.SettleEps, 0.05)
+	spec.VelocityEps = posOr(spec.VelocityEps, 0.5)
 	return resolveSpringSpec(spec)
 }
 

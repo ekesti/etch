@@ -29,10 +29,9 @@ const (
 	// caLayerWidthHeightSizable is kCALayerWidthSizable | kCALayerHeightSizable.
 	caLayerWidthHeightSizable = (1 << 1) | (1 << 4)
 	// displayLinkIdleCoastTicks keeps CADisplayLink and ProMotion's high-refresh
-	// band warm (~83ms at 120Hz, matching Pacer's 80ms scroll-gesture grace)
-	// between consecutive animation frames or slow scroll events before pausing
-	// the link and releasing ProMotion.
-	displayLinkIdleCoastTicks = 10
+	// band warm (~125ms at 120Hz) across consecutive animation frames and slow
+	// trackpad momentum tail gaps before pausing the link and releasing ProMotion.
+	displayLinkIdleCoastTicks = 15
 )
 
 var (

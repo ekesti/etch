@@ -566,8 +566,8 @@ func TestDisplayLinkIdleCoastHysteresis(t *testing.T) {
 }
 
 func TestDisplayLinkImmediateWakeStaysPausedAndBypassesCoast(t *testing.T) {
-	if displayLinkIdleCoastTicks != 10 {
-		t.Fatalf("displayLinkIdleCoastTicks = %d, want 10", displayLinkIdleCoastTicks)
+	if displayLinkIdleCoastTicks != 15 {
+		t.Fatalf("displayLinkIdleCoastTicks = %d, want 15", displayLinkIdleCoastTicks)
 	}
 	h := &frameHandler{}
 	ph := &testPostHandler{}

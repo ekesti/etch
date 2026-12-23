@@ -65,7 +65,7 @@ type Surface struct {
 	pacerMu, residencyMu, rendererMu, resMu, sparseWakeMu            sync.Mutex // pacerMu: wake() may hit pacer directly when Conn.Post is nil
 	pacer                                                            pacing.Pacer
 	clockZero, residencyAnchorWall                                   time.Time
-	lastPacerNow, residencyDeadline, residencyAnchorNow              time.Duration
+	lastPacerNow, scrollSnapUntil, residencyDeadline, residencyAnchorNow time.Duration
 	lastStepNow                                                      time.Duration
 	residency                                                        pacing.Residency
 	appliedResidency                                                 gpu.ResidencyTier
@@ -1148,6 +1148,25 @@ func (s *Surface) noteScrollFrame(now time.Duration, phase input.ScrollPhase) {
 func (s *Surface) noteScrollFrameWithMomentum(now time.Duration, phase input.ScrollPhase, momentum bool) {
 	s.noteScrollFrameEvent(now, phase, momentum, false, false, false)
 }
+const (
+	// scrollSnapMomentumGrace keeps ChanScroll pixel snapping deferred across slow
+	// macOS trackpad momentum tail gaps (which often reach 90-180ms before
+	// NSEventPhaseEnded) so settled text never snaps backwards/forwards mid-tail.
+	scrollSnapMomentumGrace = 300 * time.Millisecond
+	// scrollSnapFingerLiftGrace bridges finger lift (!Momentum && ScrollPhaseEnded)
+	// into macOS momentum start (Momentum && ScrollPhaseBegan) without a 1-frame
+	// snap-then-unsnap flash.
+	scrollSnapFingerLiftGrace = 80 * time.Millisecond
+)
+
+func (s *Surface) scrollSnapRemainingLocked(now time.Duration) time.Duration {
+	if s.scrollSnapUntil > 0 && now < s.scrollSnapUntil {
+		return s.scrollSnapUntil - now
+	}
+	s.scrollSnapUntil = 0
+	return 0
+}
+
 func (s *Surface) noteScrollFrameEvent(now time.Duration, phase input.ScrollPhase, momentum, precise, hasDelta, l2Handled bool) {
 	gestureActive := phase == input.ScrollPhaseMayBegin ||
 		phase == input.ScrollPhaseBegan ||
@@ -1160,8 +1179,21 @@ func (s *Surface) noteScrollFrameEvent(now time.Duration, phase input.ScrollPhas
 		s.lastPacerNow = now
 	}
 	scrollActive := s.pacer.ScrollGestureActive(now)
+	switch {
+	case phase == input.ScrollPhaseCancelled || (momentum && phase == input.ScrollPhaseEnded):
+		s.scrollSnapUntil = 0
+	case !momentum && phase == input.ScrollPhaseEnded:
+		if s.scrollSnapUntil > now {
+			if liftEnd := now + scrollSnapFingerLiftGrace; liftEnd < s.scrollSnapUntil {
+				s.scrollSnapUntil = liftEnd
+			}
+		}
+	case gestureActive:
+		s.scrollSnapUntil = now + scrollSnapMomentumGrace
+	}
+	snapActive := s.scrollSnapRemainingLocked(now) > 0
 	s.pacerMu.Unlock()
-	s.bank.SetScrollGestureActive(scrollActive)
+	s.bank.SetScrollGestureActive(snapActive)
 	s.dirtyRender = true
 	// Engage motion hint before calling Request(now) so the first scroll event out of idle
 	// returns FramePaced and starts CADisplayLink immediately instead of FrameImmediate.
@@ -1276,8 +1308,14 @@ func (s *Surface) AdvanceChannels(dt, now time.Duration) AdvanceResult {
 	}
 	scrollRem := s.pacer.ScrollGestureRemaining(now)
 	scrollActive := scrollRem > 0
+	snapRem := s.scrollSnapRemainingLocked(now)
+	snapActive := snapRem > 0
 	s.pacerMu.Unlock()
-	s.bank.SetScrollGestureActive(scrollActive)
+	s.bank.SetScrollGestureActive(snapActive)
+	wakeScrollRem := scrollRem
+	if wakeScrollRem == 0 && snapRem > 0 {
+		wakeScrollRem = snapRem
+	}
 	l2FollowUp := s.nextFrameFollowUp
 	s.nextFrameFollowUp = false
 	motionHint := animating || scrollActive || l2FollowUp
@@ -1348,7 +1386,7 @@ func (s *Surface) AdvanceChannels(dt, now time.Duration) AdvanceResult {
 		animating:     animating,
 		sparseWake:    sparseWake,
 		nextWake:      nextWake,
-		scrollRem:     scrollRem,
+		scrollRem:     wakeScrollRem,
 		scrollActive:  scrollActive,
 		l2FollowUp:    l2FollowUp,
 		motionHint:    motionHint,
