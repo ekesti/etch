@@ -89,11 +89,16 @@ type portalDerivedSettings struct {
 type Portal struct {
 	bus *Bus
 
-	// subMu serializes lazy one-time D-Bus signal subscription setup so callers
-	// never issue portal calls before Response/event match rules are installed.
+	// Per-subscription mutexes serialize lazy one-time D-Bus signal subscription
+	// setup so callers never issue portal calls before Response/event match rules
+	// are installed, without allowing one subscription path (e.g. shortcuts ->
+	// Version -> owner watch) to self-deadlock on another.
 	// settingsLoadMu serializes cold Settings.ReadAll cache population.
-	// Lock ordering: settingsLoadMu/subMu before mu; Close never acquires either.
-	subMu          sync.Mutex
+	// Lock ordering: settingsLoadMu / *SubMu before mu; Close never acquires any of them.
+	ownerSubMu     sync.Mutex
+	requestSubMu   sync.Mutex
+	settingsSubMu  sync.Mutex
+	shortcutsSubMu sync.Mutex
 	settingsLoadMu sync.Mutex
 	bgWG           sync.WaitGroup
 
@@ -185,9 +190,20 @@ func (p *Portal) registerOnce(conn *dbus.Conn) {
 
 // subscribeOnce runs setup at most once (serialized by subMu) to install
 // portal signal subscriptions, cleaning them up if Close raced with setup.
-func (p *Portal) subscribeOnce(done *bool, setup func() ([]func(), error)) error {
-	p.subMu.Lock()
-	defer p.subMu.Unlock()
+func (p *Portal) subscribeOnce(subMu *sync.Mutex, done *bool, setup func() ([]func(), error)) error {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return errPortalClosed
+	}
+	if *done {
+		p.mu.Unlock()
+		return nil
+	}
+	p.mu.Unlock()
+
+	subMu.Lock()
+	defer subMu.Unlock()
 
 	p.mu.Lock()
 	if p.closed {
@@ -219,7 +235,7 @@ func (p *Portal) subscribeOnce(done *bool, setup func() ([]func(), error)) error
 }
 
 func (p *Portal) ensurePortalOwnerWatchContext(ctx context.Context) error {
-	return p.subscribeOnce(&p.ownerListening, func() ([]func(), error) {
+	return p.subscribeOnce(&p.ownerSubMu, &p.ownerListening, func() ([]func(), error) {
 		unsub, err := p.bus.subscribeNameOwnerChangedContext(ctx, PortalDest, p.handlePortalOwnerChanged)
 		if err != nil {
 			return nil, err
@@ -315,7 +331,7 @@ func (p *Portal) ensureSettingsWatch() error {
 	if err := p.ensurePortalOwnerWatch(); err != nil {
 		return err
 	}
-	return p.subscribeOnce(&p.settingsListening, func() ([]func(), error) {
+	return p.subscribeOnce(&p.settingsSubMu, &p.settingsListening, func() ([]func(), error) {
 		unsub, err := p.bus.subscribeSessionContext(p.context(), signalFilter{
 			Sender: PortalDest,
 			Path:   PortalPath,
@@ -872,8 +888,8 @@ func portalReducesMotion(all map[string]map[string]dbus.Variant) bool {
 // --- Portal Request / Session Lifecycle ---
 
 func (p *Portal) ensureRequestListener() error {
-	if err := p.subscribeOnce(&p.requestListening, func() ([]func(), error) {
-		unsubResp, err := p.bus.subscribeSession(signalFilter{
+	if err := p.subscribeOnce(&p.requestSubMu, &p.requestListening, func() ([]func(), error) {
+		unsubResp, err := p.bus.subscribeSessionContext(p.context(), signalFilter{
 			Sender: PortalDest,
 			Iface:  PortalRequestIface,
 			Member: "Response",
@@ -1382,14 +1398,25 @@ func (p *Portal) SetHotkeyCallbacks(onPressed func(id int, activationToken strin
 }
 
 func (p *Portal) ensureShortcutsAvailable() error {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return errPortalClosed
+	}
+	if p.shortcuts.available {
+		p.mu.Unlock()
+		return nil
+	}
+	p.mu.Unlock()
+
 	if err := p.ensurePortalOwnerWatch(); err != nil {
 		return err
 	}
-	return p.subscribeOnce(&p.shortcuts.available, func() ([]func(), error) {
-		if p.Version(GlobalShortcutsPortalIface) == 0 {
-			return nil, fmt.Errorf("etch: global shortcuts require a desktop with the GlobalShortcuts portal: %w", driver.ErrUnsupported)
-		}
-		unsubAct, err := p.bus.subscribeSession(signalFilter{
+	if p.Version(GlobalShortcutsPortalIface) == 0 {
+		return fmt.Errorf("etch: global shortcuts require a desktop with the GlobalShortcuts portal: %w", driver.ErrUnsupported)
+	}
+	return p.subscribeOnce(&p.shortcutsSubMu, &p.shortcuts.available, func() ([]func(), error) {
+		unsubAct, err := p.bus.subscribeSessionContext(p.context(), signalFilter{
 			Sender: PortalDest,
 			Path:   PortalPath,
 			Iface:  GlobalShortcutsPortalIface,
@@ -1398,7 +1425,7 @@ func (p *Portal) ensureShortcutsAvailable() error {
 		if err != nil {
 			return nil, err
 		}
-		unsubChange, err := p.bus.subscribeSession(signalFilter{
+		unsubChange, err := p.bus.subscribeSessionContext(p.context(), signalFilter{
 			Sender: PortalDest,
 			Path:   PortalPath,
 			Iface:  GlobalShortcutsPortalIface,

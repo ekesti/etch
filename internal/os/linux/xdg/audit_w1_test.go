@@ -5,11 +5,14 @@ package xdg
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/godbus/dbus/v5"
+
+	"ekesti.dev/etch/internal/os/driver"
 )
 
 // TestLinux04BusConnectReleasesBusMu verifies LINUX-04: a blocking D-Bus dial on
@@ -294,5 +297,106 @@ func TestLinux05PortalVersionTimeoutDoesNotPoisonCache(t *testing.T) {
 	}
 	if calls.Load() != before {
 		t.Fatalf("cached Version issued unexpected D-Bus call: calls %d -> %d", before, calls.Load())
+	}
+}
+
+// TestPortalRegisterHotkeyDoesNotDeadlockOnVersion verifies that
+// ensureShortcutsAvailable / RegisterHotkey calling Portal.Version (which in
+// turn ensures the portal owner watch) never self-deadlocks in subscribeOnce.
+func TestPortalRegisterHotkeyDoesNotDeadlockOnVersion(t *testing.T) {
+	addr := startPrivateSessionBus(t)
+
+	portalConn := dialPrivateBus(t, addr)
+	var version atomic.Uint32
+	if err := portalConn.ExportMethodTable(map[string]any{
+		"Get": func(iface, prop string) (dbus.Variant, *dbus.Error) {
+			if iface == GlobalShortcutsPortalIface && prop == "version" {
+				return dbus.MakeVariant(version.Load()), nil
+			}
+			return dbus.Variant{}, dbus.MakeFailedError(errors.New("unknown"))
+		},
+	}, PortalPath, dbusPropsIface); err != nil {
+		t.Fatalf("export Properties.Get: %v", err)
+	}
+	const fakeSession = dbus.ObjectPath("/org/freedesktop/portal/desktop/session/s1/tok")
+	if err := portalConn.ExportMethodTable(map[string]any{
+		"CreateSession": func(msg dbus.Message, opts map[string]dbus.Variant) (dbus.ObjectPath, *dbus.Error) {
+			sender, _ := msg.Headers[dbus.FieldSender].Value().(string)
+			tok, _ := toString(opts["handle_token"])
+			s := strings.ReplaceAll(strings.TrimPrefix(sender, ":"), ".", "_")
+			reqPath := dbus.ObjectPath(string(PortalPath) + "/request/" + s + "/" + tok)
+			go func() {
+				_ = portalConn.Emit(reqPath, PortalRequestIface+".Response", uint32(0), map[string]dbus.Variant{
+					"session_handle": dbus.MakeVariant(string(fakeSession)),
+				})
+			}()
+			return reqPath, nil
+		},
+		"BindShortcuts": func(msg dbus.Message, sess dbus.ObjectPath, shortcuts []portalShortcutSpec, parent string, opts map[string]dbus.Variant) (dbus.ObjectPath, *dbus.Error) {
+			sender, _ := msg.Headers[dbus.FieldSender].Value().(string)
+			tok, _ := toString(opts["handle_token"])
+			s := strings.ReplaceAll(strings.TrimPrefix(sender, ":"), ".", "_")
+			reqPath := dbus.ObjectPath(string(PortalPath) + "/request/" + s + "/" + tok)
+			go func() {
+				_ = portalConn.Emit(reqPath, PortalRequestIface+".Response", uint32(0), map[string]dbus.Variant{
+					"shortcuts": dbus.MakeVariant([][]any{}),
+				})
+			}()
+			return reqPath, nil
+		},
+	}, PortalPath, GlobalShortcutsPortalIface); err != nil {
+		t.Fatalf("export GlobalShortcuts: %v", err)
+	}
+	claimBusName(t, portalConn, PortalDest)
+
+	bus := NewBus(nil)
+	defer bus.Close()
+
+	// Case 1: GlobalShortcuts version == 0 -> returns ErrUnsupported without deadlocking.
+	p0 := NewPortal(bus)
+	defer p0.Close()
+	done0 := make(chan error, 1)
+	go func() {
+		done0 <- p0.RegisterHotkey(1, "Ctrl+Shift+K", "Unsupported")
+	}()
+	select {
+	case err := <-done0:
+		if !errors.Is(err, driver.ErrUnsupported) {
+			t.Fatalf("RegisterHotkey with version=0 err = %v, want driver.ErrUnsupported", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RegisterHotkey deadlocked when version == 0")
+	}
+
+	// Case 2: GlobalShortcuts version == 1 -> completes without deadlocking and caches version.
+	version.Store(1)
+	p1 := NewPortal(bus)
+	defer p1.Close()
+	bound := make(chan struct{}, 1)
+	p1.SetHotkeyCallbacks(nil, func(int, string) {
+		select {
+		case bound <- struct{}{}:
+		default:
+		}
+	})
+	done1 := make(chan error, 1)
+	go func() {
+		done1 <- p1.RegisterHotkey(7, "Ctrl+Shift+K", "Supported")
+	}()
+	select {
+	case err := <-done1:
+		if err != nil {
+			t.Fatalf("RegisterHotkey with version=1 err = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RegisterHotkey deadlocked in ensureShortcutsAvailable -> Version -> ensurePortalOwnerWatch")
+	}
+	select {
+	case <-bound:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for shortcut bind callback")
+	}
+	if got := p1.Version(GlobalShortcutsPortalIface); got != 1 {
+		t.Fatalf("cached GlobalShortcuts version = %d, want 1", got)
 	}
 }

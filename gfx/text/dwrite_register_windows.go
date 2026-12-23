@@ -22,6 +22,24 @@ func (e *dwrite) register(data []byte, family string) error {
 	if len(data) == 0 {
 		return errors.New("etch: no font data")
 	}
+	// With an owner, the loader keeps a pointer to the data rather than
+	// a copy of it (fontData). DirectWrite AddRefs owner on success; our
+	// temporary caller ref is dropped when register returns so failed
+	// registrations or closed engines unpin data automatically.
+	owner := acquireFontData(data)
+	defer fontOwnerRelease(owner)
+
+	// Validate data with a temporary in-memory loader before registering it
+	// with e.loader: IDWriteInMemoryFontFileLoader retains its ownerObject
+	// references until the loader itself is unregistered and released, so
+	// adding invalid font data directly to e.loader would keep that buffer
+	// pinned for the lifetime of the engine.
+	names, err := e.probeFontNames(data, owner)
+	if err != nil {
+		return err
+	}
+
+	createdLoader := false
 	if e.loader == 0 {
 		var loader uintptr
 		if hr := call(e.factory5, factory5CreateInMemoryFontFileLoader, uintptr(unsafe.Pointer(&loader))); failed(hr) {
@@ -32,32 +50,20 @@ func (e *dwrite) register(data []byte, family string) error {
 			return fmt.Errorf("etch: cannot add font (HRESULT %#08x)", uint32(hr))
 		}
 		e.loader = loader
+		createdLoader = true
 	}
-	// With an owner, the loader keeps a pointer to the data rather than
-	// a copy of it (fontData). DirectWrite AddRefs owner on success; our
-	// temporary caller ref is dropped right after the call so failed
-	// registrations or closed engines unpin data automatically.
-	owner := acquireFontData(data)
+	dropEmptyLoader := func() {
+		if createdLoader && len(e.app) == 0 && e.loader != 0 {
+			call(e.factory, factoryUnregisterFontFileLoader, e.loader)
+			release(e.loader)
+			e.loader = 0
+		}
+	}
+
 	var file uintptr
-	hr := call(e.loader, loaderCreateInMemoryFontFileReference, e.factory, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), owner, uintptr(unsafe.Pointer(&file)))
-	fontOwnerRelease(owner)
-	if failed(hr) {
+	if hr := call(e.loader, loaderCreateInMemoryFontFileReference, e.factory, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), owner, uintptr(unsafe.Pointer(&file))); failed(hr) {
+		dropEmptyLoader()
 		return fmt.Errorf("etch: cannot add font (HRESULT %#08x)", uint32(hr))
-	}
-	set, err := e.fileSet(file)
-	if err != nil {
-		release(file)
-		return err
-	}
-	var names []string
-	if one, err := e.collectionOf(set); err == nil {
-		names = familyNames(one)
-		release(one)
-	}
-	if len(names) == 0 {
-		release(set)
-		release(file)
-		return errors.New("etch: cannot add font: not a font DirectWrite reads")
 	}
 	// A family the app gives holds only the files registered under it, as
 	// on macOS: their faces again, under it rather than their own family,
@@ -72,19 +78,27 @@ func (e *dwrite) register(data []byte, family string) error {
 		if a, ok := e.aliases[strings.ToLower(family)]; ok {
 			alias = a
 		}
-		if font.given = givenFaces(set, alias); len(font.given) == 0 {
-			release(set)
+		set, err := e.fileSet(file)
+		if err != nil {
 			release(file)
+			dropEmptyLoader()
+			return err
+		}
+		font.given = givenFaces(set, alias)
+		release(set)
+		if len(font.given) == 0 {
+			release(file)
+			dropEmptyLoader()
 			return errors.New("etch: cannot add font under another family name")
 		}
 	}
-	release(set)
 	coll, err := e.newCollection(append(e.app, font))
 	if err != nil {
 		for _, f := range font.given {
 			release(f.ref)
 		}
 		release(file)
+		dropEmptyLoader()
 		return err
 	}
 	e.app = append(e.app, font)
@@ -120,6 +134,46 @@ func (e *dwrite) register(data []byte, family string) error {
 	clear(e.wholes)
 	clear(e.wrapFonts)
 	return nil
+}
+
+// probeFontNames validates data with a short-lived in-memory font file loader
+// and returns its English family names. Unregistering and releasing the
+// temporary loader ensures invalid buffers do not remain pinned inside e.loader.
+func (e *dwrite) probeFontNames(data []byte, owner uintptr) ([]string, error) {
+	var loader uintptr
+	if hr := call(e.factory5, factory5CreateInMemoryFontFileLoader, uintptr(unsafe.Pointer(&loader))); failed(hr) {
+		return nil, fmt.Errorf("etch: cannot add font (HRESULT %#08x)", uint32(hr))
+	}
+	if hr := call(e.factory, factoryRegisterFontFileLoader, loader); failed(hr) {
+		release(loader)
+		return nil, fmt.Errorf("etch: cannot add font (HRESULT %#08x)", uint32(hr))
+	}
+	defer func() {
+		call(e.factory, factoryUnregisterFontFileLoader, loader)
+		release(loader)
+	}()
+
+	var file uintptr
+	if hr := call(loader, loaderCreateInMemoryFontFileReference, e.factory, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), owner, uintptr(unsafe.Pointer(&file))); failed(hr) {
+		return nil, fmt.Errorf("etch: cannot add font (HRESULT %#08x)", uint32(hr))
+	}
+	defer release(file)
+
+	set, err := e.fileSet(file)
+	if err != nil {
+		return nil, err
+	}
+	defer release(set)
+
+	var names []string
+	if one, err := e.collectionOf(set); err == nil {
+		names = familyNames(one)
+		release(one)
+	}
+	if len(names) == 0 {
+		return nil, errors.New("etch: cannot add font: not a font DirectWrite reads")
+	}
+	return names, nil
 }
 
 // fontData tracks per-buffer COM IUnknown owners (fontBufferOwner) passed to
@@ -201,7 +255,7 @@ func fontOwnerQueryInterface(this, iid, out uintptr) uintptr {
 	if out == 0 {
 		return 0x80004003 // E_POINTER
 	}
-	if iid != 0 && *(*guid)(ptr(iid)) == iidIUnknown {
+	if this != 0 && iid != 0 && *(*guid)(ptr(iid)) == iidIUnknown {
 		fontOwnerAddRef(this)
 		*(*uintptr)(ptr(out)) = this
 		return 0
@@ -211,6 +265,9 @@ func fontOwnerQueryInterface(this, iid, out uintptr) uintptr {
 }
 
 func fontOwnerAddRef(this uintptr) uintptr {
+	if this == 0 {
+		return 0
+	}
 	return uintptr(uint32((*fontBufferOwner)(ptr(this)).refs.Add(1)))
 }
 

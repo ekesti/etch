@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+	"time"
 
 	"golang.org/x/image/font/gofont/gomono"
 )
@@ -37,7 +38,7 @@ func TestDWriteRegisterKeepsFontDataInPlace(t *testing.T) {
 	}
 	var systems []*System
 	for i := range 3 {
-		s := newSystem()
+		s := New()
 		if i == 0 {
 			s.mu.Lock()
 			added := s.engine().(*dwrite).factory5 != 0
@@ -73,13 +74,22 @@ func TestDWriteRegisterKeepsFontDataInPlace(t *testing.T) {
 	}
 
 	// Closing every engine that registered data must drop all COM refs and unpin it.
+	// Forget cached layouts/fonts before closing so no live *Font pins an
+	// IDWriteFontFace, then allow GC cleanups to release unreachable Fonts.
 	for _, s := range systems {
+		s.Forget()
 		s.closeEngine()
+	}
+	systems = nil
+	deadline := time.Now().Add(2 * time.Second)
+	for ownerRefs(&data[0]) != 0 && time.Now().Before(deadline) {
+		runtime.GC()
+		runtime.Gosched()
+		time.Sleep(10 * time.Millisecond)
 	}
 	if got := ownerRefs(&data[0]); got != 0 {
 		t.Errorf("font buffer remained pinned after closing all engines: refs=%d", got)
 	}
-	runtime.KeepAlive(systems)
 }
 
 func TestDWriteClearTypeAliasedAndBounds(t *testing.T) {
@@ -104,7 +114,7 @@ func TestDWriteClearTypeAliasedAndBounds(t *testing.T) {
 
 func TestDWriteSerifCJKFallback(t *testing.T) {
 	t.Parallel()
-	s := newSystem()
+	s := New()
 	defer s.closeEngine()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -144,7 +154,7 @@ func TestDWriteSerifCJKFallback(t *testing.T) {
 
 func TestDWriteSpanFallbackList(t *testing.T) {
 	t.Parallel()
-	s := newSystem()
+	s := New()
 	defer s.closeEngine()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -196,7 +206,7 @@ func TestDWriteWantsEmojiPresentationAndKeycap(t *testing.T) {
 		}
 	}
 
-	s := newSystem()
+	s := New()
 	defer s.closeEngine()
 	// Keycap emoji cluster should keep emoji presentation and not degrade to plain monochrome '1'.
 	l := s.Layout(Params{Text: "1\uFE0F\u20E3", Style: Style{Size: 24}})

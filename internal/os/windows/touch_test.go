@@ -77,18 +77,28 @@ func TestFingerMessages(t *testing.T) {
 			name:  "drag",
 			msgs:  []msg{down(7, primary, 100, 200, 0), move(7, 100, 190), move(7, 100, 150), up(7, 0, 100, 150, 300)},
 			taken: []bool{true, true, true, true},
-			want:  []driver.SurfaceEventKind{touchDown, touchMove, scroll, touchMove, scroll, touchUp, leave},
+			want:  []driver.SurfaceEventKind{touchDown, touchMove, scroll, touchMove, scroll, touchUp, scroll, leave},
 			check: func(t *testing.T, evs []driver.SurfaceEvent) {
 				// Past the slop, the content follows the finger from
-				// where it landed.
+				// where it landed, ending with a zero-delta ScrollPhaseEnded
+				// event on finger lift (Gate G-11).
 				var dy float64
+				var phases []driver.ScrollPhase
 				for _, ev := range evs {
 					if ev.Kind == scroll {
 						if !ev.Precise || ev.Pointer != driver.PointerTouch {
 							t.Errorf("scroll %+v: not precise, or not a finger's", ev)
 						}
+						phases = append(phases, ev.ScrollPhase)
 						dy += ev.DY
+						if ev.ScrollPhase == driver.ScrollPhaseEnded && (ev.DX != 0 || ev.DY != 0) {
+							t.Errorf("ended scroll %+v: non-zero delta", ev)
+						}
 					}
+				}
+				wantPhases := []driver.ScrollPhase{driver.ScrollPhaseBegan, driver.ScrollPhaseChanged, driver.ScrollPhaseEnded}
+				if !slices.Equal(phases, wantPhases) {
+					t.Errorf("scroll phases = %v, want %v", phases, wantPhases)
 				}
 				if dy != 50 {
 					t.Errorf("scrolled %v, want 50", dy)
@@ -128,7 +138,25 @@ func TestFingerMessages(t *testing.T) {
 				move(8, 300, 200), up(8, 0, 300, 200, 100), up(7, 0, 100, 200, 110),
 			},
 			taken: []bool{true, true, true, true, true},
-			want:  []driver.SurfaceEventKind{touchDown, touchDown, touchMove, scroll, zoom, touchUp, touchUp, leave},
+			want:  []driver.SurfaceEventKind{touchDown, touchDown, touchMove, scroll, zoom, touchUp, touchUp, scroll, leave},
+			check: func(t *testing.T, evs []driver.SurfaceEvent) {
+				var phases []driver.ScrollPhase
+				for _, ev := range evs {
+					if ev.Kind == scroll {
+						if !ev.Precise || ev.Pointer != driver.PointerTouch {
+							t.Errorf("scroll %+v: not precise, or not a finger's", ev)
+						}
+						phases = append(phases, ev.ScrollPhase)
+						if ev.ScrollPhase == driver.ScrollPhaseEnded && (ev.DX != 0 || ev.DY != 0) {
+							t.Errorf("ended scroll %+v: non-zero delta", ev)
+						}
+					}
+				}
+				wantPhases := []driver.ScrollPhase{driver.ScrollPhaseBegan, driver.ScrollPhaseEnded}
+				if !slices.Equal(phases, wantPhases) {
+					t.Errorf("pinch scroll phases = %v, want %v", phases, wantPhases)
+				}
+			},
 		},
 		{
 			name:  "canceled",
