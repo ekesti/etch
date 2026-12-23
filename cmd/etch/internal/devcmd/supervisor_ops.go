@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -491,6 +492,43 @@ func (s *devSupervisor) printProbeSummary() {
 	s.ui.mu.Unlock()
 }
 
+func setEnvVar(env []string, key, val string) []string {
+	prefix := key + "="
+	for i, kv := range env {
+		eq := strings.IndexByte(kv, '=')
+		if eq <= 0 {
+			continue
+		}
+		k := kv[:eq]
+		match := k == key
+		if runtime.GOOS == "windows" {
+			match = strings.EqualFold(k, key)
+		}
+		if match {
+			env[i] = prefix + val
+			return env
+		}
+	}
+	return append(env, prefix+val)
+}
+
+func (s *devSupervisor) buildChildEnv(base []string, statePath string) []string {
+	env := slices.Clone(base)
+	env = setEnvVar(env, "ETCH_DEV", "1")
+	env = setEnvVar(env, "ETCH_DEV_SUPERVISED", "1")
+	env = setEnvVar(env, "ETCH_DEV_CTL", s.cfg.CtlAddr)
+	env = setEnvVar(env, "ETCH_PROBE_ADDR", s.cfg.CtlAddr)
+	env = setEnvVar(env, "ETCH_PROBE", s.cfg.ProbeMask)
+	env = setEnvVar(env, "ETCH_PROBE_OVERLAY", s.cfg.Overlay)
+	if s.cfg.LiveHostAddr != "" {
+		env = setEnvVar(env, "ETCH_DEV_HOST", s.cfg.LiveHostAddr)
+	}
+	if statePath != "" {
+		env = setEnvVar(env, "ETCH_DEV_STATE", statePath)
+	}
+	return env
+}
+
 func (s *devSupervisor) startChild(statePath string) (int, error) {
 	cmd := exec.Command(s.activeBin, s.cfg.AppArgs...)
 	cmd.Dir = s.cfg.WorkDir
@@ -499,21 +537,7 @@ func (s *devSupervisor) startChild(statePath string) (int, error) {
 	cmd.Stderr = io.MultiWriter(s.ui.wrappedStderr(), stderrTail)
 	configureChildCmd(cmd)
 
-	env := os.Environ()
-	env = append(env,
-		"ETCH_DEV=1",
-		"ETCH_DEV_CTL="+s.cfg.CtlAddr,
-		"ETCH_PROBE_ADDR="+s.cfg.CtlAddr,
-		"ETCH_PROBE="+s.cfg.ProbeMask,
-		"ETCH_PROBE_OVERLAY="+s.cfg.Overlay,
-	)
-	if s.cfg.LiveHostAddr != "" {
-		env = append(env, "ETCH_DEV_HOST="+s.cfg.LiveHostAddr)
-	}
-	if statePath != "" {
-		env = append(env, "ETCH_DEV_STATE="+statePath)
-	}
-	cmd.Env = env
+	cmd.Env = s.buildChildEnv(os.Environ(), statePath)
 
 	if err := cmd.Start(); err != nil {
 		return 0, err

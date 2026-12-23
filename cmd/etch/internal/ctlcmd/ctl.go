@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"ekesti.dev/etch/internal/rt/probe/ctl"
@@ -392,14 +393,21 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				enterInteractive = false
 			}
 			if enterInteractive {
+				var clMu sync.Mutex
 				highlightFn := func(id uint64) {
+					clMu.Lock()
+					defer clMu.Unlock()
 					if id == 0 {
+						cl.SetCommandTimeout(200 * time.Millisecond)
 						_, _ = cl.Command("highlight off")
+						cl.SetCommandTimeout(opts.timeout)
 						return
 					}
 					_, _ = cl.Command(fmt.Sprintf("highlight %d", id))
 				}
 				refreshFn := func() ([]ctlTreeNode, error) {
+					clMu.Lock()
+					defer clMu.Unlock()
 					r, derr := cl.Command("tree")
 					if derr != nil {
 						return nil, derr

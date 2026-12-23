@@ -37,8 +37,9 @@ var (
 	regMenuShortcuts regList[MenuShortcutHook]
 	regHookList      regList[Hooks]
 
-	activeMu     sync.Mutex
-	activeServer atomic.Pointer[Server]
+	activeMu             sync.Mutex
+	activeServer         atomic.Pointer[Server]
+	activeAutoRegistered bool
 )
 
 type regItem[T any] struct {
@@ -527,6 +528,10 @@ func Active() *Server {
 	return activeServer.Load()
 }
 
+func isSupervisedDevProcess() bool {
+	return strings.TrimSpace(os.Getenv("ETCH_DEV_SUPERVISED")) != ""
+}
+
 // StartEnv starts the process-singleton control Server if ETCH_DEV_CTL or
 // ETCH_PROBE_ADDR is set, using rec (or probe.Default() when nil) and dynamic
 // process hooks. Calling StartEnv repeatedly while active returns the same Server.
@@ -549,7 +554,8 @@ func StartEnv(rec *probe.Recorder) (*Server, error) {
 		return nil, err
 	}
 	activeServer.Store(s)
-	if shouldAutoRegisterSession() && strings.TrimSpace(os.Getenv("ETCH_DEV_SUPERVISED")) == "" {
+	activeAutoRegistered = false
+	if shouldAutoRegisterSession() && !isSupervisedDevProcess() {
 		wd, _ := os.Getwd()
 		app := ""
 		if len(os.Args) > 0 {
@@ -563,6 +569,7 @@ func StartEnv(rec *probe.Recorder) (*Server, error) {
 			Mode:      "app",
 			StartedAt: time.Now().UnixNano(),
 		})
+		activeAutoRegistered = true
 	}
 	return s, nil
 }
@@ -572,10 +579,12 @@ func CloseActive() error {
 	activeMu.Lock()
 	defer activeMu.Unlock()
 	s := activeServer.Swap(nil)
+	wasRegistered := activeAutoRegistered
+	activeAutoRegistered = false
 	if s == nil {
 		return nil
 	}
-	if shouldAutoRegisterSession() {
+	if wasRegistered && shouldAutoRegisterSession() && !isSupervisedDevProcess() {
 		_ = UnregisterSession(os.Getpid(), s.Addr())
 	}
 	return s.Close()

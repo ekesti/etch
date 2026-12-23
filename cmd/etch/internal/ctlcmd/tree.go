@@ -5,8 +5,11 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"ekesti.dev/etch/cmd/etch/internal/term"
 )
@@ -331,10 +334,14 @@ type treeBrowser struct {
 	filter        string
 	filterMode    bool
 	liveHighlight bool
+	highMu        sync.Mutex
 	lastHighID    uint64
+	outMu         sync.Mutex
+	stopping      atomic.Bool
 	statusMsg     string
 	highlightFn   func(id uint64)
 	refreshFn     func() ([]ctlTreeNode, error)
+	onBeforeClear func()
 }
 
 func newTreeBrowser(
@@ -389,41 +396,131 @@ func runInteractiveTree(
 	refreshFn func() ([]ctlTreeNode, error),
 ) int {
 	w, h := term.Size(int(os.Stdout.Fd()))
-	restore, ok := term.EnterRawMode(int(os.Stdin.Fd()))
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, interactiveTreeSignals()...)
+	defer signal.Stop(sigCh)
+
+	return runInteractiveTreeWith(
+		os.Stdin,
+		os.Stdout,
+		w,
+		h,
+		nodes,
+		st,
+		initialFilter,
+		highlightFn,
+		refreshFn,
+		func() (func(), bool) { return term.EnterRawModeNoISIG(int(os.Stdin.Fd())) },
+		sigCh,
+		os.Exit,
+	)
+}
+
+func runInteractiveTreeWith(
+	in io.Reader,
+	out io.Writer,
+	w, h int,
+	nodes []ctlTreeNode,
+	st term.Styler,
+	initialFilter string,
+	highlightFn func(id uint64),
+	refreshFn func() ([]ctlTreeNode, error),
+	enterRaw func() (func(), bool),
+	sigCh <-chan os.Signal,
+	exitFn func(int),
+) int {
+	restore, ok := enterRaw()
 	if !ok {
-		fmt.Println(formatTreeHuman(nodes, st, ctlFormatOpts{Filter: initialFilter, Width: w}))
+		_, _ = fmt.Fprintln(out, formatTreeHuman(nodes, st, ctlFormatOpts{Filter: initialFilter, Width: w}))
 		return 0
 	}
-	defer restore()
 
-	_, _ = io.WriteString(os.Stdout, "\x1b[?1049h\x1b[?25l")
-	defer func() {
-		_, _ = io.WriteString(os.Stdout, "\x1b[?25h\x1b[?1049l")
-	}()
-
-	tb := newTreeBrowser(os.Stdin, os.Stdout, st, w, h, nodes, highlightFn, refreshFn)
+	tb := newTreeBrowser(in, out, st, w, h, nodes, highlightFn, refreshFn)
 	tb.filter = initialFilter
+
+	var restoreOnce sync.Once
+	restoreTerm := func() {
+		restoreOnce.Do(func() {
+			tb.outMu.Lock()
+			tb.stopping.Store(true)
+			_, _ = io.WriteString(out, "\x1b[?25h\x1b[?1049l")
+			restore()
+			tb.outMu.Unlock()
+		})
+	}
+	tb.onBeforeClear = restoreTerm
+
+	tb.outMu.Lock()
+	_, _ = io.WriteString(out, "\x1b[?1049h\x1b[?25l")
+	tb.outMu.Unlock()
+
+	// Restore terminal state BEFORE any network I/O (LIFO defer order).
+	defer tb.clearHighlight()
+	defer restoreTerm()
+
+	doneCh := make(chan struct{})
+	var sigWG sync.WaitGroup
+	if sigCh != nil {
+		sigWG.Add(1)
+		go func() {
+			defer sigWG.Done()
+			select {
+			case sig, ok := <-sigCh:
+				if !ok {
+					return
+				}
+				restoreTerm()
+				tb.clearHighlight()
+				if exitFn != nil {
+					exitFn(interactiveSignalExitCode(sig))
+				}
+			case <-doneCh:
+			}
+		}()
+	}
+
 	tb.run()
+	close(doneCh)
+	sigWG.Wait()
 	return 0
+}
+
+func (tb *treeBrowser) clearHighlight() {
+	if tb == nil || tb.highlightFn == nil {
+		return
+	}
+	tb.highMu.Lock()
+	defer tb.highMu.Unlock()
+	tb.stopping.Store(true)
+	if tb.lastHighID != 0 {
+		tb.lastHighID = 0
+		tb.highlightFn(0)
+	}
 }
 
 func (tb *treeBrowser) run() {
 	defer func() {
-		if tb.highlightFn != nil && tb.lastHighID != 0 {
-			tb.highlightFn(0)
-			tb.lastHighID = 0
+		if tb.onBeforeClear != nil {
+			tb.onBeforeClear()
 		}
+		tb.clearHighlight()
 	}()
 
 	tb.syncHighlight(tb.rows())
 	tb.render()
 
 	for {
+		if tb.stopping.Load() {
+			return
+		}
 		ev, err := term.ReadKey(tb.in)
 		if err != nil {
 			return
 		}
 		if tb.handleKey(ev) {
+			return
+		}
+		if tb.stopping.Load() {
 			return
 		}
 		tb.render()
@@ -508,10 +605,15 @@ func (tb *treeBrowser) syncHighlight(rows []visibleTreeRow) {
 	if tb.highlightFn == nil {
 		return
 	}
+	tb.highMu.Lock()
+	defer tb.highMu.Unlock()
+	if tb.stopping.Load() {
+		return
+	}
 	if !tb.liveHighlight || len(rows) == 0 {
 		if tb.lastHighID != 0 {
-			tb.highlightFn(0)
 			tb.lastHighID = 0
+			tb.highlightFn(0)
 		}
 		return
 	}
@@ -760,7 +862,11 @@ func (tb *treeBrowser) render() {
 		msg,
 	)
 
-	_, _ = io.WriteString(tb.out, b.String())
+	tb.outMu.Lock()
+	if !tb.stopping.Load() {
+		_, _ = io.WriteString(tb.out, b.String())
+	}
+	tb.outMu.Unlock()
 }
 
 func minInt(a, b int) int {
