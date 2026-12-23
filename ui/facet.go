@@ -112,6 +112,7 @@ type TextOpts struct {
 	Ellipsis                 string
 	Truncate                 TruncateMode
 	NoWrap, NoBreakWords     bool
+	KeepSpaces               bool
 	Align                    TextAlign
 	Justify, Balance, Pretty bool
 	Indent                   float32
@@ -120,9 +121,9 @@ type TextOpts struct {
 
 func (a TextOpts) equal(b TextOpts) bool {
 	return a.MaxLines == b.MaxLines && a.Ellipsis == b.Ellipsis && a.Truncate == b.Truncate &&
-		a.NoWrap == b.NoWrap && a.NoBreakWords == b.NoBreakWords && a.Align == b.Align &&
-		a.Justify == b.Justify && a.Balance == b.Balance && a.Pretty == b.Pretty &&
-		a.Indent == b.Indent && slices.Equal(a.Spans, b.Spans)
+		a.NoWrap == b.NoWrap && a.NoBreakWords == b.NoBreakWords && a.KeepSpaces == b.KeepSpaces &&
+		a.Align == b.Align && a.Justify == b.Justify && a.Balance == b.Balance &&
+		a.Pretty == b.Pretty && a.Indent == b.Indent && slices.Equal(a.Spans, b.Spans)
 }
 
 // ClipMode selects how a layered node clips descendants.

@@ -140,6 +140,9 @@ func buildTextNode(c *Ctx, s string, src *text.Source, style TextStyle) Node {
 
 func (h Node) Size(w, hSize Size) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpSize, sz: w, sz2: hSize})
+		}
 		st := h.c.v.sty(h.id)
 		if st.W != w || st.H != hSize {
 			st.W, st.H = w, hSize
@@ -151,18 +154,31 @@ func (h Node) Size(w, hSize Size) Node {
 func (h Node) Fill() Node { return h.Size(Fill, Fill) }
 func (h Node) W(w Size) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpW, sz: w})
+			h.c.v.withExtSuppress(func() { h.Size(w, h.c.v.sty(h.id).H) })
+			return h
+		}
 		return h.Size(w, h.c.v.sty(h.id).H)
 	}
 	return h
 }
 func (h Node) H(s Size) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpH, sz: s})
+			h.c.v.withExtSuppress(func() { h.Size(h.c.v.sty(h.id).W, s) })
+			return h
+		}
 		return h.Size(h.c.v.sty(h.id).W, s)
 	}
 	return h
 }
 func (h Node) Pad(e Edge) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpPad, edge: e})
+		}
 		st := h.c.v.sty(h.id)
 		next := e
 		if st.PadLogicalMask&1 != 0 {
@@ -183,6 +199,9 @@ func (h Node) PadXY(x, y float32) Node         { return h.Pad(EdgeXY(x, y)) }
 func (h Node) PadTRBL(t, r, b, l float32) Node { return h.Pad(EdgeTRBL(t, r, b, l)) }
 func (h Node) PadStart(dp float32) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpPadStart, f0: dp})
+		}
 		st := h.c.v.sty(h.id)
 		if st.Pad.Left != dp || st.PadLogicalMask&1 == 0 {
 			st.Pad.Left = dp
@@ -194,6 +213,9 @@ func (h Node) PadStart(dp float32) Node {
 }
 func (h Node) PadEnd(dp float32) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpPadEnd, f0: dp})
+		}
 		st := h.c.v.sty(h.id)
 		if st.Pad.Right != dp || st.PadLogicalMask&2 == 0 {
 			st.Pad.Right = dp
@@ -206,6 +228,9 @@ func (h Node) PadEnd(dp float32) Node {
 func (h Node) Gap(dp float32) Node { return h.RowColGap(dp, dp) }
 func (h Node) RowColGap(row, col float32) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpRowColGap, f0: row, f1: col})
+		}
 		if st := h.c.v.sty(h.id); st.GapRow != row || st.GapCol != col {
 			st.GapRow, st.GapCol = row, col
 			if h.c.v.hdr(h.id).FirstChild != 0 {
@@ -218,6 +243,9 @@ func (h Node) RowColGap(row, col float32) Node {
 }
 func (h Node) Align(main, cross Align) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpAlign, u: uint32(main), u2: uint32(cross)})
+		}
 		if st := h.c.v.sty(h.id); st.MainAlign != main || st.CrossAlign != cross {
 			crossChanged := st.CrossAlign != cross
 			st.MainAlign, st.CrossAlign = main, cross
@@ -232,18 +260,31 @@ func (h Node) Align(main, cross Align) Node {
 func (h Node) Center() Node { return h.Align(AlignCenter, AlignCenter) }
 func (h Node) Cross(cross Align) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpCross, u: uint32(cross)})
+			h.c.v.withExtSuppress(func() { h.Align(h.c.v.sty(h.id).MainAlign, cross) })
+			return h
+		}
 		return h.Align(h.c.v.sty(h.id).MainAlign, cross)
 	}
 	return h
 }
 func (h Node) Justify(main Align) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpJustify, u: uint32(main)})
+			h.c.v.withExtSuppress(func() { h.Align(main, h.c.v.sty(h.id).CrossAlign) })
+			return h
+		}
 		return h.Align(main, h.c.v.sty(h.id).CrossAlign)
 	}
 	return h
 }
 func (h Node) AlignSelf(a Align) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpAlignSelf, u: uint32(a)})
+		}
 		h.c.v.sty(h.id).AlignSelf, h.c.v.sty(h.id).HasAlignSelf = a, true
 		h.c.v.markLayoutFacetDirty(h.id)
 	}
@@ -251,6 +292,9 @@ func (h Node) AlignSelf(a Align) Node {
 }
 func (h Node) AlignContent(a Align) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpAlignContent, u: uint32(a)})
+		}
 		h.c.v.sty(h.id).AlignContent = a
 		h.c.v.markLayoutFacetDirty(h.id)
 	}
@@ -258,6 +302,9 @@ func (h Node) AlignContent(a Align) Node {
 }
 func (h Node) MinW(w Size) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpMinW, sz: w})
+		}
 		h.c.v.sty(h.id).MinW = w
 		h.c.v.markLayoutFacetDirty(h.id)
 	}
@@ -265,6 +312,9 @@ func (h Node) MinW(w Size) Node {
 }
 func (h Node) MinH(s Size) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpMinH, sz: s})
+		}
 		h.c.v.sty(h.id).MinH = s
 		h.c.v.markLayoutFacetDirty(h.id)
 	}
@@ -272,6 +322,9 @@ func (h Node) MinH(s Size) Node {
 }
 func (h Node) MaxW(w Size) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpMaxW, sz: w})
+		}
 		h.c.v.sty(h.id).MaxW = w
 		h.c.v.markLayoutFacetDirty(h.id)
 	}
@@ -279,6 +332,9 @@ func (h Node) MaxW(w Size) Node {
 }
 func (h Node) MaxH(s Size) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpMaxH, sz: s})
+		}
 		h.c.v.sty(h.id).MaxH = s
 		h.c.v.markLayoutFacetDirty(h.id)
 	}
@@ -286,6 +342,9 @@ func (h Node) MaxH(s Size) Node {
 }
 func (h Node) Aspect(ratio float32) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpAspect, f0: ratio})
+		}
 		h.c.v.sty(h.id).Aspect = max(ratio, 0)
 		h.c.v.markLayoutFacetDirty(h.id)
 	}
@@ -293,6 +352,9 @@ func (h Node) Aspect(ratio float32) Node {
 }
 func (h Node) Shrink(weight float32) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpShrink, f0: weight})
+		}
 		h.c.v.sty(h.id).Shrink, h.c.v.sty(h.id).HasShrink = max(weight, 0), true
 		h.c.v.markLayoutFacetDirty(h.id)
 	}
@@ -329,6 +391,9 @@ func (h Node) GridAutoFlow(f GridAutoFlow) Node {
 }
 func (h Node) GridPlacement(colStart, rowStart, colSpan, rowSpan int) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpGridPlacement, i: colStart, i2: rowStart, i3: colSpan, i4: rowSpan})
+		}
 		st := h.c.v.sty(h.id)
 		st.GridColStart, st.GridRowStart = int16(max(colStart, 0)), int16(max(rowStart, 0))
 		st.GridColSpan, st.GridRowSpan = uint16(max(colSpan, 1)), uint16(max(rowSpan, 1))
@@ -338,6 +403,14 @@ func (h Node) GridPlacement(colStart, rowStart, colSpan, rowSpan int) Node {
 }
 func (h Node) Span(cols, rows int) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpSpan, i: cols, i2: rows})
+			h.c.v.withExtSuppress(func() {
+				st := h.c.v.sty(h.id)
+				h.GridPlacement(int(st.GridColStart), int(st.GridRowStart), cols, rows)
+			})
+			return h
+		}
 		st := h.c.v.sty(h.id)
 		return h.GridPlacement(int(st.GridColStart), int(st.GridRowStart), cols, rows)
 	}
@@ -346,6 +419,9 @@ func (h Node) Span(cols, rows int) Node {
 func (h Node) Collapsed() Node {
 	if h.ok() {
 		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpCollapsed})
+		}
 		v.hdr(h.id).Flags |= nodeFlagCollapsed
 		if len(v.portals) > 0 {
 			v.portalStackDirty = true
@@ -357,6 +433,9 @@ func (h Node) Collapsed() Node {
 }
 func (h Node) Dir(d Dir) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpDir, u: uint32(d)})
+		}
 		hdr := h.c.v.hdr(h.id)
 		if hdr.Dir != d {
 			hdr.Dir = d
@@ -429,6 +508,9 @@ func (h Node) curText() *textNodeState {
 }
 func (h Node) Pos(x, y float32) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpPos, f0: x, f1: y})
+		}
 		h.c.v.sty(h.id).PosX, h.c.v.sty(h.id).PosY = x, y
 		h.c.v.hdr(h.id).Flags |= nodeFlagExplicitPos | nodeFlagFloat
 		h.c.v.markLayoutFacetDirty(h.id)
@@ -437,6 +519,9 @@ func (h Node) Pos(x, y float32) Node {
 }
 func (h Node) Absolute() Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpAbsolute})
+		}
 		h.c.v.hdr(h.id).Flags |= nodeFlagFloat
 		h.c.v.markLayoutFacetDirty(h.id)
 	}
@@ -444,6 +529,9 @@ func (h Node) Absolute() Node {
 }
 func (h Node) Inset(e Edge) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpInset, edge: e})
+		}
 		st := h.c.v.sty(h.id)
 		st.Inset, st.InsetMask = e, 0xF
 		h.c.v.hdr(h.id).Flags |= nodeFlagFloat
@@ -457,6 +545,9 @@ func (h Node) InsetBottom(dp float32) Node { return h.setInsetBit(2, dp) }
 func (h Node) InsetLeft(dp float32) Node   { return h.setInsetBit(3, dp) }
 func (h Node) setInsetBit(axis uint8, dp float32) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpInsetBit, u: uint32(axis), f0: dp})
+		}
 		st := h.c.v.sty(h.id)
 		ptrs := [4]*float32{&st.Inset.Top, &st.Inset.Right, &st.Inset.Bottom, &st.Inset.Left}
 		*ptrs[axis] = dp
@@ -502,6 +593,9 @@ func (h Node) customLayout(l CustomLayout) Node {
 func (h Node) OnLayout(fn func(bounds, visible geom.RectF)) Node {
 	if h.ok() && fn != nil {
 		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpOnLayout, fn: fn})
+		}
 		if v.sty(h.id).HasOnLayout {
 			fn = chain2(v.onLayouts[h.id], fn)
 		}
@@ -576,11 +670,20 @@ func (h Node) Sticky(opts StickyOpts) Node {
 // invokes fn(&a), and stores the updated metadata via Access(a).
 func (h Node) UpdateAccess(fn func(*Access)) Node {
 	if h.ok() && fn != nil {
+		v := h.c.v
+		isExt := v.isExtTarget(h.id)
+		if isExt {
+			v.recordExtOp(h.id, extOp{kind: extOpUpdateAccess, fn: fn})
+		}
 		var a Access
-		if h.c.v.hdr(h.id).SparseMask&sparseAccess != 0 {
-			a = h.c.v.accesses[h.id]
+		if v.hdr(h.id).SparseMask&sparseAccess != 0 {
+			a = v.accesses[h.id]
 		}
 		fn(&a)
+		if isExt {
+			v.withExtSuppress(func() { h.Access(a) })
+			return h
+		}
 		return h.Access(a)
 	}
 	return h
@@ -602,18 +705,17 @@ func (h Node) Body(fn func()) Node {
 			fn()
 			return h
 		}
-		if n > 0 && h.c.buildFrames[n-1].hasBodyCalled(h.id) {
-			h.c.v.pushParentAppend(h.c, h.id)
-			fn()
-			h.c.v.popParent(h.c)
-			return h
+		if n > 0 {
+			if st := h.c.buildFrames[n-1].findBodyStash(h.id); st != nil {
+				h.c.v.pushParentResume(h.c, h.id, st)
+				fn()
+				h.c.v.popParentBody(h.c)
+				return h
+			}
 		}
 		h.c.v.pushParent(h.c, h.id)
 		fn()
-		h.c.v.popParent(h.c)
-		if n := len(h.c.buildFrames); n > 0 {
-			h.c.buildFrames[n-1].markBodyCalled(h.id)
-		}
+		h.c.v.popParentBody(h.c)
 	}
 	return h
 }

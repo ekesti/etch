@@ -99,14 +99,15 @@ func (v *Root) buildDirty() {
 			}
 			wasDeferredLayout := ss.node != 0 && v.hdr(ss.node).Flags&nodeFlagDeferredLayout != 0
 			baseDepth := len(v.ctx.ctxStack)
-			v.ctx.ctxStack = append(v.ctx.ctxStack, ss.inheritedCtx...)
-			if len(ss.inheritedCtx) > 0 {
+			v.ctx.ctxStack = v.assembleScopeContext(scID, v.ctx.ctxStack)
+			addedCtx := len(v.ctx.ctxStack) > baseDepth
+			if addedCtx {
 				v.ctx.syncEnvCache()
 			}
 			v.runScopeBuild(&v.ctx, scID, false)
-			clear(v.ctx.ctxStack[baseDepth:])
-			v.ctx.ctxStack = v.ctx.ctxStack[:baseDepth]
-			if len(ss.inheritedCtx) > 0 {
+			if addedCtx {
+				clear(v.ctx.ctxStack[baseDepth:])
+				v.ctx.ctxStack = v.ctx.ctxStack[:baseDepth]
 				v.ctx.syncEnvCache()
 			}
 			v.onStandaloneForScopeRebuilt(scID, wasDeferredLayout)
@@ -128,7 +129,9 @@ func (v *Root) runScopeBuild(c *Ctx, scID scopeID, force bool) {
 	ss.readsActiveDrag = false
 	ss.readsDir = false
 	ss.readsEnvMask = 0
+	clear(ss.ctxReads)
 	ss.ctxReads = ss.ctxReads[:0]
+	clear(ss.ctxSubtreeReads)
 	ss.ctxSubtreeReads = ss.ctxSubtreeReads[:0]
 	ss.useCursor = 0
 	ss.motionCursor = 0
@@ -165,9 +168,13 @@ func (v *Root) runScopeBuild(c *Ctx, scID scopeID, force bool) {
 	prevScope := c.curScope
 	prevForce := c.forceRebuild
 	prevInScope := v.inScopeBuild
+	prevCtxBase := c.curScopeCtxBase
 	c.curScope = scID
 	c.forceRebuild = force
+	c.curScopeCtxBase = len(c.ctxStack)
 	v.inScopeBuild = true
+	v.scopes[scID].building = true
+	v.beginScopeExtAttach(scID)
 	if scID >= 2 {
 		v.rebuiltScopes = append(v.rebuiltScopes, scID)
 	} else {
@@ -196,9 +203,12 @@ func (v *Root) runScopeBuild(c *Ctx, scID scopeID, force bool) {
 		buildDur = time.Since(buildStart)
 	}
 
+	v.scopes[scID].building = false
+	v.endScopeExtAttach(scID)
 	v.inScopeBuild = prevInScope
 	c.curScope = prevScope
 	c.forceRebuild = prevForce
+	c.curScopeCtxBase = prevCtxBase
 
 	ss = &v.scopes[scID]
 	if len(ss.unsubs) > 0 || prevUnsubs > 0 {

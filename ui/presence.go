@@ -97,6 +97,23 @@ type PresenceState struct {
 	Closed   bool
 }
 
+type presenceBaseState struct {
+	presenceScope scopeID
+	presenceGen   uint32
+	hasOpacity    bool
+	opacity       float32
+	hasTr         bool
+	tx, ty        float32
+	sx, sy        float32
+	rot           float32
+	hasScale      bool
+	hasRot        bool
+	chOpacity     Channel
+	chX, chY      Channel
+	chSX, chSY    Channel
+	chRot         Channel
+}
+
 type presenceMem struct {
 	v                   *Root
 	ch                  rt.ChannelID
@@ -107,6 +124,7 @@ type presenceMem struct {
 	exiting             bool
 	settled             bool
 	keepMountedRendered bool
+	hadFrom             bool
 }
 
 func (m *presenceMem) bindView(v *Root) {
@@ -333,6 +351,7 @@ func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceSta
 
 		// 2. Sync exiting flag once on Presence's own scope node.
 		v.setNodeExiting(scopeNode, mem.exiting)
+		v.scopes[c.curScope].hasPresenceFrom = hasFrom
 
 		// 3. Render current state.
 		if !mem.mounted {
@@ -342,14 +361,22 @@ func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceSta
 				fn(c, PresenceState{Progress: closedProg, Closed: true})
 				if hasFrom {
 					applyPresenceFrom(c, scopeNode, spec.From, closedProg)
+				} else if mem.hadFrom {
+					restorePresenceFrom(v, scopeNode, c.curScope)
 				}
+				mem.hadFrom = hasFrom
 			} else {
 				mem.keepMountedRendered = false
+				mem.hadFrom = false
 			}
 			return
 		}
 		if !mem.ch.Valid() {
 			fn(c, PresenceState{Progress: ConstChannel(1)})
+			if mem.hadFrom {
+				restorePresenceFrom(v, scopeNode, c.curScope)
+				mem.hadFrom = false
+			}
 			return
 		}
 		presTarget := float32(1)
@@ -370,11 +397,85 @@ func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceSta
 		fn(c, PresenceState{Progress: prog, Entering: entering, Exiting: mem.exiting})
 		if hasFrom {
 			applyPresenceFrom(c, scopeNode, spec.From, prog)
+		} else if mem.hadFrom {
+			restorePresenceFrom(v, scopeNode, c.curScope)
 		}
+		mem.hadFrom = hasFrom
 	})
 }
 
 func channelBound(ch Channel) bool { return ch.ch != 0 || ch.handle != 0 }
+
+func snapshotPresenceBase(v *Root, id NodeID, sc scopeID) presenceBaseState {
+	vis := v.vis(id)
+	base := presenceBaseState{
+		presenceScope: sc,
+		presenceGen:   v.scopes[sc].gen,
+		hasOpacity:    vis.HasOpacity,
+		opacity:       vis.Opacity,
+		sx:            1,
+		sy:            1,
+	}
+	if vis.HasTransform {
+		if tr := v.transforms[id]; tr != nil {
+			base.hasTr = true
+			base.tx, base.ty = tr.tx, tr.ty
+			base.sx, base.sy = tr.sx, tr.sy
+			base.rot = tr.rot
+			base.hasScale, base.hasRot = tr.hasScale, tr.hasRot
+			base.chOpacity = tr.chOpacity
+			base.chX, base.chY = tr.chX, tr.chY
+			base.chSX, base.chSY = tr.chSX, tr.chSY
+			base.chRot = tr.chRot
+		}
+	}
+	return base
+}
+
+func restorePresenceBase(v *Root, id NodeID, base presenceBaseState) {
+	vis := v.vis(id)
+	vis.HasOpacity = base.hasOpacity
+	vis.Opacity = base.opacity
+	if tr := v.transforms[id]; tr != nil {
+		if base.hasTr {
+			tr.tx, tr.ty = base.tx, base.ty
+			tr.sx, tr.sy = base.sx, base.sy
+			tr.rot = base.rot
+			tr.hasScale, tr.hasRot = base.hasScale, base.hasRot
+			tr.chOpacity = base.chOpacity
+			tr.chX, tr.chY = base.chX, base.chY
+			tr.chSX, tr.chSY = base.chSX, base.chSY
+			tr.chRot = base.chRot
+		} else {
+			tr.tx, tr.ty = 0, 0
+			tr.sx, tr.sy = 1, 1
+			tr.rot = 0
+			tr.hasScale, tr.hasRot = false, false
+			tr.chOpacity = Channel{}
+			tr.chX, tr.chY = Channel{}, Channel{}
+			tr.chSX, tr.chSY = Channel{}, Channel{}
+			tr.chRot = Channel{}
+		}
+	}
+}
+
+func restorePresenceFrom(v *Root, parentID NodeID, sc scopeID) {
+	if v == nil || parentID == 0 || len(v.presenceBases) == 0 {
+		return
+	}
+	for ch := v.hdr(parentID).FirstChild; ch != 0; ch = v.hdr(ch).NextSibling {
+		hdr := v.hdr(ch)
+		if hdr.Kind == nodeScope {
+			restorePresenceFrom(v, ch, sc)
+			continue
+		}
+		if base, ok := v.presenceBases[ch]; ok && base.presenceScope == sc {
+			restorePresenceBase(v, ch, base)
+			delete(v.presenceBases, ch)
+			v.markNodeDirty(ch, nodeDirtySubtreeEmit)
+		}
+	}
+}
 
 func applyPresenceFrom(c *Ctx, parentID NodeID, from PresenceVisual, prog Channel) {
 	if c == nil || c.v == nil || parentID == 0 {
@@ -387,104 +488,116 @@ func applyPresenceFrom(c *Ctx, parentID NodeID, from PresenceVisual, prog Channe
 			applyPresenceFrom(c, ch, from, prog)
 			continue
 		}
+		base, hasBase := v.presenceBases[ch]
+		if hasBase && base.presenceScope == c.curScope {
+			restorePresenceBase(v, ch, base)
+		} else {
+			base = snapshotPresenceBase(v, ch, c.curScope)
+			if v.presenceBases == nil {
+				v.presenceBases = make(map[NodeID]presenceBaseState, 4)
+			}
+			v.presenceBases[ch] = base
+		}
 		h := Node{c: c, id: ch, gen: hdr.Gen}
 		vis := v.vis(ch)
 		var tr *transformNodeState
 		if vis.HasTransform {
 			tr = v.transforms[ch]
 		}
-		b := h.Bind()
-		if from.mask&presenceOpacity != 0 {
-			fromOp := clamp01(from.opacity)
-			if tr != nil && channelBound(tr.chOpacity) {
-				presFactor := prog
-				if fromOp != 0 {
-					presFactor = Lerp(c, fromOp, 1, prog)
-				}
-				b = b.Opacity(mulChannels(c, tr.chOpacity, presFactor))
-			} else {
-				targetOp := float32(1)
-				if vis.HasOpacity {
-					targetOp = vis.Opacity
-				}
-				if fromOp == 0 && targetOp == 1 {
-					b = b.Opacity(prog)
-				} else {
-					b = b.Opacity(Lerp(c, fromOp, targetOp, prog))
-				}
-			}
-		}
-		wantSX := from.mask&presenceScaleX != 0
-		wantSY := from.mask&presenceScaleY != 0
-		hasChildSX := tr != nil && channelBound(tr.chSX)
-		hasChildSY := tr != nil && channelBound(tr.chSY)
-		if wantSX && wantSY && !hasChildSX && !hasChildSY {
-			targetSX, targetSY := float32(1), float32(1)
-			if tr != nil && tr.hasScale {
-				targetSX, targetSY = tr.sx, tr.sy
-			}
-			if from.scaleX == from.scaleY && targetSX == targetSY {
-				b = b.Scale(Lerp(c, from.scaleX, targetSX, prog))
-			} else {
-				b = b.ScaleX(Lerp(c, from.scaleX, targetSX, prog)).
-					ScaleY(Lerp(c, from.scaleY, targetSY, prog))
-			}
-		} else {
-			if wantSX {
-				if hasChildSX {
-					b = b.ScaleX(mulChannels(c, tr.chSX, Lerp(c, from.scaleX, 1, prog)))
-				} else {
-					targetSX := float32(1)
-					if tr != nil && tr.hasScale {
-						targetSX = tr.sx
+		v.withExtSuppress(func() {
+			b := h.Bind()
+			if from.mask&presenceOpacity != 0 {
+				fromOp := clamp01(from.opacity)
+				if tr != nil && channelBound(tr.chOpacity) {
+					presFactor := prog
+					if fromOp != 0 {
+						presFactor = Lerp(c, fromOp, 1, prog)
 					}
-					b = b.ScaleX(Lerp(c, from.scaleX, targetSX, prog))
-				}
-			}
-			if wantSY {
-				if hasChildSY {
-					b = b.ScaleY(mulChannels(c, tr.chSY, Lerp(c, from.scaleY, 1, prog)))
+					b = b.Opacity(mulChannels(c, tr.chOpacity, presFactor))
 				} else {
-					targetSY := float32(1)
-					if tr != nil && tr.hasScale {
-						targetSY = tr.sy
+					targetOp := float32(1)
+					if vis.HasOpacity {
+						targetOp = vis.Opacity
 					}
-					b = b.ScaleY(Lerp(c, from.scaleY, targetSY, prog))
+					if fromOp == 0 && targetOp == 1 {
+						b = b.Opacity(prog)
+					} else {
+						b = b.Opacity(Lerp(c, fromOp, targetOp, prog))
+					}
 				}
 			}
-		}
-		if from.mask&presenceTranslateX != 0 {
-			if tr != nil && channelBound(tr.chX) {
-				b = b.TranslateX(addChannels(c, tr.chX, Lerp(c, from.tx, 0, prog)))
+			wantSX := from.mask&presenceScaleX != 0
+			wantSY := from.mask&presenceScaleY != 0
+			hasChildSX := tr != nil && channelBound(tr.chSX)
+			hasChildSY := tr != nil && channelBound(tr.chSY)
+			if wantSX && wantSY && !hasChildSX && !hasChildSY {
+				targetSX, targetSY := float32(1), float32(1)
+				if tr != nil && tr.hasScale {
+					targetSX, targetSY = tr.sx, tr.sy
+				}
+				if from.scaleX == from.scaleY && targetSX == targetSY {
+					b = b.Scale(Lerp(c, from.scaleX, targetSX, prog))
+				} else {
+					b = b.ScaleX(Lerp(c, from.scaleX, targetSX, prog)).
+						ScaleY(Lerp(c, from.scaleY, targetSY, prog))
+				}
 			} else {
-				targetTX := float32(0)
-				if tr != nil {
-					targetTX = tr.tx
+				if wantSX {
+					if hasChildSX {
+						b = b.ScaleX(mulChannels(c, tr.chSX, Lerp(c, from.scaleX, 1, prog)))
+					} else {
+						targetSX := float32(1)
+						if tr != nil && tr.hasScale {
+							targetSX = tr.sx
+						}
+						b = b.ScaleX(Lerp(c, from.scaleX, targetSX, prog))
+					}
 				}
-				b = b.TranslateX(Lerp(c, from.tx, targetTX, prog))
-			}
-		}
-		if from.mask&presenceTranslateY != 0 {
-			if tr != nil && channelBound(tr.chY) {
-				b = b.TranslateY(addChannels(c, tr.chY, Lerp(c, from.ty, 0, prog)))
-			} else {
-				targetTY := float32(0)
-				if tr != nil {
-					targetTY = tr.ty
+				if wantSY {
+					if hasChildSY {
+						b = b.ScaleY(mulChannels(c, tr.chSY, Lerp(c, from.scaleY, 1, prog)))
+					} else {
+						targetSY := float32(1)
+						if tr != nil && tr.hasScale {
+							targetSY = tr.sy
+						}
+						b = b.ScaleY(Lerp(c, from.scaleY, targetSY, prog))
+					}
 				}
-				b = b.TranslateY(Lerp(c, from.ty, targetTY, prog))
 			}
-		}
-		if from.mask&presenceRotate != 0 {
-			if tr != nil && channelBound(tr.chRot) {
-				b = b.Rotate(addChannels(c, tr.chRot, Lerp(c, from.rot, 0, prog)))
-			} else {
-				targetRot := float32(0)
-				if tr != nil && tr.hasRot {
-					targetRot = tr.rot
+			if from.mask&presenceTranslateX != 0 {
+				if tr != nil && channelBound(tr.chX) {
+					b = b.TranslateX(addChannels(c, tr.chX, Lerp(c, from.tx, 0, prog)))
+				} else {
+					targetTX := float32(0)
+					if tr != nil {
+						targetTX = tr.tx
+					}
+					b = b.TranslateX(Lerp(c, from.tx, targetTX, prog))
 				}
-				b = b.Rotate(Lerp(c, from.rot, targetRot, prog))
 			}
-		}
+			if from.mask&presenceTranslateY != 0 {
+				if tr != nil && channelBound(tr.chY) {
+					b = b.TranslateY(addChannels(c, tr.chY, Lerp(c, from.ty, 0, prog)))
+				} else {
+					targetTY := float32(0)
+					if tr != nil {
+						targetTY = tr.ty
+					}
+					b = b.TranslateY(Lerp(c, from.ty, targetTY, prog))
+				}
+			}
+			if from.mask&presenceRotate != 0 {
+				if tr != nil && channelBound(tr.chRot) {
+					b = b.Rotate(addChannels(c, tr.chRot, Lerp(c, from.rot, 0, prog)))
+				} else {
+					targetRot := float32(0)
+					if tr != nil && tr.hasRot {
+						targetRot = tr.rot
+					}
+					b = b.Rotate(Lerp(c, from.rot, targetRot, prog))
+				}
+			}
+		})
 	}
 }

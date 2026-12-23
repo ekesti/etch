@@ -725,10 +725,10 @@ func (v *Root) realizeDeferredForScope(scID scopeID) {
 	idx := int(ss.forIdx)
 	ss.forDeferred = false
 	id := ss.node
-	hasCtx := len(ss.inheritedCtx) > 0
 	baseDepth := len(v.ctx.ctxStack)
+	v.ctx.ctxStack = v.assembleScopeContext(scID, v.ctx.ctxStack)
+	hasCtx := len(v.ctx.ctxStack) > baseDepth
 	if hasCtx {
-		v.ctx.ctxStack = append(v.ctx.ctxStack, ss.inheritedCtx...)
 		v.ctx.syncEnvCache()
 	}
 	v.runScopeBuild(&v.ctx, scID, false)
@@ -1121,7 +1121,7 @@ func For[T any, K comparable](c *Ctx, items []T, keyFn func(T) K, render func(*C
 // zero L2 rebuilds during in-overscan scrolling). Otherwise it shares For's
 // Fenwick-tree lazy measurement engine.
 func ForN(c *Ctx, count int, render func(*Ctx, int), opts ...ForOpts) {
-	if c == nil || c.v == nil || render == nil || count <= 0 {
+	if c == nil || c.v == nil {
 		return
 	}
 	var o ForOpts
@@ -1132,11 +1132,39 @@ func ForN(c *Ctx, count int, render func(*Ctx, int), opts ...ForOpts) {
 	parentNode := c.curParent
 	if o.UniformExtent > 0 && o.Virtualize != ForVirtualizeNever {
 		if scrollNode, horizontal, canVirt := v.canWindowForParent(parentNode, true); canVirt {
+			if render == nil || count <= 0 {
+				forNUniformWindowEmpty(c, parentNode)
+				return
+			}
 			forNUniformWindow(c, parentNode, scrollNode, horizontal, count, o, render)
 			return
 		}
 	}
+	if render == nil || count <= 0 {
+		forNVariableImpl(c, 0, o, render)
+		return
+	}
 	forNVariableImpl(c, count, o, render)
+}
+
+func forNUniformWindowEmpty(c *Ctx, parentNode NodeID) {
+	v := c.v
+	win := Use[forWindowState](c)
+	if win.scrollNode != 0 {
+		if prevSN := v.scrolls[win.scrollNode]; prevSN != nil {
+			prevSN.forWindows = slices.DeleteFunc(prevSN.forWindows, func(e *forWindowState) bool { return e == win })
+		}
+	}
+	win.v = v
+	win.scrollNode = 0
+	win.parentNode = parentNode
+	win.count = 0
+	win.start, win.end = 0, 0
+	win.render = nil
+	win.fromParentBuild = false
+	Scope(c, func(sc *Ctx) {
+		win.scopeID = sc.curScope
+	})
 }
 
 type forWindowState struct {
@@ -1487,17 +1515,17 @@ func forFenwickImpl[T any](
 		ss.forIdx = int32(i)
 		fl.nodes[i] = id
 
-		// Check ancestor context and Dir changes BEFORE updating ss.inheritedCtx.
+		// Check ancestor context and Dir changes BEFORE updating ss.localCtxDelta.
+		localDelta := ctxStack
+		if c.curScopeCtxBase <= len(localDelta) {
+			localDelta = localDelta[c.curScopeCtxBase:]
+		}
 		if !isNew {
 			if contextsChangedForScope(ss, ctxStack) || v.dirChangedForScope(ss) {
 				ss.dirty = true
 			}
-			if len(ss.inheritedCtx) > 0 || len(ctxStack) > 0 {
-				ss.inheritedCtx = append(ss.inheritedCtx[:0], ctxStack...)
-			}
-		} else if len(ctxStack) > 0 {
-			ss.inheritedCtx = append(ss.inheritedCtx[:0], ctxStack...)
 		}
+		setScopeLocalCtxDelta(ss, localDelta)
 		if !isNew && !ss.dirty && v.takeScopeDirty(scID) {
 			ss.dirty = true
 		}
@@ -1511,11 +1539,11 @@ func forFenwickImpl[T any](
 			fl.extents[i], fl.itemState[i] = 0, forItemUnmeasured
 		} else {
 			if !isNew && !ss.forDeferred && !ss.dirty && !force {
-				for _, kid := range ss.ctxReads {
-					c.recordContextRead(kid)
+				for _, snap := range ss.ctxReads {
+					propagateContextSubtreeRead(v, scID, snap)
 				}
-				for _, kid := range ss.ctxSubtreeReads {
-					propagateContextSubtreeRead(v, c.curScope, kid)
+				for _, snap := range ss.ctxSubtreeReads {
+					propagateContextSubtreeRead(v, scID, snap)
 				}
 				if ss.readsDir {
 					v.recordDirRead(c.curScope)

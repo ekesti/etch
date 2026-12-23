@@ -620,7 +620,8 @@ func (v *Root) textParamsForRTL(tx *textNodeState, maxW float32, rtl bool) text.
 		Text: tx.str, Style: style, Width: maxW, MaxLines: maxLines,
 		Ellipsis: tx.opts.Ellipsis, TruncateMiddle: tx.opts.Truncate == TruncateMiddle,
 		TruncateStart: tx.opts.Truncate == TruncateStart, NoWrap: tx.opts.NoWrap,
-		NoBreakWords: tx.opts.NoBreakWords, Align: tx.opts.Align, Justify: tx.opts.Justify,
+		NoBreakWords: tx.opts.NoBreakWords, KeepSpaces: tx.opts.KeepSpaces,
+		Align: tx.opts.Align, Justify: tx.opts.Justify,
 		Balance: tx.opts.Balance, Pretty: tx.opts.Pretty, Indent: tx.opts.Indent,
 		RTL: rtl, Spans: spans,
 	}

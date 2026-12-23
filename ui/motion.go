@@ -440,11 +440,25 @@ func resolveScrollSettleTarget(fe floatExpr, curVal float32) (target float32, ha
 }
 
 func OnSettle(c *Ctx, f Channel, fn func()) {
-	if c == nil || c.v == nil || c.v.surf == nil || fn == nil {
+	if c == nil || c.v == nil || c.v.surf == nil {
+		return
+	}
+	obs := Use(c, func(o *settleObserver) {
+		o.v = c.v
+		o.scope = c.curScope
+	})
+	obs.v = c.v
+	obs.disposed = false
+	obs.scope = c.curScope
+	if fn == nil {
+		obs.unregister()
+		obs.ch, obs.fn, obs.armed, obs.fired, obs.hasTarget, obs.target = 0, nil, false, false, false, 0
 		return
 	}
 	ch, curVal, ok := c.v.resolveLiveChannel(f, c)
 	if !ok || !ch.Valid() {
+		obs.unregister()
+		obs.ch, obs.fn, obs.armed, obs.fired, obs.hasTarget, obs.target = 0, nil, false, false, false, 0
 		return
 	}
 	target := curVal
@@ -472,15 +486,6 @@ func OnSettle(c *Ctx, f Channel, fn func()) {
 			}
 		}
 	}
-	obs := Use(c, func(o *settleObserver) {
-		o.v = c.v
-		o.ch = ch
-		o.scope = c.curScope
-		o.target = target
-		o.hasTarget = hasTarget
-	})
-	obs.disposed = false
-	obs.scope = c.curScope
 	bank := c.v.surf.ChannelBank()
 	bankActive := bank.IsActive(ch)
 	active := bankActive || pendingScrollAnim
@@ -585,6 +590,9 @@ func makeExprFloat(c *Ctx, op rt.ExprOp, argA, argB, argT Channel, valA, valB, c
 	chT, _ := res(argT, 0)
 	sl, _ := c.acquireMotionSlot(rt.ChanExpr, cur)
 	if (!chA.Valid() && !chB.Valid() && !chT.Valid()) || sl == nil || !sl.ch.Valid() {
+		return Channel{val: cur}
+	}
+	if sl.ch == chA || sl.ch == chB || sl.ch == chT {
 		return Channel{val: cur}
 	}
 	c.v.surf.SetExpr(sl.ch, op, chA, chB, chT, va, vb)

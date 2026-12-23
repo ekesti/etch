@@ -244,7 +244,7 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 		}
 		var routerCap NodeID
 		if v.surf != nil && v.surf.Router() != nil {
-			routerCap = v.resolveLiveNode(v.surf.Router().Captured(), 0)
+			routerCap = v.resolveLiveNode(v.surf.Router().Captured(), v.surf.Router().CapturedGen())
 		}
 		target := cmp.Or(v.capturedNodeID(), routerCap)
 		if target == 0 {
@@ -283,6 +283,20 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 			}
 			if !handled && v.capturedNodeID() == 0 {
 				v.armPendingDrag(target, ev)
+			}
+		} else if ev.Button == 0 && (prevented || lh.FocusChanged) && v.surf != nil {
+			// Ensure L1 focus state never drifts from authoritative L2 focus when
+			// OnPointerDown calls PreventDefault() (e.g. toolbar buttons keeping editor focus).
+			fid := v.focusedID()
+			var fgen uint32
+			fvis := false
+			if fid != 0 {
+				fgen = v.focused.gen
+				fvis = v.focusVisible
+			}
+			sfID, sfGen, sfVis := v.surf.FocusState()
+			if sfID != uint64(fid) || sfGen != fgen || sfVis != fvis {
+				v.surf.SetFocusState(uint64(fid), fgen, fvis)
 			}
 		}
 		v.syncTextInputIfFocused()

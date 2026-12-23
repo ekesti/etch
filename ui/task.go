@@ -80,10 +80,14 @@ func (t *taskSlot[K]) sync(c *Ctx, key K, fn func(context.Context)) bool {
 // Communication back to the UI flows through goroutine-safe primitives such as
 // State[T].Set / State[T].Touch; never retain *Ctx inside fn.
 func Task[K comparable](c *Ctx, key K, fn func(ctx context.Context)) {
-	if c == nil || c.v == nil || c.curScope == 0 || fn == nil {
+	if c == nil || c.v == nil || c.curScope == 0 {
 		return
 	}
 	slot := Use[taskSlot[K]](c)
+	if fn == nil {
+		slot.cancelActive("disabled")
+		return
+	}
 	slot.sync(c, key, fn)
 }
 

@@ -436,8 +436,8 @@ func (v *Root) OpenFlyout(spec FlyoutSpec, root func(*Ctx)) *Flyout {
 	var inherited []contextEntry
 	if len(v.ctx.ctxStack) > 0 {
 		inherited = slices.Clone(v.ctx.ctxStack)
-	} else if sc := v.dispatchScope; sc != 0 && int(sc) < len(v.scopes) && len(v.scopes[sc].inheritedCtx) > 0 {
-		inherited = slices.Clone(v.scopes[sc].inheritedCtx)
+	} else if sc := v.dispatchScope; sc != 0 && int(sc) < len(v.scopes) && v.scopes[sc].alive {
+		inherited = v.assembleScopeContext(sc, nil)
 	}
 	wrappedRoot := root
 	if len(inherited) > 0 {

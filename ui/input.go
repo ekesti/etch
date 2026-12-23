@@ -112,6 +112,13 @@ func (v *Root) inputAux(create bool) *viewInputAux {
 func (v *Root) setCapturedNode(id NodeID) {
 	if aux := v.inputAux(id != 0); aux != nil {
 		aux.captured = v.liveHandle(id)
+		if v.surf != nil && v.surf.Router() != nil {
+			if aux.captured.valid() {
+				v.surf.Router().SetCaptured(uint64(aux.captured.id), aux.captured.gen)
+			} else {
+				v.surf.Router().ClearCapture()
+			}
+		}
 	}
 }
 func (v *Root) capturedNodeID() NodeID {

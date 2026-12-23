@@ -648,6 +648,9 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 	if in != nil && in.hasInput && in.input.OnScroll != nil {
 		hitFlags |= hit.FlagScrollHandler
 	}
+	if hdr.Flags&nodeFlagPortal != 0 && hitFlags&hit.FlagOpaque != 0 && hitFlags&hit.FlagPassThrough == 0 {
+		hitFlags |= hit.FlagPortalBarrier
+	}
 	wantsHit := hitFlags&^hit.FlagPassThrough != 0 || in != nil
 	if effZ != 0 {
 		hitFlags |= hit.FlagExplicitZ

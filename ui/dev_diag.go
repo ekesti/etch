@@ -325,7 +325,7 @@ func (v *Root) devRecordScopeRebuild(sc scopeID, nodeCount int, buildDur time.Du
 		reason := probe.ReasonDirtyScope
 		if trig == "env" {
 			reason = probe.ReasonEnvChange
-		} else if strings.Contains(trig, "state") {
+		} else if strings.Contains(strings.ToLower(trig), "state") {
 			reason = probe.ReasonStateMutation
 		}
 		rec.RecordScope(v.frameSeq, uint32(sc), reason)

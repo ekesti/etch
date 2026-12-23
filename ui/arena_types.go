@@ -384,9 +384,12 @@ type scopeSlot struct {
 	forList         *forList
 	forIdx          int32
 	forExt          float32
-	inheritedCtx    []contextEntry
-	ctxReads        []uint32
-	ctxSubtreeReads []uint32
+	building        bool
+	hasPresenceFrom bool
+	localCtxDelta   []contextEntry
+	ctxReads        []ctxReadSnap
+	ctxSubtreeReads []ctxReadSnap
+	extTargets      []extTargetEntry
 	unsubs          []scopeSubSlot
 	focusSubs       []focusSubEntry
 	uses            []useSlot

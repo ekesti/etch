@@ -52,8 +52,12 @@ func (h Node) Portal(opts PortalOpts) Node {
 func (h Node) BgBrush(b Brush) Node {
 	if h.ok() {
 		v := h.c.v
-		setNodeSparse(v, h.id, sparseBrush, &v.brushes, b.detached())
-		v.vis(h.id).HasBrush = b.Active()
+		det := b.detached()
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpBgBrush, fn: det})
+		}
+		setNodeSparse(v, h.id, sparseBrush, &v.brushes, det)
+		v.vis(h.id).HasBrush = det.Active()
 		v.markVisualFacetDirty(h.id)
 	}
 	return h
@@ -78,6 +82,9 @@ func (h Node) setColorFacet(col Color, isBg bool) Node {
 		return h
 	}
 	v := h.c.v
+	if v.isExtTarget(h.id) {
+		v.recordExtOp(h.id, extOp{kind: extOpColor, b: isBg, col: col})
+	}
 	if isBg {
 		v.vis(h.id).BgRGBA, v.vis(h.id).HasBg = col.Premul(), true
 	} else {
@@ -115,6 +122,9 @@ func (h Node) Fg(col Color) Node { return h.setColorFacet(col, false) }
 func (h Node) Opacity(alpha float32) Node {
 	if h.ok() {
 		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpOpacity, f0: alpha})
+		}
 		v.vis(h.id).Opacity = clamp01(alpha)
 		v.vis(h.id).HasOpacity = true
 		if v.hdr(h.id).SparseMask&sparseTransform != 0 {
@@ -132,6 +142,9 @@ func (h Node) Radius(r float32) Node { return h.Corners(r, r, r, r) }
 func (h Node) Corners(tl, tr, br, bl float32) Node {
 	if h.ok() {
 		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpCorners, f0: tl, f1: tr, f2: br, f3: bl})
+		}
 		v.vis(h.id).Radii = [4]float32{max(tl, 0), max(tr, 0), max(br, 0), max(bl, 0)}
 		if v.hdr(h.id).SparseMask&sparseTransform != 0 {
 			if xf := v.transforms[h.id]; xf != nil {
@@ -145,6 +158,9 @@ func (h Node) Corners(tl, tr, br, bl float32) Node {
 
 func (h Node) CornerStyle(cs CornerStyle) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpCornerStyle, u: uint32(cs)})
+		}
 		h.c.v.hdr(h.id).CornerStyle = cs
 		h.c.v.markVisualFacetDirty(h.id)
 	}
@@ -168,6 +184,9 @@ func applyBoundBorderWidth(b *Border, tr *transformNodeState) {
 func (h Node) Border(b Border) Node {
 	if h.ok() {
 		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpBorder, fn: b})
+		}
 		prev := v.borders[h.id]
 		if v.hdr(h.id).SparseMask&sparseTransform != 0 {
 			applyBoundBorderWidth(&b, v.transforms[h.id])
@@ -195,6 +214,10 @@ func (h Node) Border(b Border) Node {
 func (h Node) Shadow(shadows ...Shadow) Node {
 	if h.ok() {
 		v := h.c.v
+		if v.isExtTarget(h.id) {
+			cp := append([]Shadow(nil), shadows...)
+			v.recordExtOp(h.id, extOp{kind: extOpShadow, fn: cp})
+		}
 		if len(shadows) == 0 {
 			delSparse(v.shadows, h.id)
 			v.hdr(h.id).SparseMask &^= sparseShadow
@@ -231,6 +254,9 @@ func (h Node) BackdropFilters(filters ...Filter) Node {
 
 func (h Node) Clip(mode ClipMode) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpClip, u: uint32(mode)})
+		}
 		h.c.v.hdr(h.id).ClipMode = mode
 		h.c.v.markVisualFacetDirty(h.id)
 	}
@@ -239,6 +265,9 @@ func (h Node) Clip(mode ClipMode) Node {
 
 func (h Node) Isolate(blend BlendMode) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpIsolate, u: uint32(blend)})
+		}
 		h.c.v.vis(h.id).Blend, h.c.v.vis(h.id).Isolate = blend, true
 		h.c.v.markVisualFacetDirty(h.id)
 	}
@@ -263,34 +292,90 @@ func (h Node) Cache(mode ...CacheMode) Node {
 	return h
 }
 
-func (h Node) setXF(fn func(*transformNodeState)) Node {
+func (h Node) Translate(x, y float32) Node {
 	if h.ok() {
-		fn(h.c.v.ensureTransform(h.id))
-		h.c.v.markVisualFacetDirty(h.id)
+		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpTranslate, f0: x, f1: y})
+		}
+		t := v.ensureTransform(h.id)
+		t.tx, t.ty, t.chX, t.chY = x, y, Channel{}, Channel{}
+		v.markVisualFacetDirty(h.id)
 	}
 	return h
 }
-func (h Node) Translate(x, y float32) Node {
-	return h.setXF(func(t *transformNodeState) { t.tx, t.ty, t.chX, t.chY = x, y, Channel{}, Channel{} })
-}
 func (h Node) TranslateX(x float32) Node {
-	return h.setXF(func(t *transformNodeState) { t.tx, t.chX = x, Channel{} })
+	if h.ok() {
+		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpTranslateX, f0: x})
+		}
+		t := v.ensureTransform(h.id)
+		t.tx, t.chX = x, Channel{}
+		v.markVisualFacetDirty(h.id)
+	}
+	return h
 }
 func (h Node) TranslateY(y float32) Node {
-	return h.setXF(func(t *transformNodeState) { t.ty, t.chY = y, Channel{} })
+	if h.ok() {
+		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpTranslateY, f0: y})
+		}
+		t := v.ensureTransform(h.id)
+		t.ty, t.chY = y, Channel{}
+		v.markVisualFacetDirty(h.id)
+	}
+	return h
 }
 func (h Node) Scale(s float32) Node { return h.ScaleXY(s, s) }
 func (h Node) ScaleXY(sx, sy float32) Node {
-	return h.setXF(func(t *transformNodeState) { t.sx, t.sy, t.hasScale, t.chSX, t.chSY = sx, sy, true, Channel{}, Channel{} })
+	if h.ok() {
+		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpScaleXY, f0: sx, f1: sy})
+		}
+		t := v.ensureTransform(h.id)
+		t.sx, t.sy, t.hasScale, t.chSX, t.chSY = sx, sy, true, Channel{}, Channel{}
+		v.markVisualFacetDirty(h.id)
+	}
+	return h
 }
 func (h Node) Rotate(rad float32) Node {
-	return h.setXF(func(t *transformNodeState) { t.rot, t.hasRot, t.chRot = rad, true, Channel{} })
+	if h.ok() {
+		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpRotate, f0: rad})
+		}
+		t := v.ensureTransform(h.id)
+		t.rot, t.hasRot, t.chRot = rad, true, Channel{}
+		v.markVisualFacetDirty(h.id)
+	}
+	return h
 }
 func (h Node) TransformOrigin(ox, oy float32) Node {
-	return h.setXF(func(t *transformNodeState) { t.ox, t.oy, t.hasOrigin = ox, oy, true })
+	if h.ok() {
+		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpTransformOrigin, f0: ox, f1: oy})
+		}
+		t := v.ensureTransform(h.id)
+		t.ox, t.oy, t.hasOrigin = ox, oy, true
+		v.markVisualFacetDirty(h.id)
+	}
+	return h
 }
 func (h Node) Transform3D(m [16]float32) Node {
-	return h.setXF(func(t *transformNodeState) { t.mat4, t.hasMat4 = m, true })
+	if h.ok() {
+		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpTransform3D, fn: m})
+		}
+		t := v.ensureTransform(h.id)
+		t.mat4, t.hasMat4 = m, true
+		v.markVisualFacetDirty(h.id)
+	}
+	return h
 }
 
 // NodeBindings is a zero-allocation value wrapper returned by Node.Bind()
@@ -311,17 +396,41 @@ func (b NodeBindings) Node() Node { return b.h }
 func (b NodeBindings) Body(fn func()) Node { return b.h.Body(fn) }
 
 func (b NodeBindings) Opacity(alpha Channel) NodeBindings {
-	b.h = b.h.Opacity(alpha.val)
-	if b.h.ok() && alpha.handle != 0 {
-		b.h.c.v.ensureTransform(b.h.id).chOpacity = alpha
+	if b.h.ok() {
+		v := b.h.c.v
+		if v.isExtTarget(b.h.id) {
+			v.recordExtOp(b.h.id, extOp{kind: extOpBindOpacity, ch: alpha})
+		}
+		v.vis(b.h.id).Opacity = clamp01(alpha.val)
+		v.vis(b.h.id).HasOpacity = true
+		if alpha.handle != 0 {
+			v.ensureTransform(b.h.id).chOpacity = alpha
+		} else if v.hdr(b.h.id).SparseMask&sparseTransform != 0 {
+			if tr := v.transforms[b.h.id]; tr != nil {
+				tr.chOpacity = Channel{}
+			}
+		}
+		v.markVisualFacetDirty(b.h.id)
 	}
 	return b
 }
 
 func (b NodeBindings) Radius(r Channel) NodeBindings {
-	b.h = b.h.Radius(r.val)
-	if b.h.ok() && r.handle != 0 {
-		b.h.c.v.ensureTransform(b.h.id).chRadius = r
+	if b.h.ok() {
+		v := b.h.c.v
+		if v.isExtTarget(b.h.id) {
+			v.recordExtOp(b.h.id, extOp{kind: extOpBindRadius, ch: r})
+		}
+		rv := max(r.val, 0)
+		v.vis(b.h.id).Radii = [4]float32{rv, rv, rv, rv}
+		if r.handle != 0 {
+			v.ensureTransform(b.h.id).chRadius = r
+		} else if v.hdr(b.h.id).SparseMask&sparseTransform != 0 {
+			if xf := v.transforms[b.h.id]; xf != nil {
+				xf.chRadius = Channel{}
+			}
+		}
+		v.markVisualFacetDirty(b.h.id)
 	}
 	return b
 }
@@ -329,6 +438,9 @@ func (b NodeBindings) Radius(r Channel) NodeBindings {
 func (b NodeBindings) BorderWidth(w Channel) NodeBindings {
 	if b.h.ok() {
 		v := b.h.c.v
+		if v.isExtTarget(b.h.id) {
+			v.recordExtOp(b.h.id, extOp{kind: extOpBindBorderWidth, ch: w})
+		}
 		tr := v.ensureTransform(b.h.id)
 		tr.chBorderW, tr.hasBorderW = w, true
 		dirty := nodeDirtySubtreeEmit
@@ -350,6 +462,9 @@ func (b NodeBindings) BorderWidth(w Channel) NodeBindings {
 func (b NodeBindings) BorderOpacity(alpha Channel) NodeBindings {
 	if b.h.ok() {
 		v := b.h.c.v
+		if v.isExtTarget(b.h.id) {
+			v.recordExtOp(b.h.id, extOp{kind: extOpBindBorderOpacity, ch: alpha})
+		}
 		tr := v.ensureTransform(b.h.id)
 		tr.chBorderOp, tr.hasBorderOp = alpha, true
 		v.markVisualFacetDirty(b.h.id)
@@ -362,6 +477,9 @@ func (b NodeBindings) BorderOpacity(alpha Channel) NodeBindings {
 func (b NodeBindings) ShadowOpacity(alpha Channel) NodeBindings {
 	if b.h.ok() {
 		v := b.h.c.v
+		if v.isExtTarget(b.h.id) {
+			v.recordExtOp(b.h.id, extOp{kind: extOpBindShadowOpacity, ch: alpha})
+		}
 		tr := v.ensureTransform(b.h.id)
 		tr.chShadowOp, tr.hasShadowOp = alpha, true
 		v.markVisualFacetDirty(b.h.id)
@@ -370,32 +488,80 @@ func (b NodeBindings) ShadowOpacity(alpha Channel) NodeBindings {
 }
 
 func (b NodeBindings) TranslateX(x Channel) NodeBindings {
-	b.h = b.h.setXF(func(t *transformNodeState) { t.tx, t.chX = x.val, x })
+	if b.h.ok() {
+		v := b.h.c.v
+		if v.isExtTarget(b.h.id) {
+			v.recordExtOp(b.h.id, extOp{kind: extOpBindTranslateX, ch: x})
+		}
+		t := v.ensureTransform(b.h.id)
+		t.tx, t.chX = x.val, x
+		v.markVisualFacetDirty(b.h.id)
+	}
 	return b
 }
 
 func (b NodeBindings) TranslateY(y Channel) NodeBindings {
-	b.h = b.h.setXF(func(t *transformNodeState) { t.ty, t.chY = y.val, y })
+	if b.h.ok() {
+		v := b.h.c.v
+		if v.isExtTarget(b.h.id) {
+			v.recordExtOp(b.h.id, extOp{kind: extOpBindTranslateY, ch: y})
+		}
+		t := v.ensureTransform(b.h.id)
+		t.ty, t.chY = y.val, y
+		v.markVisualFacetDirty(b.h.id)
+	}
 	return b
 }
 
 func (b NodeBindings) Scale(s Channel) NodeBindings {
-	b.h = b.h.setXF(func(t *transformNodeState) { t.sx, t.sy, t.hasScale, t.chSX, t.chSY = s.val, s.val, true, s, s })
+	if b.h.ok() {
+		v := b.h.c.v
+		if v.isExtTarget(b.h.id) {
+			v.recordExtOp(b.h.id, extOp{kind: extOpBindScale, ch: s})
+		}
+		t := v.ensureTransform(b.h.id)
+		t.sx, t.sy, t.hasScale, t.chSX, t.chSY = s.val, s.val, true, s, s
+		v.markVisualFacetDirty(b.h.id)
+	}
 	return b
 }
 
 func (b NodeBindings) ScaleX(sx Channel) NodeBindings {
-	b.h = b.h.setXF(func(t *transformNodeState) { t.sx, t.hasScale, t.chSX = sx.val, true, sx })
+	if b.h.ok() {
+		v := b.h.c.v
+		if v.isExtTarget(b.h.id) {
+			v.recordExtOp(b.h.id, extOp{kind: extOpBindScaleX, ch: sx})
+		}
+		t := v.ensureTransform(b.h.id)
+		t.sx, t.hasScale, t.chSX = sx.val, true, sx
+		v.markVisualFacetDirty(b.h.id)
+	}
 	return b
 }
 
 func (b NodeBindings) ScaleY(sy Channel) NodeBindings {
-	b.h = b.h.setXF(func(t *transformNodeState) { t.sy, t.hasScale, t.chSY = sy.val, true, sy })
+	if b.h.ok() {
+		v := b.h.c.v
+		if v.isExtTarget(b.h.id) {
+			v.recordExtOp(b.h.id, extOp{kind: extOpBindScaleY, ch: sy})
+		}
+		t := v.ensureTransform(b.h.id)
+		t.sy, t.hasScale, t.chSY = sy.val, true, sy
+		v.markVisualFacetDirty(b.h.id)
+	}
 	return b
 }
 
 func (b NodeBindings) Rotate(rad Channel) NodeBindings {
-	b.h = b.h.setXF(func(t *transformNodeState) { t.rot, t.hasRot, t.chRot = rad.val, true, rad })
+	if b.h.ok() {
+		v := b.h.c.v
+		if v.isExtTarget(b.h.id) {
+			v.recordExtOp(b.h.id, extOp{kind: extOpBindRotate, ch: rad})
+		}
+		t := v.ensureTransform(b.h.id)
+		t.rot, t.hasRot, t.chRot = rad.val, true, rad
+		v.markVisualFacetDirty(b.h.id)
+	}
 	return b
 }
 
@@ -403,7 +569,14 @@ func (b NodeBindings) Rotate(rad Channel) NodeBindings {
 // clip rect width. It does not alter layout, child sizing, shadows, images,
 // SVGs, or hit-test bounds (which remain at the layout rect).
 func (b NodeBindings) Width(w Channel) NodeBindings {
-	b.h = b.h.setXF(func(t *transformNodeState) { t.chW = w })
+	if b.h.ok() {
+		v := b.h.c.v
+		if v.isExtTarget(b.h.id) {
+			v.recordExtOp(b.h.id, extOp{kind: extOpBindWidth, ch: w})
+		}
+		v.ensureTransform(b.h.id).chW = w
+		v.markVisualFacetDirty(b.h.id)
+	}
 	return b
 }
 
@@ -411,13 +584,23 @@ func (b NodeBindings) Width(w Channel) NodeBindings {
 // clip rect height. It does not alter layout, child sizing, shadows, images,
 // SVGs, or hit-test bounds (which remain at the layout rect).
 func (b NodeBindings) Height(hF Channel) NodeBindings {
-	b.h = b.h.setXF(func(t *transformNodeState) { t.chH = hF })
+	if b.h.ok() {
+		v := b.h.c.v
+		if v.isExtTarget(b.h.id) {
+			v.recordExtOp(b.h.id, extOp{kind: extOpBindHeight, ch: hF})
+		}
+		v.ensureTransform(b.h.id).chH = hF
+		v.markVisualFacetDirty(b.h.id)
+	}
 	return b
 }
 
 func (h Node) ZOrder(z int32) Node {
 	if h.ok() {
 		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpZOrder, i: int(z)})
+		}
 		old := v.hdr(h.id).ZOrder
 		v.setNodeZOrder(h.id, z)
 		if old != z {

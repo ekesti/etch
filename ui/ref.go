@@ -57,6 +57,9 @@ func (h Node) Ref(r *Ref) Node {
 		return h
 	}
 	v := h.c.v
+	if v.isExtTarget(h.id) {
+		v.recordExtOp(h.id, extOp{kind: extOpRef, ref: r})
+	}
 	prevID, _ := unpackRefBound(r.bound.Load())
 	if r.v.Load() == v && r.lastBindSeq == v.frameSeq && prevID != h.id && v.dev != nil {
 		v.emitDevWarning("duplicate_ref", "warning",

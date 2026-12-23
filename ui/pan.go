@@ -93,6 +93,8 @@ func (h Node) OnPan(opts PanOpts) Node {
 			v := h.c.v
 			if v.capturedNodeID() == h.id {
 				v.setCapturedNode(0)
+			} else if v.surf != nil && v.surf.Router() != nil && v.surf.Router().Captured() == uint64(h.id) {
+				v.surf.Router().ClearCapture()
 			}
 			v.setPanCursor(h.id, st.idleCur)
 			if wasDrag && opts.OnPan != nil {
@@ -112,6 +114,9 @@ func (h Node) OnPan(opts PanOpts) Node {
 	}
 	h = h.Cursor(cur)
 	if !opts.Disabled {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpHitFlag, u: uint32(hit.FlagCapturable)})
+		}
 		h.c.v.hdr(h.id).HitFlags |= uint16(hit.FlagCapturable)
 	}
 

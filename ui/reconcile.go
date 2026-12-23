@@ -179,6 +179,9 @@ func hashTextMeta(tx *textNodeState) uint64 {
 	if tx.selectable {
 		b |= 32
 	}
+	if o.KeepSpaces {
+		b |= 64
+	}
 	h = fnvMixF32(fnvMixByte(fnvMixByte(fnvMixByte(h, byte(o.Truncate)), b), byte(o.Align)), o.Indent)
 	h = fnvMixU32(h, uint32(len(o.Spans)))
 	for i := range o.Spans {
@@ -240,11 +243,25 @@ type reusedVisCheck struct {
 	textMetaHash     uint64
 }
 
+type bodyStashEntry struct {
+	id                   NodeID
+	stashStart           int
+	stashEnd             int
+	newLast              NodeID
+	ordinal              uint32
+	keyOrd               uint32
+	useOrd               uint32
+	motionOrd            uint32
+	hasPendingChildPrune bool
+	seenKeys             map[NodeKey]NodeID
+}
+
 type buildFrame struct {
 	parent               NodeID
 	oldStart             int
 	oldCursor            int
 	oldEnd               int
+	stashBase            int
 	reusedCheckStart     int
 	newLast              NodeID
 	ordinal              uint32
@@ -256,33 +273,48 @@ type buildFrame struct {
 	listChanged          bool
 	reordered            bool
 	hasPendingChildPrune bool
-	bodyCalledLen        uint8
-	bodyCalled           [4]NodeID
+	bodyStashLen         uint8
+	bodyStash            [4]bodyStashEntry
+	bodyStashOverflow    map[NodeID]*bodyStashEntry
 	oldKeyCache          map[NodeKey]int
 	seenKeys             map[NodeKey]NodeID
 }
 
-func (fr *buildFrame) hasBodyCalled(id NodeID) bool {
-	for i := range int(fr.bodyCalledLen) {
-		if fr.bodyCalled[i] == id {
-			return true
+func (fr *buildFrame) findBodyStash(id NodeID) *bodyStashEntry {
+	for i := range int(fr.bodyStashLen) {
+		if fr.bodyStash[i].id == id {
+			return &fr.bodyStash[i]
 		}
 	}
-	return false
+	if fr.bodyStashOverflow != nil {
+		return fr.bodyStashOverflow[id]
+	}
+	return nil
 }
 
-func (fr *buildFrame) markBodyCalled(id NodeID) {
-	if fr.hasBodyCalled(id) {
+func (fr *buildFrame) upsertBodyStash(ent bodyStashEntry) {
+	for i := range int(fr.bodyStashLen) {
+		if fr.bodyStash[i].id == ent.id {
+			fr.bodyStash[i] = ent
+			return
+		}
+	}
+	if fr.bodyStashOverflow != nil {
+		if prev := fr.bodyStashOverflow[ent.id]; prev != nil {
+			*prev = ent
+			return
+		}
+	}
+	if int(fr.bodyStashLen) < len(fr.bodyStash) {
+		fr.bodyStash[fr.bodyStashLen] = ent
+		fr.bodyStashLen++
 		return
 	}
-	if int(fr.bodyCalledLen) < len(fr.bodyCalled) {
-		fr.bodyCalled[fr.bodyCalledLen] = id
-		fr.bodyCalledLen++
-	} else {
-		// Keep the most recent containers so h.Body(fn1).Body(fn2) always hits.
-		copy(fr.bodyCalled[:], fr.bodyCalled[1:])
-		fr.bodyCalled[len(fr.bodyCalled)-1] = id
+	if fr.bodyStashOverflow == nil {
+		fr.bodyStashOverflow = make(map[NodeID]*bodyStashEntry, 4)
 	}
+	cp := ent
+	fr.bodyStashOverflow[ent.id] = &cp
 }
 
 func (v *Root) pushParent(c *Ctx, parent NodeID) {
@@ -304,6 +336,7 @@ func (v *Root) pushParent(c *Ctx, parent NodeID) {
 		oldStart:         oldStart,
 		oldCursor:        oldStart,
 		oldEnd:           len(c.oldSibScratch),
+		stashBase:        len(c.stashSibScratch),
 		reusedCheckStart: len(c.reusedChecks),
 		pathHash:         ph,
 	})
@@ -311,37 +344,101 @@ func (v *Root) pushParent(c *Ctx, parent NodeID) {
 	c.curParent = parent
 }
 
-// pushParentAppend opens a child-declaration frame on parent without detaching
-// or pruning children already added during an earlier sequential Body() call
-// in the same build pass.
-func (v *Root) pushParentAppend(c *Ctx, parent NodeID) {
+// pushParentResume re-opens a child-declaration frame on parent during a
+// sequential h.Body(fn2) call, restoring unconsumed old siblings and positional
+// hook/child counters stashed when h.Body(fn1) finished so fn2 reconciles in place.
+func (v *Root) pushParentResume(c *Ctx, parent NodeID, st *bodyStashEntry) {
 	v.hdr(parent).Dirty &^= nodeDirtyPendingChildren
-	var last NodeID
-	var ord uint32
-	for cur := v.hdr(parent).FirstChild; cur != 0; cur = v.hdr(cur).NextSibling {
-		last = cur
-		ord++
+	oldStart := len(c.oldSibScratch)
+	for i := st.stashStart; i < st.stashEnd; i++ {
+		if id := c.stashSibScratch[i]; id != 0 {
+			c.oldSibScratch = append(c.oldSibScratch, id)
+			c.stashSibScratch[i] = 0
+		}
 	}
+	st.stashStart, st.stashEnd = 0, 0
 	ph := uint64(v.hdr(parent).Key)
 	if ph == 0 {
 		ph = fnvMixU32(fnvOffset64, uint32(c.curScope))
 	}
-	oldPos := len(c.oldSibScratch)
+	seen := st.seenKeys
+	st.seenKeys = nil
 	c.buildFrames = append(c.buildFrames, buildFrame{
-		parent:           parent,
-		oldStart:         oldPos,
-		oldCursor:        oldPos,
-		oldEnd:           oldPos,
-		reusedCheckStart: len(c.reusedChecks),
-		newLast:          last,
-		ordinal:          ord,
-		pathHash:         ph,
+		parent:               parent,
+		oldStart:             oldStart,
+		oldCursor:            oldStart,
+		oldEnd:               len(c.oldSibScratch),
+		stashBase:            len(c.stashSibScratch),
+		reusedCheckStart:     len(c.reusedChecks),
+		newLast:              st.newLast,
+		ordinal:              st.ordinal,
+		keyOrd:               st.keyOrd,
+		useOrd:               st.useOrd,
+		motionOrd:            st.motionOrd,
+		hasPendingChildPrune: st.hasPendingChildPrune,
+		seenKeys:             seen,
+		pathHash:             ph,
 	})
 	v.buildDepth.Store(int32(len(c.buildFrames)))
 	c.curParent = parent
 }
 
+func (v *Root) flushBodyStashEntry(c *Ctx, ent *bodyStashEntry) {
+	hasPrune := false
+	for i := ent.stashStart; i < ent.stashEnd; i++ {
+		if id := c.stashSibScratch[i]; id != 0 {
+			c.stashSibScratch[i] = 0
+			v.freeSubtreeRec(id)
+			hasPrune = true
+		}
+	}
+	if ent.hasPendingChildPrune && v.nodeAlive(ent.id) {
+		for ch := v.hdr(ent.id).FirstChild; ch != 0; ch = v.hdr(ch).NextSibling {
+			if v.hdr(ch).Dirty&nodeDirtyPendingChildren == 0 {
+				continue
+			}
+			v.hdr(ch).Dirty &^= nodeDirtyPendingChildren
+			prunedChild := false
+			for g := v.hdr(ch).FirstChild; g != 0; {
+				nxt := v.hdr(g).NextSibling
+				v.hdr(g).NextSibling = 0
+				v.freeSubtreeRec(g)
+				g = nxt
+				prunedChild = true
+			}
+			v.hdr(ch).FirstChild = 0
+			if prunedChild {
+				v.hitOrderDirty = true
+				v.markFocusParent(ch, false)
+				v.orderEmitDirty = true
+				v.markNodeDirty(ch, nodeDirtyLayout)
+			}
+		}
+	}
+	if hasPrune && v.nodeAlive(ent.id) {
+		v.hitOrderDirty = true
+		v.markFocusParent(ent.id, false)
+		v.orderEmitDirty = true
+		v.markNodeDirty(ent.id, nodeDirtyLayout)
+	}
+	if ent.seenKeys != nil {
+		clear(ent.seenKeys)
+		if len(v.seenKeyPool) < 8 {
+			v.seenKeyPool = append(v.seenKeyPool, ent.seenKeys)
+		}
+		ent.seenKeys = nil
+	}
+}
+
 func (v *Root) popParent(c *Ctx) {
+	v.popParentMode(c, false)
+}
+
+func (v *Root) popParentBody(c *Ctx) {
+	v.popParentMode(c, len(c.buildFrames) >= 2)
+}
+
+func (v *Root) popParentMode(c *Ctx, stashInOuter bool) {
 	nFrames := len(c.buildFrames)
 	if nFrames == 0 {
 		return
@@ -350,6 +447,18 @@ func (v *Root) popParent(c *Ctx) {
 	if hint := int(fr.ordinal) + nFrames*4; hint > v.layoutScratchHint {
 		v.layoutScratchHint = hint
 	}
+	// First flush any stashed sequential-Body containers declared inside fr.
+	for i := range int(fr.bodyStashLen) {
+		v.flushBodyStashEntry(c, &fr.bodyStash[i])
+	}
+	for _, ent := range fr.bodyStashOverflow {
+		v.flushBodyStashEntry(c, ent)
+	}
+	if len(c.stashSibScratch) > fr.stashBase {
+		clear(c.stashSibScratch[fr.stashBase:])
+		c.stashSibScratch = c.stashSibScratch[:fr.stashBase]
+	}
+
 	hasOldPrune := false
 	for i := fr.oldStart; i < fr.oldEnd; i++ {
 		if c.oldSibScratch[i] != 0 {
@@ -357,33 +466,75 @@ func (v *Root) popParent(c *Ctx) {
 			break
 		}
 	}
-	if hasOldPrune || fr.hasPendingChildPrune {
-		for i := fr.oldStart; i < fr.oldEnd; i++ {
-			if id := c.oldSibScratch[i]; id != 0 {
-				v.freeSubtreeRec(id)
+	if stashInOuter {
+		stashStart := len(c.stashSibScratch)
+		if hasOldPrune {
+			for i := fr.oldStart; i < fr.oldEnd; i++ {
+				if id := c.oldSibScratch[i]; id != 0 {
+					c.stashSibScratch = append(c.stashSibScratch, id)
+				}
 			}
 		}
-		if fr.hasPendingChildPrune {
-			for ch := v.hdr(fr.parent).FirstChild; ch != 0; ch = v.hdr(ch).NextSibling {
-				if v.hdr(ch).Dirty&nodeDirtyPendingChildren == 0 {
-					continue
+		stashEnd := len(c.stashSibScratch)
+		outer := &c.buildFrames[nFrames-2]
+		outer.upsertBodyStash(bodyStashEntry{
+			id:                   fr.parent,
+			stashStart:           stashStart,
+			stashEnd:             stashEnd,
+			newLast:              fr.newLast,
+			ordinal:              fr.ordinal,
+			keyOrd:               fr.keyOrd,
+			useOrd:               fr.useOrd,
+			motionOrd:            fr.motionOrd,
+			hasPendingChildPrune: fr.hasPendingChildPrune,
+			seenKeys:             fr.seenKeys,
+		})
+		fr.seenKeys = nil
+		if fr.reordered || fr.listChanged {
+			v.hitOrderDirty = true
+			v.markFocusParent(fr.parent, fr.reordered)
+			v.orderEmitDirty = true
+			v.markNodeDirty(fr.parent, nodeDirtyLayout)
+		}
+	} else {
+		if hasOldPrune || fr.hasPendingChildPrune {
+			for i := fr.oldStart; i < fr.oldEnd; i++ {
+				if id := c.oldSibScratch[i]; id != 0 {
+					v.freeSubtreeRec(id)
 				}
-				v.hdr(ch).Dirty &^= nodeDirtyPendingChildren
-				for g := v.hdr(ch).FirstChild; g != 0; {
-					nxt := v.hdr(g).NextSibling
-					v.hdr(g).NextSibling = 0
-					v.freeSubtreeRec(g)
-					g = nxt
-				}
-				v.hdr(ch).FirstChild = 0
 			}
+			if fr.hasPendingChildPrune {
+				for ch := v.hdr(fr.parent).FirstChild; ch != 0; ch = v.hdr(ch).NextSibling {
+					if v.hdr(ch).Dirty&nodeDirtyPendingChildren == 0 {
+						continue
+					}
+					v.hdr(ch).Dirty &^= nodeDirtyPendingChildren
+					for g := v.hdr(ch).FirstChild; g != 0; {
+						nxt := v.hdr(g).NextSibling
+						v.hdr(g).NextSibling = 0
+						v.freeSubtreeRec(g)
+						g = nxt
+					}
+					v.hdr(ch).FirstChild = 0
+				}
+			}
+		}
+		if fr.reordered || fr.listChanged || hasOldPrune {
+			v.hitOrderDirty = true
+			v.markFocusParent(fr.parent, fr.reordered)
+			v.orderEmitDirty = true
+			v.markNodeDirty(fr.parent, nodeDirtyLayout)
 		}
 	}
-	if fr.reordered || fr.listChanged || hasOldPrune {
-		v.hitOrderDirty = true
-		v.markFocusParent(fr.parent, fr.reordered)
-		v.orderEmitDirty = true
-		v.markNodeDirty(fr.parent, nodeDirtyLayout)
+	if len(v.extAttaches) > 0 {
+		for i := fr.reusedCheckStart; i < len(c.reusedChecks); i++ {
+			id := c.reusedChecks[i].id
+			if ea := v.extAttaches[id]; ea != nil && v.hdr(id).Scope == c.curScope {
+				ea.ownerBase = v.captureExtOwnerBase(id)
+				ea.hasBase = true
+				v.replayExtLanes(id, ea)
+			}
+		}
 	}
 	for i := fr.reusedCheckStart; i < len(c.reusedChecks); i++ {
 		rc := c.reusedChecks[i]
@@ -570,7 +721,8 @@ func (v *Root) reconcileChild(parent NodeID, key NodeKey, kind nodeKind) (NodeID
 				tx = v.nodeText(id)
 			}
 			hadText := tx != nil
-			if v.hasEmittedOnce || prevSparse != 0 || n.InteractIdx != 0 || prevFlags&nodeFlagAnchor != 0 || hadText {
+			hasExt := len(v.extAttaches) > 0 && v.extAttaches[id] != nil
+			if v.hasEmittedOnce || prevSparse != 0 || n.InteractIdx != 0 || prevFlags&nodeFlagAnchor != 0 || hadText || hasExt {
 				var visHash, brdHash, gridHash, txHash uint64
 				var txStyle TextStyle
 				if v.hasEmittedOnce {
@@ -639,6 +791,14 @@ func (v *Root) reconcileChild(parent NodeID, key NodeKey, kind nodeKind) (NodeID
 				v.resetInteractForReuse(id)
 			}
 			v.resetSparseForReuse(id, prevSparse)
+			if len(v.presenceBases) > 0 {
+				if pb, ok := v.presenceBases[id]; ok {
+					delete(v.presenceBases, id)
+					if pb.presenceScope != c.curScope && v.scopeAliveGen(pb.presenceScope, pb.presenceGen) && !v.scopes[pb.presenceScope].building {
+						v.markScopeDirtyFlag(pb.presenceScope)
+					}
+				}
+			}
 			v.markNodeOverrideRebuilt(id)
 			if v.dev != nil && v.dev.callsitesEnabled.Load() && !v.hasNodeCallsite(id) {
 				v.captureNodeCallsite(id)
@@ -656,6 +816,14 @@ func (v *Root) reconcileChild(parent NodeID, key NodeKey, kind nodeKind) (NodeID
 		v.hoverChainDirty = true
 		if explicit {
 			v.hdr(id).Flags |= nodeFlagExplicitKey
+		}
+		if kind != nodeScope && v.hdr(parent).Kind == nodeScope {
+			for anc := parent; anc != 0 && v.nodeAlive(anc) && v.hdr(anc).Kind == nodeScope; anc = v.hdr(anc).Parent {
+				if psc := v.hdr(anc).OwnedScope; psc != 0 && int(psc) < len(v.scopes) && v.scopes[psc].hasPresenceFrom && !v.scopes[psc].building {
+					v.markScopeDirtyFlag(psc)
+					break
+				}
+			}
 		}
 		fr.listChanged = true
 	}

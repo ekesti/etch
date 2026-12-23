@@ -85,6 +85,7 @@ type Root struct {
 	builtOnce, detached, needsBuild, needsLayout, needsEmit, hasNextFrame, hasPendingDraws, hasPosts, hasDeferredScroll            atomic.Bool
 	uiThreadGID                                                                                                                    atomic.Uint64
 	inScopeBuild, nonScopeLayoutDirty, hasFocusTraps, viewportResized, focusVisible, windowFocused, clockSynced                    bool
+	replayingExt                                                                                                                   bool
 	hoverChainDirty, hasPointerPos, suppressNextTextInput, imeActive, hitOrderDirty, lastShortcutCaptureActive                     bool
 	hasLastTextInput, inFrameClock, nextFrameRoot, hasEmittedOnce, lastEmitAccess, pendingFullDamage                               bool
 	orderEmitDirty, nonLeafEmitDirty, deferClipActive, hasLastFit, hadInputSinceBuild, curBuildHadInputOrResize                    bool
@@ -162,6 +163,8 @@ type Root struct {
 	taskIdleCh                                                                                                                     chan struct{}
 	postQueue                                                                                                                      []func()
 	onLayoutMemos                                                                                                                  map[NodeID]onLayoutMemo
+	extAttaches                                                                                                                    map[NodeID]*extNodeAttach
+	presenceBases                                                                                                                  map[NodeID]presenceBaseState
 	svgCurveTbl                                                                                                                    *scene.CurveTable
 	devParamUnsub                                                                                                                  func()
 	dev                                                                                                                            *viewDevState
@@ -201,9 +204,11 @@ type Ctx struct {
 	forceRebuild      bool
 	buildFrames       []buildFrame
 	oldSibScratch     []NodeID
+	stashSibScratch   []NodeID
 	reusedChecks      []reusedVisCheck
 	keyCachePool      []map[NodeKey]int
 	ctxStack          []contextEntry
+	curScopeCtxBase   int
 	scratchGen       uint32
 	colorScratch     []colorExpr
 	floatScratch     []floatExpr
@@ -267,7 +272,7 @@ func bindSurface(root func(*Ctx), opts RootOpts, makeSurf func() (*rt.Surface, e
 	v.recordUIThread()
 	v.ctx.v, v.lastTextScale = v, v.textScale()
 	if r := v.surf.Router(); r != nil {
-		r.SetPolicy(hit.RouterPolicy{NoAutoFocusClear: true})
+		r.SetPolicy(hit.RouterPolicy{NoAutoFocusClear: true, NoAutoFocusSet: true})
 		r.SetModalExempt(func(raw uint64) bool {
 			return v.isInModalExemptPortalNoSync(v.resolveLiveNode(raw, 0))
 		})
@@ -733,21 +738,21 @@ func (v *Root) stepFrame(dt, now time.Duration) (bool, error) {
 	didRebuild := !v.builtOnce.Load() || v.needsBuild.Load() || v.needsLayout.Load() || v.needsEmit.Load() || len(v.dirtyScopes) > 0 || v.hasAsyncDirtyScopes()
 	if didRebuild {
 		v.rebuildFrame()
-	} else if v.syncAnchoredPortals() {
-		v.emitSnapshot()
-		didRebuild = true
 	}
 	autoScrolled := v.stepDragAutoScroll(dt, true)
 	l2FollowUp := v.hasPendingFrameWork() || autoScrolled
+	var adv rt.AdvanceResult
 	if v.surf != nil {
 		v.surf.SetNextFrameFollowUp(l2FollowUp)
+		adv = v.surf.AdvanceChannels(dt, now)
 	}
-	rendered, err := v.surf.StepFrame(dt, now)
-	xfMutated := v.surf != nil && v.surf.ChannelBank().AnyXFMutated()
+	if v.syncAnchoredPortals() {
+		v.emitSnapshot()
+		didRebuild = true
+	}
+	rendered, err := v.surf.RenderFrame(now)
+	xfMutated := adv.XFMutated || (v.surf != nil && v.surf.ChannelBank().AnyXFMutated())
 	if didRebuild || rendered || xfMutated {
-		if xfMutated && v.syncAnchoredPortals() {
-			v.markEmitDirty()
-		}
 		v.refreshLayoutHover(v.lastPointerX, v.lastPointerY)
 		if rendered || xfMutated {
 			v.notifyScrollOffsets()
@@ -931,6 +936,8 @@ func (v *Root) Detach() {
 	v.inputAuxState = viewInputAux{}
 	v.detachDev()
 	clear(v.onLayoutMemos)
+	clear(v.extAttaches)
+	clear(v.presenceBases)
 	clear(v.focusReaders)
 	clear(v.focusWithinReaders)
 	v.globalFocusReaders = v.globalFocusReaders[:0]

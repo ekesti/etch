@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"ekesti.dev/etch/internal/gfx/gpu"
@@ -162,10 +163,26 @@ func (dv DevRoot) auditIdle() ctl.AuditIdleResult {
 	}
 	pendingScopes := 0
 	for i := 1; i < len(v.scopes); i++ {
-		if v.scopes[i].alive && v.scopes[i].dirty {
+		if v.scopes[i].alive && v.scopes[i].dirty && !v.scopes[i].forDeferred {
 			pendingScopes++
 		}
 	}
+	v.dirtyMu.Lock()
+	if len(v.asyncDirtyScopes) > 0 {
+		var seenBuf [8]scopeID
+		seen := seenBuf[:0]
+		for _, scID := range v.asyncDirtyScopes {
+			if scID == 0 || int(scID) >= len(v.scopes) || !v.scopes[scID].alive || v.scopes[scID].forDeferred {
+				continue
+			}
+			if v.scopes[scID].dirty || slices.Contains(seen, scID) {
+				continue
+			}
+			seen = append(seen, scID)
+			pendingScopes++
+		}
+	}
+	v.dirtyMu.Unlock()
 	out.PendingScopes = pendingScopes
 	if pendingScopes > 0 {
 		out.Blockers = append(out.Blockers, ctl.IdleBlocker{

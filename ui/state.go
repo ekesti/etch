@@ -35,15 +35,19 @@ func (s *State[T]) Get(c *Ctx) T {
 		var zero T
 		return zero
 	}
+	if c != nil && c.v != nil && c.curScope != 0 {
+		v := c.v
+		sc := c.curScope
+		if int(sc) < len(v.scopes) && v.scopes[sc].alive {
+			ptr := uintptr(unsafe.Pointer(s))
+			if !v.touchScopeSub(sc, ptr) {
+				return s.attachAndGet(v, sc, ptr)
+			}
+		}
+	}
 	s.mu.RLock()
 	v := s.val
 	s.mu.RUnlock()
-	if c != nil && c.v != nil && c.curScope != 0 {
-		ptr := uintptr(unsafe.Pointer(s))
-		if !c.v.touchScopeSub(c.curScope, ptr) {
-			s.attachScope(c.v, c.curScope, ptr)
-		}
-	}
 	return v
 }
 
@@ -189,10 +193,7 @@ func (s *State[T]) notifyLocked() {
 	}
 }
 
-func (s *State[T]) attachScope(v *Root, scope scopeID, ptr uintptr) {
-	if v == nil || scope == 0 {
-		return
-	}
+func (s *State[T]) attachAndGet(v *Root, scope scopeID, ptr uintptr) T {
 	s.mu.Lock()
 	already := false
 	for _, existing := range s.scopeSubs {
@@ -204,10 +205,12 @@ func (s *State[T]) attachScope(v *Root, scope scopeID, ptr uintptr) {
 	if !already {
 		s.scopeSubs = append(s.scopeSubs, stateScopeSub{view: v, scope: scope})
 	}
+	val := s.val
 	s.mu.Unlock()
 	v.registerScopeUnsub(scope, ptr, func(view *Root, sc scopeID) {
 		s.detachScope(view, sc)
 	})
+	return val
 }
 
 func (s *State[T]) detachScope(v *Root, scope scopeID) {

@@ -113,6 +113,10 @@ func (h Node) Input(inp Input) Node {
 		return h
 	}
 	v := h.c.v
+	isExt := v.isExtTarget(h.id)
+	if isExt {
+		v.recordExtOp(h.id, extOp{kind: extOpInput, fn: inp})
+	}
 	in := v.ensureInteract(h.id)
 	hadLH := in.hasInput && in.input.OnLayoutHover != nil
 	hadZoomCap := in.hasInput && (in.input.OnPointerZoom != nil || in.input.OnCapture != nil)
@@ -149,7 +153,11 @@ func (h Node) Input(inp Input) Node {
 	}
 	v.hdr(h.id).HitFlags |= hf
 	if inp.HitSlop != (Edge{}) {
-		h.HitSlop(inp.HitSlop)
+		if isExt {
+			v.withExtSuppress(func() { h.HitSlop(inp.HitSlop) })
+		} else {
+			h.HitSlop(inp.HitSlop)
+		}
 	}
 	v.markSemanticEmitDirty(h.id)
 	return h
@@ -158,6 +166,9 @@ func (h Node) Input(inp Input) Node {
 func (h Node) Cursor(cur input.Cursor) Node {
 	if h.ok() {
 		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpCursor, u: uint32(cur)})
+		}
 		hdr := v.hdr(h.id)
 		hdr.Cursor = cur
 		if cur != 0 {
@@ -171,11 +182,17 @@ func (h Node) Cursor(cur input.Cursor) Node {
 }
 
 func (h Node) OnClick(fn func(*InputEvent)) Node {
+	if h.ok() && h.c.v.isExtTarget(h.id) {
+		h.c.v.recordExtOp(h.id, extOp{kind: extOpOnClick, fn: fn})
+	}
 	return h.setInteract(hit.FlagPressable, func(in *interactNodeState) { in.onClick = chainInputEvent(in.onClick, fn) })
 }
 
 func (h Node) setHitFlag(f hit.NodeFlags) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpHitFlag, u: uint32(f)})
+		}
 		h.c.v.hdr(h.id).HitFlags |= uint16(f)
 		h.c.v.markSemanticEmitDirty(h.id)
 	}
@@ -201,11 +218,17 @@ func (v *Root) syncShortcutDelta(id NodeID, in *interactNodeState, wasCap bool) 
 	}
 }
 func (h Node) OnPointerDown(fn func(*InputEvent)) Node {
+	if h.ok() && h.c.v.isExtTarget(h.id) {
+		h.c.v.recordExtOp(h.id, extOp{kind: extOpOnPointerDown, fn: fn})
+	}
 	return h.setInteract(hit.FlagPressable, func(in *interactNodeState) { in.onPointerDown = chainInputEvent(in.onPointerDown, fn) })
 }
 func (h Node) OnPointerZoom(fn func(*InputEvent)) Node {
 	if !h.ok() || fn == nil {
 		return h
+	}
+	if h.c.v.isExtTarget(h.id) {
+		h.c.v.recordExtOp(h.id, extOp{kind: extOpOnPointerZoom, fn: fn})
 	}
 	return h.setInteract(0, func(in *interactNodeState) {
 		hadZoomCap := in.hasInput && (in.input.OnPointerZoom != nil || in.input.OnCapture != nil)
@@ -217,15 +240,24 @@ func (h Node) OnPointerZoom(fn func(*InputEvent)) Node {
 	})
 }
 func (h Node) OnHover(fn func(entered bool)) Node {
+	if h.ok() && h.c.v.isExtTarget(h.id) {
+		h.c.v.recordExtOp(h.id, extOp{kind: extOpOnHover, fn: fn})
+	}
 	return h.setInteract(hit.FlagHoverable, func(in *interactNodeState) { in.onHover = chain1(in.onHover, fn) })
 }
 func (h Node) OnKeyDown(fn func(*InputEvent)) Node {
+	if h.ok() && h.c.v.isExtTarget(h.id) {
+		h.c.v.recordExtOp(h.id, extOp{kind: extOpOnKeyDown, fn: fn})
+	}
 	return h.setInteract(0, func(in *interactNodeState) { in.onKeyDown = chainInputEvent(in.onKeyDown, fn) })
 }
 
 func (h Node) OnOutsidePress(fn func(*InputEvent)) Node {
 	if h.ok() && fn != nil {
 		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpOnOutsidePress, fn: fn})
+		}
 		if v.hdr(h.id).HitFlags&hitFlagOutsidePress != 0 {
 			fn = chainInputEvent(v.outsidePress[h.id], fn)
 		}
@@ -280,6 +312,9 @@ func OnWindowShortcut(c *Ctx, key input.Key, mods input.Modifiers, fn func(), op
 }
 func (h Node) HitSlop(e Edge) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpHitSlop, edge: e})
+		}
 		h.c.v.box(h.id).HitSlop = [4]float32{e.Top, e.Right, e.Bottom, e.Left}
 		h.c.v.box(h.id).HasHitSlop = true
 		h.c.v.markSemanticEmitDirty(h.id)
@@ -297,6 +332,9 @@ func (h Node) PassThroughSubtree(enabled ...bool) Node {
 	if h.ok() {
 		on := len(enabled) == 0 || enabled[0]
 		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpPassThroughSubtree, b: on})
+		}
 		hdr := v.hdr(h.id)
 		was := hdr.Flags&nodeFlagPassThroughSubtree != 0
 		if on {
@@ -313,19 +351,34 @@ func (h Node) PassThroughSubtree(enabled ...bool) Node {
 }
 func (h Node) Focusable() Node {
 	if h.ok() {
-		h.c.v.markFocusNode(h.id)
+		v := h.c.v
+		isExt := v.isExtTarget(h.id)
+		if isExt {
+			v.recordExtOp(h.id, extOp{kind: extOpFocusable})
+		}
+		v.markFocusNode(h.id)
+		if isExt {
+			v.withExtSuppress(func() { h.setHitFlag(hit.FlagFocusable) })
+			return h
+		}
 	}
 	return h.setHitFlag(hit.FlagFocusable)
 }
 func (h Node) DragWindow() Node { return h.setHitFlag(hit.FlagDragWindow) }
 func (h Node) TabIndex(idx int) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpTabIndex, i: idx})
+		}
 		h.c.v.markFocusNode(h.id)
 	}
 	return h.setInteract(0, func(in *interactNodeState) { in.tabIndex, in.hasTabIndex = idx, true })
 }
 func (h Node) OnFocus(fn func(visible bool)) Node {
 	if h.ok() && fn != nil {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpOnFocus, fn: fn})
+		}
 		h.c.v.markFocusNode(h.id)
 		return h.setInteract(0, func(in *interactNodeState) { in.onFocus = chain1(in.onFocus, fn) })
 	}
@@ -333,6 +386,9 @@ func (h Node) OnFocus(fn func(visible bool)) Node {
 }
 func (h Node) OnBlur(fn func()) Node {
 	if h.ok() && fn != nil {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpOnBlur, fn: fn})
+		}
 		h.c.v.markFocusNode(h.id)
 		return h.setInteract(0, func(in *interactNodeState) { in.onBlur = chainVoid(in.onBlur, fn) })
 	}
@@ -341,6 +397,9 @@ func (h Node) OnBlur(fn func()) Node {
 func (h Node) Focus(fn FocusNode) Node {
 	if h.ok() {
 		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpFocus, fn: fn})
+		}
 		in := v.ensureInteract(h.id)
 		wasCap := in.hasFocusNode && in.focusNode.CaptureShortcuts
 		in.focusNode, in.hasFocusNode = fn, true
@@ -365,7 +424,11 @@ func (h Node) Key() NodeKey {
 }
 func (h Node) Disabled(disabled bool) Node {
 	if h.ok() {
-		if disabled || h.c.effectiveEnvDisabled(true) {
+		effDis := disabled || h.c.effectiveEnvDisabled(true)
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpDisabled, b: effDis})
+		}
+		if effDis {
 			h.c.v.hdr(h.id).Flags |= nodeFlagDisabled
 		} else {
 			h.c.v.hdr(h.id).Flags &^= nodeFlagDisabled
@@ -387,6 +450,9 @@ func (h Node) focusTrap() Node {
 
 func (h Node) DragSource(ds DragSource) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpDragSource, fn: ds})
+		}
 		setNodeSparse(h.c.v, h.id, sparseDragSource, &h.c.v.dragSources, ds)
 		h.c.v.hdr(h.id).HitFlags |= uint16(hit.FlagDraggable)
 	}
@@ -394,6 +460,9 @@ func (h Node) DragSource(ds DragSource) Node {
 }
 func (h Node) DropTarget(dt DropTarget) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpDropTarget, fn: dt})
+		}
 		setNodeSparse(h.c.v, h.id, sparseDropTarget, &h.c.v.dropTargets, dt)
 		h.c.v.hdr(h.id).HitFlags |= uint16(hit.FlagDropTarget)
 	}
@@ -402,6 +471,9 @@ func (h Node) DropTarget(dt DropTarget) Node {
 func (h Node) TextInput(opts TextInputOpts) Node {
 	if h.ok() {
 		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpTextInput, fn: opts})
+		}
 		setNodeSparse(v, h.id, sparseTextInput, &v.textInputs, opts)
 		hdr := v.hdr(h.id)
 		hdr.Flags |= nodeFlagTextInput
@@ -417,6 +489,9 @@ func (h Node) TextInput(opts TextInputOpts) Node {
 func (h Node) Access(a Access) Node {
 	if h.ok() {
 		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpAccess, fn: a})
+		}
 		setNodeSparse(v, h.id, sparseAccess, &v.accesses, a)
 		v.hdr(h.id).Flags |= nodeFlagAccess
 		if a.TestID != "" {
@@ -430,6 +505,9 @@ func (h Node) Access(a Access) Node {
 }
 func (h Node) AccessVirtual(p AccessProvider) Node {
 	if h.ok() && p != nil {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpAccessVirtual, fn: p})
+		}
 		setNodeSparse(h.c.v, h.id, sparseAccessProvider, &h.c.v.accessProviders, p)
 		h.c.v.hdr(h.id).Flags |= nodeFlagAccess
 		h.c.v.markSemanticEmitDirty(h.id)
@@ -441,6 +519,9 @@ func (h Node) AddDescribedBy(refs ...*Ref) Node  { return h.addAccessRel(1, refs
 func (h Node) AddErrorMessage(refs ...*Ref) Node { return h.addAccessRel(2, refs) }
 func (h Node) SetInvalid(inv bool) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpSetInvalid, b: inv})
+		}
 		r := h.c.v.accessRels[h.id]
 		r.invalid = inv
 		setNodeSparse(h.c.v, h.id, sparseAccessRel, &h.c.v.accessRels, r)
@@ -451,6 +532,9 @@ func (h Node) SetInvalid(inv bool) Node {
 }
 func (h Node) addAccessRel(kind int, refs []*Ref) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpAddAccessRel, i: kind, refs: slices.Clone(refs)})
+		}
 		r := h.c.v.accessRels[h.id]
 		ptrs := [3]*[]*Ref{&r.controls, &r.describedBy, &r.errorMessage}
 		*ptrs[kind] = append(*ptrs[kind], refs...)
@@ -462,6 +546,9 @@ func (h Node) addAccessRel(kind int, refs []*Ref) Node {
 }
 func (h Node) TestID(id string) Node {
 	if h.ok() {
+		if h.c.v.isExtTarget(h.id) {
+			h.c.v.recordExtOp(h.id, extOp{kind: extOpTestID, str: id})
+		}
 		setNodeSparse(h.c.v, h.id, sparseTestID, &h.c.v.testIDs, id)
 	}
 	return h

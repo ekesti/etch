@@ -55,7 +55,7 @@ func (h Node) Selectable(opts ...SelectableOpts) Node {
 	var selState *selectableState
 	Key(h.c, h.Key(), func() { selState = Use[selectableState](h.c) })
 	in.input.Opaque, in.hasInput = true, true
-	v.hdr(h.id).HitFlags |= uint16(hit.FlagOpaque)
+	v.hdr(h.id).HitFlags |= uint16(hit.FlagOpaque | hit.FlagPressable)
 
 	resolveTextID := func() NodeID {
 		tid := v.findSelectableTextNode(h.id)

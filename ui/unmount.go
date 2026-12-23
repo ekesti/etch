@@ -6,6 +6,8 @@ func (v *Root) clearAuxNodeState(id NodeID) {
 	delSparse(v.outsidePress, id)
 	delSparse(v.lastInteractive, id)
 	delSparse(v.onLayoutMemos, id)
+	delSparse(v.extAttaches, id)
+	delSparse(v.presenceBases, id)
 	v.deleteNodeOverride(id)
 	if v.dev != nil {
 		v.deleteNodeCallsite(id)
@@ -61,6 +63,12 @@ func (v *Root) freeSubtreeRec(id NodeID) {
 	v.cleanupNodeFocusReaders(id)
 	if containsNodeID(v.hoverChain, id) || containsNodeID(v.inputAuxState.layoutHoverChain, id) {
 		v.removeFromHoverChains(id, true)
+	}
+	if v.inputAuxState.captured.id == id {
+		v.inputAuxState.captured = liveNode{}
+		if v.surf != nil && v.surf.Router() != nil && v.surf.Router().Captured() == uint64(id) {
+			v.surf.Router().ClearCapture()
+		}
 	}
 	if h.TextIdx != 0 || h.InteractIdx != 0 || mask != 0 {
 		v.clearSparseNodeState(id, mask)
@@ -277,6 +285,7 @@ func (v *Root) freeScope(scID scopeID) {
 	removeScopeFromList(v.scopes, &v.envScopes, func(s *scopeSlot) *int32 { return &s.envScopeIdx }, scID)
 	removeScopeFromList(v.scopes, &v.viewportScopes, func(s *scopeSlot) *int32 { return &s.vpScopeIdx }, scID)
 	removeScopeFromList(v.scopes, &v.scaleScopes, func(s *scopeSlot) *int32 { return &s.scaleScopeIdx }, scID)
+	v.cleanupScopeExtAttach(scID)
 	v.devClearScope(scID)
 	nextGen := ss.gen + 1
 	if nextGen == 0 {

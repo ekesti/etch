@@ -2,6 +2,7 @@ package ui
 
 import (
 	"ekesti.dev/etch/internal/rt"
+	"ekesti.dev/etch/internal/rt/hit"
 )
 
 // exportLayer marks this subtree as a persistent zero-copy GPU export target
@@ -59,6 +60,9 @@ func (h Node) Animate(a Anim) Node {
 		return h
 	}
 	v := h.c.v
+	if v.isExtTarget(h.id) {
+		v.recordExtOp(h.id, extOp{kind: extOpCustom, fn: func(n Node) { n.Animate(a) }})
+	}
 	key := a.Key
 	if key == 0 {
 		key = uint64(v.hdr(h.id).Key)
@@ -130,10 +134,16 @@ func (h Node) Interactive(spec Interactive) Node {
 		return h
 	}
 	v := h.c.v
+	if v.isExtTarget(h.id) {
+		v.recordExtOp(h.id, extOp{kind: extOpCustom, fn: func(n Node) { n.Interactive(spec) }})
+	}
 	in := v.ensureInteract(h.id)
 	in.interactive, in.hasInteractive = spec, true
 	hdr := v.hdr(h.id)
-	hdr.HitFlags |= 1 // hit.FlagHoverable
+	hdr.HitFlags |= uint16(hit.FlagHoverable)
+	if spec.Press.mask != 0 {
+		hdr.HitFlags |= uint16(hit.FlagPressable)
+	}
 	prev, had := v.lastInteractive[h.id]
 	changed := !had || prev.gen != hdr.Gen || !interactiveEqual(prev.spec, spec)
 	if changed {

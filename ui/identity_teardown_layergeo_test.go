@@ -268,9 +268,9 @@ func TestMultiScopeLIFORecyclingFocusOrderIndex(t *testing.T) {
 
 		v := New(func(c *Ctx) {
 			Col(c).Body(func() {
-				// Inner Box pops before the sibling below so scID1 is freed and
+				// Inner Scope pops before the sibling below so scID1 is freed and
 				// immediately LIFO-recycled by the empty Scope in the same build pass.
-				Box(c).Body(func() {
+				Scope(c, func(c *Ctx) {
 					if phase.Get(c) == 0 {
 						Scope(c, func(sc *Ctx) {
 							scID1 = sc.curScope
@@ -317,9 +317,9 @@ func TestMultiScopeLIFORecyclingFocusOrderIndex(t *testing.T) {
 
 		v := New(func(c *Ctx) {
 			Col(c).Body(func() {
-				// Pop container first so oldOuterSc and oldInnerSc land on v.freeScopes
+				// Pop inner Scope first so oldOuterSc and oldInnerSc land on v.freeScopes
 				// before the replacement scopes allocate in the exact same build pass.
-				Box(c).Body(func() {
+				Scope(c, func(c *Ctx) {
 					if phase.Get(c) == 0 {
 						Scope(c, func(osc *Ctx) {
 							oldOuterSc = osc.curScope
@@ -685,7 +685,7 @@ func TestCentralizedTeardownDevScopePresenceMotionAndNodeOK(t *testing.T) {
 
 		v := New(func(c *Ctx) {
 			Col(c).Body(func() {
-				Box(c).Body(func() {
+				Scope(c, func(c *Ctx) {
 					if !swapped.Get(c) {
 						staleBox = Box(c).Size(Px(40), Px(40))
 						staleText = Text(c, "old", TextStyle{Size: 12})

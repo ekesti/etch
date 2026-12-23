@@ -2,7 +2,6 @@ package ui
 
 import (
 	"reflect"
-	"slices"
 	"sync/atomic"
 )
 
@@ -76,6 +75,63 @@ type contextEntry struct {
 	eq    func(a, b any) bool
 }
 
+type ctxReadSnap struct {
+	keyID   uint32
+	present bool
+	val     any
+	eq      func(a, b any) bool
+}
+
+func hasContextKey(entries []contextEntry, keyID uint32) bool {
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].keyID == keyID {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCtxReadSnap(snaps []ctxReadSnap, keyID uint32) bool {
+	for i := range snaps {
+		if snaps[i].keyID == keyID {
+			return true
+		}
+	}
+	return false
+}
+
+func setScopeLocalCtxDelta(ss *scopeSlot, delta []contextEntry) {
+	prevLen := len(ss.localCtxDelta)
+	if len(delta) == 0 {
+		if prevLen > 0 {
+			clear(ss.localCtxDelta)
+			ss.localCtxDelta = ss.localCtxDelta[:0]
+		}
+		return
+	}
+	if prevLen > len(delta) {
+		clear(ss.localCtxDelta[len(delta):prevLen])
+	}
+	ss.localCtxDelta = append(ss.localCtxDelta[:0], delta...)
+}
+
+func (v *Root) assembleScopeContext(sc scopeID, dst []contextEntry) []contextEntry {
+	if v == nil || sc == 0 || int(sc) >= len(v.scopes) || !v.scopes[sc].alive {
+		return dst
+	}
+	var chainBuf [32]scopeID
+	chain := chainBuf[:0]
+	for cur := sc; cur != 0 && int(cur) < len(v.scopes) && v.scopes[cur].alive; cur = v.scopes[cur].parent {
+		chain = append(chain, cur)
+	}
+	for i := len(chain) - 1; i >= 0; i-- {
+		if delta := v.scopes[chain[i]].localCtxDelta; len(delta) > 0 {
+			dst = append(dst, delta...)
+		}
+	}
+	return dst
+}
+
 // Provide binds val for key during body execution and records the binding on the
 // enclosing scope so partial child-scope rebuilds observe identical ancestor context.
 func Provide[T any](c *Ctx, key EnvKey[T], val T, body func()) {
@@ -142,25 +198,47 @@ func (c *Ctx) recordContextRead(keyID uint32) {
 	if c == nil || c.v == nil || c.curScope == 0 || int(c.curScope) >= len(c.v.scopes) {
 		return
 	}
-	ss := &c.v.scopes[c.curScope]
-	for _, id := range ss.ctxReads {
-		if id == keyID {
-			return
-		}
+	if c.curScopeCtxBase < len(c.ctxStack) && hasContextKey(c.ctxStack[c.curScopeCtxBase:], keyID) {
+		return
 	}
-	ss.ctxReads = append(ss.ctxReads, keyID)
-	propagateContextSubtreeRead(c.v, c.curScope, keyID)
+	ss := &c.v.scopes[c.curScope]
+	if hasCtxReadSnap(ss.ctxReads, keyID) {
+		return
+	}
+	inherited := c.ctxStack
+	if c.curScopeCtxBase < len(inherited) {
+		inherited = inherited[:c.curScopeCtxBase]
+	}
+	entry, present := lookupContextInSlice(inherited, keyID)
+	snap := ctxReadSnap{
+		keyID:   keyID,
+		present: present,
+		val:     entry.val,
+		eq:      entry.eq,
+	}
+	ss.ctxReads = append(ss.ctxReads, snap)
+	propagateContextSubtreeRead(c.v, c.curScope, snap)
 }
 
-func propagateContextSubtreeRead(v *Root, from scopeID, keyID uint32) {
+func propagateContextSubtreeRead(v *Root, from scopeID, snap ctxReadSnap) {
 	if v == nil || from == 0 || int(from) >= len(v.scopes) {
 		return
 	}
-	for p := v.scopes[from].parent; p != 0 && int(p) < len(v.scopes); p = v.scopes[p].parent {
-		ps := &v.scopes[p]
-		if slices.Contains(ps.ctxSubtreeReads, keyID) {
-			break
+	cur := from
+	for {
+		cs := &v.scopes[cur]
+		if hasContextKey(cs.localCtxDelta, snap.keyID) {
+			return
 		}
-		ps.ctxSubtreeReads = append(ps.ctxSubtreeReads, keyID)
+		p := cs.parent
+		if p == 0 || int(p) >= len(v.scopes) {
+			return
+		}
+		ps := &v.scopes[p]
+		if hasCtxReadSnap(ps.ctxSubtreeReads, snap.keyID) {
+			return
+		}
+		ps.ctxSubtreeReads = append(ps.ctxSubtreeReads, snap)
+		cur = p
 	}
 }

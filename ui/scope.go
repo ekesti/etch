@@ -104,16 +104,16 @@ func (v *Root) finishScopeNode(c *Ctx, id NodeID, scID scopeID, isNew, dirty boo
 	ss.forBox = nil
 
 	// Check if any Context[T] or inherited Dir read by this scope (or its descendants) changed.
+	localDelta := c.ctxStack
+	if c.curScopeCtxBase <= len(localDelta) {
+		localDelta = localDelta[c.curScopeCtxBase:]
+	}
 	if !isNew {
 		if contextsChangedForScope(ss, c.ctxStack) || v.dirChangedForScope(ss) {
 			ss.dirty = true
 		}
-		if len(ss.inheritedCtx) > 0 || len(c.ctxStack) > 0 {
-			ss.inheritedCtx = append(ss.inheritedCtx[:0], c.ctxStack...)
-		}
-	} else if len(c.ctxStack) > 0 {
-		ss.inheritedCtx = append(ss.inheritedCtx[:0], c.ctxStack...)
 	}
+	setScopeLocalCtxDelta(ss, localDelta)
 
 	if !isNew && !ss.dirty && !dirty && v.takeScopeDirty(scID) {
 		ss.dirty = true
@@ -123,11 +123,11 @@ func (v *Root) finishScopeNode(c *Ctx, id NodeID, scID scopeID, isNew, dirty boo
 		// Clean child scope: preserve its entire retained subtree without executing fn,
 		// while re-bubbling its recorded context and Dir dependencies to enclosing scopes.
 		if len(ss.ctxReads) > 0 || len(ss.ctxSubtreeReads) > 0 {
-			for _, kid := range ss.ctxReads {
-				c.recordContextRead(kid)
+			for _, snap := range ss.ctxReads {
+				propagateContextSubtreeRead(c.v, scID, snap)
 			}
-			for _, kid := range ss.ctxSubtreeReads {
-				propagateContextSubtreeRead(c.v, c.curScope, kid)
+			for _, snap := range ss.ctxSubtreeReads {
+				propagateContextSubtreeRead(c.v, scID, snap)
 			}
 		}
 		if ss.readsDir {
@@ -361,29 +361,28 @@ func contextEntryEqual(a, b contextEntry) bool {
 	return false
 }
 
-func contextKeyChanged(prev, cur []contextEntry, keyID uint32) bool {
-	pe, pok := lookupContextInSlice(prev, keyID)
-	ce, cok := lookupContextInSlice(cur, keyID)
-	if pok != cok {
+func ctxReadSnapChanged(snap ctxReadSnap, cur []contextEntry) bool {
+	ce, cok := lookupContextInSlice(cur, snap.keyID)
+	if snap.present != cok {
 		return true
 	}
-	if !pok {
+	if !snap.present {
 		return false
 	}
-	return !contextEntryEqual(pe, ce)
+	return !contextEntryEqual(contextEntry{keyID: snap.keyID, val: snap.val, eq: snap.eq}, ce)
 }
 
 func contextsChangedForScope(ss *scopeSlot, cur []contextEntry) bool {
 	if len(ss.ctxReads) == 0 && len(ss.ctxSubtreeReads) == 0 {
 		return false
 	}
-	for _, keyID := range ss.ctxReads {
-		if contextKeyChanged(ss.inheritedCtx, cur, keyID) {
+	for _, snap := range ss.ctxReads {
+		if ctxReadSnapChanged(snap, cur) {
 			return true
 		}
 	}
-	for _, keyID := range ss.ctxSubtreeReads {
-		if contextKeyChanged(ss.inheritedCtx, cur, keyID) {
+	for _, snap := range ss.ctxSubtreeReads {
+		if ctxReadSnapChanged(snap, cur) {
 			return true
 		}
 	}

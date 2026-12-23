@@ -32,6 +32,12 @@ func WithDisabled(c *Ctx, disabled bool, body func()) {
 	Provide(c, envDisabledKey, disabled, body)
 }
 
+// MergeTextStyle overlays non-zero fields of over onto base and returns the
+// combined TextStyle.
+func MergeTextStyle(base, over TextStyle) TextStyle {
+	return mergeTextStyleOver(base, over)
+}
+
 func mergeTextStyleOver(base, over TextStyle) TextStyle {
 	out := base
 	if over.Family != "" {
