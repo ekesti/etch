@@ -4,8 +4,10 @@ import (
 	"testing"
 	"time"
 
+	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/gfx/text"
 	"ekesti.dev/etch/internal/os/content"
+	osinput "ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/uibridge"
 	"ekesti.dev/etch/kit/control"
 	"ekesti.dev/etch/kit/focus"
@@ -585,5 +587,136 @@ func TestPopoverProgrammaticCloseAndInteractiveTooltipFocus(t *testing.T) {
 	tvT.StepFrame(16 * time.Millisecond)
 	if _, ok := tvT.FindByRole(input.RoleTooltip, "IntTip"); ok {
 		t.Fatal("interactive tooltip stayed open after focus left tooltip content")
+	}
+}
+
+// Verifier Fix #1 (KIT-04): ContextMenu with non-zero Transition must keep pointNode
+// mounted throughout exit so the exiting menu stays at cursor (px, py) instead of
+// teleporting back to targetRef.
+func TestKIT04ContextMenuExitTransitionStaysAnchoredAtCursor(t *testing.T) {
+	t.Parallel()
+	var menuBounds geom.RectF
+	var sawExiting bool
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Box(c).Size(ui.Px(320), ui.Px(260)).Body(func() {
+			overlay.ContextMenu(c,
+				[]overlay.MenuItem{{ID: "cut", Label: "Cut"}},
+				func(c *ui.Ctx, h ui.Node) {
+					h.Pos(10, 10).Size(ui.Px(260), ui.Px(200))
+				},
+				func(c *ui.Ctx, h ui.Node, it overlay.MenuItem, _ overlay.MenuRenderItemState) {
+					h.Size(ui.Px(90), ui.Px(28)).OnLayout(func(b, _ geom.RectF) {
+						menuBounds = b
+					})
+				},
+				overlay.ContextMenuOpts{
+					Transition: ui.TransitionSpec{Duration: 200 * time.Millisecond},
+					RenderContainer: func(c *ui.Ctx, h ui.Node, st overlay.OverlayState) {
+						if st.Exiting {
+							sawExiting = true
+						}
+					},
+				},
+			)
+		})
+	}, uitest.TestRootOpts{Width: 320, Height: 260, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.StepFrame(0)
+
+	// Open via right-click at (180, 120) — far from targetRef's bottom-left (10, 210).
+	tv.SendEvent(uitest.Event{Kind: uitest.PointerMove, X: 180, Y: 120})
+	tv.SendEvent(uitest.Event{Kind: uitest.PointerDown, Button: input.ButtonSecondary, X: 180, Y: 120})
+	tv.SendEvent(uitest.Event{Kind: uitest.PointerUp, Button: input.ButtonSecondary, X: 180, Y: 120})
+	tv.StepFrame(16 * time.Millisecond)
+	openBounds := menuBounds
+	if openBounds.X < 170 || openBounds.Y < 110 || openBounds.Y > 130 {
+		t.Fatalf("expected menu opened near (180,120), got %+v", openBounds)
+	}
+
+	// Dismiss via Escape -> enters 200ms exit transition; menu MUST remain near (180, 120)!
+	tv.SendEvent(uitest.Event{Kind: uitest.KeyPressed, Key: input.KeyEscape})
+	tv.StepFrame(16 * time.Millisecond)
+	if !sawExiting {
+		t.Fatal("expected ContextMenu to enter exit transition")
+	}
+	if menuBounds.X < 170 || menuBounds.Y < 110 || menuBounds.Y > 130 {
+		t.Fatalf("exiting ContextMenu teleported away from cursor: open=%+v exiting=%+v", openBounds, menuBounds)
+	}
+}
+
+// Verifier Fix #2 (KIT-09): Zero-timestamp click/Escape/leave after a positive-timestamp
+// hover must NOT wipe Tooltip's lastTS or destroy TooltipGroup warmup.
+func TestKIT09TooltipZeroTimestampEventPreservesWarmup(t *testing.T) {
+	t.Parallel()
+	grp := focus.NewHoverDelayGroup(focus.HoverDelayOpts{
+		OpenDelay: 300 * time.Millisecond,
+		SkipDelay: 500 * time.Millisecond,
+	})
+	var openA, openB bool
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Row(c).Size(ui.Px(260), ui.Px(80)).Body(func() {
+			overlay.Tooltip(c,
+				func(c *ui.Ctx, h ui.Node) { h.Size(ui.Px(80), ui.Px(28)) },
+				func(c *ui.Ctx, h ui.Node, st overlay.OverlayState) {
+					openA = st.Open
+					h.Size(ui.Px(80), ui.Px(22))
+				},
+				overlay.TooltipOpts{Group: grp, Label: "TipA"},
+			)
+			overlay.Tooltip(c,
+				func(c *ui.Ctx, h ui.Node) { h.Size(ui.Px(80), ui.Px(28)) },
+				func(c *ui.Ctx, h ui.Node, st overlay.OverlayState) {
+					openB = st.Open
+					h.Size(ui.Px(80), ui.Px(22))
+				},
+				overlay.TooltipOpts{Group: grp, Label: "TipB"},
+			)
+		})
+	}, uitest.TestRootOpts{Width: 260, Height: 80, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	tv.SetAccessibility(true)
+	tv.StepFrame(0)
+
+	// Hover TipA at Timestamp=500ms, step 1 frame to arm openDeadline, then advance 320ms so TipA opens.
+	tv.SendEvent(uitest.Event{Kind: uitest.PointerMove, X: 20, Y: 14, Timestamp: 500 * time.Millisecond})
+	tv.StepFrame(16 * time.Millisecond)
+	tv.StepFrame(320 * time.Millisecond)
+	if !openA {
+		t.Fatal("expected TipA open after 300ms delay")
+	}
+	if _, ok := tv.FindByRole(input.RoleTooltip, "TipA"); !ok {
+		t.Fatal("expected TipA RoleTooltip visible")
+	}
+
+	// Dispatch a true zero-timestamp PointerDown/Up directly via uibridge (bypassing uitest's
+	// h.now backfill) to verify recordEventTS(0) does NOT wipe lastTS or pass 0 to Deactivate.
+	uibridge.DispatchEvent(tv.Root(), osinput.SurfaceEvent{
+		Kind: osinput.PointerDown, Button: input.ButtonPrimary, X: 20, Y: 14, Timestamp: 0,
+	})
+	uibridge.DispatchEvent(tv.Root(), osinput.SurfaceEvent{
+		Kind: osinput.PointerUp, Button: input.ButtonPrimary, X: 20, Y: 14, Timestamp: 0,
+	})
+	tv.StepFrame(16 * time.Millisecond)
+	if _, ok := tv.FindByRole(input.RoleTooltip, "TipA"); ok {
+		t.Fatal("expected TipA closed on PointerDown")
+	}
+
+	// Hover TipB at Timestamp=860ms (within SkipDelay=500ms of ~836ms close) -> MUST open immediately!
+	tv.SendEvent(uitest.Event{Kind: uitest.PointerMove, X: 100, Y: 14, Timestamp: 860 * time.Millisecond})
+	tv.StepFrame(16 * time.Millisecond)
+	if !openB {
+		t.Fatalf("expected TipB to open immediately via preserved TooltipGroup warmup after zero-ts PointerDown: now=%v warm860=%v warm500=%v warm1000=%v active=%d",
+			tv.Root().Now(), grp.IsWarm(860*time.Millisecond), grp.IsWarm(500*time.Millisecond), grp.IsWarm(1000*time.Millisecond), grp.ActiveID(nil))
+	}
+	if _, ok := tv.FindByRole(input.RoleTooltip, "TipB"); !ok {
+		t.Fatal("expected TipB RoleTooltip visible immediately via warmup")
 	}
 }

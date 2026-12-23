@@ -75,10 +75,28 @@ func (s *tooltipSlot) recordEventTS(ts time.Duration) {
 			s.lastClock = s.nowFn()
 			s.hasLastClock = true
 		}
-	} else {
-		s.lastTS = 0
-		s.hasLastClock = false
 	}
+}
+
+func (s *tooltipSlot) resolveEventTS(ev *ui.InputEvent) time.Duration {
+	var ts time.Duration
+	if ev != nil {
+		ts = ev.Timestamp
+	}
+	if ts <= 0 {
+		if s.lastTS > 0 {
+			return s.currentTS()
+		}
+		return 0
+	}
+	// If ui synthesized ev.Timestamp from v.Now() on a zero-timestamp event while
+	// this slot tracks a higher monotonic event-timestamp domain, stay in the
+	// event-timestamp domain instead of stepping lastTS backwards.
+	if s.lastTS > 0 && ts < s.lastTS && s.nowFn != nil && ts == s.nowFn() {
+		return s.currentTS()
+	}
+	s.recordEventTS(ts)
+	return ts
 }
 
 func (s *tooltipSlot) currentTS() time.Duration {
@@ -206,11 +224,7 @@ func (s *tooltipSlot) scheduleLeave(ts time.Duration) {
 }
 
 func (s *tooltipSlot) onHoverChange(entered bool, ev *ui.InputEvent) {
-	var ts time.Duration
-	if ev != nil {
-		ts = ev.Timestamp
-	}
-	s.recordEventTS(ts)
+	ts := s.resolveEventTS(ev)
 	if s.o.Disabled {
 		return
 	}
@@ -241,11 +255,7 @@ func (s *tooltipSlot) onHoverChange(entered bool, ev *ui.InputEvent) {
 }
 
 func (s *tooltipSlot) onTipHover(entered bool, ev *ui.InputEvent) {
-	var ts time.Duration
-	if ev != nil {
-		ts = ev.Timestamp
-	}
-	s.recordEventTS(ts)
+	ts := s.resolveEventTS(ev)
 	if !s.o.Interactive || s.o.Disabled {
 		return
 	}
@@ -267,13 +277,13 @@ func (s *tooltipSlot) wireTrigger(h ui.Node) ui.Node {
 		Input(ui.Input{
 			OnPointerHover: s.onHoverChange,
 			OnPointerDown: func(ev *ui.InputEvent) {
-				s.recordEventTS(ev.Timestamp)
-				s.closeImmediate(ev.Timestamp)
+				ts := s.resolveEventTS(ev)
+				s.closeImmediate(ts)
 			},
 			OnKeyDown: func(ev *ui.InputEvent) {
 				if ev.Key == input.KeyEscape && (s.open.Peek() || s.pendingOpen.Peek()) {
-					s.recordEventTS(ev.Timestamp)
-					s.closeImmediate(ev.Timestamp)
+					ts := s.resolveEventTS(ev)
+					s.closeImmediate(ts)
 					ev.StopPropagation()
 				}
 			},

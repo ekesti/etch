@@ -211,13 +211,19 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 	}
 	buf.setShaper(shaper)
 	buf.setDocShaper(ts, docParamsFn)
-	if !ctrl.shapeInit || ctrl.lastStyle != scaledStyle || ctrl.lastNoWrap != o.NoWrap || ctrl.lastRTL != isRTL {
+	rtlChanged := !ctrl.shapeInit ||
+		(o.Dir != ui.DirAuto && ctrl.lastRTL != isRTL) ||
+		(o.Dir == ui.DirAuto && isRTL != ctrl.lastParentRTL)
+	if !ctrl.shapeInit || ctrl.lastStyle != scaledStyle || ctrl.lastNoWrap != o.NoWrap || rtlChanged {
 		if ctrl.shapeInit {
 			buf.invalidateLayout()
 		}
 		ctrl.lastStyle = scaledStyle
 		ctrl.lastNoWrap = o.NoWrap
-		ctrl.lastRTL = isRTL
+		if rtlChanged {
+			ctrl.lastRTL = isRTL
+		}
+		ctrl.lastParentRTL = isRTL
 		ctrl.shapeInit = true
 	}
 	extDirty := buf.syncFromStateChanged(o.Placeholder)
@@ -272,8 +278,10 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 		errorMessage:  o.ErrorMessage,
 		syncIME:       syncIME,
 	}
-	if ctrl.accessOn && ctrl.hasRootBounds {
-		accessCfg.lineBoxes = buf.LineBoxes(ctrl.rootBounds.X, ctrl.rootBounds.Y)
+	if ctrl.accessOn {
+		if ox, oy, ok := ctrl.liveRootOrigin(); ok {
+			accessCfg.lineBoxes = buf.LineBoxes(ox, oy)
+		}
 	}
 
 	if o.Scroll != nil {
@@ -290,14 +298,12 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 				buf.viewportH = ctrl.viewportHeight()
 				syncIME()
 				if changed && ctrl.accessOn && o.Render == nil {
-					ox, oy := ctrl.rootBounds.X, ctrl.rootBounds.Y
-					if b, ok := fieldRef.Bounds(); ok {
-						ox, oy = b.X, b.Y
+					if ox, oy, ok := ctrl.liveRootOrigin(); ok {
+						cfg := accessCfg
+						cfg.accessEnabled = true
+						cfg.lineBoxes = buf.LineBoxes(ox, oy)
+						h.Access(buildTextAccess(cfg))
 					}
-					cfg := accessCfg
-					cfg.accessEnabled = true
-					cfg.lineBoxes = buf.LineBoxes(ox, oy)
-					h.Access(buildTextAccess(cfg))
 				}
 			},
 		})
@@ -597,8 +603,10 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 				ctrl.accessOn = c.Env().AccessibilityOn
 				cfg := accessCfg
 				cfg.accessEnabled = ctrl.accessOn
-				if ctrl.accessOn && ctrl.hasRootBounds {
-					cfg.lineBoxes = buf.LineBoxes(ctrl.rootBounds.X, ctrl.rootBounds.Y)
+				if ctrl.accessOn {
+					if ox, oy, ok := ctrl.liveRootOrigin(); ok {
+						cfg.lineBoxes = buf.LineBoxes(ox, oy)
+					}
 				}
 				h.Access(buildTextAccess(cfg))
 
@@ -609,9 +617,9 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 				if o.Render != nil {
 					disp := buf.DisplayText()
 					marked, hasMarked := buf.MarkedRange()
-					ox, oy := ctrl.rootBounds.X, ctrl.rootBounds.Y
 					var renderLineBoxes []input.AccessLineBox
 					if ctrl.accessOn {
+						ox, oy, _ := ctrl.liveRootOrigin()
 						renderLineBoxes = buf.LineBoxes(ox, oy)
 					}
 					o.Render(c, TextAreaRenderState{

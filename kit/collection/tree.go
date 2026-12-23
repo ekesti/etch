@@ -1002,6 +1002,9 @@ func TreeView[T any](
 						vpH.Body(func() {
 							ui.ForN(c, count, buildTreeRow, forOpts)
 						})
+						// Clear any unconsumed focus-preservation token so an offscreen shift
+						// cannot steal focus from an unrelated external control on later scroll.
+						ctrl.pendingFocusID = 0
 					} else {
 						oldVarLen := len(ctrl.varVirtBuf)
 						ctrl.varVirtBuf = ctrl.varVirtBuf[:0]

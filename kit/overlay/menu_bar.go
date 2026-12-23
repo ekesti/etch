@@ -312,11 +312,13 @@ func renderContextMenuPanel(
 	// vertical flip (AnchorBottom <-> AnchorTop) and RTL alignment (AnchorStart
 	// -> AnchorEnd opening leftward from cursor) operate around the cursor point
 	// rather than mirroring/reflecting across the target widget bounds.
+	// Keep pointNode mounted across the exit transition so an exiting menu
+	// never teleports back to targetRef before its transition completes.
 	// Using AnchorRight+NoFlip+NoClamp on the point portal keeps it RTL-invariant
 	// while preserving the logical AnchorRef FocusWithin/Escape chain to targetRef.
 	pointRef := ui.Use[ui.Ref](c)
 	menuAnchorRef := targetRef
-	if isOpen {
+	pointMounted := runOverlayTransition(c, isOpen, o.Transition, func(c *ui.Ctx, _ OverlayState) {
 		pointZOrder := o.ZOrder
 		if pointZOrder > 1 {
 			pointZOrder--
@@ -358,6 +360,8 @@ func renderContextMenuPanel(
 				InsetLeft(px).
 				Portal(ui.PortalOpts{ZOrder: pointZOrder})
 		}
+	})
+	if pointMounted {
 		menuAnchorRef = pointRef
 	}
 	anchor := ui.AnchorOpts{

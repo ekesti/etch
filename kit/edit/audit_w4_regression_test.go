@@ -430,3 +430,101 @@ func TestKITEDIT16NumberInputShiftHomeEndAndTooltipExtAttach(t *testing.T) {
 	}
 	tv.AssertNoDevWarnings(t)
 }
+
+func TestVerifierFixesLineBoxesScrolledAncestorPostReturnDirRTLAndGB9b(t *testing.T) {
+	t.Parallel()
+
+	// 1. LineBoxes inside scrolled ancestor must use live fieldRef.Bounds() even across keystrokes.
+	ancScroll := &ui.ScrollState{}
+	taVal := ui.NewState("line0\nline1")
+	var taKey ui.NodeKey
+	tvAnc, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Col(c).Size(ui.Px(260), ui.Px(120)).Clip(ui.ClipRect).Scroll(ui.ScrollOpts{
+			State: ancScroll,
+			Axes:  ui.ScrollVertical,
+		}).Body(func() {
+			ui.Box(c).Size(ui.Fill, ui.Px(100))
+			taKey = edit.TextArea(c, taVal, edit.TextAreaOpts{
+				Style: text.Style{Size: 14},
+				Label: "AncEditor",
+			}).Size(ui.Px(220), ui.Px(80)).Key()
+			ui.Box(c).Size(ui.Fill, ui.Px(200))
+		})
+	}, uitest.TestRootOpts{Width: 280, Height: 140, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot anc: %v", err)
+	}
+	defer tvAnc.Close()
+	tvAnc.SetAccessibility(true)
+	tvAnc.StepFrame(0)
+
+	ancLine0Y := func() float64 {
+		for _, n := range tvAnc.AccessTree().Nodes {
+			if n.Role == input.RoleTextField && n.Label == "AncEditor" && len(n.LineBoxes) > 0 {
+				return n.LineBoxes[0].Bounds.Y
+			}
+		}
+		return -9999
+	}
+	yInit := ancLine0Y()
+	ancScroll.ScrollTo(0, 80)
+	tvAnc.Settle(5)
+	// Trigger a keystroke rebuild after ancestor scroll; LineBoxes must remain at scrolled Y (~yInit-80), NOT snap back!
+	tvAnc.Focus(taKey)
+	tvAnc.SendEvent(uitest.Event{Kind: uitest.TextInput, Text: "x"})
+	tvAnc.Settle(5)
+	yAfterKey := ancLine0Y()
+	if yAfterKey > yInit-60 {
+		t.Fatalf("LineBoxes snapped back to unscrolled rootBounds after keystroke in scrolled ancestor: init=%.2f after=%.2f", yInit, yAfterKey)
+	}
+	tvAnc.AssertNoDevWarnings(t)
+
+	// 2. Post-return .Dir(ui.DirRTL) chained under LTR parent must survive unrelated parent rebuilds.
+	tick := ui.NewState(0)
+	var rtlBuf *edit.TextBuffer
+	tvDir, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		_ = tick.Get(c)
+		ui.Box(c).Dir(ui.DirLTR).Size(ui.Px(260), ui.Px(60)).Body(func() {
+			edit.TextInput(c, ui.NewState("مرحبا"), edit.TextInputOpts{
+				Style: text.Style{Size: 14},
+				RenderText: func(c *ui.Ctx, st edit.TextInputRenderState) ui.Node {
+					rtlBuf = st.Buffer
+					return ui.Node{}
+				},
+			}).Size(ui.Px(240), ui.Px(30)).Dir(ui.DirRTL)
+		})
+	}, uitest.TestRootOpts{Width: 280, Height: 80, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot dir: %v", err)
+	}
+	defer tvDir.Close()
+	tvDir.StepFrame(0)
+	// Trigger an unrelated parent rebuild under LTR parent.
+	tick.Set(1)
+	tvDir.StepFrame(16 * time.Millisecond)
+	rtlBuf.SetSelectionRunes(0, 0)
+	x0 := rtlBuf.CaretRect().X
+	rtlBuf.SetSelectionRunes(rtlBuf.RuneCount(), rtlBuf.RuneCount())
+	xEnd := rtlBuf.CaretRect().X
+	if x0 <= xEnd {
+		t.Fatalf("post-return .Dir(ui.DirRTL) reverted to LTR after parent rebuild: startX=%.2f endX=%.2f", x0, xEnd)
+	}
+	tvDir.AssertNoDevWarnings(t)
+
+	// 3. UAX #29 GB9b (Prepend x Any): prevGraphemeRune must agree with nextGraphemeRune on "\u0600a".
+	gbBuf := edit.NewTextBuffer("\u0600a")
+	gbBuf.SetSelectionRunes(0, 0)
+	gbBuf.MoveRight(false)
+	if sel := gbBuf.RuneSelection(); sel != [2]int{2, 2} {
+		t.Fatalf("MoveRight over GB9b Prepend+ASCII landed at %v, want [2 2]", sel)
+	}
+	gbBuf.MoveLeft(false)
+	if sel := gbBuf.RuneSelection(); sel != [2]int{0, 0} {
+		t.Fatalf("MoveLeft over GB9b Prepend+ASCII split cluster at %v, want [0 0]", sel)
+	}
+	gbBuf.SetSelectionRunes(2, 2)
+	gbBuf.Backspace()
+	if gbBuf.Text() != "" {
+		t.Fatalf("Backspace over GB9b Prepend+ASCII left %q, want empty", gbBuf.Text())
+	}
+}

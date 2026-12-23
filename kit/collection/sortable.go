@@ -89,7 +89,7 @@ type sortableController struct {
 	dragFrom        *ui.State[int]
 	dropIndex       *ui.State[int]
 	mountedRefs     map[any]*ui.Ref
-	itemRects       map[any]geom.RectF
+	itemRects       map[itemOccKey]geom.RectF
 	pendingFocusKey any
 	hasPendingFocus bool
 }
@@ -208,7 +208,7 @@ func Sortable[T any](
 				c.dragFrom = ui.NewState(-1)
 				c.dropIndex = ui.NewState(-1)
 				c.mountedRefs = make(map[any]*ui.Ref)
-				c.itemRects = make(map[any]geom.RectF)
+				c.itemRects = make(map[itemOccKey]geom.RectF)
 			})
 			keys := newItemKeys("Sortable", "SortableOpts.ItemKey", ctrl.comparable, o.ItemKey)
 			ctrl.roving.SetOpts(focus.RovingOpts{Orientation: orient, Loop: o.Loop, RTL: isRTL})
@@ -350,7 +350,7 @@ func Sortable[T any](
 						}
 						ref := ui.Use[ui.Ref](ic)
 						trackMountedRef(ic, ctrl.mountedRefs, k, ref)
-						trackMapCleanup(ic, ctrl.itemRects, k)
+						trackMapCleanup(ic, ctrl.itemRects, okKey)
 						ctrl.roving.Register(idx, ref, dis)
 
 						curFocused := ctrl.focusedIdx.Get(ic) == idx
@@ -383,7 +383,7 @@ func Sortable[T any](
 								States:       itemStates,
 							}).
 							OnLayout(func(bounds, _ geom.RectF) {
-								ctrl.itemRects[k] = bounds
+								ctrl.itemRects[okKey] = bounds
 							}).
 							OnFocus(func(bool) {
 								ctrl.hasPendingFocus = false
@@ -427,7 +427,7 @@ func Sortable[T any](
 									if _, ok := payloadFrom(de); !ok {
 										return transfer.None
 									}
-									sz := ctrl.itemRects[k]
+									sz := ctrl.itemRects[okKey]
 									insertAt := idx
 									if orient == focus.Horizontal {
 										if sz.W > 0 {
@@ -456,7 +456,7 @@ func Sortable[T any](
 										ctrl.dropIndex.Set(-1)
 										return false
 									}
-									sz := ctrl.itemRects[k]
+									sz := ctrl.itemRects[okKey]
 									insertAt := idx
 									if orient == focus.Horizontal {
 										if sz.W > 0 {

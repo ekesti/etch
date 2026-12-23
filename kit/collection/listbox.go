@@ -584,6 +584,10 @@ func Listbox[T any](
 					vpH.Body(func() {
 						ui.ForN(c, count, buildItem, forOpts)
 					})
+					// Clear any unconsumed focus-preservation token so an offscreen shift
+					// cannot steal focus from an unrelated external control on later scroll.
+					ctrl.hasPendingFocusKey = false
+					ctrl.pendingFocusKey = nil
 				} else {
 					ctrl.varVirtGen++
 					ctrl.varVirtBuf = appendVarVirtItems(ctrl.varVirtBuf, keys, items, ctrl.varVirtGen)

@@ -291,6 +291,7 @@ type textFieldCtrl struct {
 	lastTextScale     float32
 	lastNoWrap        bool
 	lastRTL           bool
+	lastParentRTL     bool
 	lastMask          rune
 	lastStyle         text.Style
 	shapeInit         bool
@@ -299,6 +300,16 @@ type textFieldCtrl struct {
 	forceEpoch        uint64
 	onLayoutChange    func()
 	owned             bufOwnership
+}
+
+func (fc *textFieldCtrl) liveRootOrigin() (float64, float64, bool) {
+	if b, ok := fc.fieldRef.Bounds(); ok {
+		return b.X, b.Y, true
+	}
+	if fc.hasRootBounds {
+		return fc.rootBounds.X, fc.rootBounds.Y, true
+	}
+	return 0, 0, false
 }
 
 type textFieldOptsKey struct {
@@ -1051,12 +1062,18 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 		}
 	}
 	buf.setShaper(shaper)
-	if !ctrl.shapeInit || ctrl.lastStyle != scaledStyle || ctrl.lastRTL != isRTL || ctrl.lastMask != maskChar {
+	rtlChanged := !ctrl.shapeInit ||
+		(o.Dir != ui.DirAuto && ctrl.lastRTL != isRTL) ||
+		(o.Dir == ui.DirAuto && isRTL != ctrl.lastParentRTL)
+	if !ctrl.shapeInit || ctrl.lastStyle != scaledStyle || rtlChanged || ctrl.lastMask != maskChar {
 		if ctrl.shapeInit {
 			buf.invalidateLayout()
 		}
 		ctrl.lastStyle = scaledStyle
-		ctrl.lastRTL = isRTL
+		if rtlChanged {
+			ctrl.lastRTL = isRTL
+		}
+		ctrl.lastParentRTL = isRTL
 		ctrl.lastMask = maskChar
 		ctrl.shapeInit = true
 	}
@@ -1100,8 +1117,10 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 		errorMessage:  o.ErrorMessage,
 		syncIME:       syncAccessIME,
 	}
-	if ctrl.accessOn && ctrl.hasRootBounds {
-		accessCfg.lineBoxes = buf.LineBoxes(ctrl.rootBounds.X, ctrl.rootBounds.Y)
+	if ctrl.accessOn {
+		if ox, oy, ok := ctrl.liveRootOrigin(); ok {
+			accessCfg.lineBoxes = buf.LineBoxes(ox, oy)
+		}
 	}
 
 	masked := maskChar != 0 || purpose == input.TextPurposePassword
@@ -1339,8 +1358,10 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 				ctrl.accessOn = c.Env().AccessibilityOn
 				cfg := accessCfg
 				cfg.accessEnabled = ctrl.accessOn
-				if ctrl.accessOn && ctrl.hasRootBounds {
-					cfg.lineBoxes = buf.LineBoxes(ctrl.rootBounds.X, ctrl.rootBounds.Y)
+				if ctrl.accessOn {
+					if ox, oy, ok := ctrl.liveRootOrigin(); ok {
+						cfg.lineBoxes = buf.LineBoxes(ox, oy)
+					}
 				}
 				h.Access(buildTextAccess(cfg))
 

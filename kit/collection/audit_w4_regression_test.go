@@ -945,3 +945,164 @@ func TestKITEDIT13NonGridTableKeyboardAndSortableRTLHorizontalDrop(t *testing.T)
 	tvRTL.AssertNoDevWarnings(t)
 }
 
+func TestVerifierFixesOffscreenFocusShiftNoStealAndSortableDuplicateRects(t *testing.T) {
+	t.Parallel()
+
+	// 1. Uniform-virtualized Listbox: shifting focused item offscreen must NOT keep a stale
+	// pendingFocusKey that steals focus from an external button when scrolling later.
+	base := make([]string, 80)
+	for i := range base {
+		base[i] = fmt.Sprintf("Item %03d", i)
+	}
+	itemsState := ui.NewState(base)
+	lbScroll := &ui.ScrollState{}
+	var extBtnKey ui.NodeKey
+	tvLB, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		items := itemsState.Get(c)
+		ui.Col(c).Size(ui.Px(220), ui.Px(160)).Body(func() {
+			extBtnKey = ui.Box(c).Focusable().Size(ui.Px(100), ui.Px(24)).Key()
+			collection.Listbox(c, nil, items, func(c *ui.Ctx, h ui.Node, item string, _ collection.ListboxItemState) {
+				h.Size(ui.Fill, ui.Px(24)).Body(func() { ui.Text(c, item, text.Style{Size: 12}) })
+			}, collection.ListboxOpts[string]{
+				Scroll:         lbScroll,
+				ItemHeight:     24,
+				ViewportHeight: 120,
+			}).Size(ui.Px(200), ui.Px(120))
+		})
+	}, uitest.TestRootOpts{Width: 240, Height: 180, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot lb: %v", err)
+	}
+	defer tvLB.Close()
+	tvLB.StepFrame(0)
+
+	// Focus Item 000 (below the 24px extBtn -> y ~ 36).
+	tvLB.ClickAt(40, 36)
+	tvLB.StepFrame(16 * time.Millisecond)
+
+	// Prepend 60 items so Item 000 shifts far offscreen (index 60, y=1440 > 120).
+	prep := make([]string, 0, 60+len(base))
+	for i := range 60 {
+		prep = append(prep, fmt.Sprintf("New %03d", i))
+	}
+	prep = append(prep, base...)
+	itemsState.Set(prep)
+	tvLB.Settle(5)
+
+	// Focus external button, then scroll Listbox down to index 60 -> MUST NOT steal focus!
+	tvLB.Focus(extBtnKey)
+	tvLB.StepFrame(16 * time.Millisecond)
+	lbScroll.ScrollTo(0, 60*24)
+	tvLB.Settle(5)
+	if fk, _ := tvLB.Root().FocusedKey(); fk != extBtnKey {
+		t.Fatalf("stale Listbox pendingFocusKey stole focus from external button: got=%d want=%d", fk, extBtnKey)
+	}
+	tvLB.AssertNoDevWarnings(t)
+
+	// 2. Uniform-virtualized TreeView: expanding 60 children above focused FolderB pushes it
+	// offscreen; focusing external button and later scrolling to FolderB MUST NOT steal focus.
+	roots := []string{"FolderA", "FolderB"}
+	kids := make([]string, 60)
+	for i := range kids {
+		kids[i] = fmt.Sprintf("Child %03d", i)
+	}
+	treeSt := collection.NewTreeState[string](focus.SelectionSingle)
+	treeScroll := &ui.ScrollState{}
+	var treeExtKey ui.NodeKey
+	tvTree, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Col(c).Size(ui.Px(220), ui.Px(160)).Body(func() {
+			treeExtKey = ui.Box(c).Focusable().Size(ui.Px(100), ui.Px(24)).Key()
+			collection.TreeView(c, roots, treeSt, func(c *ui.Ctx, h ui.Node, item string, _ collection.TreeNodeState) {
+				h.Size(ui.Fill, ui.Px(24)).Body(func() { ui.Text(c, item, text.Style{Size: 12}) })
+			}, collection.TreeOpts[string]{
+				Scroll:         treeScroll,
+				RowHeight:      24,
+				ViewportHeight: 120,
+				GetChildren: func(s string) []string {
+					if s == "FolderA" {
+						return kids
+					}
+					return nil
+				},
+			}).Size(ui.Px(200), ui.Px(120))
+		})
+	}, uitest.TestRootOpts{Width: 240, Height: 180, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot tree: %v", err)
+	}
+	defer tvTree.Close()
+	tvTree.StepFrame(0)
+
+	// Focus FolderB (index 1 -> below 24px button + 24px FolderA -> y ~ 60).
+	tvTree.ClickAt(40, 60)
+	tvTree.StepFrame(16 * time.Millisecond)
+
+	// Expand FolderA (pushes FolderB to index 61, offscreen), focus external button, then scroll to index 61.
+	treeSt.Expand("FolderA")
+	tvTree.Settle(5)
+	tvTree.Focus(treeExtKey)
+	tvTree.StepFrame(16 * time.Millisecond)
+	treeScroll.ScrollTo(0, 61*24)
+	tvTree.Settle(5)
+	if fk, _ := tvTree.Root().FocusedKey(); fk != treeExtKey {
+		t.Fatalf("stale TreeView pendingFocusID stole focus from external button: got=%d want=%d", fk, treeExtKey)
+	}
+	tvTree.AssertNoDevWarnings(t)
+
+	// 3. Sortable duplicate items: unmounting one duplicate must NOT wipe the survivor's cached itemRects.
+	dupItems := ui.NewState([]string{"dup", "dup", "other"})
+	var rects []geom.RectF
+	movedFrom, movedTo := -1, -1
+	tvDup, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		cur := dupItems.Get(c)
+		rects = make([]geom.RectF, len(cur))
+		collection.Sortable(c, cur, func(c *ui.Ctx, h ui.Node, item string, st collection.SortableItemState) {
+			idx := st.Index
+			h.Size(ui.Px(140), ui.Px(40)).OnLayout(func(b, _ geom.RectF) {
+				if idx < len(rects) {
+					rects[idx] = b
+				}
+			}).Body(func() { ui.Text(c, item, text.Style{Size: 12}) })
+		}, collection.SortableOpts[string]{
+			OnMove: func(from, to int) {
+				movedFrom, movedTo = from, to
+				dupItems.Set(collection.MoveItem(dupItems.Peek(), from, to))
+			},
+		})
+	}, uitest.TestRootOpts{Width: 200, Height: 160, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot dup sortable: %v", err)
+	}
+	defer tvDup.Close()
+	tvDup.StepFrame(0)
+
+	// Remove the second "dup" -> unmounts {key:"dup", occ:1}, keeping {key:"dup", occ:0} intact!
+	dupItems.Set([]string{"dup", "other"})
+	tvDup.StepFrame(16 * time.Millisecond)
+
+	// Drag "dup" (index 0) onto the BOTTOM half of "other" (index 1, y=70) -> moves 0 -> 1.
+	// Also test dragging "other" (index 1) onto the BOTTOM half of surviving "dup" (y=30) -> would stay 1 (insertAt=1),
+	// whereas dragging "other" onto TOP half (y=10) -> moves 1 -> 0! Let's drag "other" onto BOTTOM half of "dup"
+	// with 3 items ["dup", "mid", "tail"]? Even simpler: keep ["other", "dup", "dup"] -> remove 2nd "dup" -> ["other", "dup"]
+	// then drag "other" (0) onto BOTTOM half of surviving "dup" (1, y=70) -> requires survivor's itemRects[okKey].H > 0 to compute insertAt=2 -> moves 0 -> 1!
+	dupItems.Set([]string{"other", "dup", "dup"})
+	tvDup.StepFrame(16 * time.Millisecond)
+	dupItems.Set([]string{"other", "dup"})
+	tvDup.StepFrame(16 * time.Millisecond)
+
+	sx, sy := 70.0, 20.0 // center of "other" (idx 0, y=[0..40])
+	tx, ty := 70.0, 72.0 // bottom half of surviving "dup" (idx 1, y=[40..80])
+	tvDup.SendEvent(uitest.Event{Kind: uitest.PointerMove, X: sx, Y: sy})
+	tvDup.SendEvent(uitest.Event{Kind: uitest.PointerDown, X: sx, Y: sy, Button: 0, Clicks: 1})
+	tvDup.SendEvent(uitest.Event{Kind: uitest.PointerMove, X: sx, Y: sy + 12})
+	tvDup.SendEvent(uitest.Event{Kind: uitest.PointerMove, X: tx, Y: ty})
+	tvDup.StepFrame(16 * time.Millisecond)
+	tvDup.SendEvent(uitest.Event{Kind: uitest.PointerUp, X: tx, Y: ty, Button: 0})
+	tvDup.StepFrame(16 * time.Millisecond)
+	if movedFrom != 0 || movedTo != 1 || !slices.Equal(dupItems.Peek(), []string{"dup", "other"}) {
+		t.Fatalf("surviving duplicate itemRects lost on duplicate unmount: moved=(%d->%d) items=%v, want (0->1) [dup other]",
+			movedFrom, movedTo, dupItems.Peek())
+	}
+	tvDup.AssertNoDevWarnings(t)
+}
+

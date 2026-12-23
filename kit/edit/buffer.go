@@ -426,7 +426,7 @@ func isGraphemeJoinerOrRI(r rune) bool {
 		(r >= 0x1100 && r <= 0x11FF) || (r >= 0xA960 && r <= 0xA97F) || (r >= 0xD7B0 && r <= 0xD7FF) {
 		return true
 	}
-	return unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r) || unicode.Is(unicode.Me, r)
+	return unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r)
 }
 
 func (b *TextBuffer) prevGraphemeRune(rIdx int) int {
@@ -442,7 +442,9 @@ func (b *TextBuffer) prevGraphemeRune(rIdx int) int {
 		if prev == '\n' && rIdx >= 2 && b.runes[rIdx-2] == '\r' {
 			return rIdx - 2
 		}
-		return rIdx - 1
+		if rIdx < 2 || b.runes[rIdx-2] < 0x80 {
+			return rIdx - 1
+		}
 	}
 	winStart := max(0, rIdx-32)
 	for winStart > 0 && (isGraphemeJoinerOrRI(b.runes[winStart]) || isGraphemeJoinerOrRI(b.runes[winStart-1]) || b.runes[winStart-1] == '\r') {
