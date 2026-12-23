@@ -1017,7 +1017,11 @@ func (b *ChannelBank) applyAnimPropsLocked(meta *SceneMeta, work *scene.GPUScene
 					work.CompositorLayers[idx].Opacity = opacity
 					b.animMutComp = append(b.animMutComp, an.CompLayerID)
 					mutated++
-					damage = projectSceneDamage(work, grid, damage, an.ParentXF, an.Rect)
+					dmgXF := an.ParentXF
+					if dmgXF == 0 {
+						dmgXF = work.CompositorLayers[idx].XFIdx
+					}
+					damage = projectSceneDamage(work, grid, damage, dmgXF, an.Rect)
 				}
 			}
 		}

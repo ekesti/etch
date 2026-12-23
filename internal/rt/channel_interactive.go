@@ -665,7 +665,11 @@ func (b *ChannelBank) applyInteractiveLeases(meta *SceneMeta, work *scene.GPUSce
 				if work.CompositorLayers[idx].Opacity != opVal {
 					work.CompositorLayers[idx].Opacity = opVal
 					mutated++
-					damage = projectSceneDamage(work, grid, damage, firstCB.ParentXF, firstCB.Bounds)
+					dmgXF := firstCB.ParentXF
+					if dmgXF == 0 {
+						dmgXF = work.CompositorLayers[idx].XFIdx
+					}
+					damage = projectSceneDamage(work, grid, damage, dmgXF, firstCB.Bounds)
 				}
 			}
 

@@ -807,7 +807,7 @@ func (st *SceneStore) ApplyTxn(txn *SceneTxn, work *scene.GPUScene, meta *SceneM
 		st.clearTxnSegFlags(txn, true)
 		res.AnyChange = true
 		res.FullMaterialize = prefixLen == 0
-		res.StructuralBindsDiff = prefixLen == 0 || bindsDiff || sharedInPlace || len(st.order) != len(st.oldOrderScratch) || len(st.order) > prefixLen
+		res.StructuralBindsDiff = prefixLen == 0 || bindsDiff || sharedInPlace || len(st.order) != len(st.oldOrderScratch) || len(st.order) > prefixLen || len(st.compositorLayers) > 0
 		res.HitsChanged = hitsDiff || (prefixLen == 0 && len(meta.Hits) > 0) || hitsChanged || len(st.order) != len(st.oldOrderScratch)
 		res.DropTargetsChanged = dropsDiff || prefixLen == 0 || dropsChanged || len(st.order) != len(st.oldOrderScratch)
 		res.AccessChanged = accessDiff || (prefixLen == 0 && len(meta.AccessNodes) > 0) || accessChanged || len(st.order) != len(st.oldOrderScratch)
@@ -833,8 +833,11 @@ func (st *SceneStore) ApplyTxn(txn *SceneTxn, work *scene.GPUScene, meta *SceneM
 	hitsChanged = false
 	dropsChanged = false
 	bindsChanged = sharedInPlace
-	if txn.HasOSLayers {
+	if txn.HasOSLayers && (osLayersChanged || len(work.CompositorLayers) != len(st.compositorLayers)) {
 		st.syncOSLayers(work, meta)
+		if len(st.compositorLayers) > 0 {
+			bindsChanged = true
+		}
 	}
 	if txn.HasAccessFocus && meta.AccessFocus != st.accessFocus {
 		meta.AccessFocus = st.accessFocus

@@ -34,9 +34,7 @@ func TestUISTATE06ProdZeroOverheadGatePreservesCountersAndAttribution(t *testing
 	taskDone.Add(1)
 	var taskOnce sync.Once
 	v := newHeadlessView(nil, 320, 240, 1, func(c *Ctx) {
-		if tick == nil {
-			tick = UseState(c, 0)
-		}
+		tick = UseState(c, 0)
 		n := tick.Get(c)
 		obsCh = Spring(c, float32(n), SpringSnappy())
 		_ = obsCh.Observe(c)
@@ -130,9 +128,7 @@ func TestUISTATE18MidBuildBlurDefersCleanly(t *testing.T) {
 
 	var v *Root
 	v = newHeadlessView(nil, 240, 120, 1, func(c *Ctx) {
-		if trigger == nil {
-			trigger = UseState(c, 0)
-		}
+		trigger = UseState(c, 0)
 		_ = trigger.Get(c)
 		Row(c).Size(Px(240), Px(120)).Body(func() {
 			Box(c).Ref(&refA).Size(Px(80), Px(40)).Focusable().OnBlur(func() {
@@ -237,11 +233,9 @@ func TestUIEMIT19DnDModalExemptDisabledAcceptFormatsAndCrossTargetLeave(t *testi
 	var modalExemptDropped int
 
 	v := newHeadlessView(nil, 300, 200, 1, func(c *Ctx) {
-		if disabledFlag == nil {
-			showModal = UseState(c, true)
-			disabledFlag = UseState(c, false)
-			acceptText = UseState(c, false)
-		}
+		showModal = UseState(c, true)
+		disabledFlag = UseState(c, false)
+		acceptText = UseState(c, false)
 		modalOpen := showModal.Get(c)
 		dis := disabledFlag.Get(c)
 		acc := acceptText.Get(c)
@@ -453,6 +447,108 @@ func TestUIEMIT22NativeGlassOpacityAndDynamicTint(t *testing.T) {
 	}
 	if !foundImgAsymRadii {
 		t.Fatal("expected Image with asymmetric Corners(12,8,4,0) to emit FlagRadii4Packed (UIEMIT-28)")
+	}
+}
+
+func TestUIEMIT22NativeGlassPresenceExitParentXFAndUnrelatedCommit(t *testing.T) {
+	sr, err := rt.NewOffscreenRenderer("software", 400, 300, 1)
+	if err != nil {
+		t.Fatalf("NewOffscreenRenderer: %v", err)
+	}
+	defer sr.Destroy()
+
+	// 1. Unrelated root-walk commit must preserve live CompositorLayer.Opacity AND
+	//    TargetCompositorOpacity inside a translated parent must carry non-zero ParentXF.
+	var opCh rt.ChannelID
+	var siblingTick *State[int]
+	var glassW *State[float32]
+	v := newHeadlessView(sr, 400, 300, 1, func(c *Ctx) {
+		siblingTick = UseState(c, 0)
+		glassW = UseState[float32](c, 100)
+		n := siblingTick.Get(c)
+		gw := glassW.Get(c)
+		op := Channel{ch: opCh, handle: c.allocFloatExpr(floatExpr{kind: floatExprChannel, ch: opCh, val: 1}), val: 1}
+		Col(c).Size(Px(400), Px(300)).Body(func() {
+			Box(c).Size(Px(200), Px(80)).Translate(120, 40).Body(func() {
+				Box(c).Size(Px(gw), Px(50)).Material(MaterialNativeGlass()).Bind().Opacity(op)
+			})
+			Box(c).Size(Px(float32(20+n)), Px(20)).Bg(RGBA(0.1, 0.2, 0.3, 1))
+		})
+	}, RootOpts{})
+	defer v.Detach()
+	opCh = v.surf.CreateChannel(rt.ChanSpring, 1)
+	v.surf.SetEnv(input.Env{Scale: 1, ShowsMaterial: true}, input.EnvAll)
+	_, _ = v.stepFrame(16*time.Millisecond, 16*time.Millisecond)
+
+	// Verify ParentXF is non-zero on the emitted TargetCompositorOpacity bind.
+	foundCompBindWithXF := false
+	for _, cb := range v.surf.ActiveMeta().ChannelBinds {
+		if cb.TargetKind == rt.TargetCompositorOpacity && cb.ParentXF != 0 {
+			foundCompBindWithXF = true
+			break
+		}
+	}
+	if !foundCompBindWithXF {
+		t.Fatal("expected TargetCompositorOpacity ChannelBind inside translated parent to carry non-zero ParentXF")
+	}
+
+	// Settle glass opacity to 0.3 on L1.
+	v.surf.SetChannel(opCh, 0.3)
+	_, _ = v.stepFrame(16*time.Millisecond, 32*time.Millisecond)
+	if layers := v.surf.WorkScene().CompositorLayers; len(layers) != 1 || layers[0].Opacity < 0.29 || layers[0].Opacity > 0.31 {
+		t.Fatalf("after SetChannel(0.3), CompositorLayers = %+v, want opacity ~0.3", layers)
+	}
+
+	// Unrelated sibling state update (root-walk with HasOSLayers=true, osLayersChanged=false) must NOT clobber 0.3!
+	siblingTick.Set(1)
+	_, _ = v.stepFrame(16*time.Millisecond, 48*time.Millisecond)
+	if layers := v.surf.WorkScene().CompositorLayers; len(layers) != 1 || layers[0].Opacity < 0.29 || layers[0].Opacity > 0.31 {
+		t.Fatalf("after unrelated root-walk commit, CompositorLayers = %+v, want preserved opacity ~0.3", layers)
+	}
+
+	// Glass geometry change (osLayersChanged=true) must ALSO re-apply settled L1 opacity 0.3 instead of reverting to 1!
+	glassW.Set(140)
+	_, _ = v.stepFrame(16*time.Millisecond, 64*time.Millisecond)
+	if layers := v.surf.WorkScene().CompositorLayers; len(layers) != 1 || layers[0].Opacity < 0.29 || layers[0].Opacity > 0.31 {
+		t.Fatalf("after glass rect resize commit, CompositorLayers = %+v, want re-applied opacity ~0.3", layers)
+	}
+
+	// 2. Presence exit fade (exiting == true) on MaterialNativeGlass must still bind and animate CompositorLayer.Opacity!
+	var visible *State[bool]
+	v2 := newHeadlessView(sr, 300, 200, 1, func(c *Ctx) {
+		visible = UseState(c, true)
+		vis := visible.Get(c)
+		Presence(c, vis, PresenceSpec{
+			From:  PresenceVisual{}.Opacity(0),
+			Enter: SpringGentle(),
+			Exit:  SpringGentle(),
+		}, func(pc *Ctx, _ PresenceState) {
+			Box(pc).Size(Px(100), Px(60)).Material(MaterialNativeGlass())
+		})
+	}, RootOpts{})
+	defer v2.Detach()
+	v2.surf.SetEnv(input.Env{Scale: 1, ShowsMaterial: true}, input.EnvAll)
+	now := time.Duration(0)
+	for range 60 {
+		now += 16 * time.Millisecond
+		_, _ = v2.stepFrame(16*time.Millisecond, now)
+	}
+	if layers := v2.surf.WorkScene().CompositorLayers; len(layers) != 1 || layers[0].Opacity < 0.99 {
+		t.Fatalf("settled Presence native glass opacity = %+v, want ~1", layers)
+	}
+
+	// Start exit fade and advance partway (~80ms).
+	visible.Set(false)
+	for range 5 {
+		now += 16 * time.Millisecond
+		_, _ = v2.stepFrame(16*time.Millisecond, now)
+	}
+	layers := v2.surf.WorkScene().CompositorLayers
+	if len(layers) != 1 {
+		t.Fatalf("mid-exit Presence native glass layers = %+v, want 1", layers)
+	}
+	if layers[0].Opacity >= 0.95 || layers[0].Opacity <= 0.01 {
+		t.Fatalf("mid-exit Presence native glass opacity = %v, want strictly fading between (0.01, 0.95)", layers[0].Opacity)
 	}
 }
 

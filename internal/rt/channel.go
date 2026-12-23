@@ -1633,7 +1633,11 @@ func (b *ChannelBank) applyDirectBinds(meta *SceneMeta, work *scene.GPUScene, gr
 				if work.CompositorLayers[idx].Opacity != opVal {
 					work.CompositorLayers[idx].Opacity = opVal
 					mutated++
-					damage = projectSceneDamage(work, grid, damage, cb.ParentXF, cb.Bounds)
+					dmgXF := cb.ParentXF
+					if dmgXF == 0 {
+						dmgXF = work.CompositorLayers[idx].XFIdx
+					}
+					damage = projectSceneDamage(work, grid, damage, dmgXF, cb.Bounds)
 				}
 				if interActive || s.dirty || forceAll {
 					b.directMutComp = append(b.directMutComp, work.CompositorLayers[idx].ID)

@@ -481,15 +481,14 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 			if mat.Kind == MaterialKindNativeGlass && v.surf != nil && v.surf.Env().ShowsMaterial && rect.W > 0 && rect.H > 0 {
 				if compIdx, emitted := v.emitMaterialGlassLayer(id, vis, rect, mat, effZ, initOpacity, childHasClip, childClip); emitted {
 					glassCompLayerID = uint32(id)
-					if !exiting {
-						if hasOpCh {
-							v.enc.BindChannel(rt.ChannelBind{TargetKind: rt.TargetCompositorOpacity, Channel: opCh, TargetSlot: compIdx, NodeID: uint64(id), NodeGen: hdr.Gen, Bounds: rect})
-							if interactiveOpacity {
-								v.bindInteractiveCompositorOpacity(id, hdr.Gen, compIdx, 1, rect, in.interactive)
-							}
-						} else if interactiveOpacity {
-							v.bindInteractiveCompositorOpacity(id, hdr.Gen, compIdx, initOpacity, rect, in.interactive)
+					parXF := v.enc.CurrentTransform()
+					if hasOpCh {
+						v.enc.BindChannel(rt.ChannelBind{TargetKind: rt.TargetCompositorOpacity, Channel: opCh, TargetSlot: compIdx, ParentXF: parXF, NodeID: uint64(id), NodeGen: hdr.Gen, Bounds: rect})
+						if interactiveOpacity {
+							v.bindInteractiveCompositorOpacity(id, hdr.Gen, compIdx, parXF, 1, rect, in.interactive)
 						}
+					} else if interactiveOpacity {
+						v.bindInteractiveCompositorOpacity(id, hdr.Gen, compIdx, parXF, initOpacity, rect, in.interactive)
 					}
 				}
 			}
@@ -1429,14 +1428,14 @@ func (v *Root) bindInteractiveOpacity(id NodeID, gen uint32, opSlot uint32, init
 	emit(rt.EventFocusVisible, spec.Focus)
 }
 
-func (v *Root) bindInteractiveCompositorOpacity(id NodeID, gen uint32, compIdx uint32, initOpacity float32, bounds geom.RectF, spec Interactive) {
+func (v *Root) bindInteractiveCompositorOpacity(id NodeID, gen uint32, compIdx uint32, parXF uint16, initOpacity float32, bounds geom.RectF, spec Interactive) {
 	emit := func(mask rt.EventMask, st Visual) {
 		if st.mask&styleOpacity == 0 {
 			return
 		}
 		v.enc.BindChannel(makeInteractiveBind(rt.ChannelBind{
 			TargetKind: rt.TargetCompositorOpacity, TargetSlot: compIdx,
-			NodeID: uint64(id), NodeGen: gen,
+			ParentXF: parXF, NodeID: uint64(id), NodeGen: gen,
 			FromScalar: [4]float32{initOpacity}, ToScalar: [4]float32{clamp01(st.opacity)},
 			Bounds: bounds,
 		}, mask, st, spec.Spring))
