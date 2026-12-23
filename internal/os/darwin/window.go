@@ -525,6 +525,30 @@ func (w *window) cleanup() {
 	if !popover {
 		autorelease(w.win)
 	}
+	w.win = 0
+}
+
+// endAttachedSheets ends any active modal sheets attached to w before w is
+// ordered out, clearing each sheet's flag first so delegate callbacks or a
+// subsequent child.Close() never send endSheet: to a closed parent.
+func (w *window) endAttachedSheets() {
+	if w.b == nil || w.win == 0 {
+		return
+	}
+	var sheets []*window
+	for _, c := range w.b.byNSWindow {
+		if c.parent == w && c.sheet && !c.closed && c.win != 0 {
+			sheets = append(sheets, c)
+		}
+	}
+	for _, c := range sheets {
+		if !c.sheet || c.closed || c.win == 0 {
+			continue
+		}
+		c.endAttachedSheets()
+		c.sheet = false
+		send(w.win, "endSheet:", uintptr(c.win))
+	}
 }
 
 // orderOutClosing orders out a window that closes, before cleanup takes
@@ -534,16 +558,28 @@ func (w *window) cleanup() {
 // Ordered out here, whether Close or the user closes it, the window
 // fades with its last frame, and AppKit's own ordering out finds nothing
 // left to do. The delegate goes first, so the window tells nothing of
-// losing the keyboard as it goes, as before; a window modal to a flyout
-// gives the keyboard back to it first, as Hide does. A window that does
-// not show, hidden or minimized, is left to AppKit.
+// losing the keyboard as it goes, as before; attached sheets end before
+// ordering out so AppKit never tears down a parent with a live sheet; a
+// window modal to a flyout gives the keyboard back to it first, as Hide
+// does. A window that does not show, hidden or minimized, is left to
+// AppKit.
 func (w *window) orderOutClosing() {
+	if w.win == 0 {
+		return
+	}
 	send(w.win, "setDelegate:", 0)
+	w.endAttachedSheets()
+	if w.sheet {
+		w.sheet = false
+		if w.parent != nil && !w.parent.closed && w.parent.win != 0 {
+			send(w.parent.win, "endSheet:", uintptr(w.win))
+		}
+	}
 	if w.modalToFlyout() {
 		w.leaveFlyout()
 	} else if w.attached {
 		w.detach()
-	} else if w.parent != nil && !w.parent.closed {
+	} else if w.parent != nil && !w.parent.closed && w.parent.win != 0 {
 		send(w.parent.win, "removeChildWindow:", uintptr(w.win))
 	}
 	if sendBool(w.win, "isVisible") {
@@ -551,9 +587,17 @@ func (w *window) orderOutClosing() {
 	}
 }
 
-func (w *window) Handle() uintptr { return uintptr(w.win) }
+func (w *window) Handle() uintptr {
+	if w.closed {
+		return 0
+	}
+	return uintptr(w.win)
+}
 
 func (w *window) SetTitle(title string) {
+	if w.closed || w.win == 0 {
+		return
+	}
 	withPool(func() { send(w.win, "setTitle:", uintptr(nsString(title))) })
 	w.layoutTrafficLights()
 }
@@ -561,6 +605,9 @@ func (w *window) SetTitle(title string) {
 // SetRepresentedFile shows the file's proxy icon in the title bar, which
 // the user drags, and whose ⌘-click menu lists its folders.
 func (w *window) SetRepresentedFile(path string) {
+	if w.closed || w.win == 0 {
+		return
+	}
 	withPool(func() {
 		var url id
 		if path != "" {
@@ -575,37 +622,63 @@ func (w *window) SetRepresentedFile(path string) {
 // SetDocumentEdited shows the dot in the close button, and dims the proxy
 // icon.
 func (w *window) SetDocumentEdited(edited bool) {
+	if w.closed || w.win == 0 {
+		return
+	}
 	send(w.win, "setDocumentEdited:", boolArg(edited))
 	w.layoutTrafficLights()
 }
 
 func (w *window) Title() string {
+	if w.closed || w.win == 0 {
+		return ""
+	}
 	var s string
 	withPool(func() { s = goString(send(w.win, "title")) })
 	return s
 }
 
 func (w *window) SetBounds(r driver.Rect) {
+	if w.closed || w.win == 0 {
+		return
+	}
 	msgSetRectBool(w.win, sel("setFrame:display:"), rectToMac(r), true)
 }
 
-func (w *window) Bounds() driver.Rect { return rectFromMac(msgRect(w.win, sel("frame"))) }
+func (w *window) Bounds() driver.Rect {
+	if w.closed || w.win == 0 {
+		return driver.Rect{}
+	}
+	return rectFromMac(msgRect(w.win, sel("frame")))
+}
 
 func (w *window) SetContentBounds(r driver.Rect) {
+	if w.closed || w.win == 0 {
+		return
+	}
 	frame := msgRectToRect(w.win, sel("frameRectForContentRect:"), rectToMac(r))
 	msgSetRectBool(w.win, sel("setFrame:display:"), frame, true)
 }
 
 func (w *window) ContentBounds() driver.Rect {
+	if w.closed || w.win == 0 {
+		return driver.Rect{}
+	}
 	frame := msgRect(w.win, sel("frame"))
 	return rectFromMac(msgRectToRect(w.win, sel("contentRectForFrameRect:"), frame))
 }
 
 func (w *window) SetMinimumSize(s driver.Size) {
+	if w.closed || w.win == 0 {
+		return
+	}
 	msgSetSize(w.win, sel("setMinSize:"), NSSize{float64(s.Width), float64(s.Height)})
 }
 
 func (w *window) SetMaximumSize(s driver.Size) {
+	if w.closed || w.win == 0 {
+		return
+	}
 	max := NSSize{math.MaxFloat32, math.MaxFloat32}
 	if s.Width > 0 {
 		max.Width = float64(s.Width)
@@ -617,6 +690,9 @@ func (w *window) SetMaximumSize(s driver.Size) {
 }
 
 func (w *window) setStyle(bit uint, on bool) {
+	if w.closed || w.win == 0 {
+		return
+	}
 	mask := uint(send(w.win, "styleMask"))
 	if on {
 		mask |= bit
@@ -626,7 +702,12 @@ func (w *window) setStyle(bit uint, on bool) {
 	send(w.win, "setStyleMask:", uintptr(mask))
 }
 
-func (w *window) hasStyle(bit uint) bool { return uint(send(w.win, "styleMask"))&bit != 0 }
+func (w *window) hasStyle(bit uint) bool {
+	if w.closed || w.win == 0 {
+		return false
+	}
+	return uint(send(w.win, "styleMask"))&bit != 0
+}
 
 func (w *window) SetResizable(v bool)   { w.setStyle(styleResizable, v) }
 func (w *window) IsResizable() bool     { return w.hasStyle(styleResizable) }
@@ -663,6 +744,9 @@ func (w *window) SetAlwaysOnTop(v bool) {
 }
 
 func (w *window) IsAlwaysOnTop() bool {
+	if w.closed || w.win == 0 {
+		return false
+	}
 	if w.isChild() {
 		return w.onTop // its level is its parent's when that is higher
 	}
@@ -670,8 +754,14 @@ func (w *window) IsAlwaysOnTop() bool {
 }
 
 func (w *window) Show() {
+	if w.closed {
+		return
+	}
 	if w.popover != 0 {
 		w.showPopover()
+		return
+	}
+	if w.win == 0 {
 		return
 	}
 	if w.opts.Flyout != nil {
@@ -683,6 +773,9 @@ func (w *window) Show() {
 		return
 	}
 	if w.parent != nil && w.opts.Modal && !w.sheet {
+		if w.parent.closed || w.parent.win == 0 {
+			return
+		}
 		w.sheet = true
 		send(w.parent.win, "beginSheet:completionHandler:", uintptr(w.win), 0)
 		return
@@ -751,7 +844,7 @@ func (w *window) leaveFlyout() {
 	}
 	if p.flyout.Focusable {
 		send(p.win, "makeKeyWindow")
-	} else if pp := p.parent; pp != nil && !pp.closed && sendBool(pp.win, "isVisible") {
+	} else if pp := p.parent; pp != nil && !pp.closed && pp.win != 0 && sendBool(pp.win, "isVisible") {
 		send(pp.win, "makeKeyWindow")
 	}
 }
@@ -805,7 +898,7 @@ func (w *window) showFlyout(key bool) {
 	} else {
 		send(w.win, "orderFront:", 0)
 	}
-	if p := w.parent; p != nil && !p.closed && send(w.win, "parentWindow") == 0 {
+	if p := w.parent; p != nil && !p.closed && p.win != 0 && send(w.win, "parentWindow") == 0 {
 		send(p.win, "addChildWindow:ordered:", uintptr(w.win), 1) // NSWindowAbove
 	}
 }
@@ -832,7 +925,7 @@ func (w *window) fadeIn() {
 // back to the parent.
 func (w *window) hideFlyout() {
 	key := sendBool(w.win, "isKeyWindow")
-	if p := w.parent; p != nil && !p.closed {
+	if p := w.parent; p != nil && !p.closed && p.win != 0 {
 		send(p.win, "removeChildWindow:", uintptr(w.win))
 		if key && sendBool(p.win, "isVisible") {
 			send(p.win, "makeKeyWindow")
@@ -962,8 +1055,14 @@ func (w *window) dismissFlyout() {
 }
 
 func (w *window) ShowInactive() {
+	if w.closed {
+		return
+	}
 	if w.popover != 0 {
 		w.showPopover()
+		return
+	}
+	if w.win == 0 {
 		return
 	}
 	if w.opts.Flyout != nil {
@@ -982,8 +1081,14 @@ func (w *window) ShowInactive() {
 }
 
 func (w *window) Hide() {
+	if w.closed {
+		return
+	}
 	if w.popover != 0 {
 		w.hidePopover()
+		return
+	}
+	if w.win == 0 {
 		return
 	}
 	if w.opts.Flyout != nil {
@@ -992,7 +1097,9 @@ func (w *window) Hide() {
 	}
 	if w.sheet {
 		w.sheet = false
-		send(w.parent.win, "endSheet:", uintptr(w.win))
+		if w.parent != nil && !w.parent.closed && w.parent.win != 0 {
+			send(w.parent.win, "endSheet:", uintptr(w.win))
+		}
 		return
 	}
 	if w.modalToFlyout() {
@@ -1015,8 +1122,14 @@ func (w *window) Hide() {
 // in the Dock, which counts as shown here, as IsWindowVisible on Windows
 // and gtk_widget_get_visible on Linux count a minimized window (#1542).
 func (w *window) IsVisible() bool {
+	if w.closed {
+		return false
+	}
 	if w.popover != 0 {
 		return sendBool(w.popover, "isShown")
+	}
+	if w.win == 0 {
+		return false
 	}
 	return sendBool(w.win, "isVisible") || !w.hidMiniaturized && w.IsMinimized()
 }
@@ -1038,14 +1151,20 @@ func (w *window) takeKeyWithoutActivating() {
 }
 
 func (w *window) Focus() {
+	if w.closed {
+		return
+	}
 	if w.host != nil {
-		if !w.closed {
+		if w.win != 0 {
 			send(w.win, "makeFirstResponder:", uintptr(w.embeddedView))
 		}
 		return
 	}
 	if w.opts.Flyout != nil {
 		w.Show() // the key window only when it takes the keyboard
+		return
+	}
+	if w.win == 0 {
 		return
 	}
 	if w.isAttachedPanel() {
@@ -1061,8 +1180,16 @@ func (w *window) Focus() {
 	send(w.b.app, "activateIgnoringOtherApps:", 1)
 }
 
-func (w *window) Blur() { send(w.win, "orderBack:", 0) }
+func (w *window) Blur() {
+	if w.closed || w.win == 0 {
+		return
+	}
+	send(w.win, "orderBack:", 0)
+}
 func (w *window) IsFocused() bool {
+	if w.closed || w.win == 0 {
+		return false
+	}
 	return sendBool(w.win, "isKeyWindow")
 }
 
@@ -1085,37 +1212,69 @@ func (w *window) CornerRadius() float64 {
 	return max(msgFloat(w.win, sel("_cornerRadius")), 0)
 }
 
-func (w *window) Minimize()         { send(w.win, "miniaturize:", 0) }
-func (w *window) IsMinimized() bool { return sendBool(w.win, "isMiniaturized") }
+func (w *window) Minimize() {
+	if w.closed || w.win == 0 {
+		return
+	}
+	send(w.win, "miniaturize:", 0)
+}
+func (w *window) IsMinimized() bool {
+	if w.closed || w.win == 0 {
+		return false
+	}
+	return sendBool(w.win, "isMiniaturized")
+}
 
 func (w *window) Maximize() {
+	if w.closed || w.win == 0 {
+		return
+	}
 	if !w.IsMaximized() {
 		send(w.win, "zoom:", 0)
 	}
 }
 
 func (w *window) Unmaximize() {
+	if w.closed || w.win == 0 {
+		return
+	}
 	if w.IsMaximized() {
 		send(w.win, "zoom:", 0)
 	}
 }
 
-func (w *window) IsMaximized() bool { return sendBool(w.win, "isZoomed") && !w.IsFullScreen() }
+func (w *window) IsMaximized() bool {
+	if w.closed || w.win == 0 {
+		return false
+	}
+	return sendBool(w.win, "isZoomed") && !w.IsFullScreen()
+}
 
 func (w *window) Restore() {
+	if w.closed || w.win == 0 {
+		return
+	}
 	if w.IsMinimized() {
 		send(w.win, "deminiaturize:", 0)
 	}
 }
 
 func (w *window) SetFullScreen(v bool) {
+	if w.closed || w.win == 0 {
+		return
+	}
 	if v != w.IsFullScreen() {
 		send(w.win, "toggleFullScreen:", 0)
 	}
 }
 
 func (w *window) IsFullScreen() bool { return w.hasStyle(styleFullScreen) }
-func (w *window) Center()            { send(w.win, "center") }
+func (w *window) Center() {
+	if w.closed || w.win == 0 {
+		return
+	}
+	send(w.win, "center")
+}
 
 func (w *window) SetBackgroundColor(c driver.Color) {
 	w.bg = &c
@@ -1141,7 +1300,12 @@ func (w *window) SetBackgroundColor(c driver.Color) {
 	}
 }
 
-func (w *window) SetOpacity(v float64) { msgSetFloat(w.win, sel("setAlphaValue:"), v) }
+func (w *window) SetOpacity(v float64) {
+	if w.closed || w.win == 0 {
+		return
+	}
+	msgSetFloat(w.win, sel("setAlphaValue:"), v)
+}
 
 func (w *window) SetProgressBar(state string, value float64) { w.b.setDockProgress(state, value) }
 
@@ -1183,9 +1347,24 @@ func (w *window) SetVisibleOnAllWorkspaces(v bool) {
 
 // SetIcon does nothing: macOS windows show no icon of their own.
 func (w *window) SetIcon([]byte) error { return nil }
-func (w *window) Opacity() float64     { return msgFloat(w.win, sel("alphaValue")) }
-func (w *window) SetHasShadow(v bool)  { send(w.win, "setHasShadow:", boolArg(v)) }
-func (w *window) HasShadow() bool      { return sendBool(w.win, "hasShadow") }
+func (w *window) Opacity() float64 {
+	if w.closed || w.win == 0 {
+		return 0
+	}
+	return msgFloat(w.win, sel("alphaValue"))
+}
+func (w *window) SetHasShadow(v bool) {
+	if w.closed || w.win == 0 {
+		return
+	}
+	send(w.win, "setHasShadow:", boolArg(v))
+}
+func (w *window) HasShadow() bool {
+	if w.closed || w.win == 0 {
+		return false
+	}
+	return sendBool(w.win, "hasShadow")
+}
 
 func (w *window) SetContentProtection(v bool) {
 	sharing := uintptr(1) // NSWindowSharingReadOnly
@@ -1474,7 +1653,9 @@ func (w *window) Close() {
 	}
 	if w.sheet {
 		w.sheet = false
-		send(w.parent.win, "endSheet:", uintptr(w.win))
+		if w.parent != nil && !w.parent.closed && w.parent.win != 0 {
+			send(w.parent.win, "endSheet:", uintptr(w.win))
+		}
 	}
 	if w.opts.Flyout != nil {
 		w.hideFlyout()
@@ -1482,7 +1663,9 @@ func (w *window) Close() {
 	if w.attached {
 		w.detach()
 	}
-	send(w.win, "close")
+	if w.win != 0 {
+		send(w.win, "close")
+	}
 }
 
 // layoutTrafficLights puts the top-left corner of the close button at the

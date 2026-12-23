@@ -231,7 +231,7 @@ func (w *window) hidePopover() {
 	key := w.win != 0 && sendBool(w.win, "isKeyWindow")
 	w.popoverClosing = true
 	send(w.popover, "close")
-	if p := w.parent; key && p != nil && !p.closed && sendBool(p.win, "isVisible") {
+	if p := w.parent; key && p != nil && !p.closed && p.win != 0 && sendBool(p.win, "isVisible") {
 		send(p.win, "makeKeyWindow")
 	}
 }

@@ -43,7 +43,7 @@ func (w *window) isChild() bool {
 
 // onScreen tells that a window shows: visible and not in the Dock.
 func (w *window) onScreen() bool {
-	return !w.closed && sendBool(w.win, "isVisible") && !sendBool(w.win, "isMiniaturized")
+	return !w.closed && w.win != 0 && sendBool(w.win, "isVisible") && !sendBool(w.win, "isMiniaturized")
 }
 
 // showAboveParent shows w, as the key window for Show (key): a child
@@ -306,7 +306,7 @@ func (w *window) detach() {
 	if !w.attached {
 		return
 	}
-	if w.parent != nil {
+	if w.parent != nil && w.parent.win != 0 {
 		send(w.parent.win, "removeChildWindow:", uintptr(w.win))
 	}
 	w.attached = false
