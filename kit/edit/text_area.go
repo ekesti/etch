@@ -1,6 +1,8 @@
 package edit
 
 import (
+	"runtime"
+
 	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/gfx/text"
 	"ekesti.dev/etch/sys/input"
@@ -84,25 +86,39 @@ func (fc *textFieldCtrl) wrapWidth(noWrap bool) float32 {
 	return fc.viewportWidth()
 }
 
-func ensureTextAreaCaretVisible(buf *TextBuffer, scroll *ui.ScrollState, vpH float32) {
-	if scroll == nil || vpH <= 0 {
+func ensureTextAreaCaretVisible(buf *TextBuffer, scroll *ui.ScrollState, vpW, vpH float32, horiz bool) {
+	if scroll == nil || (vpH <= 0 && (!horiz || vpW <= 0)) {
 		return
 	}
 	sx, sy := scroll.Offset()
 	buf.scrollX = sx
 	buf.scrollY = sy
 	cr := buf.CaretRect()
-	// cr.Y is relative to viewport (layoutY - sy); convert back to layoutY.
-	layY := float32(cr.Y) + sy
-	layBottom := layY + float32(cr.H)
+	nextSX := sx
 	nextSY := sy
-	if layY < sy {
-		nextSY = max(layY, 0)
-	} else if layBottom > sy+vpH {
-		nextSY = layBottom - vpH
+	if vpH > 0 {
+		// cr.Y is relative to viewport (layoutY - sy); convert back to layoutY.
+		layY := float32(cr.Y) + sy
+		layBottom := layY + float32(cr.H)
+		if layY < sy {
+			nextSY = max(layY, 0)
+		} else if layBottom > sy+vpH {
+			nextSY = layBottom - vpH
+		}
 	}
-	if nextSY != sy {
-		scroll.ScrollTo(sx, nextSY)
+	if horiz && vpW > 0 {
+		// cr.X is relative to viewport (layoutX - sx); convert back to layoutX.
+		layX := float32(cr.X) + sx
+		layRight := layX + float32(max(cr.W, 2))
+		if layX < sx {
+			nextSX = max(layX-8, 0)
+		} else if layRight > sx+vpW {
+			nextSX = layRight - vpW
+		}
+	}
+	if nextSX != sx || nextSY != sy {
+		scroll.ScrollTo(nextSX, nextSY)
+		buf.scrollX = nextSX
 		buf.scrollY = nextSY
 	}
 }
@@ -142,6 +158,7 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 	// Effective config: an external buffer may carry its own settings.
 	o.ReadOnly, o.MaxLength = buf.ReadOnly, buf.MaxLength
 	buf.BindState(value)
+	buf.onIMEEdit = nil
 
 	scaledStyle := o.Style
 	textScale := float32(1)
@@ -207,8 +224,12 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 
 	readClip := o.ReadClipboard
 	writeClip := o.WriteClipboard
+	var canPaste func() bool
 	if readClip == nil {
-		readClip = safeReadClipboardText
+		readClip = func() string { return readClipboardTextFn() }
+		canPaste = func() bool { return hasClipboardTextFn() }
+	} else {
+		canPaste = func() bool { return readClip() != "" }
 	}
 	if writeClip == nil {
 		writeClip = safeWriteClipboardText
@@ -218,10 +239,17 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 		c.SyncTextInput()
 	}
 
+	masked := buf.MaskChar != 0
+	purpose := input.TextPurposeMultiline
+	if masked {
+		purpose = input.TextPurposePassword
+	}
+	noIME := masked && runtime.GOOS != "darwin"
+
 	ctrl.accessOn = c.Env().AccessibilityOn
 	accessCfg := textAccessConfig{
 		buf:           buf,
-		purpose:       input.TextPurposeMultiline,
+		purpose:       purpose,
 		disabled:      o.Disabled,
 		readOnly:      o.ReadOnly,
 		invalid:       o.Invalid,
@@ -259,23 +287,28 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 			Focusable().
 			Cursor(input.CursorText).
 			TextInput(ui.TextInputOpts{
-				Client:  buf,
-				Purpose: input.TextPurposeMultiline,
+				Client:        buf,
+				Purpose:       purpose,
+				NoInputMethod: noIME,
 			})
 	} else {
 		h = h.TextInput(ui.TextInputOpts{
 			Client:  nil,
-			Purpose: input.TextPurposeMultiline,
+			Purpose: purpose,
 		})
 	}
 
+	ensureCaretVisible := func() {
+		ensureTextAreaCaretVisible(buf, o.Scroll, ctrl.viewportWidth(), ctrl.viewportHeight(), o.NoWrap)
+	}
+
 	canCmd := func(cmd string) bool {
-		return canEditCommand(cmd, buf, o.Disabled, o.ReadOnly, false, readClip)
+		return canEditCommand(cmd, buf, o.Disabled, o.ReadOnly, masked, canPaste)
 	}
 	runCmd := func(cmd string) {
-		if execEditCommand(cmd, buf, o.Disabled, o.ReadOnly, false, readClip, writeClip) {
+		if execEditCommand(cmd, buf, o.Disabled, o.ReadOnly, masked, readClip, writeClip) {
 			ctrl.resetCaretBlink(true)
-			ensureTextAreaCaretVisible(buf, o.Scroll, ctrl.viewportHeight())
+			ensureCaretVisible()
 			syncIME()
 		}
 	}
@@ -306,6 +339,7 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 				ctrl.lastWrapW = wrapW
 				ctrl.lastTextScale = textScale
 				buf.invalidateLayout()
+				ctrl.rev.Set(ctrl.rev.Peek() + 1)
 			}
 			if o.Render == nil && ctrl.accessOn && (!prevHad || prevBounds != bounds) {
 				cfg := accessCfg
@@ -337,6 +371,13 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 					buf.scrollX, buf.scrollY = o.Scroll.Offset()
 				}
 				ctrl.handlePointerMove(ev, o.Disabled, true, syncIME)
+				if !o.Disabled && ctrl.dragActive && o.Scroll != nil {
+					prevX, prevY := buf.scrollX, buf.scrollY
+					ensureCaretVisible()
+					if buf.scrollX != prevX || buf.scrollY != prevY {
+						syncIME()
+					}
+				}
 			},
 			OnPointerUp: func(ev *ui.InputEvent) {
 				ctrl.handlePointerUpOrCancel(ev)
@@ -363,9 +404,9 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 				}
 			},
 			OnCommand: func(ev *ui.InputEvent) {
-				if execEditCommand(ev.Text, buf, o.Disabled, o.ReadOnly, false, readClip, writeClip) {
+				if execEditCommand(ev.Text, buf, o.Disabled, o.ReadOnly, masked, readClip, writeClip) {
 					ctrl.resetCaretBlink(true)
-					ensureTextAreaCaretVisible(buf, o.Scroll, ctrl.viewportHeight())
+					ensureCaretVisible()
 					syncIME()
 					ev.StopPropagation()
 				}
@@ -375,7 +416,7 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 					return
 				}
 				ctrl.resetCaretBlink(true)
-				if ev.Key == input.KeyContextMenu || (ev.Key == input.KeyF10 && ev.Mods&input.ModShift != 0) {
+				if ev.Key == input.KeyContextMenu || (ev.Key == input.KeyF10 && ev.Mods&input.ModShift != 0 && ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) == 0) {
 					cr := buf.CaretRect()
 					px := float32(ctrl.rootBounds.X) + buf.originX + float32(cr.X)
 					py := float32(ctrl.rootBounds.Y) + buf.originY + float32(cr.Y+cr.H)
@@ -386,12 +427,15 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 				if o.OnKeyDown != nil {
 					o.OnKeyDown(ev)
 					if ev.Handled() {
-						ensureTextAreaCaretVisible(buf, o.Scroll, ctrl.viewportHeight())
+						ensureCaretVisible()
 						syncIME()
 						return
 					}
 				}
 				em := editModsOf(macKeys, ev.Mods)
+				if em.multi {
+					return
+				}
 				shift, cmd, super := em.shift, em.primary, em.line
 
 				switch ev.Key {
@@ -403,17 +447,20 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 						ev.StopPropagation()
 						return
 					}
+					if ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) != 0 {
+						return
+					}
 					if !o.ReadOnly {
 						buf.ReplaceText(nil, "\n")
-						ensureTextAreaCaretVisible(buf, o.Scroll, ctrl.viewportHeight())
+						ensureCaretVisible()
 						syncIME()
 					}
 					ev.StopPropagation()
 					return
 				case input.KeyTab:
-					if o.AcceptTab && !o.ReadOnly {
+					if o.AcceptTab && !o.ReadOnly && ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) == 0 {
 						buf.ReplaceText(nil, "\t")
-						ensureTextAreaCaretVisible(buf, o.Scroll, ctrl.viewportHeight())
+						ensureCaretVisible()
 						syncIME()
 						ev.StopPropagation()
 						return
@@ -425,7 +472,7 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 					} else {
 						buf.MoveUp(shift)
 					}
-					ensureTextAreaCaretVisible(buf, o.Scroll, ctrl.viewportHeight())
+					ensureCaretVisible()
 					syncIME()
 					ev.StopPropagation()
 					return
@@ -435,27 +482,27 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 					} else {
 						buf.MoveDown(shift)
 					}
-					ensureTextAreaCaretVisible(buf, o.Scroll, ctrl.viewportHeight())
+					ensureCaretVisible()
 					syncIME()
 					ev.StopPropagation()
 					return
 				case input.KeyPageUp:
 					lines := max(1, int(ctrl.viewportHeight()/buf.effectiveLineHeight()))
 					buf.MoveLines(-lines, shift)
-					ensureTextAreaCaretVisible(buf, o.Scroll, ctrl.viewportHeight())
+					ensureCaretVisible()
 					syncIME()
 					ev.StopPropagation()
 					return
 				case input.KeyPageDown:
 					lines := max(1, int(ctrl.viewportHeight()/buf.effectiveLineHeight()))
 					buf.MoveLines(lines, shift)
-					ensureTextAreaCaretVisible(buf, o.Scroll, ctrl.viewportHeight())
+					ensureCaretVisible()
 					syncIME()
 					ev.StopPropagation()
 					return
 				}
-				if handleCommonEditKeyDown(ev, buf, o.ReadOnly, false, true, macKeys, readClip, writeClip, o.OnCancel) {
-					ensureTextAreaCaretVisible(buf, o.Scroll, ctrl.viewportHeight())
+				if handleCommonEditKeyDown(ev, buf, o.ReadOnly, masked, true, macKeys, readClip, writeClip, o.OnCancel) {
+					ensureCaretVisible()
 					syncIME()
 				}
 			},
@@ -492,6 +539,13 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 				_ = ctrl.rev.Get(c)
 				buf.SyncFromState(o.Placeholder)
 				buf.scrollX, buf.scrollY = scrollOffset()
+				if !ctrl.scrollRevInit {
+					ctrl.lastScrollRev = buf.caretRev
+					ctrl.scrollRevInit = true
+				} else if buf.caretRev != ctrl.lastScrollRev {
+					ctrl.lastScrollRev = buf.caretRev
+					ensureCaretVisible()
+				}
 				ctrl.accessOn = c.Env().AccessibilityOn
 				cfg := accessCfg
 				cfg.accessEnabled = ctrl.accessOn
@@ -536,6 +590,13 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 							ctrl.textBounds = bounds
 							ctrl.hasTextBounds = true
 							ctrl.updateOrigin()
+							wrapW := ctrl.wrapWidth(o.NoWrap)
+							if ts != nil && !o.NoWrap && wrapW > 0 && (wrapW != ctrl.lastWrapW || textScale != ctrl.lastTextScale) {
+								ctrl.lastWrapW = wrapW
+								ctrl.lastTextScale = textScale
+								buf.invalidateLayout()
+								ctrl.rev.Set(ctrl.rev.Peek() + 1)
+							}
 						},
 					})
 					return
@@ -596,6 +657,7 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 							ctrl.lastWrapW = wrapW
 							ctrl.lastTextScale = textScale
 							buf.invalidateLayout()
+							ctrl.rev.Set(ctrl.rev.Peek() + 1)
 						}
 					})
 					if o.NoWrap {
@@ -607,7 +669,7 @@ func TextArea(c *ui.Ctx, value *ui.State[string], opts ...TextAreaOpts) ui.Node 
 						th = th.Fg(o.TextColor)
 					}
 				})
-				if hasMarked {
+				if focused && hasMarked {
 					ui.Box(c).Absolute().PassThrough().Inset(ui.Edge{}).Draw(func(cv *ui.Canvas, rect geom.RectF) {
 						tx, ty := ctrl.overlayTextOrigin(rect)
 						sx, sy := scrollCompensation()

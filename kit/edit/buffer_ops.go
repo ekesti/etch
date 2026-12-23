@@ -2,6 +2,7 @@ package edit
 
 import (
 	"slices"
+	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -21,6 +22,7 @@ func (b *TextBuffer) SetSelectionWithAffinity(anchor, caret int, aff text.Affini
 	c := snapUTF16Down(b.units, b.clamp(caret))
 	if a != b.anchor || c != b.caret {
 		b.breakCoalescing()
+		b.caretRev++
 		b.bumpRev()
 	}
 	b.anchor = a
@@ -39,6 +41,7 @@ func (b *TextBuffer) extendSelectionTo(caret int, aff text.Affinity) {
 	c := snapUTF16Down(b.units, b.clamp(caret))
 	if c != b.caret {
 		b.breakCoalescing()
+		b.caretRev++
 		b.bumpRev()
 	}
 	b.caret = c
@@ -56,6 +59,10 @@ func (b *TextBuffer) SelectAll() {
 func (b *TextBuffer) SelectWordAt(utf16Idx int) {
 	if len(b.runes) == 0 {
 		b.SetSelection(0, 0)
+		return
+	}
+	if b.MaskChar != 0 {
+		b.SelectAll()
 		return
 	}
 	rIdx := b.UTF16ToRune(utf16Idx)
@@ -108,6 +115,16 @@ func (b *TextBuffer) Backspace() {
 	if b.ReadOnly || len(b.units) == 0 {
 		return
 	}
+	if !b.HasSelection() && b.caret == 0 {
+		return
+	}
+	if b.hasMarked {
+		b.UnmarkText()
+	}
+	b.clearLastUnmark()
+	if len(b.units) == 0 {
+		return
+	}
 	if b.HasSelection() {
 		a, e := b.selBounds()
 		b.recordEditDelta(a, e, nil, a, a, text.Downstream, editOther)
@@ -116,6 +133,7 @@ func (b *TextBuffer) Backspace() {
 		b.affinity = text.Downstream
 		b.hasPreferredX = false
 		b.preferredCol = -1
+		b.caretRev++
 		b.publish(true)
 		return
 	}
@@ -128,6 +146,7 @@ func (b *TextBuffer) Backspace() {
 		b.affinity = text.Downstream
 		b.hasPreferredX = false
 		b.preferredCol = -1
+		b.caretRev++
 		b.publish(true)
 	}
 }
@@ -135,6 +154,16 @@ func (b *TextBuffer) Backspace() {
 // DeleteForward deletes the active selection or the rune following the caret.
 func (b *TextBuffer) DeleteForward() {
 	if b.ReadOnly || len(b.units) == 0 {
+		return
+	}
+	if !b.HasSelection() && b.caret >= len(b.units) {
+		return
+	}
+	if b.hasMarked {
+		b.UnmarkText()
+	}
+	b.clearLastUnmark()
+	if len(b.units) == 0 {
 		return
 	}
 	if b.HasSelection() {
@@ -145,6 +174,7 @@ func (b *TextBuffer) DeleteForward() {
 		b.affinity = text.Downstream
 		b.hasPreferredX = false
 		b.preferredCol = -1
+		b.caretRev++
 		b.publish(true)
 		return
 	}
@@ -157,6 +187,7 @@ func (b *TextBuffer) DeleteForward() {
 		b.affinity = text.Downstream
 		b.hasPreferredX = false
 		b.preferredCol = -1
+		b.caretRev++
 		b.publish(true)
 	}
 }
@@ -167,6 +198,16 @@ func (b *TextBuffer) DeleteWordBackward() {
 	if b.ReadOnly || len(b.units) == 0 {
 		return
 	}
+	if !b.HasSelection() && b.caret == 0 {
+		return
+	}
+	if b.hasMarked {
+		b.UnmarkText()
+	}
+	b.clearLastUnmark()
+	if len(b.units) == 0 {
+		return
+	}
 	if b.HasSelection() {
 		b.Backspace()
 		return
@@ -174,9 +215,14 @@ func (b *TextBuffer) DeleteWordBackward() {
 	if b.caret == 0 {
 		return
 	}
-	rCaret := b.UTF16ToRune(b.caret)
-	prevR := b.ensureBoundaries().PrevWord(rCaret)
-	prev16 := b.RuneToUTF16(prevR)
+	var prev16 int
+	if b.MaskChar != 0 {
+		prev16 = 0
+	} else {
+		rCaret := b.UTF16ToRune(b.caret)
+		prevR := b.ensureBoundaries().PrevWord(rCaret)
+		prev16 = b.RuneToUTF16(prevR)
+	}
 	if prev16 < b.caret {
 		b.recordEditDelta(prev16, b.caret, nil, prev16, prev16, text.Downstream, editOther)
 		b.applySplice(prev16, b.caret, nil, nil, "")
@@ -184,6 +230,7 @@ func (b *TextBuffer) DeleteWordBackward() {
 		b.affinity = text.Downstream
 		b.hasPreferredX = false
 		b.preferredCol = -1
+		b.caretRev++
 		b.publish(true)
 	}
 }
@@ -194,6 +241,16 @@ func (b *TextBuffer) DeleteWordForward() {
 	if b.ReadOnly || len(b.units) == 0 {
 		return
 	}
+	if !b.HasSelection() && b.caret >= len(b.units) {
+		return
+	}
+	if b.hasMarked {
+		b.UnmarkText()
+	}
+	b.clearLastUnmark()
+	if len(b.units) == 0 {
+		return
+	}
 	if b.HasSelection() {
 		b.DeleteForward()
 		return
@@ -201,9 +258,14 @@ func (b *TextBuffer) DeleteWordForward() {
 	if b.caret >= len(b.units) {
 		return
 	}
-	rCaret := b.UTF16ToRune(b.caret)
-	nxtR := b.ensureBoundaries().NextWord(rCaret)
-	nxt16 := b.RuneToUTF16(nxtR)
+	var nxt16 int
+	if b.MaskChar != 0 {
+		nxt16 = len(b.units)
+	} else {
+		rCaret := b.UTF16ToRune(b.caret)
+		nxtR := b.ensureBoundaries().NextWord(rCaret)
+		nxt16 = b.RuneToUTF16(nxtR)
+	}
 	if nxt16 > b.caret {
 		b.recordEditDelta(b.caret, nxt16, nil, b.caret, b.caret, text.Downstream, editOther)
 		b.applySplice(b.caret, nxt16, nil, nil, "")
@@ -211,6 +273,7 @@ func (b *TextBuffer) DeleteWordForward() {
 		b.affinity = text.Downstream
 		b.hasPreferredX = false
 		b.preferredCol = -1
+		b.caretRev++
 		b.publish(true)
 	}
 }
@@ -229,8 +292,31 @@ func (b *TextBuffer) moveCaretTo(target int, extend bool, aff text.Affinity) {
 	b.preferredCol = -1
 	if changed {
 		b.breakCoalescing()
+		b.caretRev++
 		b.bumpRev()
 	}
+}
+
+// docCaretLine resolves (paraIdx, lineIdx) for (rCaret, aff) on a DocLayout,
+// respecting text.Upstream affinity at soft line wraps (matching Layout.CaretLine).
+func (b *TextBuffer) docCaretLine(doc *text.DocLayout, rCaret int, aff text.Affinity) (pi, li int, lines []text.Line, rStart int, ok bool) {
+	pi, li = doc.LineAt(rCaret)
+	if pi < 0 || li < 0 {
+		return -1, -1, nil, 0, false
+	}
+	lines = doc.ParagraphLines(pi)
+	if len(lines) == 0 {
+		return -1, -1, nil, 0, false
+	}
+	if li >= len(lines) {
+		li = len(lines) - 1
+	}
+	rStart, _ = doc.Source().ParagraphRuneRange(pi)
+	localIdx := rCaret - rStart
+	if aff == text.Upstream && li > 0 && lines[li].Start == localIdx && lines[li-1].End == localIdx {
+		li--
+	}
+	return pi, li, lines, rStart, true
 }
 
 func (b *TextBuffer) docParaLayout(doc *text.DocLayout, pi int) (*text.Layout, int) {
@@ -385,6 +471,10 @@ func (b *TextBuffer) MoveRight(extend bool) {
 
 // MoveWordLeft moves the caret to the start of the previous word.
 func (b *TextBuffer) MoveWordLeft(extend bool) {
+	if b.MaskChar != 0 {
+		b.MoveDocStart(extend)
+		return
+	}
 	rCaret := b.UTF16ToRune(b.caret)
 	prevR := b.ensureBoundaries().PrevWord(rCaret)
 	b.moveCaretTo(b.RuneToUTF16(prevR), extend, text.Downstream)
@@ -392,6 +482,10 @@ func (b *TextBuffer) MoveWordLeft(extend bool) {
 
 // MoveWordRight moves the caret to the end of the next word.
 func (b *TextBuffer) MoveWordRight(extend bool) {
+	if b.MaskChar != 0 {
+		b.MoveDocEnd(extend)
+		return
+	}
 	rCaret := b.UTF16ToRune(b.caret)
 	nxtR := b.ensureBoundaries().NextWord(rCaret)
 	b.moveCaretTo(b.RuneToUTF16(nxtR), extend, text.Downstream)
@@ -415,9 +509,7 @@ func (b *TextBuffer) MoveHome(extend bool) {
 	}
 	rCaret := b.UTF16ToRune(b.caret)
 	if doc := b.usableDocLayout(); doc != nil && doc.ParagraphCount() > 0 {
-		if pi, li := doc.LineAt(rCaret); pi >= 0 && li >= 0 {
-			lines := doc.ParagraphLines(pi)
-			rStart, _ := doc.Source().ParagraphRuneRange(pi)
+		if _, li, lines, rStart, ok := b.docCaretLine(doc, rCaret, b.affinity); ok {
 			targetR := rStart + lines[li].Start
 			b.moveCaretTo(b.RuneToUTF16(targetR), extend, text.Downstream)
 			return
@@ -444,9 +536,7 @@ func (b *TextBuffer) MoveEnd(extend bool) {
 	}
 	rCaret := b.UTF16ToRune(b.caret)
 	if doc := b.usableDocLayout(); doc != nil && doc.ParagraphCount() > 0 {
-		if pi, li := doc.LineAt(rCaret); pi >= 0 && li >= 0 {
-			lines := doc.ParagraphLines(pi)
-			rStart, _ := doc.Source().ParagraphRuneRange(pi)
+		if _, li, lines, rStart, ok := b.docCaretLine(doc, rCaret, b.affinity); ok {
 			targetR := rStart + lines[li].End
 			aff := text.Downstream
 			if li+1 < len(lines) && lines[li+1].Start == lines[li].End {
@@ -499,16 +589,16 @@ func (b *TextBuffer) MoveLines(delta int, extend bool) {
 	rCaret := b.UTF16ToRune(b.caret)
 	if doc := b.usableDocLayout(); doc != nil && doc.ParagraphCount() > 0 {
 		pos := text.CaretPosition{Index: rCaret, Affinity: b.affinity}
-		pi, li := doc.LineAt(rCaret)
-		if pi < 0 || li < 0 {
+		pi, li, pLines, _, ok := b.docCaretLine(doc, rCaret, b.affinity)
+		if !ok {
 			pi, li = 0, 0
+			pLines = doc.ParagraphLines(pi)
 		}
 		if !b.hasPreferredX {
 			x, _, _ := doc.CaretAt(pos)
 			b.preferredX = x
 			b.hasPreferredX = true
 		}
-		pLines := doc.ParagraphLines(pi)
 		targetPi, targetLi := pi, li+delta
 		for targetLi < 0 && targetPi > 0 {
 			targetPi--
@@ -545,6 +635,7 @@ func (b *TextBuffer) MoveLines(delta int, extend bool) {
 		b.affinity = aff
 		if changed {
 			b.breakCoalescing()
+			b.caretRev++
 			b.bumpRev()
 		}
 		return
@@ -582,6 +673,7 @@ func (b *TextBuffer) MoveLines(delta int, extend bool) {
 		b.affinity = aff
 		if changed {
 			b.breakCoalescing()
+			b.caretRev++
 			b.bumpRev()
 		}
 		return
@@ -626,6 +718,7 @@ func (b *TextBuffer) MoveLines(delta int, extend bool) {
 	b.affinity = text.Downstream
 	if changed {
 		b.breakCoalescing()
+		b.caretRev++
 		b.bumpRev()
 	}
 }
@@ -655,6 +748,16 @@ func (b *TextBuffer) LineCount() int {
 func (b *TextBuffer) TextForRange(r input.TextRange) (string, input.TextRange) {
 	a := snapUTF16Down(b.units, b.clamp(min(r.Start, r.End)))
 	e := snapUTF16Up(b.units, b.clamp(max(r.Start, r.End)))
+	if b.MaskChar != 0 {
+		if e <= a {
+			return "", input.TextRange{Start: a, End: a}
+		}
+		mask := b.MaskChar
+		if mask > 0xFFFF || (mask >= 0xD800 && mask <= 0xDFFF) {
+			mask = '•'
+		}
+		return strings.Repeat(string(mask), e-a), input.TextRange{Start: a, End: e}
+	}
 	return string(utf16.Decode(b.units[a:e])), input.TextRange{Start: a, End: e}
 }
 
@@ -697,6 +800,34 @@ func (b *TextBuffer) ReplaceText(r *input.TextRange, txt string) {
 	if b.ReadOnly {
 		return
 	}
+	// Coalesce InputComposition.End() -> Replace() (Linux Wayland & ui/ime.go):
+	// End() captured the pre-unmark range and called UnmarkText(), pushing the
+	// preedit as a tentative undo entry. When ReplaceText immediately replaces
+	// that range, pop the tentative undo entry and restore pre-mark state so the
+	// commit records a single atomic undo step from preMarkOld -> committed.
+	if b.hasLastUnmark {
+		lu := b.takeLastUnmark()
+		if !b.hasMarked && r != nil {
+			rs, re := min(r.Start, r.End), max(r.Start, r.End)
+			if rs == lu.start && (re == lu.origEnd || re == lu.end) {
+				adj := input.TextRange{Start: lu.start, End: lu.end}
+				r = &adj
+				if lu.pushed {
+					b.popLastUnmarkUndo(lu.inTx, lu.prePos, lu.preLen)
+				}
+				b.hasMarked = true
+				b.marked = adj
+				b.hasPreMark = true
+				b.preMarkPos = lu.prePos
+				b.preMarkCurLen = lu.preLen
+				b.preMarkOld = lu.preOld
+				b.preMarkAnchor = lu.anchor
+				b.preMarkCaret = lu.caret
+				b.preMarkAff = lu.aff
+			}
+		}
+	}
+
 	rep := b.Selection().Range
 	if r != nil {
 		rep = *r
@@ -737,9 +868,17 @@ func (b *TextBuffer) ReplaceText(r *input.TextRange, txt string) {
 			b.hasMarked = false
 			b.marked = input.TextRange{}
 			b.commitPreMarkUndo()
+			b.caretRev++
 			b.bumpRev()
+			if b.onIMEEdit != nil {
+				b.onIMEEdit()
+			}
 		} else if disjointMarked {
+			b.caretRev++
 			b.bumpRev()
+			if b.onIMEEdit != nil {
+				b.onIMEEdit()
+			}
 		}
 		return
 	}
@@ -800,12 +939,16 @@ func (b *TextBuffer) ReplaceText(r *input.TextRange, txt string) {
 	}
 	b.hasPreferredX = false
 	b.preferredCol = -1
+	b.caretRev++
 	b.publish(true)
+	if b.onIMEEdit != nil {
+		b.onIMEEdit()
+	}
 }
 
-func (b *TextBuffer) commitPreMarkUndo() {
+func (b *TextBuffer) commitPreMarkUndo() bool {
 	if !b.hasPreMark {
-		return
+		return false
 	}
 	pos := b.preMarkPos
 	curLen := b.preMarkCurLen
@@ -813,11 +956,11 @@ func (b *TextBuffer) commitPreMarkUndo() {
 	pa, pc, paff := b.preMarkAnchor, b.preMarkCaret, b.preMarkAff
 	b.clearPreMark()
 	if b.effectiveMaxUndo() <= 0 || pos < 0 || pos+curLen > len(b.units) {
-		return
+		return false
 	}
 	newU := b.units[pos : pos+curLen]
 	if slices.Equal(oldU, newU) {
-		return
+		return false
 	}
 	var clonedNew []uint16
 	if len(newU) > 0 {
@@ -836,6 +979,7 @@ func (b *TextBuffer) commitPreMarkUndo() {
 		txGroup:      b.activeTxGroup,
 	})
 	b.lastEditKind = editNone
+	return true
 }
 
 // SetMarkedText implements input.TextInputClient.
@@ -843,6 +987,7 @@ func (b *TextBuffer) SetMarkedText(r *input.TextRange, txt string, sel input.Tex
 	if b.ReadOnly {
 		return
 	}
+	b.clearLastUnmark()
 	rep := b.Selection().Range
 	if r != nil {
 		rep = *r
@@ -875,6 +1020,13 @@ func (b *TextBuffer) SetMarkedText(r *input.TextRange, txt string, sel input.Tex
 
 	b.applySplice(a, e, ins, insRunes, txt)
 
+	s16 := snapUTF16Down(b.units, b.clamp(a+sel.Start))
+	e16 := snapUTF16Down(b.units, b.clamp(a+sel.End))
+	b.anchor = s16
+	b.caret = e16
+	b.affinity = text.Downstream
+	b.hasPreferredX = false
+	b.preferredCol = -1
 	if len(ins) > 0 {
 		b.hasMarked = true
 		b.marked = input.TextRange{Start: a, End: a + len(ins)}
@@ -883,23 +1035,104 @@ func (b *TextBuffer) SetMarkedText(r *input.TextRange, txt string, sel input.Tex
 		b.marked = input.TextRange{}
 		b.commitPreMarkUndo()
 	}
-	s16 := snapUTF16Down(b.units, b.clamp(a+sel.Start))
-	e16 := snapUTF16Down(b.units, b.clamp(a+sel.End))
-	b.anchor = s16
-	b.caret = e16
-	b.affinity = text.Downstream
-	b.hasPreferredX = false
-	b.preferredCol = -1
+	b.caretRev++
 	b.publish(hadMarked || a != e || len(ins) > 0)
+	if b.onIMEEdit != nil {
+		b.onIMEEdit()
+	}
 }
 
 // UnmarkText implements input.TextInputClient.
 func (b *TextBuffer) UnmarkText() {
-	if b.hasMarked {
-		b.hasMarked = false
-		b.marked = input.TextRange{}
-		b.commitPreMarkUndo()
+	if !b.hasMarked {
+		return
+	}
+	b.clearLastUnmark()
+	origStart := snapUTF16Down(b.units, b.clamp(b.marked.Start))
+	origEnd := snapUTF16Up(b.units, b.clamp(b.marked.End))
+	if origEnd < origStart {
+		origStart, origEnd = origEnd, origStart
+	}
+
+	curEnd := origEnd
+	changed := false
+	if origEnd > origStart {
+		raw := string(utf16.Decode(b.units[origStart:origEnd]))
+		norm := b.normalizeInput(raw)
+		if b.MaxLength > 0 {
+			var removedRunes int
+			if len(b.units) == len(b.runes) {
+				removedRunes = origEnd - origStart
+			} else {
+				removedRunes = countRunesUTF16(b.units[origStart:origEnd])
+			}
+			avail := b.MaxLength - (len(b.runes) - removedRunes)
+			if avail <= 0 {
+				norm = ""
+			} else {
+				norm = truncateRunes(norm, avail)
+			}
+		}
+		if norm != raw {
+			var rScratch [4]rune
+			var uScratch [4]uint16
+			insRunes, ins := encodeStringParts(norm, &rScratch, &uScratch)
+			delta := len(ins) - (origEnd - origStart)
+			if b.hasPreMark {
+				b.widenPreMarkRange(origStart, origEnd)
+				b.preMarkCurLen += delta
+			}
+			b.applySplice(origStart, origEnd, ins, insRunes, norm)
+			curEnd = origStart + len(ins)
+			adjustIdx := func(idx int) int {
+				if idx > origEnd {
+					idx += delta
+				} else if idx > curEnd {
+					idx = curEnd
+				}
+				return snapUTF16Down(b.units, b.clamp(idx))
+			}
+			b.anchor = adjustIdx(b.anchor)
+			b.caret = adjustIdx(b.caret)
+			b.affinity = text.Downstream
+			changed = true
+		}
+	}
+
+	hadPre := b.hasPreMark
+	prePos, preLen := b.preMarkPos, b.preMarkCurLen
+	preOld := b.preMarkOld
+	preAnc, preCar, preAff := b.preMarkAnchor, b.preMarkCaret, b.preMarkAff
+	inTx := b.txDepth > 0
+
+	b.hasMarked = false
+	b.marked = input.TextRange{}
+	pushed := b.commitPreMarkUndo()
+
+	if hadPre {
+		b.hasLastUnmark = true
+		b.lastUnmark = lastUnmarkState{
+			start:   origStart,
+			end:     curEnd,
+			origEnd: origEnd,
+			prePos:  prePos,
+			preLen:  preLen,
+			preOld:  slices.Clone(preOld),
+			anchor:  preAnc,
+			caret:   preCar,
+			aff:     preAff,
+			inTx:    inTx,
+			pushed:  pushed,
+		}
+	}
+	b.caretRev++
+	if changed {
+		b.publish(true)
+	} else {
 		b.bumpRev()
+	}
+	if b.onIMEEdit != nil {
+		b.onIMEEdit()
 	}
 }
 

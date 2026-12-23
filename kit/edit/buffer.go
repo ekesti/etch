@@ -43,12 +43,26 @@ type undoDelta struct {
 	txGroup      uint64
 }
 
+type lastUnmarkState struct {
+	start   int
+	end     int
+	origEnd int
+	prePos  int
+	preLen  int
+	preOld  []uint16
+	anchor  int
+	caret   int
+	aff     text.Affinity
+	inTx    bool
+	pushed  bool
+}
+
 // TextBuffer is a headless UTF-16/rune text editing controller implementing
 // input.TextInputClient with undo/redo coalescing, word/line/grapheme
 // navigation, shaped *text.Layout geometry, and reactive ui.State[string] binding.
 type TextBuffer struct {
-	Multiline bool
-	ReadOnly  bool
+	Multiline    bool
+	ReadOnly     bool
 	MaxLength    int  // max runes; 0 = unlimited
 	MaskChar     rune // non-zero masks DisplayText while preserving real Text
 	MaxUndo      int  // max logical undo steps; 0 defaults to 100, <0 disables undo
@@ -71,6 +85,8 @@ type TextBuffer struct {
 	preMarkAnchor int
 	preMarkCaret  int
 	preMarkAff    text.Affinity
+	hasLastUnmark bool
+	lastUnmark    lastUnmarkState
 
 	preferredX    float32
 	hasPreferredX bool
@@ -112,6 +128,8 @@ type TextBuffer struct {
 	bound           *ui.State[string]
 	displayState    ui.State[string]
 	rev             ui.State[uint64]
+	caretRev        uint64
+	onIMEEdit       func()
 	placeholder     string
 	lastSynced      string
 	hasSynced       bool
@@ -196,6 +214,7 @@ func (b *TextBuffer) clearHistory() {
 	b.txDepth = 0
 	b.activeTxGroup = 0
 	b.lastEditKind = editNone
+	b.clearLastUnmark()
 }
 
 func (b *TextBuffer) logicalStepEnd(start int) int {
@@ -524,6 +543,45 @@ func (b *TextBuffer) clearPreMark() {
 	b.preMarkOld = nil
 }
 
+func (b *TextBuffer) clearLastUnmark() {
+	if b.hasLastUnmark {
+		b.hasLastUnmark = false
+		b.lastUnmark = lastUnmarkState{}
+	}
+}
+
+func (b *TextBuffer) takeLastUnmark() lastUnmarkState {
+	lu := b.lastUnmark
+	b.hasLastUnmark = false
+	b.lastUnmark = lastUnmarkState{}
+	return lu
+}
+
+func (b *TextBuffer) popLastUnmarkUndo(inTx bool, prePos, preLen int) {
+	if inTx {
+		if b.txDepth > 0 && len(b.txPending) > 0 {
+			top := b.txPending[len(b.txPending)-1]
+			if top.pos == prePos && len(top.newUnits) == preLen {
+				b.txPendingUnits -= deltaUnits(top)
+				b.txPending[len(b.txPending)-1] = undoDelta{}
+				b.txPending = b.txPending[:len(b.txPending)-1]
+			}
+		}
+		return
+	}
+	if b.txDepth == 0 && len(b.undoStack) > 0 {
+		top := b.undoStack[len(b.undoStack)-1]
+		if top.txGroup == 0 && top.pos == prePos && len(top.newUnits) == preLen {
+			b.undoUnits -= deltaUnits(top)
+			b.undoStack[len(b.undoStack)-1] = undoDelta{}
+			b.undoStack = b.undoStack[:len(b.undoStack)-1]
+			if b.undoSteps > 0 {
+				b.undoSteps--
+			}
+		}
+	}
+}
+
 func decodeUTF16RunesTo(dst []rune, u []uint16) []rune {
 	if len(u) == 0 {
 		return dst[:0]
@@ -713,6 +771,7 @@ func (b *TextBuffer) pushUndo(d undoDelta) {
 // BeginTransaction groups subsequent edits into a single undo entry until a
 // matching CommitHistory call.
 func (b *TextBuffer) BeginTransaction() {
+	b.clearLastUnmark()
 	b.txDepth++
 	if b.txDepth == 1 {
 		b.txSeq++
@@ -730,6 +789,7 @@ func (b *TextBuffer) BeginTransaction() {
 }
 
 func (b *TextBuffer) breakCoalescing() {
+	b.clearLastUnmark()
 	if b.txDepth == 0 {
 		b.lastEditKind = editNone
 	}
@@ -739,6 +799,7 @@ func (b *TextBuffer) breakCoalescing() {
 // step) or, outside a transaction, breaks edit coalescing so the next edit
 // starts a fresh undo delta.
 func (b *TextBuffer) CommitHistory() {
+	b.clearLastUnmark()
 	if b.txDepth > 0 {
 		b.txDepth--
 		if b.txDepth == 0 {
@@ -822,9 +883,11 @@ func (b *TextBuffer) Undo() bool {
 	b.hasMarked = false
 	b.marked = input.TextRange{}
 	b.clearPreMark()
+	b.clearLastUnmark()
 	b.hasPreferredX = false
 	b.preferredCol = -1
 	b.lastEditKind = editNone
+	b.caretRev++
 	b.publish(true)
 	return true
 }
@@ -886,9 +949,11 @@ func (b *TextBuffer) Redo() bool {
 	b.hasMarked = false
 	b.marked = input.TextRange{}
 	b.clearPreMark()
+	b.clearLastUnmark()
 	b.hasPreferredX = false
 	b.preferredCol = -1
 	b.lastEditKind = editNone
+	b.caretRev++
 	b.publish(true)
 	return true
 }
@@ -1029,6 +1094,7 @@ func (b *TextBuffer) SetText(v string) {
 	b.hasPreferredX = false
 	b.preferredCol = -1
 	b.clearHistory()
+	b.caretRev++
 	b.publish(true)
 }
 
@@ -1053,6 +1119,7 @@ func (b *TextBuffer) Clear() {
 	b.hasPreferredX = false
 	b.preferredCol = -1
 	b.clearHistory()
+	b.caretRev++
 	b.publish(true)
 }
 

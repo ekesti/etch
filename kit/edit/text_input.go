@@ -2,6 +2,7 @@ package edit
 
 import (
 	"runtime"
+	"slices"
 	"time"
 
 	"ekesti.dev/etch/gfx/geom"
@@ -11,6 +12,7 @@ import (
 	"ekesti.dev/etch/sys/clipboard"
 	"ekesti.dev/etch/sys/input"
 	"ekesti.dev/etch/sys/menu"
+	"ekesti.dev/etch/sys/transfer"
 	"ekesti.dev/etch/ui"
 )
 
@@ -135,19 +137,25 @@ type editMods struct {
 	line    bool // Cmd on Mac only: arrows/backspace to line ends
 	emacs   bool // bare Ctrl on Mac only: Emacs bindings
 	shift   bool
+	multi   bool // 2+ non-shift modifiers held (global chord; do not hijack)
 }
 
 func editModsOf(mac bool, m input.Modifiers) editMods {
 	em := editMods{shift: m&input.ModShift != 0}
-	if mac {
-		super := m&input.ModSuper != 0
-		em.primary = super
-		em.line = super
-		em.word = m&input.ModAlt != 0 && !super
-		em.emacs = m&input.ModCtrl != 0 && m&(input.ModSuper|input.ModAlt) == 0
+	nonShift := m & (input.ModCtrl | input.ModAlt | input.ModSuper)
+	if nonShift&(nonShift-1) != 0 {
+		em.multi = true
 		return em
 	}
-	ctrl := m&input.ModCtrl != 0
+	if mac {
+		super := nonShift == input.ModSuper
+		em.primary = super
+		em.line = super
+		em.word = nonShift == input.ModAlt
+		em.emacs = nonShift == input.ModCtrl
+		return em
+	}
+	ctrl := nonShift == input.ModCtrl
 	em.primary = ctrl
 	em.word = ctrl
 	return em
@@ -285,6 +293,8 @@ type textFieldCtrl struct {
 	lastMask          rune
 	lastStyle         text.Style
 	shapeInit         bool
+	lastScrollRev     uint64
+	scrollRevInit     bool
 	forceEpoch        uint64
 	onLayoutChange    func()
 	owned             bufOwnership
@@ -516,7 +526,7 @@ func isSecondaryContextTrigger(ev *ui.InputEvent) bool {
 	return runtime.GOOS == "darwin" && ev.Button == input.ButtonPrimary && ev.Mods&input.ModCtrl != 0
 }
 
-func canEditCommand(cmd string, buf *TextBuffer, disabled, readOnly, masked bool, readClip func() string) bool {
+func canEditCommand(cmd string, buf *TextBuffer, disabled, readOnly, masked bool, canPaste func() bool) bool {
 	if disabled || buf == nil {
 		return false
 	}
@@ -526,7 +536,7 @@ func canEditCommand(cmd string, buf *TextBuffer, disabled, readOnly, masked bool
 	case "copy":
 		return !masked && buf.HasSelection()
 	case "paste", "pasteAndMatchStyle":
-		return !readOnly && readClip != nil && readClip() != ""
+		return !readOnly && canPaste != nil && canPaste()
 	case "selectAll":
 		return buf.Len() > 0
 	case "undo":
@@ -705,6 +715,9 @@ func handleCommonEditKeyDown(
 	onCancel func(),
 ) bool {
 	m := editModsOf(mac, ev.Mods)
+	if m.multi {
+		return false
+	}
 	if m.emacs && handleEmacsKey(ev.Key, m.shift, buf, readOnly, multiline) {
 		ev.StopPropagation()
 		return true
@@ -990,7 +1003,11 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 	ctrl.applyBufferConfig(o.Buffer != nil, o.ReadOnly, o.MaxLength, maskChar, true, o.Filter, o.OnChange)
 	// Effective config: an external buffer may carry its own settings.
 	o.ReadOnly, o.MaxLength, maskChar = buf.ReadOnly, buf.MaxLength, buf.MaskChar
+	if maskChar != 0 && purpose == 0 {
+		purpose = input.TextPurposePassword
+	}
 	buf.BindState(value)
+	buf.onIMEEdit = ctrl.ensureSingleLineCaretVisible
 
 	scaledStyle := o.Style
 	textScale := float32(1)
@@ -1034,14 +1051,22 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 
 	readClip := o.ReadClipboard
 	writeClip := o.WriteClipboard
+	var canPaste func() bool
 	if readClip == nil {
-		readClip = safeReadClipboardText
+		readClip = func() string { return readClipboardTextFn() }
+		canPaste = func() bool { return hasClipboardTextFn() }
+	} else {
+		canPaste = func() bool { return readClip() != "" }
 	}
 	if writeClip == nil {
 		writeClip = safeWriteClipboardText
 	}
 
 	syncIME := func() {
+		c.SyncTextInput()
+	}
+	syncAccessIME := func() {
+		ctrl.ensureSingleLineCaretVisible()
 		c.SyncTextInput()
 	}
 
@@ -1060,19 +1085,26 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 		testID:        o.TestID,
 		describedBy:   o.DescribedBy,
 		errorMessage:  o.ErrorMessage,
-		syncIME:       syncIME,
+		syncIME:       syncAccessIME,
 	}
 	if ctrl.accessOn && ctrl.hasRootBounds {
 		accessCfg.lineBoxes = buf.LineBoxes(ctrl.rootBounds.X, ctrl.rootBounds.Y)
 	}
 
+	masked := maskChar != 0 || purpose == input.TextPurposePassword
+	// Disable OS IMEs on password/masked fields on Windows & Linux (preserving
+	// WM_CHAR and XKB compose). On macOS, keep interpretKeyEvents active so
+	// dead-key accents (Opt+E -> é) continue working; masked TextForRange blocks
+	// plaintext exposure to NSTextInputClient.
+	noIME := masked && runtime.GOOS != "darwin"
 	if !o.Disabled {
 		h = h.
 			Focusable().
 			Cursor(input.CursorText).
 			TextInput(ui.TextInputOpts{
-				Client:  buf,
-				Purpose: purpose,
+				Client:        buf,
+				Purpose:       purpose,
+				NoInputMethod: noIME,
 			})
 	} else {
 		h = h.TextInput(ui.TextInputOpts{
@@ -1081,9 +1113,8 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 		})
 	}
 
-	masked := maskChar != 0 || purpose == input.TextPurposePassword
 	canCmd := func(cmd string) bool {
-		return canEditCommand(cmd, buf, o.Disabled, o.ReadOnly, masked, readClip)
+		return canEditCommand(cmd, buf, o.Disabled, o.ReadOnly, masked, canPaste)
 	}
 	runCmd := func(cmd string) {
 		if execEditCommand(cmd, buf, o.Disabled, o.ReadOnly, masked, readClip, writeClip) {
@@ -1181,7 +1212,7 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 					return
 				}
 				ctrl.resetCaretBlink(true)
-				if ev.Key == input.KeyContextMenu || (ev.Key == input.KeyF10 && ev.Mods&input.ModShift != 0) {
+				if ev.Key == input.KeyContextMenu || (ev.Key == input.KeyF10 && ev.Mods&input.ModShift != 0 && ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) == 0) {
 					cr := buf.CaretRect()
 					px := float32(ctrl.rootBounds.X) + buf.originX + float32(cr.X)
 					py := float32(ctrl.rootBounds.Y) + buf.originY + float32(cr.Y+cr.H)
@@ -1197,6 +1228,10 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 						return
 					}
 				}
+				em := editModsOf(macKeys, ev.Mods)
+				if em.multi {
+					return
+				}
 				switch ev.Key {
 				case input.KeyEnter:
 					if ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) != 0 {
@@ -1208,20 +1243,20 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 					}
 					return
 				case input.KeyUp:
-					if editModsOf(macKeys, ev.Mods).line {
-						buf.MoveDocStart(ev.Mods&input.ModShift != 0)
+					if em.line {
+						buf.MoveDocStart(em.shift)
 					} else {
-						buf.MoveHome(ev.Mods&input.ModShift != 0)
+						buf.MoveHome(em.shift)
 					}
 					ctrl.ensureSingleLineCaretVisible()
 					syncIME()
 					ev.StopPropagation()
 					return
 				case input.KeyDown:
-					if editModsOf(macKeys, ev.Mods).line {
-						buf.MoveDocEnd(ev.Mods&input.ModShift != 0)
+					if em.line {
+						buf.MoveDocEnd(em.shift)
 					} else {
-						buf.MoveEnd(ev.Mods&input.ModShift != 0)
+						buf.MoveEnd(em.shift)
 					}
 					ctrl.ensureSingleLineCaretVisible()
 					syncIME()
@@ -1363,7 +1398,7 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 						th = th.TranslateX(-buf.scrollX)
 					}
 				})
-				if hasMarked {
+				if focused && hasMarked {
 					ui.Box(c).Absolute().PassThrough().Inset(ui.Edge{}).Draw(func(cv *ui.Canvas, rect geom.RectF) {
 						tx, ty := ctrl.overlayTextOrigin(rect)
 						markCol := caretCol.WithAlpha(0.85)
@@ -1392,6 +1427,16 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 		})
 
 	return h
+}
+
+var (
+	readClipboardTextFn = safeReadClipboardText
+	hasClipboardTextFn  = safeHasClipboardText
+)
+
+func safeHasClipboardText() (ok bool) {
+	defer func() { _ = recover() }()
+	return slices.Contains(clipboard.Formats(), transfer.Text)
 }
 
 func safeReadClipboardText() (out string) {
