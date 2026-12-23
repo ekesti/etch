@@ -130,7 +130,7 @@ func ScrollArea(
 	if len(opts) > 0 {
 		o = opts[0]
 	}
-	isRTL := c.Env().RightToLeft
+	isRTL := c.EffectiveDir() == ui.DirRTL
 	if o.Dir != ui.DirAuto {
 		root = root.Dir(o.Dir)
 		isRTL = o.Dir == ui.DirRTL
@@ -340,53 +340,57 @@ func ScrollArea(
 
 			ui.Box(c).Absolute().InsetTop(0).InsetRight(0).InsetBottom(0).InsetLeft(0).PassThrough().Clip(ui.ClipRect).Body(func() {
 				if renderV != nil {
-					buildScrollbar(c, scrollbarConfig{
-						orient:        ScrollVertical,
-						sc:            sc,
-						ax:            &st.vAxis,
-						isRTL:         isRTL,
-						vpExtent:      vpH,
-						contentExtent: ch,
-						curOffset:     curY,
-						maxOffset:     maxY,
-						otherGap:      bottomGap,
-						barSize:       barSize,
-						minThumbSize:  minThumbSize,
-						endInset:      o.Scrollbar.EndInset,
-						autoHide:      o.Scrollbar.AutoHide,
-						idleDelay:     idleDelay,
-						fadeDur:       fadeDur,
-						measuredTrack: measuredVTrack,
-						visible:       vVisible,
-						dragging:      vDragging,
-						hovered:       vHovered,
-						active:        vActive,
-						render:        renderV,
+					ui.Key(c, "vbar", func() {
+						buildScrollbar(c, scrollbarConfig{
+							orient:        ScrollVertical,
+							sc:            sc,
+							ax:            &st.vAxis,
+							isRTL:         isRTL,
+							vpExtent:      vpH,
+							contentExtent: ch,
+							curOffset:     curY,
+							maxOffset:     maxY,
+							otherGap:      bottomGap,
+							barSize:       barSize,
+							minThumbSize:  minThumbSize,
+							endInset:      o.Scrollbar.EndInset,
+							autoHide:      o.Scrollbar.AutoHide,
+							idleDelay:     idleDelay,
+							fadeDur:       fadeDur,
+							measuredTrack: measuredVTrack,
+							visible:       vVisible,
+							dragging:      vDragging,
+							hovered:       vHovered,
+							active:        vActive,
+							render:        renderV,
+						})
 					})
 				}
 				if renderH != nil {
-					buildScrollbar(c, scrollbarConfig{
-						orient:        ScrollHorizontal,
-						sc:            sc,
-						ax:            &st.hAxis,
-						isRTL:         isRTL,
-						vpExtent:      vpW,
-						contentExtent: cw,
-						curOffset:     curX,
-						maxOffset:     maxX,
-						otherGap:      rightGap,
-						barSize:       barSize,
-						minThumbSize:  minThumbSize,
-						endInset:      o.Scrollbar.EndInset,
-						autoHide:      o.Scrollbar.AutoHide,
-						idleDelay:     idleDelay,
-						fadeDur:       fadeDur,
-						measuredTrack: measuredHTrack,
-						visible:       hVisible,
-						dragging:      hDragging,
-						hovered:       hHovered,
-						active:        hActive,
-						render:        renderH,
+					ui.Key(c, "hbar", func() {
+						buildScrollbar(c, scrollbarConfig{
+							orient:        ScrollHorizontal,
+							sc:            sc,
+							ax:            &st.hAxis,
+							isRTL:         isRTL,
+							vpExtent:      vpW,
+							contentExtent: cw,
+							curOffset:     curX,
+							maxOffset:     maxX,
+							otherGap:      rightGap,
+							barSize:       barSize,
+							minThumbSize:  minThumbSize,
+							endInset:      o.Scrollbar.EndInset,
+							autoHide:      o.Scrollbar.AutoHide,
+							idleDelay:     idleDelay,
+							fadeDur:       fadeDur,
+							measuredTrack: measuredHTrack,
+							visible:       hVisible,
+							dragging:      hDragging,
+							hovered:       hHovered,
+							active:        hActive,
+							render:        renderH,
+						})
 					})
 				}
 			})

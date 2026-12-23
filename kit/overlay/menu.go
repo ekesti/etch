@@ -366,6 +366,7 @@ type menuLevelState struct {
 	hilite              ui.State[int]
 	openSub             ui.State[int]
 	pendingSubClose     ui.State[bool]
+	subCloseRev         ui.State[uint64]
 	paletteTick         ui.State[uint64]
 	paletteCursors      map[int]int
 	roving              *focus.RovingController
@@ -375,6 +376,7 @@ type menuLevelState struct {
 	panelRef            ui.Ref
 	subRect             geom.RectF
 	subInitialFocus     int
+	pendingSubOpen      int
 	subCloseDeadline    time.Duration
 	hasSubCloseDeadline bool
 	lastPtrX            float32
@@ -394,6 +396,7 @@ type menuLevelState struct {
 func initMenuLevelState(s *menuLevelState, loop bool, typeaheadReset time.Duration) {
 	s.hilite.Set(-1)
 	s.openSub.Set(-1)
+	s.pendingSubOpen = -1
 	s.paletteCursors = make(map[int]int)
 	s.roving = focus.NewRovingController(focus.RovingOpts{
 		Orientation: focus.Vertical,
@@ -410,6 +413,7 @@ func newMenuLevelState(loop bool, typeaheadReset time.Duration) *menuLevelState 
 
 func (s *menuLevelState) clearPendingSubClose() {
 	s.hasSubCloseDeadline = false
+	s.pendingSubOpen = -1
 	s.pendingSubClose.Set(false)
 }
 
@@ -700,6 +704,9 @@ func renderMenuTrigger(
 				open.Set(false)
 			}
 			isOpen = false
+			if o.OnOpenChange != nil {
+				o.OnOpenChange(false)
+			}
 		}
 	}
 
@@ -1144,6 +1151,7 @@ func renderMenuLevelBody(c *ui.Ctx, items []MenuItem, state *menuLevelState, hos
 			return
 		}
 		if it.Kind == MenuSubmenu {
+			state.clearPendingSubClose()
 			state.hilite.Set(idx)
 			openSubmenu(idx, true, 1)
 			return
@@ -1178,6 +1186,9 @@ func renderMenuLevelBody(c *ui.Ctx, items []MenuItem, state *menuLevelState, hos
 	}
 
 	handleKeyDown := func(ev *ui.InputEvent) {
+		if ev == nil || ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) != 0 {
+			return
+		}
 		cur := currentIdx()
 		switch ev.Key {
 		case input.KeyDown:
@@ -1364,6 +1375,7 @@ func renderMenuLevelBody(c *ui.Ctx, items []MenuItem, state *menuLevelState, hos
 		hi := state.hilite.Get(c)
 		openSub := state.openSub.Get(c)
 		pendClose := state.pendingSubClose.Get(c)
+		_ = state.subCloseRev.Get(c)
 		_ = state.paletteTick.Get(c)
 		subCloseDelay := submenuCloseDelay
 		if state.graceSubClose {
@@ -1378,8 +1390,15 @@ func renderMenuLevelBody(c *ui.Ctx, items []MenuItem, state *menuLevelState, hos
 			if now >= state.subCloseDeadline {
 				state.hasSubCloseDeadline = false
 				if state.pendingSubClose.Peek() && !state.hoverSubPanel {
-					closeSubmenu()
-					openSub = -1
+					nextSub := state.pendingSubOpen
+					if nextSub >= 0 && nextSub < len(items) && items[nextSub].Kind == MenuSubmenu && !items[nextSub].Disabled {
+						state.clearPendingSubClose()
+						openSubmenu(nextSub, false, 0)
+						openSub = nextSub
+					} else {
+						closeSubmenu()
+						openSub = -1
+					}
 				}
 			} else {
 				c.WakeAfter(state.subCloseDeadline - now)
@@ -1471,6 +1490,10 @@ func renderMenuLevelBody(c *ui.Ctx, items []MenuItem, state *menuLevelState, hos
 								if state.hasClosePtr && ev != nil && ev.WindowX == state.closePtrX && ev.WindowY == state.closePtrY {
 									return
 								}
+								// Entering a row on this panel proves the pointer is no longer
+								// inside a child submenu (important across separate OS flyout
+								// windows where parent PointerMove can precede child Leave).
+								state.hoverSubPanel = false
 								changed := state.hilite.Peek() != idx
 								state.hilite.Set(idx)
 								state.roving.SetActive(idx)
@@ -1478,19 +1501,40 @@ func renderMenuLevelBody(c *ui.Ctx, items []MenuItem, state *menuLevelState, hos
 								if host.onItemHover != nil {
 									host.onItemHover()
 								}
+								curOpenSub := state.openSub.Peek()
 								if it.Kind == MenuSubmenu {
-									state.clearPendingSubClose()
-									if state.openSub.Peek() != idx {
+									if curOpenSub == idx {
+										state.clearPendingSubClose()
+									} else if curOpenSub >= 0 && headingToSubmenu(state, ev) {
+										// Diagonal travel across an adjacent submenu row toward
+										// the already-open submenu gets safe-triangle grace.
+										state.pendingSubOpen = idx
+										state.graceSubClose = true
+										state.hasSubCloseDeadline = false
+										state.pendingSubClose.Set(true)
+										state.subCloseRev.Set(state.subCloseRev.Peek() + 1)
+										changed = true
+									} else {
+										state.clearPendingSubClose()
 										openSubmenu(idx, false, 0)
 										changed = false
 									}
-								} else if state.openSub.Peek() != -1 {
+								} else if curOpenSub != -1 {
+									state.pendingSubOpen = -1
+									inTriangle := headingToSubmenu(state, ev)
 									if !state.pendingSubClose.Peek() {
 										// Pointer heading toward the open submenu (inside the safe
 										// triangle) gets a longer grace before the submenu closes.
-										state.graceSubClose = headingToSubmenu(state, ev)
+										state.graceSubClose = inTriangle
 										state.hasSubCloseDeadline = false
 										state.pendingSubClose.Set(true)
+										changed = true
+									} else if state.graceSubClose != inTriangle {
+										// Re-evaluate grace when the pointer reverses out of (or
+										// enters) the safe triangle onto another sibling row.
+										state.graceSubClose = inTriangle
+										state.hasSubCloseDeadline = false
+										state.subCloseRev.Set(state.subCloseRev.Peek() + 1)
 										changed = true
 									}
 								}
@@ -1584,6 +1628,14 @@ func pointInSafeTriangle(ax, ay, px, py float32, rect geom.RectF) bool {
 	edgeX := float32(rect.X)
 	if float32(rect.X)+float32(rect.W) <= ax {
 		edgeX = float32(rect.X) + float32(rect.W)
+	}
+	// Require strict horizontal progress toward the submenu's near edge so
+	// straight-vertical sibling moves (dx == 0) or moves away switch immediately.
+	if edgeX > ax && px <= ax {
+		return false
+	}
+	if edgeX < ax && px >= ax {
+		return false
 	}
 	bx, by := edgeX, float32(rect.Y)
 	cx, cy := edgeX, float32(rect.Y)+float32(rect.H)

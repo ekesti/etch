@@ -97,7 +97,10 @@ func DatePicker(c *ui.Ctx, opts ...DatePickerOpts) ui.Node {
 		label = "Choose date"
 	}
 
-	root := ui.Row(c).Disabled(o.Disabled)
+	root := ui.Row(c)
+	if o.Disabled {
+		root = root.Disabled(true)
+	}
 	root.Body(func() {
 		ui.Scope(c, func(c *ui.Ctx) {
 			mem := ui.Use[datePickerMem](c)
@@ -121,6 +124,9 @@ func DatePicker(c *ui.Ctx, opts ...DatePickerOpts) ui.Node {
 			if o.Disabled && isOpen {
 				openState.Set(false)
 				isOpen = false
+				if o.OnOpenChange != nil {
+					o.OnOpenChange(false)
+				}
 			}
 			if !isOpen {
 				mem.justDismissedOutside = false
@@ -283,6 +289,7 @@ func DatePicker(c *ui.Ctx, opts ...DatePickerOpts) ui.Node {
 						Anchor:           anchor,
 						DismissOnOutside: true,
 						DismissOnEscape:  true,
+						FocusTrap:        true,
 						OnDismiss: func(r ui.DismissReason) {
 							if dismiss(r) && r == ui.DismissOutside {
 								mem.justDismissedOutside = true

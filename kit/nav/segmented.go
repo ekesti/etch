@@ -179,7 +179,7 @@ func Segmented[T any](
 
 	dipSpring := o.Spring.ForDIP()
 	loop := !o.NoLoop
-	isRTL := o.Dir == ui.DirRTL || (o.Dir == ui.DirAuto && c != nil && c.Env().RightToLeft)
+	isRTL := o.Dir == ui.DirRTL || (o.Dir == ui.DirAuto && c != nil && c.EffectiveDir() == ui.DirRTL)
 	rovingOpts := focus.RovingOpts{
 		Orientation: o.Orientation,
 		Loop:        loop,
@@ -297,8 +297,13 @@ func Segmented[T any](
 			groupStates |= input.AccessDisabled
 		}
 
+		if o.Dir != ui.DirAuto {
+			root = root.Dir(o.Dir)
+		}
+		if o.Disabled {
+			root = root.Disabled(true)
+		}
 		root = root.
-			Disabled(o.Disabled).
 			Access(ui.Access{
 				Role:        input.RoleRadioGroup,
 				Label:       o.Label,
@@ -387,6 +392,13 @@ func (p SegmentedParts[T]) RenderItems(itemRender func(c *ui.Ctx, h ui.Node, ite
 	count := len(items)
 	activeIdx := ctrl.curActiveIdx
 	focusedIdx := ctrl.focusedVal
+	var seenStr map[string]int
+	var seenAny map[any]int
+	if ctrl.eq.key != nil {
+		seenStr = make(map[string]int, count)
+	} else {
+		seenAny = make(map[any]int, count)
+	}
 	for i, itemVal := range items {
 		idx := i
 		item := itemVal
@@ -410,7 +422,7 @@ func (p SegmentedParts[T]) RenderItems(itemRender func(c *ui.Ctx, h ui.Node, ite
 			states |= input.AccessChecked
 		}
 
-		ui.Key(c, idx, func() {
+		ui.Key(c, ctrl.eq.keyFor(item, seenStr, seenAny), func() {
 			itemRef := ui.Use[ui.Ref](c)
 			h := ui.Row(c).Ref(itemRef)
 			roving.Register(idx, itemRef, dis)

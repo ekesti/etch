@@ -89,7 +89,10 @@ func FormField(
 			}
 		}
 
-		root = ui.Col(c).Disabled(o.Disabled)
+		root = ui.Col(c)
+		if o.Disabled {
+			root = root.Disabled(true)
+		}
 		if o.Label != "" {
 			var states input.AccessStates
 			if o.Disabled {

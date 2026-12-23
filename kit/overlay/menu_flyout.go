@@ -24,8 +24,10 @@ type menuFlyoutLevel struct {
 	subIdx          int
 	gen             uint64
 	side            ui.AnchorSide
+	anchor          geom.RectF
 	pendingFocusDir int
 	needsFocus      bool
+	outsideApproved bool
 	state           *menuLevelState
 	handle          *ui.Flyout
 }
@@ -36,7 +38,7 @@ func (s *menuFlyoutSession) Dispose() { s.closeFrom(0) }
 func renderMenuFlyout(c *ui.Ctx, shown bool, cfg menuPanelCfg) bool {
 	sess := ui.Use[menuFlyoutSession](c)
 	_ = sess.rev.Get(c)
-	sess.cfg, sess.parentCtx, sess.rtl = cfg, c, c.Env().RightToLeft
+	sess.cfg, sess.parentCtx, sess.rtl = cfg, c, c.EffectiveDir() == ui.DirRTL
 
 	if !shown {
 		sess.wasShown = false
@@ -117,6 +119,7 @@ func (s *menuFlyoutSession) mountLevel(subIdx, initFocusDir int, takeFocus bool,
 	lv := &menuFlyoutLevel{
 		subIdx:          subIdx,
 		side:            spec.Side,
+		anchor:          spec.Anchor,
 		pendingFocusDir: initFocusDir,
 		needsFocus:      takeFocus,
 		state:           newMenuLevelState(s.cfg.loop, s.cfg.typeaheadReset),
@@ -138,7 +141,9 @@ func (s *menuFlyoutSession) mountLevel(subIdx, initFocusDir int, takeFocus bool,
 			// Programmatic closeFrom removes lv from s.levels before calling Close().
 			// If lv is still at level 0, this is an outside/OS-initiated dismiss.
 			if slices.Index(s.levels, lv) == 0 {
-				return s.cfg.allowDismiss(focus.DismissOutside)
+				ok := s.cfg.allowDismiss(focus.DismissOutside)
+				lv.outsideApproved = ok
+				return ok
 			}
 			return true
 		})
@@ -178,13 +183,13 @@ func (s *menuFlyoutSession) openSubmenu(parentLevelIdx, itemIdx int, takeFocus b
 	}
 	above := s.levels[parentLevelIdx]
 	var row geom.RectF
-	if itemIdx >= 0 && itemIdx < len(above.state.itemBounds) {
-		row = above.state.itemBounds[itemIdx]
-	}
-	if row.W <= 0 && row.H <= 0 && itemIdx >= 0 && itemIdx < len(above.state.itemRefs) && above.state.itemRefs[itemIdx] != nil {
-		if b, ok := above.state.itemRefs[itemIdx].Bounds(); ok {
+	if itemIdx >= 0 && itemIdx < len(above.state.itemRefs) && above.state.itemRefs[itemIdx] != nil {
+		if b, ok := above.state.itemRefs[itemIdx].Bounds(); ok && (b.W > 0 || b.H > 0) {
 			row = b
 		}
+	}
+	if row.W <= 0 && row.H <= 0 && itemIdx >= 0 && itemIdx < len(above.state.itemBounds) {
+		row = above.state.itemBounds[itemIdx]
 	}
 	pad := float64(s.cfg.flyoutSubmenuPad)
 	side := ui.AnchorRight
@@ -200,8 +205,10 @@ func (s *menuFlyoutSession) openSubmenu(parentLevelIdx, itemIdx int, takeFocus b
 			// reset submenu state, invalidate content, then re-anchor atomically.
 			s.closeFrom(next + 1)
 			above.state.hoverSubPanel = false
+			above.state.hasSubRect = false
 			subLv.subIdx = itemIdx
 			subLv.gen++
+			subLv.anchor = anchor
 			subLv.pendingFocusDir = initFocusDir
 			subLv.needsFocus = takeFocus
 			subLv.state = newMenuLevelState(s.cfg.loop, s.cfg.typeaheadReset)
@@ -228,6 +235,9 @@ func (s *menuFlyoutSession) closeFrom(k int) {
 	if k >= len(s.levels) {
 		return
 	}
+	if k > 0 {
+		s.levels[k-1].state.hasSubRect = false
+	}
 	gone := append([]*menuFlyoutLevel(nil), s.levels[k:]...)
 	s.levels = s.levels[:k]
 	for i := len(gone) - 1; i >= 0; i-- {
@@ -242,6 +252,7 @@ func (s *menuFlyoutSession) resetParent(parentIdx int, focusParent bool) {
 	parent.state.openSub.Set(-1)
 	parent.state.clearPendingSubClose()
 	parent.state.hoverSubPanel = false
+	parent.state.hasSubRect = false
 	parent.needsFocus = true
 	if parent.handle != nil {
 		if focusParent {
@@ -256,7 +267,7 @@ func (s *menuFlyoutSession) onLevelClosed(lv *menuFlyoutLevel) {
 	if k < 0 {
 		return
 	}
-	if k == 0 && !s.cfg.allowDismiss(focus.DismissOutside) {
+	if k == 0 && !lv.outsideApproved && !s.cfg.allowDismiss(focus.DismissOutside) {
 		s.closeFrom(1)
 		s.levels = s.levels[:0]
 		_ = s.openRoot(s.resolveRootAnchor())
@@ -347,7 +358,28 @@ func (s *menuFlyoutSession) buildLevel(fc *ui.Ctx, lv *menuFlyoutLevel) {
 				needsFocus:   needsFocus,
 				recordBounds: true,
 				configurePanel: func(panel ui.Node) ui.Node {
-					return panel.Focusable().TabIndex(-1)
+					panel = panel.Focusable().TabIndex(-1)
+					if k > 0 {
+						panel = panel.OnLayout(func(b, _ geom.RectF) {
+							if b.W <= 0 || b.H <= 0 {
+								return
+							}
+							idx := slices.Index(s.levels, lv)
+							if idx <= 0 {
+								return
+							}
+							parent := s.levels[idx-1]
+							// Express the child flyout's bounds in parent-flyout-local DIPs
+							// (matching ev.WindowX/Y on the parent flyout window).
+							x := lv.anchor.X + lv.anchor.W
+							if lv.side == ui.AnchorLeft {
+								x = lv.anchor.X - b.W
+							}
+							parent.state.subRect = geom.RectF{X: x, Y: lv.anchor.Y, W: b.W, H: b.H}
+							parent.state.hasSubRect = true
+						})
+					}
+					return panel
 				},
 				invalidate: func() {
 					if lv.handle != nil {

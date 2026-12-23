@@ -247,7 +247,7 @@ func renderDialogWith(
 			if !portalModal {
 				portal = portal.PassThrough()
 			} else {
-				portal = portal.Opaque()
+				portal = portal.Opaque().PreserveFocus()
 			}
 			if !docked {
 				portal = portal.Align(ui.AlignCenter, ui.AlignCenter)

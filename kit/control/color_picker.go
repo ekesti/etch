@@ -37,12 +37,9 @@ type ColorPickerParts struct {
 }
 
 type colorPickerMem struct {
-	svBounds    geom.RectF
-	hueBounds   geom.RectF
-	alphaBounds geom.RectF
-	hasSV       bool
-	hasHue      bool
-	hasAlpha    bool
+	svRef    ui.Ref
+	hueRef   ui.Ref
+	alphaRef ui.Ref
 
 	h, s, v, a float32
 	lastExt    ui.Color
@@ -136,26 +133,29 @@ func ColorPicker(
 		}
 
 		applySVPoint := func(wx, wy float32) {
-			if !mem.hasSV {
+			b, ok := mem.svRef.Bounds()
+			if !ok || b.W <= 0 || b.H <= 0 {
 				return
 			}
-			u, v := planeCoordsFromPoint(mem.svBounds, wx, wy)
+			u, v := planeCoordsFromPoint(b, wx, wy)
 			commitHSVA(mem.h, u, 1-v, mem.a)
 		}
 
 		applyHuePoint := func(wx float32) {
-			if !mem.hasHue {
+			b, ok := mem.hueRef.Bounds()
+			if !ok || b.W <= 0 || b.H <= 0 {
 				return
 			}
-			u := barFractionFromPoint(mem.hueBounds, wx)
+			u := barFractionFromPoint(b, wx)
 			commitHSVA(u*360, mem.s, mem.v, mem.a)
 		}
 
 		applyAlphaPoint := func(wx float32) {
-			if !mem.hasAlpha {
+			b, ok := mem.alphaRef.Bounds()
+			if !ok || b.W <= 0 || b.H <= 0 {
 				return
 			}
-			u := barFractionFromPoint(mem.alphaBounds, wx)
+			u := barFractionFromPoint(b, wx)
 			commitHSVA(mem.h, mem.s, mem.v, u)
 		}
 
@@ -181,6 +181,7 @@ func ColorPicker(
 		svAccessStates := sliderAccessStates(o.Disabled, false)
 		buildSV := func() ui.Node {
 			return ui.Box(c).
+				Ref(&mem.svRef).
 				Focusable().
 				Disabled(o.Disabled).
 				Access(ui.Access{
@@ -188,10 +189,6 @@ func ColorPicker(
 					Label:  rootLabel + " saturation and brightness",
 					Value:  curHex,
 					States: svAccessStates,
-				}).
-				OnLayout(func(bounds, _ geom.RectF) {
-					mem.svBounds = bounds
-					mem.hasSV = bounds.W > 0 && bounds.H > 0
 				}).
 				OnPan(ui.PanOpts{
 					Slop:       -1,
@@ -210,7 +207,7 @@ func ColorPicker(
 					},
 				}).
 				OnKeyDown(func(ev *ui.InputEvent) {
-					if mem.opts.Disabled || ev == nil {
+					if mem.opts.Disabled || ev == nil || ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) != 0 {
 						return
 					}
 					step := float32(0.05)
@@ -238,6 +235,7 @@ func ColorPicker(
 		}
 		buildHue := func() ui.Node {
 			return ui.Box(c).
+				Ref(&mem.hueRef).
 				Focusable().
 				Disabled(o.Disabled).
 				Access(ui.Access{
@@ -256,10 +254,6 @@ func ColorPicker(
 						})
 					},
 				}).
-				OnLayout(func(bounds, _ geom.RectF) {
-					mem.hueBounds = bounds
-					mem.hasHue = bounds.W > 0 && bounds.H > 0
-				}).
 				OnPan(ui.PanOpts{
 					Slop:       -1,
 					Disabled:   o.Disabled,
@@ -277,7 +271,7 @@ func ColorPicker(
 					},
 				}).
 				OnKeyDown(func(ev *ui.InputEvent) {
-					if mem.opts.Disabled || ev == nil {
+					if mem.opts.Disabled || ev == nil || ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) != 0 {
 						return
 					}
 					step := float32(5)
@@ -305,6 +299,7 @@ func ColorPicker(
 		}
 		buildAlpha := func() ui.Node {
 			return ui.Box(c).
+				Ref(&mem.alphaRef).
 				Focusable().
 				Disabled(o.Disabled).
 				Access(ui.Access{
@@ -323,10 +318,6 @@ func ColorPicker(
 						})
 					},
 				}).
-				OnLayout(func(bounds, _ geom.RectF) {
-					mem.alphaBounds = bounds
-					mem.hasAlpha = bounds.W > 0 && bounds.H > 0
-				}).
 				OnPan(ui.PanOpts{
 					Slop:       -1,
 					Disabled:   o.Disabled,
@@ -344,7 +335,7 @@ func ColorPicker(
 					},
 				}).
 				OnKeyDown(func(ev *ui.InputEvent) {
-					if mem.opts.Disabled || ev == nil {
+					if mem.opts.Disabled || ev == nil || ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) != 0 {
 						return
 					}
 					step := float32(0.05)
@@ -372,8 +363,10 @@ func ColorPicker(
 
 		}
 
+		if o.Disabled {
+			parts.Root = parts.Root.Disabled(true)
+		}
 		parts.Root.
-			Disabled(o.Disabled).
 			Access(ui.Access{
 				Role:   input.RoleGroup,
 				Label:  rootLabel,

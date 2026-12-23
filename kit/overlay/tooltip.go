@@ -57,6 +57,9 @@ type tooltipSlot struct {
 	closeDeadline    time.Duration
 	hasCloseDeadline bool
 	lastTS           time.Duration
+	lastClock        time.Duration
+	hasLastClock     bool
+	nowFn            func() time.Duration
 	groupID          uint64
 	groupBound       *focus.HoverDelayGroup
 	trigHover        bool
@@ -65,9 +68,39 @@ type tooltipSlot struct {
 	focusWant        bool
 }
 
+func (s *tooltipSlot) recordEventTS(ts time.Duration) {
+	if ts > 0 {
+		s.lastTS = ts
+		if s.nowFn != nil {
+			s.lastClock = s.nowFn()
+			s.hasLastClock = true
+		}
+	} else {
+		s.lastTS = 0
+		s.hasLastClock = false
+	}
+}
+
+func (s *tooltipSlot) currentTS() time.Duration {
+	if s.lastTS > 0 {
+		if s.hasLastClock && s.nowFn != nil {
+			if delta := s.nowFn() - s.lastClock; delta > 0 {
+				return s.lastTS + delta
+			}
+		}
+		return s.lastTS
+	}
+	if s.nowFn != nil {
+		return s.nowFn()
+	}
+	return 0
+}
+
 func (s *tooltipSlot) Dispose() {
 	if s.groupBound != nil && s.groupID != 0 {
-		s.groupBound.Deactivate(s.groupID, s.lastTS)
+		if s.open.Peek() {
+			s.groupBound.Deactivate(s.groupID, s.currentTS())
+		}
 		s.groupID = 0
 		s.groupBound = nil
 	}
@@ -79,9 +112,14 @@ func useTooltipSlot(c *ui.Ctx, o TooltipOpts) *tooltipSlot {
 		grp = TooltipGroup.Get(c)
 	}
 	slot := ui.Use[tooltipSlot](c)
+	if c != nil {
+		slot.nowFn = c.Now
+	}
 	if slot.groupBound != grp {
 		if slot.groupBound != nil && slot.groupID != 0 {
-			slot.groupBound.Deactivate(slot.groupID, slot.lastTS)
+			if slot.open.Peek() {
+				slot.groupBound.Deactivate(slot.groupID, slot.currentTS())
+			}
 		}
 		slot.groupBound = grp
 		if grp != nil {
@@ -172,7 +210,7 @@ func (s *tooltipSlot) onHoverChange(entered bool, ev *ui.InputEvent) {
 	if ev != nil {
 		ts = ev.Timestamp
 	}
-	s.lastTS = ts
+	s.recordEventTS(ts)
 	if s.o.Disabled {
 		return
 	}
@@ -207,7 +245,7 @@ func (s *tooltipSlot) onTipHover(entered bool, ev *ui.InputEvent) {
 	if ev != nil {
 		ts = ev.Timestamp
 	}
-	s.lastTS = ts
+	s.recordEventTS(ts)
 	if !s.o.Interactive || s.o.Disabled {
 		return
 	}
@@ -229,12 +267,12 @@ func (s *tooltipSlot) wireTrigger(h ui.Node) ui.Node {
 		Input(ui.Input{
 			OnPointerHover: s.onHoverChange,
 			OnPointerDown: func(ev *ui.InputEvent) {
-				s.lastTS = ev.Timestamp
+				s.recordEventTS(ev.Timestamp)
 				s.closeImmediate(ev.Timestamp)
 			},
 			OnKeyDown: func(ev *ui.InputEvent) {
 				if ev.Key == input.KeyEscape && (s.open.Peek() || s.pendingOpen.Peek()) {
-					s.lastTS = ev.Timestamp
+					s.recordEventTS(ev.Timestamp)
 					s.closeImmediate(ev.Timestamp)
 					ev.StopPropagation()
 				}
@@ -249,11 +287,17 @@ func (s *tooltipSlot) wireTrigger(h ui.Node) ui.Node {
 			s.showImmediate()
 		}).
 		OnBlur(func() {
+			if !s.focusWant {
+				return
+			}
+			if s.o.Interactive && s.tipRef.FocusWithin(nil) {
+				return
+			}
 			s.focusWant = false
 			if s.hoverWant {
 				return
 			}
-			s.closeImmediate(s.lastTS)
+			s.closeImmediate(s.currentTS())
 		}).
 		AddDescribedBy(&s.tipRef)
 }
@@ -285,14 +329,13 @@ func Tooltip(
 		o = opts[0]
 	}
 	anchor := defaultTooltipAnchor(o.Anchor)
-	var out ui.Node
+	slot := useTooltipSlot(c, o)
+	trigH := ui.Box(c).Focusable().Disabled(o.Disabled)
+	if renderTrigger != nil {
+		renderTrigger(c, trigH)
+	}
+	out := slot.wireTrigger(trigH)
 	ui.Scope(c, func(c *ui.Ctx) {
-		slot := useTooltipSlot(c, o)
-		trigH := ui.Box(c).Focusable().Disabled(o.Disabled)
-		if renderTrigger != nil {
-			renderTrigger(c, trigH)
-		}
-		out = slot.wireTrigger(trigH)
 		renderTooltipPortal(c, slot, anchor, renderTip)
 	})
 	return out
@@ -345,9 +388,9 @@ func renderTooltipPortal(
 	pendingOpen := slot.pendingOpen.Get(c)
 	pendingClose := slot.pendingClose.Get(c)
 
-	if grp != nil {
+	if grp != nil && isOpen {
 		activeID := grp.ActiveID(c)
-		if isOpen && activeID != 0 && activeID != slot.groupID {
+		if activeID != 0 && activeID != slot.groupID {
 			slot.trigHover = false
 			slot.tipHover = false
 			slot.hoverWant = false
@@ -373,7 +416,7 @@ func renderTooltipPortal(
 			slot.open.Set(false)
 			isOpen = false
 			if grp != nil {
-				grp.Deactivate(slot.groupID, slot.lastTS)
+				grp.Deactivate(slot.groupID, slot.currentTS())
 			}
 		}
 		slot.wantOpen.Set(false)
@@ -382,6 +425,29 @@ func renderTooltipPortal(
 		wantOpen = false
 		pendingOpen = false
 		pendingClose = false
+	}
+
+	if slot.focusWant && o.Interactive && !o.Disabled {
+		if !slot.trigRef.FocusWithin(c) && !slot.tipRef.FocusWithin(c) {
+			slot.focusWant = false
+			if !slot.hoverWant {
+				slot.hasOpenDeadline = false
+				slot.hasCloseDeadline = false
+				slot.wantOpen.Set(false)
+				slot.pendingOpen.Set(false)
+				slot.pendingClose.Set(false)
+				if isOpen {
+					slot.open.Set(false)
+					isOpen = false
+					if grp != nil {
+						grp.Deactivate(slot.groupID, slot.currentTS())
+					}
+				}
+				wantOpen = false
+				pendingOpen = false
+				pendingClose = false
+			}
+		}
 	}
 
 	now := c.Now()
@@ -423,11 +489,7 @@ func renderTooltipPortal(
 				slot.open.Set(false)
 				isOpen = false
 				if slot.grp != nil {
-					ts := slot.lastTS
-					if ts > 0 {
-						ts += closeTimerDelay
-					}
-					slot.grp.Deactivate(slot.groupID, ts)
+					slot.grp.Deactivate(slot.groupID, slot.currentTS())
 				}
 			}
 		} else {
@@ -446,11 +508,11 @@ func renderTooltipPortal(
 		portal := ui.Box(c).Portal(ui.PortalOpts{
 			ZOrder:          zOrder,
 			ModalExempt:     true,
-			DismissOnEscape: true,
+			DismissOnEscape: shown,
 			AnchorRef:       &slot.trigRef,
 			Anchor:          anchor,
 			OnDismiss: func(ui.DismissReason) {
-				slot.closeImmediate(slot.lastTS)
+				slot.closeImmediate(slot.currentTS())
 			},
 		}).
 			Ref(&slot.tipRef).

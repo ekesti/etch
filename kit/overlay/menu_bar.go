@@ -15,7 +15,7 @@ type contextMenuSlot struct {
 	targetRef    *ui.Ref
 	o            ContextMenuOpts
 	ctrlClick    bool
-	targetBounds geom.RectF
+	rtl          bool
 	pendingFocus int
 }
 
@@ -56,7 +56,18 @@ func (s *contextMenuSlot) openAt(x, y float32, focusFirst bool) {
 	}
 }
 
-func (s *contextMenuSlot) onLayout(bounds, _ geom.RectF) { s.targetBounds = bounds }
+func (s *contextMenuSlot) openAtTargetEdge() {
+	var x, y float32
+	if b, ok := s.targetRef.Bounds(); ok {
+		if s.rtl {
+			x = float32(b.X + b.W)
+		} else {
+			x = float32(b.X)
+		}
+		y = float32(b.Y + b.H)
+	}
+	s.openAt(x, y, true)
+}
 
 func (s *contextMenuSlot) onPointerDown(ev *ui.InputEvent) {
 	secondary := ev.Button == input.ButtonSecondary || (s.ctrlClick && ev.Button == input.ButtonPrimary && ev.Mods&input.ModCtrl != 0)
@@ -69,7 +80,7 @@ func (s *contextMenuSlot) onPointerDown(ev *ui.InputEvent) {
 
 func (s *contextMenuSlot) onKeyDown(ev *ui.InputEvent) {
 	if ev.Key == input.KeyContextMenu || (ev.Key == input.KeyF10 && ev.Mods&input.ModShift != 0) {
-		s.openAt(float32(s.targetBounds.X), float32(s.targetBounds.Y+s.targetBounds.H), true)
+		s.openAtTargetEdge()
 		ev.StopPropagation()
 	}
 }
@@ -78,6 +89,7 @@ func useContextMenuSlot(c *ui.Ctx, o ContextMenuOpts) *contextMenuSlot {
 	slot := ui.Use[contextMenuSlot](c)
 	slot.targetRef = ui.Use[ui.Ref](c)
 	slot.o = o
+	slot.rtl = c != nil && c.EffectiveDir() == ui.DirRTL
 	ctrlClick := runtime.GOOS == "darwin"
 	switch o.CtrlClick {
 	case CtrlClickEnable:
@@ -106,61 +118,49 @@ func ContextMenu(
 	loop := !o.NoLoop
 	subSide := submenuSideOrDefault(o.SubmenuSide)
 
-	var out ui.Node
+	slot := useContextMenuSlot(c, o)
+	targetH := ui.Box(c).Ref(slot.targetRef)
+	if !o.NonFocusable {
+		targetH = targetH.Focusable()
+	}
+	var actions input.AccessActions
+	if !o.Disabled {
+		actions = input.ActionShowMenu
+	}
+	targetH = targetH.
+		Access(ui.Access{
+			Role:        input.RoleGroup,
+			Label:       o.Label,
+			Description: o.Description,
+			TestID:      o.TestID,
+			Actions:     actions,
+			OnAction: func(kind input.AccessActionKind, _ input.AccessActionEvent) bool {
+				if kind == input.AccessShowMenu && !o.Disabled {
+					slot.openAtTargetEdge()
+					return true
+				}
+				return false
+			},
+		})
+	if renderTarget != nil {
+		renderTarget(c, targetH)
+	}
+	targetH = targetH.
+		Input(ui.Input{OnPointerDown: slot.onPointerDown}).
+		OnKeyDown(slot.onKeyDown)
+
 	ui.Scope(c, func(c *ui.Ctx) {
-		slot := useContextMenuSlot(c, o)
 		openState := slot.openState()
 		isOpen := openState.Get(c)
 		px := slot.posX.Get(c)
 		py := slot.posY.Get(c)
 		if o.Disabled && isOpen {
-			openState.Set(false)
+			slot.setOpen(false)
 			isOpen = false
 		}
-
-		targetH := ui.Box(c).Ref(slot.targetRef)
-		if !o.NonFocusable {
-			targetH = targetH.Focusable()
-		}
-		var actions input.AccessActions
-		if !o.Disabled {
-			actions = input.ActionShowMenu
-		}
-		targetH = targetH.
-			OnLayout(slot.onLayout).
-			Access(ui.Access{
-				Role:        input.RoleGroup,
-				Label:       o.Label,
-				Description: o.Description,
-				TestID:      o.TestID,
-				Actions:     actions,
-				OnAction: func(kind input.AccessActionKind, _ input.AccessActionEvent) bool {
-					if kind == input.AccessShowMenu && !o.Disabled {
-						slot.openAt(float32(slot.targetBounds.X), float32(slot.targetBounds.Y+slot.targetBounds.H), true)
-						return true
-					}
-					return false
-				},
-			})
-		if renderTarget != nil {
-			renderTarget(c, targetH)
-		}
-		targetH = targetH.
-			Input(ui.Input{OnPointerDown: slot.onPointerDown}).
-			OnKeyDown(slot.onKeyDown)
-		out = targetH
-
-		anchor := ui.AnchorOpts{
-			Side:        ui.AnchorBottom,
-			Align:       ui.AnchorStart,
-			Offset:      py - float32(slot.targetBounds.Y+slot.targetBounds.H),
-			CrossOffset: px - float32(slot.targetBounds.X),
-			Margin:      8,
-			NoFlip:      false,
-		}
-		renderContextMenuPanel(c, isOpen, px, py, slot.targetRef, anchor, &slot.pendingFocus, slot.setOpen, items, renderItem, o, loop, subSide)
+		renderContextMenuPanel(c, isOpen, px, py, slot.targetRef, geom.RectF{}, &slot.pendingFocus, slot.setOpen, items, renderItem, o, loop, subSide)
 	})
-	return out
+	return targetH
 }
 
 // AttachContextMenu attaches ContextMenu behavior (secondary click, optional
@@ -195,7 +195,6 @@ func AttachContextMenu(
 			slot := useContextMenuSlot(c, o)
 			el = el.
 				Ref(slot.targetRef).
-				OnLayout(slot.onLayout).
 				Input(ui.Input{OnPointerDown: slot.onPointerDown}).
 				OnKeyDown(slot.onKeyDown)
 
@@ -205,19 +204,10 @@ func AttachContextMenu(
 				px := slot.posX.Get(c)
 				py := slot.posY.Get(c)
 				if o.Disabled && isOpen {
-					openState.Set(false)
+					slot.setOpen(false)
 					isOpen = false
 				}
-
-				anchor := ui.AnchorOpts{
-					Side:        ui.AnchorBottom,
-					Align:       ui.AnchorStart,
-					Offset:      py - float32(slot.targetBounds.Y+slot.targetBounds.H),
-					CrossOffset: px - float32(slot.targetBounds.X),
-					Margin:      8,
-					NoFlip:      false,
-				}
-				renderContextMenuPanel(c, isOpen, px, py, slot.targetRef, anchor, &slot.pendingFocus, slot.setOpen, items, renderItem, o, loop, subSide)
+				renderContextMenuPanel(c, isOpen, px, py, slot.targetRef, geom.RectF{}, &slot.pendingFocus, slot.setOpen, items, renderItem, o, loop, subSide)
 			})
 		})
 	})
@@ -291,15 +281,7 @@ func PopupContextMenu(c *ui.Ctx, opts PopupContextMenuOpts) {
 				o.OnOpenChange(next)
 			}
 		}
-		anchor := ui.AnchorOpts{
-			Side:        ui.AnchorBottom,
-			Align:       ui.AnchorStart,
-			Offset:      py - float32(targetBounds.Y+targetBounds.H),
-			CrossOffset: px - float32(targetBounds.X),
-			Margin:      8,
-			NoFlip:      false,
-		}
-		renderContextMenuPanel(c, isOpen, px, py, targetRef, anchor, &slot.pendingFocus, setOpen, items, renderItem, o, loop, subSide)
+		renderContextMenuPanel(c, isOpen, px, py, targetRef, targetBounds, &slot.pendingFocus, setOpen, items, renderItem, o, loop, subSide)
 	})
 }
 
@@ -308,7 +290,7 @@ func renderContextMenuPanel(
 	isOpen bool,
 	px, py float32,
 	targetRef *ui.Ref,
-	anchor ui.AnchorOpts,
+	fallbackBounds geom.RectF,
 	pendingFocus *int,
 	setOpen func(bool),
 	items []MenuItem,
@@ -325,10 +307,72 @@ func renderContextMenuPanel(
 			isOpen = false
 		}
 	}
+
+	// Anchor the menu portal to a 0x0 pass-through point portal at (px, py) so
+	// vertical flip (AnchorBottom <-> AnchorTop) and RTL alignment (AnchorStart
+	// -> AnchorEnd opening leftward from cursor) operate around the cursor point
+	// rather than mirroring/reflecting across the target widget bounds.
+	// Using AnchorRight+NoFlip+NoClamp on the point portal keeps it RTL-invariant
+	// while preserving the logical AnchorRef FocusWithin/Escape chain to targetRef.
+	pointRef := ui.Use[ui.Ref](c)
+	menuAnchorRef := targetRef
+	if isOpen {
+		pointZOrder := o.ZOrder
+		if pointZOrder > 1 {
+			pointZOrder--
+		}
+		pointDir := ui.DirAuto
+		if c != nil && c.EffectiveDir() == ui.DirRTL {
+			pointDir = ui.DirRTL
+		}
+		var tb geom.RectF
+		hasTB := false
+		if targetRef != nil {
+			if b, ok := targetRef.Bounds(); ok {
+				tb, hasTB = b, true
+			} else if fallbackBounds.W > 0 || fallbackBounds.H > 0 {
+				tb, hasTB = fallbackBounds, true
+			}
+		}
+		pointNode := ui.Box(c).
+			Size(ui.Px(0), ui.Px(0)).
+			PassThrough().
+			Dir(pointDir).
+			Ref(pointRef)
+		if targetRef != nil && hasTB {
+			pointNode.Portal(ui.PortalOpts{
+				ZOrder:    pointZOrder,
+				AnchorRef: targetRef,
+				Anchor: ui.AnchorOpts{
+					Side:        ui.AnchorRight,
+					Align:       ui.AnchorStart,
+					Offset:      px - float32(tb.X+tb.W),
+					CrossOffset: py - float32(tb.Y),
+					NoFlip:      true,
+					NoClamp:     true,
+				},
+			})
+		} else {
+			pointNode.
+				InsetTop(py).
+				InsetLeft(px).
+				Portal(ui.PortalOpts{ZOrder: pointZOrder})
+		}
+		menuAnchorRef = pointRef
+	}
+	anchor := ui.AnchorOpts{
+		Side:        ui.AnchorBottom,
+		Align:       ui.AnchorStart,
+		Offset:      0,
+		CrossOffset: 0,
+		Margin:      8,
+		NoFlip:      false,
+	}
+
 	renderMenuPanel(c, isOpen, o.Transition, menuPanelCfg{
 		items:            resolvedItems,
 		zOrder:           o.ZOrder,
-		anchorRef:        targetRef,
+		anchorRef:        menuAnchorRef,
 		anchor:           anchor,
 		closeOnSelect:    o.CloseOnSelect,
 		loop:             loop,
@@ -415,17 +459,20 @@ func MenuBar(
 			States:      input.AccessHorizontal,
 		})
 
+	isRTL := c != nil && c.EffectiveDir() == ui.DirRTL
 	slot := ui.Use(c, func(s *menuBarSlot) {
 		s.activeIdx.Set(-1)
 		s.roving = focus.NewRovingController(focus.RovingOpts{
 			Orientation: focus.Horizontal,
 			Loop:        loop,
+			RTL:         isRTL,
 		}, 0)
 		s.dismissedIdx = -1
 	})
 	slot.roving.SetOpts(focus.RovingOpts{
 		Orientation: focus.Horizontal,
 		Loop:        loop,
+		RTL:         isRTL,
 	})
 	slot.roving.Begin(len(sections))
 	if cap(slot.triggerRefs) < len(sections) {
@@ -439,6 +486,10 @@ func MenuBar(
 		if slot.triggerRefs[i] == nil {
 			slot.triggerRefs[i] = &ui.Ref{}
 		}
+		// Pre-register every section before the TabIndex loop so disabling a
+		// trailing active section falls back cleanly instead of dropping the bar
+		// out of Tab order.
+		slot.roving.Register(i, slot.triggerRefs[i], sections[i].Disabled)
 	}
 
 	barH.Body(func() {
@@ -476,7 +527,6 @@ func MenuBar(
 			secOpen := curOpen == idx && !sec.Disabled
 			ui.Key(c, idx, func() {
 				trigH := ui.Row(c).Ref(slot.triggerRefs[idx])
-				slot.roving.Register(idx, slot.triggerRefs[idx], sec.Disabled)
 
 				states := input.AccessFocusable
 				if sec.Disabled {
@@ -554,17 +604,21 @@ func MenuBar(
 						}
 					}).
 					OnKeyDown(func(ev *ui.InputEvent) {
-						if sec.Disabled {
+						if sec.Disabled || ev == nil || ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) != 0 {
 							return
+						}
+						leftDir, rightDir := -1, 1
+						if isRTL {
+							leftDir, rightDir = 1, -1
 						}
 						switch ev.Key {
 						case input.KeyLeft:
 							slot.suppressNextClick = false
-							moveSection(idx, -1, slot.activeIdx.Peek() >= 0)
+							moveSection(idx, leftDir, slot.activeIdx.Peek() >= 0)
 							ev.StopPropagation()
 						case input.KeyRight:
 							slot.suppressNextClick = false
-							moveSection(idx, 1, slot.activeIdx.Peek() >= 0)
+							moveSection(idx, rightDir, slot.activeIdx.Peek() >= 0)
 							ev.StopPropagation()
 						case input.KeyDown, input.KeyEnter, input.KeySpace:
 							if ev.Key != input.KeyDown && !isPlainActivateKey(ev) {
@@ -653,8 +707,20 @@ func MenuBar(
 									trigRef.Focus()
 								}
 							},
-							onBarPrev: func() { moveSection(idx, -1, true) },
-							onBarNext: func() { moveSection(idx, 1, true) },
+							onBarPrev: func() {
+								dir := -1
+								if isRTL {
+									dir = 1
+								}
+								moveSection(idx, dir, true)
+							},
+							onBarNext: func() {
+								dir := 1
+								if isRTL {
+									dir = -1
+								}
+								moveSection(idx, dir, true)
+							},
 							onOutsidePortal: func() {
 								slot.justDismissedOutside = true
 								slot.dismissedIdx = idx

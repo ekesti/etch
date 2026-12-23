@@ -93,8 +93,13 @@ func RadioGroup[T any](
 		errMsg = o.ErrorMessage
 	}
 
+	if o.Dir != ui.DirAuto {
+		container = container.Dir(o.Dir)
+	}
+	if o.Disabled {
+		container = container.Disabled(true)
+	}
 	return container.
-		Disabled(o.Disabled).
 		Access(ui.Access{
 			Role:         input.RoleRadioGroup,
 			Label:        o.Label,
@@ -105,7 +110,7 @@ func RadioGroup[T any](
 			ErrorMessage: errMsg,
 		}).
 		Body(func() {
-			isRTL := o.Dir == ui.DirRTL || (o.Dir == ui.DirAuto && c != nil && c.Env().RightToLeft)
+			isRTL := o.Dir == ui.DirRTL || (o.Dir == ui.DirAuto && c != nil && c.EffectiveDir() == ui.DirRTL)
 			rovingOpts := focus.RovingOpts{
 				Orientation: o.Orientation,
 				Loop:        loop,
@@ -151,10 +156,17 @@ func RadioGroup[T any](
 			// Each item gets a keyed single-child ui.Scope so flex/Gap layout on
 			// container treats every item as a direct flex child while isolating
 			// state updates from container's parent scope.
+			var seenStr map[string]int
+			var seenAny map[any]int
+			if match.key != nil {
+				seenStr = make(map[string]int, len(items))
+			} else {
+				seenAny = make(map[any]int, len(items))
+			}
 			for i, itemVal := range items {
 				idx := i
 				v := itemVal
-				ui.Key(c, idx, func() {
+				ui.Key(c, match.keyFor(v, seenStr, seenAny), func() {
 					ui.Scope(c, func(c *ui.Ctx) {
 						var curVal T
 						if active != nil {

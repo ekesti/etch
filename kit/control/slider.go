@@ -50,20 +50,23 @@ type SliderParts struct {
 	Disabled bool
 }
 
-// sliderGeom records the layout bounds used to map pointer positions to values.
+// sliderGeom tracks live surface-space Refs used to map pointer positions to values.
 type sliderGeom struct {
-	trackBounds geom.RectF
-	rootBounds  geom.RectF
-	hasTrack    bool
-	hasRoot     bool
-	trackLive   bool
+	trackRef  ui.Ref
+	rootRef   ui.Ref
+	trackLive bool
 }
 
 func (g *sliderGeom) bounds() (geom.RectF, bool) {
-	if g.trackLive && g.hasTrack {
-		return g.trackBounds, true
+	if g.trackLive {
+		if b, ok := g.trackRef.Bounds(); ok && (b.W > 0 || b.H > 0) {
+			return b, true
+		}
 	}
-	return g.rootBounds, g.hasRoot
+	if b, ok := g.rootRef.Bounds(); ok && (b.W > 0 || b.H > 0) {
+		return b, true
+	}
+	return geom.RectF{}, false
 }
 
 type sliderDragMem struct {
@@ -105,6 +108,10 @@ func Slider(
 
 		curVal := clampFloat64(valState.Get(c), minVal, maxVal)
 		dragging := mem.dragging.Get(c)
+		if (o.Disabled || o.ReadOnly) && dragging {
+			mem.dragging.Set(false)
+			dragging = false
+		}
 		frac := valueToFraction(curVal, minVal, maxVal, o.Inverted)
 
 		thumbRef := ui.Use[ui.Ref](c)
@@ -161,6 +168,11 @@ func Slider(
 				if !mem.dragging.Peek() {
 					return
 				}
+				if o.Disabled || o.ReadOnly {
+					ev.ReleaseCapture()
+					mem.dragging.Set(false)
+					return
+				}
 				ev.StopPropagation()
 				if v, ok := valueFromEvent(ev); ok {
 					commitVal(v, false)
@@ -173,6 +185,9 @@ func Slider(
 				ev.ReleaseCapture()
 				ev.StopPropagation()
 				mem.dragging.Set(false)
+				if o.Disabled || o.ReadOnly {
+					return
+				}
 				if v, ok := valueFromEvent(ev); ok {
 					commitVal(v, true)
 				} else if o.OnChangeEnd != nil {
@@ -186,7 +201,7 @@ func Slider(
 				ev.ReleaseCapture()
 				ev.StopPropagation()
 				mem.dragging.Set(false)
-				if o.OnChangeEnd != nil {
+				if !o.Disabled && !o.ReadOnly && o.OnChangeEnd != nil {
 					o.OnChangeEnd(peekVal())
 				}
 			}
@@ -199,10 +214,7 @@ func Slider(
 			}
 
 			parts.Root = parts.Root.
-				OnLayout(func(bounds, _ geom.RectF) {
-					mem.rootBounds = bounds
-					mem.hasRoot = bounds.W > 0 || bounds.H > 0
-				}).
+				Ref(&mem.rootRef).
 				Input(pointer)
 			if !o.Disabled {
 				parts.Root = parts.Root.Cursor(input.CursorPointer)
@@ -216,10 +228,7 @@ func Slider(
 				}
 				trackBuilt = true
 				track = ui.Box(c).
-					OnLayout(func(bounds, _ geom.RectF) {
-						mem.trackBounds = bounds
-						mem.hasTrack = bounds.W > 0 || bounds.H > 0
-					}).
+					Ref(&mem.trackRef).
 					Input(pointer)
 				if !o.Disabled {
 					track = track.Cursor(input.CursorPointer)
@@ -384,6 +393,17 @@ func RangeSlider(
 		curHigh := clampFloat64(highSt.Get(c), curLow+minGap, maxVal)
 		dragLow := mem.draggingLow.Get(c)
 		dragHigh := mem.draggingHigh.Get(c)
+		if (o.Disabled || o.ReadOnly) && (mem.activeThumb != rangeDragNone || dragLow || dragHigh) {
+			mem.activeThumb = rangeDragNone
+			if dragLow {
+				mem.draggingLow.Set(false)
+				dragLow = false
+			}
+			if dragHigh {
+				mem.draggingHigh.Set(false)
+				dragHigh = false
+			}
+		}
 
 		lowRef := ui.Use[ui.Ref](c)
 		highRef := ui.Use[ui.Ref](c)
@@ -490,6 +510,13 @@ func RangeSlider(
 				if mem.activeThumb == rangeDragNone {
 					return
 				}
+				if o.Disabled || o.ReadOnly {
+					mem.activeThumb = rangeDragNone
+					ev.ReleaseCapture()
+					mem.draggingLow.Set(false)
+					mem.draggingHigh.Set(false)
+					return
+				}
 				ev.StopPropagation()
 				v, ok := valueFromEvent(ev)
 				if !ok {
@@ -512,6 +539,9 @@ func RangeSlider(
 				ev.StopPropagation()
 				mem.draggingLow.Set(false)
 				mem.draggingHigh.Set(false)
+				if o.Disabled || o.ReadOnly {
+					return
+				}
 				if applyPoint {
 					if v, ok := valueFromEvent(ev); ok {
 						if target == rangeDragLow {
@@ -541,10 +571,7 @@ func RangeSlider(
 			trackPointer := pointerFor(rangeDragNone)
 
 			parts.Root = parts.Root.
-				OnLayout(func(bounds, _ geom.RectF) {
-					mem.rootBounds = bounds
-					mem.hasRoot = bounds.W > 0 || bounds.H > 0
-				}).
+				Ref(&mem.rootRef).
 				Input(trackPointer)
 			if !o.Disabled {
 				parts.Root = parts.Root.Cursor(input.CursorPointer)
@@ -558,10 +585,7 @@ func RangeSlider(
 				}
 				trackBuilt = true
 				track = ui.Box(c).
-					OnLayout(func(bounds, _ geom.RectF) {
-						mem.trackBounds = bounds
-						mem.hasTrack = bounds.W > 0 || bounds.H > 0
-					}).
+					Ref(&mem.trackRef).
 					Input(trackPointer)
 				if !o.Disabled {
 					track = track.Cursor(input.CursorPointer)
@@ -737,7 +761,7 @@ func wireSliderThumb(h ui.Node, cfg sliderThumbConfig) ui.Node {
 		}).
 		Input(cfg.pointer).
 		OnKeyDown(func(ev *ui.InputEvent) {
-			if cfg.disabled || cfg.readOnly {
+			if cfg.disabled || cfg.readOnly || ev == nil || ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) != 0 {
 				return
 			}
 			cur := cfg.peekVal()

@@ -134,15 +134,14 @@ func (g *HoverDelayGroup) Activate(id uint64) {
 }
 
 // Deactivate clears active state if id is currently active and starts the
-// SkipDelay warmup window.
+// SkipDelay warmup window. Calls for non-active members are ignored so
+// unmounting or blurring an inactive tooltip cannot clobber or fabricate warmup.
 func (g *HoverDelayGroup) Deactivate(id uint64, now time.Duration) {
-	if g == nil {
+	if g == nil || id == 0 || g.activeID.Peek() != id {
 		return
 	}
-	if g.activeID.Peek() == id {
-		g.activeID.Set(0)
-	}
-	g.hasOpenNow = g.activeID.Peek() != 0
+	g.activeID.Set(0)
+	g.hasOpenNow = false
 	g.hasClosed = true
 	g.lastClose = now
 	g.warmUntil = now + g.opts.SkipDelay

@@ -143,6 +143,11 @@ func printableKeyText(ev *ui.InputEvent) string {
 	if k >= input.KeyA && k <= input.KeyZ {
 		return string(rune('a' + (k - input.KeyA)))
 	}
+	// Do not guess unshifted digits/punctuation when Shift is held and ev.Text
+	// is empty (e.g. Shift+1 produces "!" via TextInput, not "1").
+	if ev.Mods&input.ModShift != 0 {
+		return ""
+	}
 	if k >= input.Key0 && k <= input.Key9 {
 		return string(rune('0' + (k - input.Key0)))
 	}

@@ -48,50 +48,49 @@ func Disclosure(
 	if len(opts) > 0 {
 		o = opts[0]
 	}
-	var root ui.Node
-	ui.Scope(c, func(c *ui.Ctx) {
-		localOpen := ui.UseState(c, false)
-		openState := open
-		if openState == nil {
-			openState = localOpen
-		}
-		isOpen := openState.Get(c)
-		panelRef := ui.Use[ui.Ref](c)
+	root := ui.Col(c)
+	root.Body(func() {
+		ui.Scope(c, func(c *ui.Ctx) {
+			localOpen := ui.UseState(c, false)
+			openState := open
+			if openState == nil {
+				openState = localOpen
+			}
+			isOpen := openState.Get(c)
+			panelRef := ui.Use[ui.Ref](c)
 
-		setOpen := func(next bool) {
+			setOpen := func(next bool) {
+				if o.Disabled {
+					return
+				}
+				cur := openState.Peek()
+				if cur == next {
+					return
+				}
+				openState.Set(next)
+				if o.OnOpenChange != nil {
+					o.OnOpenChange(next)
+				}
+			}
+			toggle := func() {
+				setOpen(!openState.Peek())
+			}
+
+			var states input.AccessStates
 			if o.Disabled {
-				return
+				states |= input.AccessDisabled
+			} else {
+				states |= input.AccessFocusable
 			}
-			cur := openState.Peek()
-			if cur == next {
-				return
+			if isOpen {
+				states |= input.AccessExpanded
 			}
-			openState.Set(next)
-			if o.OnOpenChange != nil {
-				o.OnOpenChange(next)
+
+			var actions input.AccessActions
+			if !o.Disabled {
+				actions = input.ActionPress | input.ActionExpand | input.ActionCollapse
 			}
-		}
-		toggle := func() {
-			setOpen(!openState.Peek())
-		}
 
-		var states input.AccessStates
-		if o.Disabled {
-			states |= input.AccessDisabled
-		} else {
-			states |= input.AccessFocusable
-		}
-		if isOpen {
-			states |= input.AccessExpanded
-		}
-
-		var actions input.AccessActions
-		if !o.Disabled {
-			actions = input.ActionPress | input.ActionExpand | input.ActionCollapse
-		}
-
-		root = ui.Col(c)
-		root.Body(func() {
 			trigger := ui.Row(c).
 				Focusable().
 				Disabled(o.Disabled).
@@ -150,14 +149,15 @@ func Disclosure(
 
 // AccordionOpts configures a headless multi-section Accordion control.
 type AccordionOpts[T any] struct {
-	Multiple    bool
-	Collapsible bool
-	Orientation focus.Orientation
-	NoLoop      bool
-	Disabled    bool
-	Label       string
-	Description string
-	TestID      string
+	Multiple       bool
+	Collapsible    bool
+	Orientation    focus.Orientation
+	HasOrientation bool // set true to explicitly select focus.Horizontal (zero value defaults to focus.Vertical)
+	NoLoop         bool
+	Disabled       bool
+	Label          string
+	Description    string
+	TestID         string
 	// ItemKey identifies items by a stable string. It is required when T is
 	// not comparable; comparable T uses == when ItemKey is nil.
 	ItemKey      func(T) string
@@ -185,7 +185,6 @@ type AccordionItemParts struct {
 type accordionState struct {
 	roving     *focus.RovingController
 	focusedIdx ui.State[int]
-	panelRefs  []*ui.Ref
 	comparable bool
 }
 
@@ -204,12 +203,17 @@ func Accordion[T any](
 		o = opts[0]
 	}
 	orient := o.Orientation
-	if orient == 0 {
+	if orient == 0 && !o.HasOrientation {
 		orient = focus.Vertical
 	}
 	loop := !o.NoLoop
 
-	container := ui.Col(c)
+	var container ui.Node
+	if orient == focus.Horizontal {
+		container = ui.Row(c)
+	} else {
+		container = ui.Col(c)
+	}
 	var groupStates input.AccessStates
 	if orient == focus.Vertical {
 		groupStates |= input.AccessVertical
@@ -220,8 +224,10 @@ func Accordion[T any](
 		groupStates |= input.AccessDisabled
 	}
 
+	if o.Disabled {
+		container = container.Disabled(true)
+	}
 	return container.
-		Disabled(o.Disabled).
 		Access(ui.Access{
 			Role:        input.RoleGroup,
 			Label:       o.Label,
@@ -233,6 +239,7 @@ func Accordion[T any](
 			rovingOpts := focus.RovingOpts{
 				Orientation: orient,
 				Loop:        loop,
+				RTL:         c != nil && c.EffectiveDir() == ui.DirRTL,
 			}
 			st := ui.Use(c, func(st *accordionState) {
 				st.roving = focus.NewRovingController(rovingOpts)
@@ -241,18 +248,6 @@ func Accordion[T any](
 			})
 			match := itemMatcher[T]{key: o.ItemKey, comparable: st.comparable}
 			st.roving.SetOpts(rovingOpts)
-			if cap(st.panelRefs) < len(items) {
-				grown := make([]*ui.Ref, len(items))
-				copy(grown, st.panelRefs)
-				st.panelRefs = grown
-			} else {
-				st.panelRefs = st.panelRefs[:len(items)]
-			}
-			for i := range items {
-				if st.panelRefs[i] == nil {
-					st.panelRefs[i] = &ui.Ref{}
-				}
-			}
 
 			st.roving.Begin(len(items))
 			for i, itemVal := range items {
@@ -313,12 +308,20 @@ func Accordion[T any](
 				return
 			}
 
+			var seenStr map[string]int
+			var seenAny map[any]int
+			if match.key != nil {
+				seenStr = make(map[string]int, len(items))
+			} else {
+				seenAny = make(map[any]int, len(items))
+			}
 			for i, itemVal := range items {
 				idx := i
 				v := itemVal
-				ui.Key(c, idx, func() {
+				ui.Key(c, match.keyFor(v, seenStr, seenAny), func() {
 					ui.Scope(c, func(c *ui.Ctx) {
 						headerRef := ui.Use[ui.Ref](c)
+						panelRef := ui.Use[ui.Ref](c)
 						var curOpen []T
 						if openItems != nil {
 							curOpen = openItems.Get(c)
@@ -415,7 +418,6 @@ func Accordion[T any](
 							}
 							st.roving.Register(idx, headerRef, itemDis)
 
-							panelRef := st.panelRefs[idx]
 							renderContent := func(rc *ui.Ctx, body func(c *ui.Ctx, h ui.Node, st DisclosureState)) {
 								if body == nil {
 									return

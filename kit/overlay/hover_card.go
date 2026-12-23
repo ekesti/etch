@@ -240,9 +240,9 @@ func HoverCard(
 		o = opts[0]
 	}
 	anchor := defaultHoverCardAnchor(o.Anchor)
+	slot := useHoverCardSlot(c, o)
 	var out ui.Node
 	ui.Scope(c, func(c *ui.Ctx) {
-		slot := useHoverCardSlot(c, o)
 		trigH := applyDisabled(ui.Box(c), o.Disabled, &slot.wasDisabled)
 		trigH = slot.wireTrigger(trigH)
 		isOpen := slot.open.Get(c) && !o.Disabled
@@ -253,7 +253,10 @@ func HoverCard(
 			trigH.AddControls(&slot.cardRef)
 		}
 		out = trigH
-		renderHoverCardPortal(c, slot, trigH.Key(), anchor, renderContent)
+	})
+	trigKey := out.Key()
+	ui.Scope(c, func(c *ui.Ctx) {
+		renderHoverCardPortal(c, slot, trigKey, anchor, renderContent)
 	})
 	return out
 }
@@ -318,6 +321,24 @@ func renderHoverCardPortal(
 		wantOpen = false
 		pendingOpen = false
 		pendingClose = false
+	}
+
+	if slot.focusWant && !o.Disabled {
+		if !slot.trigRef.FocusWithin(c) && !slot.cardRef.FocusWithin(c) {
+			slot.focusWant = false
+			if !slot.hoverWant {
+				slot.hasOpenDeadline = false
+				slot.hasCloseDeadline = false
+				slot.wantOpen.Set(false)
+				slot.pendingOpen.Set(false)
+				slot.pendingClose.Set(false)
+				slot.setOpen(false)
+				isOpen = false
+				wantOpen = false
+				pendingOpen = false
+				pendingClose = false
+			}
+		}
 	}
 
 	now := c.Now()

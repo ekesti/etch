@@ -38,13 +38,17 @@ func RegisterToolbarItem(c *ui.Ctx, h ui.Node, disabled ...bool) ui.Node {
 
 type toolbarEntry struct {
 	h        ui.Node
+	ref      *ui.Ref
+	key      ui.NodeKey
 	disabled bool
 }
 
 type toolbarState struct {
-	roving  *focus.RovingController
-	refs    []*ui.Ref
-	entries []toolbarEntry
+	roving         *focus.RovingController
+	refs           []*ui.Ref
+	entries        []toolbarEntry
+	inToolbarBuild bool
+	tabSync        ui.State[uint64]
 }
 
 // ToolbarScope tracks dynamically registered heterogeneous controls and
@@ -56,10 +60,10 @@ type ToolbarScope struct {
 }
 
 // Item registers h as a roving-focusable toolbar item and attaches Focusable,
-// Disabled (only when explicitly supplied), and roving TabIndex semantics
-// before returning h for further caller chaining. When disabled is omitted, an
-// already-disabled node (h.IsDisabled()) stays disabled and is skipped by
-// roving arrow navigation.
+// Disabled (only when explicitly supplied), OnFocus active-index sync, and
+// roving TabIndex semantics before returning h for further caller chaining.
+// When disabled is omitted, an already-disabled node (h.IsDisabled()) stays
+// disabled and is skipped by roving arrow navigation.
 func (tb *ToolbarScope) Item(h ui.Node, disabled ...bool) ui.Node {
 	if tb == nil || tb.st == nil {
 		return h
@@ -78,6 +82,71 @@ func (tb *ToolbarScope) Item(h ui.Node, disabled ...bool) ui.Node {
 		h = h.Focusable()
 	}
 
+	attachFocus := func(node ui.Node, ref *ui.Ref) ui.Node {
+		return node.OnFocus(func(bool) {
+			for i, e := range tb.st.entries {
+				if e.ref == ref {
+					if !e.disabled {
+						tb.st.roving.SetActive(i)
+					}
+					return
+				}
+			}
+		})
+	}
+
+	key := h.Key()
+	if !tb.st.inToolbarBuild {
+		// Child ui.Scope rebuild outside Toolbar's own build pass: update the
+		// existing entry in place by NodeKey to avoid duplicating entries or
+		// leaking Refs, and apply non-subscribing TabIndex(nil, idx) so child
+		// scopes do not subscribe to roving.active (preventing L2 rebuild storms).
+		existingIdx := -1
+		if key != 0 {
+			for i, e := range tb.st.entries {
+				if e.key == key {
+					existingIdx = i
+					break
+				}
+			}
+		}
+		if existingIdx >= 0 {
+			ref := tb.st.entries[existingIdx].ref
+			disChanged := tb.st.entries[existingIdx].disabled != dis
+			h = attachFocus(h.Ref(ref), ref)
+			if dis {
+				h = h.TabIndex(-1)
+			} else {
+				h = h.TabIndex(tb.st.roving.TabIndex(nil, existingIdx))
+			}
+			tb.st.entries[existingIdx] = toolbarEntry{h: h, ref: ref, key: key, disabled: dis}
+			tb.st.roving.Register(existingIdx, ref, dis)
+			if disChanged {
+				tb.st.tabSync.Set(tb.st.tabSync.Peek() + 1)
+			}
+			return h
+		}
+		idx := len(tb.st.entries)
+		var ref *ui.Ref
+		if idx < len(tb.st.refs) {
+			ref = tb.st.refs[idx]
+		} else {
+			ref = &ui.Ref{}
+			tb.st.refs = append(tb.st.refs, ref)
+		}
+		h = attachFocus(h.Ref(ref), ref)
+		tb.st.entries = append(tb.st.entries, toolbarEntry{h: h, ref: ref, key: key, disabled: dis})
+		tb.st.roving.Register(idx, ref, dis)
+		if dis {
+			h = h.TabIndex(-1)
+		} else {
+			h = h.TabIndex(tb.st.roving.TabIndex(nil, idx))
+		}
+		tb.st.entries[idx].h = h
+		tb.st.tabSync.Set(tb.st.tabSync.Peek() + 1)
+		return h
+	}
+
 	idx := len(tb.st.entries)
 	var ref *ui.Ref
 	if idx < len(tb.st.refs) {
@@ -86,9 +155,9 @@ func (tb *ToolbarScope) Item(h ui.Node, disabled ...bool) ui.Node {
 		ref = &ui.Ref{}
 		tb.st.refs = append(tb.st.refs, ref)
 	}
-	h = h.Ref(ref)
+	h = attachFocus(h.Ref(ref), ref)
 
-	tb.st.entries = append(tb.st.entries, toolbarEntry{h: h, disabled: dis})
+	tb.st.entries = append(tb.st.entries, toolbarEntry{h: h, ref: ref, key: key, disabled: dis})
 	tb.st.roving.Register(idx, ref, dis)
 	return h
 }
@@ -134,6 +203,9 @@ func Toolbar(c *ui.Ctx, body func(tb *ToolbarScope), opts ...ToolbarOpts) ui.Nod
 		orientState = input.AccessHorizontal | input.AccessVertical
 	}
 
+	if o.Dir != ui.DirAuto {
+		root = root.Dir(o.Dir)
+	}
 	root = root.Access(ui.Access{
 		Role:   input.RoleToolbar,
 		Label:  o.Label,
@@ -143,7 +215,7 @@ func Toolbar(c *ui.Ctx, body func(tb *ToolbarScope), opts ...ToolbarOpts) ui.Nod
 
 	return root.Body(func() {
 		loop := !o.NoLoop
-		isRTL := o.Dir == ui.DirRTL || (o.Dir == ui.DirAuto && c != nil && c.Env().RightToLeft)
+		isRTL := o.Dir == ui.DirRTL || (o.Dir == ui.DirAuto && c != nil && c.EffectiveDir() == ui.DirRTL)
 		rovingOpts := focus.RovingOpts{
 			Orientation: o.Orientation,
 			Loop:        loop,
@@ -155,6 +227,7 @@ func Toolbar(c *ui.Ctx, body func(tb *ToolbarScope), opts ...ToolbarOpts) ui.Nod
 		})
 		st.roving.SetOpts(rovingOpts)
 		st.roving.Begin(0)
+		clear(st.entries)
 		st.entries = st.entries[:0]
 
 		tb := &ToolbarScope{
@@ -163,14 +236,17 @@ func Toolbar(c *ui.Ctx, body func(tb *ToolbarScope), opts ...ToolbarOpts) ui.Nod
 			orientation: o.Orientation,
 		}
 		if body != nil {
+			st.inToolbarBuild = true
 			ui.Provide(c, toolbarScopeKey, tb, func() {
 				body(tb)
 			})
+			st.inToolbarBuild = false
 		}
 
 		// Apply TabIndex inside an isolated ui.Scope so roving arrow presses
 		// update TabIndex in place without rebuilding the caller's parent scope.
 		ui.Scope(c, func(sc *ui.Ctx) {
+			_ = st.tabSync.Get(sc)
 			for i, e := range st.entries {
 				if e.disabled {
 					e.h.TabIndex(-1)

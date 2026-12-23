@@ -57,6 +57,7 @@ type splitPaneState struct {
 	fallbackRatio  ui.State[float32]
 	savedRatio     float32
 	dragging       bool
+	moved          bool
 	startPos       float32
 	startRatio     float32
 }
@@ -285,6 +286,7 @@ func SplitPane(
 								return
 							}
 							st.dragging = false
+							st.moved = false
 							st.dragState.Set(false)
 							ev.ReleaseCapture()
 							if o.OnDragEnd != nil {
@@ -295,6 +297,10 @@ func SplitPane(
 							ev.StopPropagation()
 						}
 
+						ariaMin := lo
+						if isCollapsed && o.Collapsible {
+							ariaMin = 0
+						}
 						sash = sash.
 							Focus(ui.FocusNode{
 								Disabled: o.Disabled,
@@ -308,7 +314,7 @@ func SplitPane(
 								TestID:      o.TestID,
 								States:      states,
 								Actions:     actions,
-								Min:         float64(lo * 100),
+								Min:         float64(ariaMin * 100),
 								Max:         float64(hi * 100),
 								Now:         float64(effRatio * 100),
 								Step:        float64(step * 100),
@@ -374,6 +380,7 @@ func SplitPane(
 									}
 									ev.SetCapture()
 									st.dragging = true
+									st.moved = false
 									st.dragState.Set(true)
 									if isVert {
 										st.startPos = ev.WindowY
@@ -395,6 +402,11 @@ func SplitPane(
 									if isVert {
 										pos = ev.WindowY
 									}
+									if !st.moved && pos == st.startPos {
+										ev.StopPropagation()
+										return
+									}
+									st.moved = true
 									cLo, cHi := splitRatioBounds(curAvail, o)
 									next := clampRange(st.startRatio+(pos-st.startPos)/curAvail, cLo, cHi)
 									if st.collapsed.Peek() {
@@ -406,7 +418,7 @@ func SplitPane(
 								OnPointerUp:     endDrag,
 								OnPointerCancel: endDrag,
 								OnKeyDown: func(ev *ui.InputEvent) {
-									if o.Disabled {
+									if o.Disabled || ev == nil || ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) != 0 {
 										return
 									}
 									curAvail := max(st.extentVal-sashSize, 0)

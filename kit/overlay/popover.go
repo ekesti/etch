@@ -78,7 +78,7 @@ func (s *popoverSlot) dismiss(r ui.DismissReason) bool {
 	if s.open != nil {
 		s.open.Set(false)
 	}
-	if r == ui.DismissEscape {
+	if r == ui.DismissEscape || (r == ui.DismissProgrammatic && s.portalRef.FocusWithin(nil)) {
 		s.trigRef.Focus()
 	}
 	if s.o.OnOpenChange != nil {

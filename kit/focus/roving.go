@@ -267,8 +267,12 @@ func (r *RovingController) Move(cur, step int) (int, bool) {
 
 // HandleKey processes Arrow/Home/End/PageUp/PageDown from currentIndex and, when
 // handled, stops propagation and moves focus to the next enabled item.
+// Shortcut modifiers (Ctrl, Super, Alt) are ignored so OS/app chords bubble.
 func (r *RovingController) HandleKey(c *ui.Ctx, cur int, ev *ui.InputEvent) (int, bool) {
 	if r == nil || ev == nil || r.count() == 0 {
+		return cur, false
+	}
+	if ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) != 0 {
 		return cur, false
 	}
 	dir := r.arrowDelta(ev.Key)
@@ -305,17 +309,20 @@ func (r *RovingController) HandleKey(c *ui.Ctx, cur int, ev *ui.InputEvent) (int
 		if ev.Key == input.KeyPageDown {
 			d = 1
 		}
+		n := r.count()
 		nxt := cur
-		moved := false
-		for range step {
-			cand, ok := r.Move(nxt, d)
-			if !ok || cand == nxt {
+		for rem := step; rem > 0; {
+			cand := nxt + d
+			for cand >= 0 && cand < n && r.isDisabled(cand) {
+				cand += d
+			}
+			if cand < 0 || cand >= n {
 				break
 			}
 			nxt = cand
-			moved = true
+			rem--
 		}
-		if moved {
+		if nxt != cur {
 			r.FocusItem(nxt)
 			ev.StopPropagation()
 			return nxt, true

@@ -736,6 +736,9 @@ func (c *panelGroupCtrl) ensureHandleStates(n int) {
 		c.dragged = append(c.dragged, ui.NewState(false))
 	}
 	if len(c.hovered) > n {
+		clear(c.hovered[n:])
+		clear(c.focused[n:])
+		clear(c.dragged[n:])
 		c.hovered = c.hovered[:n]
 		c.focused = c.focused[:n]
 		c.dragged = c.dragged[:n]
@@ -807,15 +810,17 @@ func PanelGroup(
 			collapsed := cloneBool(st.collapsed.Get(c))
 			ext := ctrl.extentVal
 
-			if o.Disabled && ctrl.dragHandle >= 0 {
+			numHandles := max(len(specs)-1, 0)
+			if ctrl.dragHandle >= 0 && (o.Disabled || ctrl.dragHandle >= numHandles) {
 				idx := ctrl.dragHandle
 				ctrl.dragHandle = -1
+				ctrl.startSizes = nil
+				ctrl.startClosed = nil
 				if idx < len(ctrl.dragged) {
 					ctrl.dragged[idx].Set(false)
 				}
 			}
 
-			numHandles := max(len(specs)-1, 0)
 			totalHandlePx := float32(numHandles) * handleSize
 			avail := max(ext-totalHandlePx, 0)
 
@@ -983,6 +988,8 @@ func PanelGroup(
 									return
 								}
 								ctrl.dragHandle = -1
+								ctrl.startSizes = nil
+								ctrl.startClosed = nil
 								ctrl.dragged[hIdx].Set(false)
 								ev.ReleaseCapture()
 								if o.OnDragEnd != nil {

@@ -57,6 +57,13 @@ func UseSelectionModel[T any](c *ui.Ctx, mode SelectionMode, initial ...T) *Sele
 	return ui.Use(c, func(m *SelectionModel[T]) { initKeyedSelectionModel(m, mode, nil, initial...) })
 }
 
+// IsStrictlyComparable reports whether T can be safely compared with == at
+// runtime without panicking (rejecting interfaces and structs/arrays containing
+// interface fields, which reflect.Type.Comparable accepts).
+func IsStrictlyComparable[T any]() bool {
+	return isStrictlyComparable(reflect.TypeFor[T]())
+}
+
 func isStrictlyComparable(t reflect.Type) bool {
 	if t == nil || !t.Comparable() {
 		return false
@@ -353,6 +360,7 @@ func (m *SelectionModel[T]) SetSelected(items ...T) {
 		}
 		return
 	}
+	wasEmpty := len(m.order) == 0 && !m.hasIntRange
 	m.reset()
 	for _, it := range items {
 		m.insert(it)
@@ -360,8 +368,14 @@ func (m *SelectionModel[T]) SetSelected(items ...T) {
 	if len(m.order) > 0 {
 		m.anchor = m.order[0]
 		m.hasAnchor = true
+	} else {
+		var zero T
+		m.anchor = zero
+		m.hasAnchor = false
 	}
-	m.bump()
+	if !(wasEmpty && len(m.order) == 0) {
+		m.bump()
+	}
 }
 
 // SelectAll selects all non-disabled items in ordered when Mode is SelectionMultiple.
@@ -369,6 +383,7 @@ func (m *SelectionModel[T]) SelectAll(ordered []T, disabled func(T) bool) {
 	if m == nil || m.mode != SelectionMultiple {
 		return
 	}
+	wasEmpty := len(m.order) == 0 && !m.hasIntRange
 	m.reset()
 	for _, it := range ordered {
 		if disabled != nil && disabled(it) {
@@ -379,8 +394,14 @@ func (m *SelectionModel[T]) SelectAll(ordered []T, disabled func(T) bool) {
 	if len(m.order) > 0 {
 		m.anchor = m.order[0]
 		m.hasAnchor = true
+	} else {
+		var zero T
+		m.anchor = zero
+		m.hasAnchor = false
 	}
-	m.bump()
+	if !(wasEmpty && len(m.order) == 0) {
+		m.bump()
+	}
 }
 
 // SelectRange replaces the selection with every item of ordered between from

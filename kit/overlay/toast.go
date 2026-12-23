@@ -47,14 +47,16 @@ type ToastItem struct {
 	Spec    ToastSpec
 	Elapsed time.Duration
 	Paused  bool
+	gen     uint64
 }
 
 // ToastStore is a reactive, thread-safe queue of toast notifications.
 type ToastStore struct {
-	mu     sync.Mutex
-	items  []ToastItem
-	nextID uint64
-	ver    ui.State[uint64]
+	mu      sync.Mutex
+	items   []ToastItem
+	nextID  uint64
+	nextGen uint64
+	ver     ui.State[uint64]
 }
 
 // NewToastStore allocates an empty reactive ToastStore.
@@ -83,10 +85,12 @@ func (s *ToastStore) Push(spec ToastSpec) uint64 {
 	}
 	s.mu.Lock()
 	s.nextID++
+	s.nextGen++
 	id := s.nextID
 	s.items = append(s.items, ToastItem{
 		ID:   id,
 		Spec: spec,
+		gen:  s.nextGen,
 	})
 	s.bumpLocked()
 	s.mu.Unlock()
@@ -108,8 +112,10 @@ func (s *ToastStore) Update(id uint64, spec ToastSpec) bool {
 	defer s.mu.Unlock()
 	for i := range s.items {
 		if s.items[i].ID == id {
+			s.nextGen++
 			s.items[i].Spec = spec
 			s.items[i].Elapsed = 0
+			s.items[i].gen = s.nextGen
 			s.bumpLocked()
 			return true
 		}
@@ -185,10 +191,10 @@ func (s *ToastStore) Pause(id uint64, paused bool) {
 // Step advances elapsed timers on all non-paused timed toasts by dt and
 // dismisses any whose Elapsed reaches Spec.Duration.
 func (s *ToastStore) Step(dt time.Duration) {
-	s.stepLimit(dt, 0)
+	s.stepTracked(dt, 0, nil)
 }
 
-func (s *ToastStore) stepLimit(dt time.Duration, maxVisible int) {
+func (s *ToastStore) stepTracked(dt time.Duration, maxVisible int, tracked map[uint64]uint64) {
 	if s == nil || dt <= 0 {
 		return
 	}
@@ -202,7 +208,12 @@ func (s *ToastStore) stepLimit(dt time.Duration, maxVisible int) {
 		kept := s.items[:0]
 		for i := range s.items {
 			it := s.items[i]
-			if i < limit && !it.Paused && it.Spec.Duration > 0 {
+			eligible := i < limit && !it.Paused && it.Spec.Duration > 0
+			if eligible && tracked != nil {
+				gen, ok := tracked[it.ID]
+				eligible = ok && gen == it.gen
+			}
+			if eligible {
 				it.Elapsed += dt
 				if it.Elapsed >= it.Spec.Duration {
 					if it.Spec.OnDismiss != nil {
@@ -283,6 +294,7 @@ type ToastParts struct {
 
 type toastRenderEntry struct {
 	item        ToastItem
+	ref         ui.Ref
 	shown       bool
 	seenInBuild bool
 	hoverPaused bool
@@ -292,6 +304,7 @@ type toastRenderEntry struct {
 type toasterSlot struct {
 	entries     []*toastRenderEntry
 	announced   map[uint64]string
+	tracked     map[uint64]uint64
 	pruneTick   ui.State[int]
 	lastClock   time.Duration
 	wasRunning  bool
@@ -333,6 +346,7 @@ func Toaster(
 	ui.Scope(c, func(c *ui.Ctx) {
 		slot := ui.Use(c, func(s *toasterSlot) {
 			s.announced = make(map[uint64]string, 8)
+			s.tracked = make(map[uint64]uint64, 8)
 		})
 		_ = slot.pruneTick.Get(c)
 
@@ -342,14 +356,14 @@ func Toaster(
 			if slot.wasRunning && cur > slot.lastClock {
 				dt := cur - slot.lastClock
 				slot.lastClock = cur
-				store.stepLimit(dt, maxVis)
+				store.stepTracked(dt, maxVis, slot.tracked)
 			} else {
 				slot.lastClock = cur
 			}
 		}
 
 		now := c.Now()
-		if slot.hasDeadline && now >= slot.deadline {
+		if slot.wasRunning && now > slot.lastClock {
 			flushElapsed()
 		}
 
@@ -383,10 +397,12 @@ func Toaster(
 			}
 		}
 
+		clear(slot.tracked)
 		hasRunningTimer := false
 		var minRem time.Duration
 		for _, it := range active {
 			if !it.Paused && it.Spec.Duration > 0 {
+				slot.tracked[it.ID] = it.gen
 				rem := it.Spec.Duration - it.Elapsed
 				if rem < time.Millisecond {
 					rem = time.Millisecond
@@ -397,19 +413,9 @@ func Toaster(
 				}
 			}
 		}
-		if hasRunningTimer && !slot.wasRunning {
-			slot.lastClock = now
-		}
+		slot.lastClock = now
 		slot.wasRunning = hasRunningTimer
 		if hasRunningTimer {
-			if now > slot.lastClock {
-				elapsedSince := now - slot.lastClock
-				if minRem > elapsedSince {
-					minRem -= elapsedSince
-				} else {
-					minRem = time.Millisecond
-				}
-			}
 			slot.deadline = now + minRem
 			slot.hasDeadline = true
 			c.WakeAfter(minRem)
@@ -491,6 +497,7 @@ func Toaster(
 								actions = input.ActionCollapse
 							}
 							h := ui.Box(c).
+								Ref(&ent.ref).
 								Focusable().
 								Input(ui.Input{
 									OnPointerHover: func(entered bool, _ *ui.InputEvent) {
@@ -499,18 +506,6 @@ func Toaster(
 											syncPause()
 										}
 									},
-								}).
-								OnFocus(func(bool) {
-									if pauseFocus {
-										ent.focusPaused = true
-										syncPause()
-									}
-								}).
-								OnBlur(func() {
-									if pauseFocus {
-										ent.focusPaused = false
-										syncPause()
-									}
 								}).
 								OnKeyDown(func(ev *ui.InputEvent) {
 									if dismissible && ev.Key == input.KeyEscape {
@@ -535,6 +530,19 @@ func Toaster(
 
 							if renderToast != nil {
 								renderToast(c, ToastParts{Handle: h, Item: it, State: st, Dismiss: dismiss})
+							}
+							if pauseFocus {
+								if shown {
+									ui.Scope(c, func(fc *ui.Ctx) {
+										nowFocused := ent.ref.FocusWithin(fc)
+										if nowFocused != ent.focusPaused {
+											ent.focusPaused = nowFocused
+											syncPause()
+										}
+									})
+								} else if ent.focusPaused {
+									ent.focusPaused = false
+								}
 							}
 						})
 					})

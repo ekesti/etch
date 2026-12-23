@@ -141,7 +141,10 @@ func Calendar(c *ui.Ctx, opts ...CalendarOpts) ui.Node {
 		o = opts[0]
 	}
 
-	root := ui.Col(c).Disabled(o.Disabled)
+	root := ui.Col(c)
+	if o.Disabled {
+		root = root.Disabled(true)
+	}
 	root.Body(func() {
 		ui.Scope(c, func(c *ui.Ctx) {
 			mem := ui.Use(c, func(m *calendarMem) {
@@ -318,7 +321,11 @@ func Calendar(c *ui.Ctx, opts ...CalendarOpts) ui.Node {
 				if o.Disabled {
 					return
 				}
-				nextMonth := addMonthsClamped(curMonth, delta)
+				base := NormalizeMonth(monthState.Peek())
+				if base.IsZero() {
+					base = curMonth
+				}
+				nextMonth := addMonthsClamped(base, delta)
 				monthState.Set(nextMonth)
 				f := NormalizeDate(focusState.Peek())
 				if !f.IsZero() && !sameMonth(f, nextMonth) {

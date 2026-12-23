@@ -115,11 +115,13 @@ func Button(c *ui.Ctx, onClick func(), opts ...ButtonOpts) ui.Node {
 				}
 			}).
 			OnKeyDown(func(ev *ui.InputEvent) {
-				if !o.Disabled && isPlainActivateKey(ev) {
-					firePress(press, onClick, ev)
-					ev.StopPropagation()
-				} else if o.StopPropagation && ev != nil {
-					ev.StopPropagation()
+				if isPlainActivateKey(ev) {
+					if !o.Disabled {
+						firePress(press, onClick, ev)
+						ev.StopPropagation()
+					} else if o.StopPropagation {
+						ev.StopPropagation()
+					}
 				}
 			})
 		if press != nil {
@@ -133,7 +135,7 @@ func Button(c *ui.Ctx, onClick func(), opts ...ButtonOpts) ui.Node {
 				}
 			}).
 			OnKeyDown(func(ev *ui.InputEvent) {
-				if ev != nil {
+				if isPlainActivateKey(ev) {
 					ev.StopPropagation()
 				}
 			})
@@ -236,11 +238,13 @@ func ToggleButton(
 				flip()
 			}).
 			OnKeyDown(func(ev *ui.InputEvent) {
-				if !o.Disabled && isPlainActivateKey(ev) {
-					flip()
-					ev.StopPropagation()
-				} else if o.StopPropagation && ev != nil {
-					ev.StopPropagation()
+				if isPlainActivateKey(ev) {
+					if !o.Disabled {
+						flip()
+						ev.StopPropagation()
+					} else if o.StopPropagation {
+						ev.StopPropagation()
+					}
 				}
 			})
 		if o.StopPropagation {

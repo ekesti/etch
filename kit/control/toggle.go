@@ -395,8 +395,10 @@ func CheckboxGroup[T any](
 		errMsg = o.ErrorMessage
 	}
 
+	if o.Disabled {
+		container = container.Disabled(true)
+	}
 	return container.
-		Disabled(o.Disabled).
 		Access(ui.Access{
 			Role:         input.RoleGroup,
 			Label:        o.Label,
@@ -410,10 +412,35 @@ func CheckboxGroup[T any](
 			if render == nil {
 				return
 			}
+			strictComp := ui.Use(c, func(b *bool) {
+				*b = focus.IsStrictlyComparable[T]()
+			})
+			var seenStr map[string]int
+			var seenAny map[any]int
+			if o.ItemKey != nil {
+				seenStr = make(map[string]int, len(items))
+			} else if *strictComp {
+				seenAny = make(map[any]int, len(items))
+			}
 			for i, itemVal := range items {
 				idx := i
 				v := itemVal
-				ui.Key(c, idx, func() {
+				var key itemStableKey
+				switch {
+				case o.ItemKey != nil:
+					s := o.ItemKey(v)
+					occ := seenStr[s]
+					seenStr[s] = occ + 1
+					key = itemStableKey{str: s, hasS: true, dup: occ}
+				case *strictComp:
+					av := any(v)
+					occ := seenAny[av]
+					seenAny[av] = occ + 1
+					key = itemStableKey{val: av, dup: occ}
+				default:
+					key = itemStableKey{dup: idx}
+				}
+				ui.Key(c, key, func() {
 					ui.Scope(c, func(c *ui.Ctx) {
 						if sel != nil {
 							_ = sel.Version(c)

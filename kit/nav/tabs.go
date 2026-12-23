@@ -64,8 +64,13 @@ type tabsController[T any] struct {
 	focusedIdx    ui.State[int]
 	fallbackState ui.State[T]
 	tabHandles    []ui.Node
+	panelRefs     []*ui.Ref
 	prevActive    T
 	hasPrevActive bool
+}
+
+type tabPanelStableKey struct {
+	k itemStableKey
 }
 
 // TabsAPI provides composable TabList and Panel builders inside a Tabs scope.
@@ -104,7 +109,7 @@ func Tabs[T any](
 
 	ui.Scope(c, func(c *ui.Ctx) {
 		loop := !o.NoLoop
-		isRTL := o.Dir == ui.DirRTL || (o.Dir == ui.DirAuto && c != nil && c.Env().RightToLeft)
+		isRTL := o.Dir == ui.DirRTL || (o.Dir == ui.DirAuto && c != nil && c.EffectiveDir() == ui.DirRTL)
 		rovingOpts := focus.RovingOpts{
 			Orientation: o.Orientation,
 			Loop:        loop,
@@ -155,6 +160,12 @@ func Tabs[T any](
 			ctrl.tabHandles = ctrl.tabHandles[:len(items)]
 			clear(ctrl.tabHandles)
 		}
+		if cap(ctrl.panelRefs) < len(items) {
+			ctrl.panelRefs = make([]*ui.Ref, len(items))
+		} else {
+			ctrl.panelRefs = ctrl.panelRefs[:len(items)]
+			clear(ctrl.panelRefs)
+		}
 
 		api := TabsAPI[T]{
 			ctrl:       ctrl,
@@ -197,8 +208,13 @@ func (a TabsAPI[T]) TabList(
 		listStates |= input.AccessDisabled
 	}
 
+	if a.opts.Dir != ui.DirAuto {
+		listHandle = listHandle.Dir(a.opts.Dir)
+	}
+	if a.opts.Disabled {
+		listHandle = listHandle.Disabled(true)
+	}
 	listHandle = listHandle.
-		Disabled(a.opts.Disabled).
 		Access(ui.Access{
 			Role:        input.RoleTabList,
 			Label:       a.opts.Label,
@@ -251,6 +267,13 @@ func (a TabsAPI[T]) TabList(
 				}
 			}
 
+			var seenStr map[string]int
+			var seenAny map[any]int
+			if a.eq.key != nil {
+				seenStr = make(map[string]int, count)
+			} else {
+				seenAny = make(map[any]int, count)
+			}
 			for i, itemVal := range a.items {
 				idx := i
 				item := itemVal
@@ -273,12 +296,15 @@ func (a TabsAPI[T]) TabList(
 					states |= input.AccessSelected | input.AccessChecked
 				}
 
-				ui.Key(c, idx, func() {
+				ui.Key(c, a.eq.keyFor(item, seenStr, seenAny), func() {
 					tabRef := ui.Use[ui.Ref](c)
 					h := ui.Row(c).Ref(tabRef)
 					roving.Register(idx, tabRef, dis)
 					if idx < len(ctrl.tabHandles) {
 						ctrl.tabHandles[idx] = h
+					}
+					if idx < len(ctrl.panelRefs) && ctrl.panelRefs[idx] != nil {
+						h.AddControls(ctrl.panelRefs[idx])
 					}
 
 					h = h.
@@ -372,7 +398,7 @@ func (a TabsAPI[T]) Panel(c *ui.Ctx, item T, body func(c *ui.Ctx, h ui.Node, st 
 	label := resolveTabLabel(item, a.opts.ItemLabel)
 	ctrl := a.ctrl
 
-	ui.Key(c, idx, func() {
+	ui.Key(c, tabPanelStableKey{k: a.eq.keyAt(a.items, idx)}, func() {
 		psSpec := ui.PresenceTransition(a.opts.Transition)
 		psSpec.KeepMounted = a.opts.KeepMounted
 		psSpec.SkipInitialEnter = true
@@ -385,7 +411,10 @@ func (a TabsAPI[T]) Panel(c *ui.Ctx, item T, body func(c *ui.Ctx, h ui.Node, st 
 				})
 			if isSelected {
 				p = p.Ref(panelRef)
-				if idx < len(ctrl.tabHandles) {
+				if idx < len(ctrl.panelRefs) {
+					ctrl.panelRefs[idx] = panelRef
+				}
+				if idx < len(ctrl.tabHandles) && ctrl.tabHandles[idx].Key() != 0 {
 					ctrl.tabHandles[idx].AddControls(panelRef)
 				}
 			} else if ps.Closed {
