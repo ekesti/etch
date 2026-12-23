@@ -171,14 +171,21 @@ func (e *pangoEngine) glyph(f *Font, id uint32, scale, dx float32, _ glyphShade,
 	if id&pangoGlyphUnknow != 0 {
 		return missingGlyphTofu(f, scale)
 	}
-	if known, color := f.colorInfo(); subpixel && e.antialias == cairoAntialiasSubpixel && known && !color {
+	known, color := f.colorInfo()
+	if subpixel && e.antialias == cairoAntialiasSubpixel && known && !color {
 		return e.draw(f, id, scale, dx, true)
 	}
 	b := e.draw(f, id, scale, dx, false)
-	if b.pix != nil {
-		f.setColor(b.color)
+	// Preserve eager color classification for hybrid color fonts: never
+	// overwrite f.colorState back to monochrome on a monochrome/white glyph,
+	// and when Fontconfig returned FcResultNoMatch (known == false), only
+	// promote on observed color so a monochrome glyph cannot permanently
+	// disable color emoji on subsequent glyphs of the same font.
+	if b.pix != nil && b.color && !color {
+		f.setColor(true)
+		color = true
 	}
-	if b.color || b.pix == nil || !subpixel || e.antialias != cairoAntialiasSubpixel {
+	if color || b.color || b.pix == nil || !subpixel || e.antialias != cairoAntialiasSubpixel {
 		return b
 	}
 	return e.draw(f, id, scale, dx, true)

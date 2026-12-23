@@ -200,6 +200,7 @@ var pangoLib struct {
 	fcConfigGetFonts          func(config uintptr, set int32) *fcFontSet
 	fcConfigParseFromMemory   func(config uintptr, xml string, complain int32) int32
 	fcPatternGetString        func(pattern uintptr, object string, n int32, out **byte) int32
+	fcPatternGetBool          func(pattern uintptr, object string, n int32, out *int32) int32
 	fcPatternCreate           func() uintptr
 	fcPatternDestroy          func(pattern uintptr)
 	fcPatternAddString        func(pattern uintptr, object, s string) int32
@@ -409,6 +410,7 @@ func loadPango() error {
 		bind(fc, &l.fcConfigGetFonts, "FcConfigGetFonts")
 		bind(fc, &l.fcConfigParseFromMemory, "FcConfigParseAndLoadFromMemory")
 		bind(fc, &l.fcPatternGetString, "FcPatternGetString")
+		bind(fc, &l.fcPatternGetBool, "FcPatternGetBool")
 		bind(fc, &l.fcPatternCreate, "FcPatternCreate")
 		bind(fc, &l.fcPatternDestroy, "FcPatternDestroy")
 		bind(fc, &l.fcPatternAddString, "FcPatternAddString")

@@ -520,3 +520,64 @@ func TestPangoRasterInvalidScaleAndBounds(t *testing.T) {
 		}
 	}
 }
+
+// TXTPLAT-07: verify pangoEngine.fontOf queries FcPatternGetBool("color")
+// eagerly so Font.Color(), ColorGlyphBitmap(), GlyphPath(), and faceFlagsOf()
+// classify color emoji accurately BEFORE the first glyph is rasterized, and
+// hybrid monochrome glyphs never revert a color font back to monochrome.
+func TestPangoEagerColorFontDetection(t *testing.T) {
+	t.Parallel()
+	s := newSystem()
+	defer s.closeEngine()
+
+	// Plain ASCII font must be eagerly classified as known monochrome before rasterization.
+	plain := s.Layout(Params{Text: "A", Style: Style{Size: 20}})
+	if len(plain.Lines) != 1 || len(plain.Lines[0].Glyphs) == 0 || plain.Lines[0].Glyphs[0].Font == nil {
+		t.Fatal("missing plain ASCII glyph")
+	}
+	pf := plain.Lines[0].Glyphs[0].Font
+	if pangoLib.fcPatternGetBool != nil {
+		if known, color := pf.colorInfo(); !known || color {
+			t.Fatalf("plain ASCII font colorInfo = (known=%v, color=%v), want (true, false)", known, color)
+		}
+	}
+	if pf.Color() {
+		t.Fatal("plain ASCII font reported Color() == true")
+	}
+
+	// Color emoji must report Color() == true, faceFlagColor, nil GlyphPath, and
+	// succeed in ColorGlyphBitmap BEFORE any Rasterize/GlyphAt call.
+	emoji := s.Layout(Params{Text: "😀", Style: Style{Size: 24}})
+	if len(emoji.Lines) != 1 || len(emoji.Lines[0].Glyphs) == 0 || emoji.Lines[0].Glyphs[0].Font == nil {
+		t.Skip("no emoji glyph shaped on host")
+	}
+	eg := emoji.Lines[0].Glyphs[0]
+	ef := eg.Font
+	// Check via Fontconfig whether the resolved emoji font is actually a color font on this host.
+	isColorHost, knownHost := fcFontColor(ef.native)
+	if !knownHost || !isColorHost {
+		t.Skip("host resolved monochrome emoji font (no color emoji font installed)")
+	}
+	if !ef.Color() {
+		t.Fatal("color emoji font reported Color() == false before first rasterization")
+	}
+	if faceFlagsOf(ef)&faceFlagColor == 0 {
+		t.Fatal("faceFlagsOf(ef) missing faceFlagColor before first rasterization")
+	}
+	if segs := GlyphPath(ef, eg.ID); segs != nil {
+		t.Fatalf("GlyphPath returned %d segs for color emoji font before rasterization, want nil", len(segs))
+	}
+	if _, _, _, _, _, ok := s.ColorGlyphBitmap(ef, eg.ID, 1); !ok {
+		t.Fatal("ColorGlyphBitmap failed on color emoji font before first rasterization")
+	}
+
+	// Hybrid-font invariant: rasterizing a space / monochrome glyph from ef must
+	// never revert ef.Color() back to false.
+	s.mu.Lock()
+	eng := s.engine().(*pangoEngine)
+	_ = eng.glyph(ef, pangoGlyphEmpty, 1, 0, 0, true)
+	s.mu.Unlock()
+	if !ef.Color() {
+		t.Fatal("ef.Color() reverted to false after monochrome/empty glyph")
+	}
+}

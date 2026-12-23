@@ -245,3 +245,100 @@ func TestDWriteMissingGlyphTofu(t *testing.T) {
 		t.Fatalf("invalid tofu bitmap: %+v", b)
 	}
 }
+
+// TXTPLAT-09: verify pre-layout emoji presentation range detection and
+// DirectWrite shaping with Segoe UI Emoji produce non-overlapping runs,
+// accurate line widths, RTL order, and respect U+FE0E text presentation.
+func TestDWriteEmojiPreLayoutNoOverlap(t *testing.T) {
+	t.Parallel()
+	// 1. Pure-Go cluster range detection checks.
+	if got := findEmojiPresentationRanges([]rune("plain ASCII and 汉字")); len(got) != 0 {
+		t.Fatalf("unexpected emoji ranges in plain text: %v", got)
+	}
+	sample := []rune("a ⭐ b ⭐\uFE0E c 1\uFE0F\u20E3 d ❤️ e 1\u20E3 f ❤\u200D🔥 g 🏳\u200D🌈 h")
+	ranges := findEmojiPresentationRanges(sample)
+	var clusters []string
+	for _, r := range ranges {
+		clusters = append(clusters, string(sample[r[0]:r[1]]))
+	}
+	wantClusters := []string{"⭐", "1\uFE0F\u20E3", "❤️", "1\u20E3", "❤\u200D🔥", "🏳\u200D🌈"}
+	if !slices.Equal(clusters, wantClusters) {
+		t.Fatalf("findEmojiPresentationRanges = %q, want %q", clusters, wantClusters)
+	}
+	// Every cluster promoted by applyEmojiPresentation must also satisfy
+	// emojiCluster so dwrite.run never demotes it back to monochrome textGlyph.
+	for _, cl := range wantClusters {
+		u16, _ := utf16Text([]rune(cl))
+		if !emojiCluster(u16) {
+			t.Errorf("emojiCluster(%q) = false, want true (would demote promoted emoji)", cl)
+		}
+	}
+	for _, textSym := range []string{"⭐\uFE0E", "❤\uFE0E", "\u23FA"} {
+		u16, _ := utf16Text([]rune(textSym))
+		if emojiCluster(u16) {
+			t.Errorf("emojiCluster(%q) = true, want false for text-presentation symbol", textSym)
+		}
+	}
+
+	// 2. Live DirectWrite layout checks on Windows hosts with Segoe UI Emoji.
+	s := newSystem()
+	defer s.closeEngine()
+	s.mu.Lock()
+	e := s.engine().(*dwrite)
+	hasEmoji := e.hasSystem("Segoe UI Emoji")
+	s.mu.Unlock()
+	if !hasEmoji {
+		t.Skip("Segoe UI Emoji not installed")
+	}
+
+	for _, text := range []string{
+		"⭐ hello world",
+		"a ✅ b ❤️ c 1\uFE0F\u20E3 d",
+		"שלום ⭐ עולם",
+	} {
+		l := s.Layout(Params{Text: text, Style: Style{Size: 20}})
+		if len(l.Lines) != 1 || len(l.Lines[0].Glyphs) < 2 {
+			t.Fatalf("%q: unexpected layout lines=%d", text, len(l.Lines))
+		}
+		line := l.Lines[0]
+		foundColor := false
+		for i, g := range line.Glyphs {
+			if g.Font != nil && g.Font.Color() {
+				foundColor = true
+			}
+			if i+1 < len(line.Glyphs) {
+				next := line.Glyphs[i+1]
+				if g.X+g.Advance > next.X+0.25 {
+					t.Errorf("%q: glyph %d (%v..%v) overlaps glyph %d (x=%v)", text, i, g.X, g.X+g.Advance, i+1, next.X)
+				}
+			}
+		}
+		if !foundColor {
+			t.Errorf("%q: expected at least one color emoji glyph", text)
+		}
+		last := line.Glyphs[len(line.Glyphs)-1]
+		if diff := math.Abs(float64((last.X + last.Advance) - line.Width)); diff > 1.0 {
+			t.Errorf("%q: rightmost glyph edge %v disagrees with line.Width %v", text, last.X+last.Advance, line.Width)
+		}
+	}
+
+	// Explicit U+FE0E must stay monochrome (not overridden to color emoji).
+	mono := s.Layout(Params{Text: "⭐\uFE0E", Style: Style{Size: 20}})
+	if len(mono.Lines) == 1 && len(mono.Lines[0].Glyphs) > 0 {
+		if g := mono.Lines[0].Glyphs[0]; g.Font != nil && g.Font.Color() {
+			t.Errorf("U+FE0E text-presentation star unexpectedly rendered with color font")
+		}
+	}
+
+	// Tight wrapping around a promoted emoji must respect Width because
+	// Segoe UI Emoji is assigned before DirectWrite line breaking.
+	wrapped := s.Layout(Params{Text: "⭐ ⭐ ⭐ ⭐ ⭐", Style: Style{Size: 20}, Width: 70})
+	if len(wrapped.Lines) < 2 {
+		t.Fatalf("expected emoji line to wrap at width 70, got %d line(s) width=%v", len(wrapped.Lines), wrapped.Width)
+	}
+	for i, ln := range wrapped.Lines {
+		if ln.Width > 71 {
+			t.Errorf("wrapped emoji line %d width=%v exceeded limit 70", i, ln.Width)
+		}
+	}
+}

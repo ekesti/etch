@@ -461,6 +461,11 @@ func (e *dwrite) typeset(objects *layoutObjects, layout uintptr, style Style, sp
 		e.spacing(layout, sp.LetterSpacing, sp.SpacingSet, r)
 		e.typography(layout, sp.Features, r)
 	}
+	// Assign "Segoe UI Emoji" (from the system collection) pre-layout to
+	// emoji-presentation clusters so DirectWrite line-breaking, run origins,
+	// RTL placement, inline objects, tabs, and vertical metrics all use the
+	// true color emoji font without post-shaping overlap.
+	e.applyEmojiPresentation(layout, style, spans, text, textRange)
 	// The runes in other languages than the format's: those of spans, and
 	// Han characters in a language that does not write them, which keep
 	// the user's locale.
@@ -493,6 +498,167 @@ func isCJKRangeRune(r rune) bool {
 		}
 	}
 	return false
+}
+
+// hasEmojiCandidate performs a zero-allocation fast scan to skip grapheme
+// segmentation on pure ASCII/Latin/CJK paragraphs that contain no emoji.
+func hasEmojiCandidate(text []rune) bool {
+	for _, r := range text {
+		if r == 0xFE0F || r == 0x20E3 || r == 0x200D ||
+			(r >= 0x1F000 && r <= 0x1FAFF) ||
+			(r >= 0x231A && r <= 0x2BFF) ||
+			r == 0x00A9 || r == 0x00AE {
+			return true
+		}
+	}
+	return false
+}
+
+// findEmojiPresentationRanges returns the rune [start, end) ranges of extended
+// grapheme clusters in text that want color emoji presentation per UTS #51.
+func findEmojiPresentationRanges(text []rune) [][2]int {
+	if !hasEmojiCandidate(text) {
+		return nil
+	}
+	var b Boundaries
+	b.Reset(text)
+	offsets := b.graphemes
+	var out [][2]int
+	for k := 0; k+1 < len(offsets); k++ {
+		start, end := offsets[k], offsets[k+1]
+		if wantsEmojiPresentationRunes(text[start:end]) {
+			out = append(out, [2]int{start, end})
+		}
+	}
+	return out
+}
+
+func faceHasRune(face uintptr, r rune) bool {
+	if face == 0 {
+		return false
+	}
+	ch := uint32(r)
+	var gid uint16
+	return !failed(call(face, faceGetGlyphIndices, uintptr(unsafe.Pointer(&ch)), 1, uintptr(unsafe.Pointer(&gid)))) && gid != 0
+}
+
+func faceHasClusterRunes(face uintptr, cluster []rune) bool {
+	if face == 0 || len(cluster) == 0 {
+		return false
+	}
+	checked := false
+	for _, r := range cluster {
+		if r == 0xFE0F || r == 0x200D {
+			continue
+		}
+		checked = true
+		if !faceHasRune(face, r) {
+			return false
+		}
+	}
+	return checked
+}
+
+// clusterHandledByStyle reports whether the active style/span at [gStart, gEnd)
+// already handles the cluster (inline object, color font, or app-registered
+// custom font supplying the cluster's glyph(s)), in which case we must not
+// override it with Segoe UI Emoji.
+func (e *dwrite) clusterHandledByStyle(style Style, spans []Span, text []rune, gStart, gEnd int) bool {
+	for i := gStart; i < gEnd; i++ {
+		if k := spanIndex(spans, i); k < len(spans) && spans[k].ObjectWidth > 0 {
+			return true
+		}
+	}
+	famList := style.Family
+	weight := style.weight()
+	italic := style.Italic
+	if k := spanIndex(spans, gStart); k < len(spans) {
+		sp := spans[k]
+		if sp.Family != "" {
+			famList = sp.Family
+		}
+		if sp.Weight > 0 {
+			weight = min(sp.Weight, 999)
+		}
+		switch sp.FontStyle {
+		case StyleItalic:
+			italic = true
+		case StyleNormal:
+			italic = false
+		}
+	}
+	chain, _ := e.resolveFamilyChain(famList)
+	if len(chain) == 0 {
+		fam, custom := e.family(famList)
+		chain = []dwFamilyRef{{name: fam, custom: custom}}
+	}
+	cluster := text[gStart:gEnd]
+	for idx, ref := range chain {
+		cf := e.face(ref.name, ref.custom, weight, italic).face
+		if cf == 0 {
+			continue
+		}
+		if isColor(cf) {
+			if idx == 0 || faceHasRune(cf, cluster[0]) {
+				return true
+			}
+		}
+		if ref.custom && faceHasClusterRunes(cf, cluster) {
+			return true
+		}
+	}
+	return false
+}
+
+// applyEmojiPresentation binds "Segoe UI Emoji" from e.system on rune clusters
+// that want color emoji presentation before DirectWrite performs line-breaking
+// and glyph positioning.
+func (e *dwrite) applyEmojiPresentation(layout uintptr, style Style, spans []Span, text []rune, textRange func(from, to int) uintptr) {
+	if !hasEmojiCandidate(text) || !e.hasSystem("Segoe UI Emoji") {
+		return
+	}
+	emojiFace := e.face("Segoe UI Emoji", false, 400, false).face
+	if emojiFace == 0 || !isColor(emojiFace) {
+		return
+	}
+	ranges := findEmojiPresentationRanges(text)
+	if len(ranges) == 0 {
+		return
+	}
+	var emojiName []uint16
+	apply := func(from, to int) {
+		if from >= to {
+			return
+		}
+		if emojiName == nil {
+			emojiName = utf16z("Segoe UI Emoji")
+		}
+		r := textRange(from, to)
+		call(layout, layoutSetFontCollection, e.system, r)
+		call(layout, layoutSetFontFamilyName, uintptr(unsafe.Pointer(&emojiName[0])), r)
+		runtime.KeepAlive(emojiName)
+	}
+	runStart, runEnd := -1, -1
+	for _, rng := range ranges {
+		gStart, gEnd := rng[0], rng[1]
+		cluster := text[gStart:gEnd]
+		if !faceHasRune(emojiFace, cluster[0]) {
+			continue
+		}
+		if slices.Contains(cluster, 0x20E3) && !faceHasRune(emojiFace, 0x20E3) {
+			continue
+		}
+		if e.clusterHandledByStyle(style, spans, text, gStart, gEnd) {
+			continue
+		}
+		if runEnd == gStart {
+			runEnd = gEnd
+		} else {
+			apply(runStart, runEnd)
+			runStart, runEnd = gStart, gEnd
+		}
+	}
+	apply(runStart, runEnd)
 }
 
 // applySpanFamily applies sp.Family to [spanFrom, to) on layout, honoring
@@ -773,26 +939,8 @@ func (e *dwrite) run(layout uintptr, u16 []uint16, r dwRun, x float32, index []i
 			}
 			c = u16[r.pos+k : r.pos+end]
 			alone := (i == 0 || first[i-1] != k) && (i+1 == len(first) || first[i+1] != k)
-			if f.isColor() {
-				if !emojiCluster(c) {
-					gf, gid = e.textGlyph(r, c, gid, adv, alone)
-				}
-			} else if alone && wantsEmojiPresentation(c) {
-				if egs, ok := e.emojiGlyph(r, c, adv); ok {
-					for _, eg := range egs {
-						eg.Cluster = clusterIdx
-						eg.RTL = r.rtl
-						if r.rtl {
-							pen -= eg.Advance
-							eg.X = pen - eg.X
-						} else {
-							eg.X = pen + eg.X
-							pen += eg.Advance
-						}
-						outGlyphs = append(outGlyphs, eg)
-					}
-					continue
-				}
+			if f.isColor() && !emojiCluster(c) {
+				gf, gid = e.textGlyph(r, c, gid, adv, alone)
 			}
 		}
 		if gid == 0 && isVisibleCluster(c) {

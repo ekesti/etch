@@ -427,6 +427,12 @@ func (e *dwrite) isThin(face uintptr) bool {
 // them all W, and a symbol presented as text, such as ⏺, is narrow.
 // DirectWrite's fallback picks Segoe UI Emoji for either.
 func emojiCluster(u16 []uint16) bool {
+	if len(u16) == 0 {
+		return false
+	}
+	if wantsEmojiPresentation(u16) {
+		return true
+	}
 	for _, c := range u16 {
 		switch c {
 		case 0xFE0E:
@@ -442,20 +448,20 @@ func emojiCluster(u16 []uint16) bool {
 	return r >= 0x1F1E6 && r <= 0x1F1FF || width.LookupRune(r).Kind() == width.EastAsianWide
 }
 
-// wantsEmojiPresentation reports whether a cluster drawn by a monochrome
-// fallback font (such as Segoe UI Symbol or a CJK font on zh-CN Windows)
-// should be promoted to Segoe UI Emoji per UTS #51 Emoji_Presentation=Yes
-// or an explicit U+FE0F variation selector, while never promoting CJK
-// ideographs/kana/hangul or text-presentation symbols.
-func wantsEmojiPresentation(u16 []uint16) bool {
-	if len(u16) == 0 {
+// wantsEmojiPresentationRunes reports whether a grapheme cluster of runes
+// should be assigned to Segoe UI Emoji pre-layout per UTS #51
+// Emoji_Presentation=Yes or an explicit U+FE0F variation selector, while never
+// promoting CJK ideographs/kana/hangul or explicit U+FE0E text-presentation
+// clusters.
+func wantsEmojiPresentationRunes(cluster []rune) bool {
+	if len(cluster) == 0 {
 		return false
 	}
 	hasVS16 := false
 	hasKeycap := false
 	hasZWJ := false
-	for _, c := range u16 {
-		switch c {
+	for _, r := range cluster {
+		switch r {
 		case 0xFE0E:
 			return false
 		case 0xFE0F:
@@ -466,10 +472,7 @@ func wantsEmojiPresentation(u16 []uint16) bool {
 			hasZWJ = true
 		}
 	}
-	r := rune(u16[0])
-	if utf16.IsSurrogate(r) && len(u16) > 1 {
-		r = utf16.DecodeRune(r, rune(u16[1]))
-	}
+	r := cluster[0]
 	if hasKeycap {
 		return r == '#' || r == '*' || (r >= '0' && r <= '9')
 	}
@@ -481,7 +484,7 @@ func wantsEmojiPresentation(u16 []uint16) bool {
 		return false
 	}
 	if hasZWJ {
-		return true
+		return (r >= 0x231A && r <= 0x2BFF) || (r >= 0x1F000 && r <= 0x1FAFF)
 	}
 	if r >= 0x1F000 && r <= 0x1FAFF {
 		return r >= 0x1F1E6 && r <= 0x1F1FF || width.LookupRune(r).Kind() == width.EastAsianWide
@@ -505,98 +508,23 @@ func wantsEmojiPresentation(u16 []uint16) bool {
 	return false
 }
 
-// emojiGlyph promotes a monochrome fallback glyph of an Emoji_Presentation=Yes
-// cluster (for example U+2B50 or keycap 1️⃣ when DirectWrite falls back to
-// Segoe UI Symbol or a CJK font) to Segoe UI Emoji's color glyph(s).
-// Multi-codepoint clusters (keycaps with U+20E3, ZWJ sequences, skin-tone
-// modifiers) are shaped in full via IDWriteTextLayout so trailing codepoints
-// are never truncated.
-func (e *dwrite) emojiGlyph(r dwRun, c []uint16, adv float32) ([]Glyph, bool) {
-	if len(c) == 0 || !e.hasSystem("Segoe UI Emoji") {
-		return nil, false
+// wantsEmojiPresentation reports whether a UTF-16 cluster wants emoji
+// presentation per UTS #51.
+func wantsEmojiPresentation(u16 []uint16) bool {
+	if len(u16) == 0 {
+		return false
 	}
-	firstLen := 1
-	ch := uint32(c[0])
-	if utf16.IsSurrogate(rune(ch)) && len(c) > 1 {
-		ch = uint32(utf16.DecodeRune(rune(ch), rune(c[1])))
-		firstLen = 2
-	}
-	simple := len(c) == firstLen || (len(c) == firstLen+1 && c[firstLen] == 0xFE0F)
-	if simple {
-		ef := e.font(Style{Family: "Segoe UI Emoji", Size: r.size})
-		if ef == nil || !ef.isColor() {
-			return nil, false
+	var buf [8]rune
+	runes := buf[:0]
+	for i := 0; i < len(u16); i++ {
+		r := rune(u16[i])
+		if utf16.IsSurrogate(r) && i+1 < len(u16) {
+			r = utf16.DecodeRune(r, rune(u16[i+1]))
+			i++
 		}
-		var eid uint16
-		call(ef.native, faceGetGlyphIndices, uintptr(unsafe.Pointer(&ch)), 1, uintptr(unsafe.Pointer(&eid)))
-		if eid == 0 {
-			return nil, false
-		}
-		var gm dwGlyphMetrics
-		var fm dwFontMetrics
-		call(ef.native, faceGetMetrics, uintptr(unsafe.Pointer(&fm)))
-		if !failed(call(ef.native, faceGetDesignGlyphMetrics, uintptr(unsafe.Pointer(&eid)), 1, uintptr(unsafe.Pointer(&gm)), 0)) {
-			if w := float32(gm.advanceWidth) * r.size / float32(max(fm.designUnitsPerEm, 1)); w > adv {
-				adv = w
-			}
-		}
-		return []Glyph{{Font: ef, ID: uint32(eid), Advance: adv}}, true
+		runes = append(runes, r)
 	}
-	return e.shapeEmojiCluster(r.size, c, adv)
-}
-
-// shapeEmojiCluster shapes a multi-codepoint emoji cluster (keycaps, ZWJ
-// sequences, modifiers) with Segoe UI Emoji via IDWriteTextLayout.
-func (e *dwrite) shapeEmojiCluster(size float32, c []uint16, minAdv float32) ([]Glyph, bool) {
-	format := e.format(Style{Family: "Segoe UI Emoji", Size: size})
-	if format == 0 || len(c) == 0 {
-		return nil, false
-	}
-	var layout uintptr
-	if failed(dwCreateTextLayout(e.factory, &c[0], uint32(len(c)), format, 0, maxLayoutHeight, &layout)) || layout == 0 {
-		return nil, false
-	}
-	defer release(layout)
-	call(layout, formatSetWordWrapping, wordWrappingNoWrap)
-	var runs []dwRun
-	var pinner runtime.Pinner
-	pinner.Pin(&runs)
-	dwLayoutDraw(layout, uintptr(unsafe.Pointer(&runs)), textRenderer(), 0, 0)
-	pinner.Unpin()
-	if len(runs) == 0 {
-		return nil, false
-	}
-	var out []Glyph
-	for _, run := range runs {
-		if len(run.glyphs) == 0 {
-			continue
-		}
-		ef := e.fontOf(run.face, size, false, false)
-		if ef == nil || !ef.isColor() {
-			return nil, false
-		}
-		for i, gid := range run.glyphs {
-			if gid == 0 {
-				return nil, false
-			}
-			var off dwGlyphOffset
-			if run.offsets != nil && i < len(run.offsets) {
-				off = run.offsets[i]
-			}
-			var a float32
-			if i < len(run.advances) {
-				a = run.advances[i]
-			}
-			out = append(out, Glyph{Font: ef, ID: uint32(gid), Advance: a, X: off.advanceOffset, Y: -off.ascenderOffset})
-		}
-	}
-	if len(out) == 0 {
-		return nil, false
-	}
-	if len(out) == 1 && out[0].Advance < minAdv {
-		out[0].Advance = minAdv
-	}
-	return out, true
+	return wantsEmojiPresentationRunes(runes)
 }
 
 // textGlyph returns the font and glyph that draw glyph id of a run of a

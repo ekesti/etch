@@ -166,6 +166,26 @@ func (e *pangoEngine) font(style Style) *Font {
 	return f
 }
 
+// fcFontColor queries Fontconfig's "color" bool property on a PangoFcFont's
+// borrowed pattern so color emoji fonts are classified eagerly at fontOf time
+// (before the first glyph is rasterized).
+func fcFontColor(font uintptr) (color, known bool) {
+	l := &pangoLib
+	if font == 0 || l.gObjectGetPointer == nil || l.fcPatternGetBool == nil {
+		return false, false
+	}
+	var pattern uintptr
+	l.gObjectGetPointer(font, "pattern", &pattern, 0)
+	if pattern == 0 {
+		return false, false
+	}
+	var val int32
+	if l.fcPatternGetBool(pattern, "color", 0, &val) == fcResultMatch {
+		return val != 0, true
+	}
+	return false, false
+}
+
 // fontOf returns the Font of a PangoFont.
 func (e *pangoEngine) fontOf(font uintptr) *Font {
 	if f, ok := e.fonts[font]; ok {
@@ -175,6 +195,10 @@ func (e *pangoEngine) fontOf(font uintptr) *Font {
 	l.gObjectRef(font)
 	f := &Font{native: font}
 	e.own(f)
+	color, colorKnown := fcFontColor(font)
+	if colorKnown {
+		f.setColor(color)
+	}
 	var descName string
 	if d := l.fontDescribeAbsolute(font); d != 0 {
 		f.Size = float32(l.descGetSize(d)) / pangoScale
@@ -213,6 +237,7 @@ func (e *pangoEngine) fontOf(font uintptr) *Font {
 		f.face = glyphFaceKey{
 			faceName: descName,
 			sizeBits: math.Float32bits(f.Size),
+			color:    color,
 			valid:    true,
 		}
 	}
