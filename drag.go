@@ -5,7 +5,6 @@ import (
 	"errors"
 	"image"
 	"image/draw"
-	"slices"
 
 	"ekesti.dev/etch/internal/os/driver"
 	"ekesti.dev/etch/sys/transfer"
@@ -66,19 +65,19 @@ func (w *Window) startDataDragPrepared(data transfer.Data, local any, options tr
 	if activeDataDrag != nil {
 		return errDragBusy
 	}
-	formats := data.Formats()
-	if len(formats) == 0 || slices.Contains(formats, driver.DragSessionFormat) {
-		return errors.New("etch: a data drag needs non-reserved representations")
-	}
-	operations := options.Operations.Allowed()
-	if operations == transfer.None {
-		return errors.New("etch: no supported drag operation")
-	}
-	src := &dataSource{w: w, token: rand.Text(), data: data.Snapshot(), local: local, done: options.Done, operations: operations}
-	activeDataDrag = src
-	req := driver.DragRequest{Data: src.data, Session: src.token, Operations: operations,
+	req := driver.DragRequest{
+		Data: data, Operations: options.Operations,
 		X: x, Y: y, Preview: pix, Width: width, Height: height,
-		HotX: options.Hotspot.X, HotY: options.Hotspot.Y, Done: src.finish}
+		HotX: options.Hotspot.X, HotY: options.Hotspot.Y,
+	}
+	if err := driver.ValidateDragRequest(&req); err != nil {
+		return err
+	}
+	src := &dataSource{w: w, token: rand.Text(), data: data.Snapshot(), local: local, done: options.Done, operations: req.Operations}
+	activeDataDrag = src
+	req.Data = src.data
+	req.Session = src.token
+	req.Done = src.finish
 	// OLE tracks in a nested event loop. Enter it after the input callback
 	// returns, so UI input and frames are never suspended halfway through.
 	if !PostOnMain(func() {
@@ -107,7 +106,7 @@ func dragImage(img image.Image) ([]byte, int, int, error) {
 	}
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 || w > 4096 || h > 4096 {
+	if w <= 0 || h <= 0 || w > driver.MaxDragPreviewDim || h > driver.MaxDragPreviewDim {
 		return nil, 0, 0, errors.New("etch: drag preview size must be 1..4096 pixels")
 	}
 	rgba := image.NewRGBA(image.Rect(0, 0, w, h))

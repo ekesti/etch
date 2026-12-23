@@ -47,6 +47,26 @@ func TestAccessDeltaApply(t *testing.T) {
 	}
 }
 
+func assertValidAccessTree(t *testing.T, tree *AccessTree) {
+	t.Helper()
+	if tree == nil {
+		t.Fatal("nil AccessTree")
+	}
+	for i, n := range tree.Nodes {
+		if n.Parent >= i || n.Parent < -1 {
+			t.Fatalf("node[%d] (ID=%d ParentID=%d) has invalid Parent=%d (must be -1 or < %d)", i, n.ID, n.ParentID, n.Parent, i)
+		}
+		// Walk parent chain to prove acyclicity.
+		seen := make(map[int]bool)
+		for p := n.Parent; p >= 0; p = tree.Nodes[p].Parent {
+			if seen[p] {
+				t.Fatalf("live Parent cycle detected starting at node[%d] ID=%d", i, n.ID)
+			}
+			seen[p] = true
+		}
+	}
+}
+
 func TestAccessDeltaApplyBreaksCycles(t *testing.T) {
 	cyclic := (&AccessDelta{
 		Upserts: []AccessNode{
@@ -57,6 +77,78 @@ func TestAccessDeltaApplyBreaksCycles(t *testing.T) {
 	}).Apply(nil)
 	if len(cyclic.Nodes) != 3 {
 		t.Fatalf("cyclic Apply returned %d nodes, want 3", len(cyclic.Nodes))
+	}
+	assertValidAccessTree(t, cyclic)
+
+	// Self-cycle must also be broken cleanly into a top-level node.
+	selfCyclic := (&AccessDelta{
+		Upserts: []AccessNode{
+			{ID: 10, ParentID: 10, Role: RoleGroup, Label: "Self"},
+		},
+	}).Apply(nil)
+	if len(selfCyclic.Nodes) != 1 || selfCyclic.Nodes[0].Parent != -1 || selfCyclic.Nodes[0].ParentID != 0 {
+		t.Fatalf("self-cyclic Apply = %+v, want single top-level node with Parent=-1 ParentID=0", selfCyclic.Nodes)
+	}
+	assertValidAccessTree(t, selfCyclic)
+
+	// Dangling ParentID referencing an absent node must resolve Parent=-1 while preserving ParentID.
+	dangling := (&AccessDelta{
+		Upserts: []AccessNode{
+			{ID: 21, ParentID: 20, Role: RoleButton, Label: "Child"},
+			{ID: 20, ParentID: 999, Role: RoleGroup, Label: "OrphanParent"},
+		},
+	}).Apply(nil)
+	assertValidAccessTree(t, dangling)
+	if dangling.Nodes[0].ID != 20 || dangling.Nodes[0].Parent != -1 || dangling.Nodes[0].ParentID != 999 {
+		t.Fatalf("dangling orphan parent = %+v, want ID=20 Parent=-1 ParentID=999", dangling.Nodes[0])
+	}
+	if dangling.Nodes[1].ID != 21 || dangling.Nodes[1].Parent != 0 {
+		t.Fatalf("child of dangling orphan = %+v, want ID=21 Parent=0", dangling.Nodes[1])
+	}
+}
+
+func TestAccessDeltaApplySmallPreservesTopLevelNodes(t *testing.T) {
+	prev := (&AccessDelta{
+		Upserts: []AccessNode{
+			{ID: 1, ParentID: 0, Role: RoleGroup, Label: "FirstTop"},
+			{ID: 2, ParentID: 0, Role: RoleGroup, Label: "SecondTop"},
+			{ID: 3, ParentID: 1, Role: RoleButton, Label: "ChildOfFirst"},
+		},
+	}).Apply(nil)
+	assertValidAccessTree(t, prev)
+
+	// Updating the second top-level node with zero-valued Parent (0) and ParentID: 0
+	// must NOT reparent it under prev.Nodes[0], and updating root must keep it top-level.
+	next := (&AccessDelta{
+		Upserts: []AccessNode{
+			{ID: 1, ParentID: 0, Role: RoleGroup, Label: "FirstTopUpdated"},
+			{ID: 2, ParentID: 0, Role: RoleGroup, Label: "SecondTopUpdated"},
+		},
+	}).Apply(prev)
+	assertValidAccessTree(t, next)
+	if len(next.Nodes) != 3 {
+		t.Fatalf("got %d nodes, want 3", len(next.Nodes))
+	}
+	if next.Nodes[0].ID != 1 || next.Nodes[0].Parent != -1 || next.Nodes[0].ParentID != 0 || next.Nodes[0].Label != "FirstTopUpdated" {
+		t.Fatalf("node[0] = %+v, want top-level FirstTopUpdated", next.Nodes[0])
+	}
+	if next.Nodes[1].ID != 2 || next.Nodes[1].Parent != -1 || next.Nodes[1].ParentID != 0 || next.Nodes[1].Label != "SecondTopUpdated" {
+		t.Fatalf("node[1] = %+v, want top-level SecondTopUpdated (not reparented under Nodes[0])", next.Nodes[1])
+	}
+	if next.Nodes[2].ID != 3 || next.Nodes[2].Parent != 0 || next.Nodes[2].ParentID != 1 {
+		t.Fatalf("node[2] = %+v, want ChildOfFirst under node[0]", next.Nodes[2])
+	}
+
+	// Promoting an existing child node to top-level via small upsert (ParentID: 0, default Parent: 0)
+	// must also leave it top-level rather than reparenting it under prev.Nodes[0].
+	promoted := (&AccessDelta{
+		Upserts: []AccessNode{
+			{ID: 3, ParentID: 0, Role: RoleButton, Label: "PromotedTop"},
+		},
+	}).Apply(next)
+	assertValidAccessTree(t, promoted)
+	if promoted.Nodes[2].ID != 3 || promoted.Nodes[2].Parent != -1 || promoted.Nodes[2].ParentID != 0 {
+		t.Fatalf("promoted node[2] = %+v, want top-level Parent=-1 ParentID=0", promoted.Nodes[2])
 	}
 }
 

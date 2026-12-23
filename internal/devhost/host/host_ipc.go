@@ -793,30 +793,41 @@ func (h *Host) handleSurfaceOp(cc *clientConn, op proto.SurfaceOp) {
 				if winID == 0 {
 					winID = 1
 				}
-				surf.StartDataDrag(driver.DragRequest{
-					Data: wireToTransfer(op.Drag.Items), Operations: op.Drag.Operations, Session: op.Drag.Session,
+				done := func(res transfer.Result) {
+					errText := ""
+					if res.Err != nil {
+						errText = res.Err.Error()
+					}
+					if !h.isClientActive(cc) {
+						return
+					}
+					target := cc
+					if target == nil {
+						target = h.activeClient()
+					}
+					if target != nil {
+						_ = target.sendJSON(proto.MsgDragDone, proto.DragDone{
+							WinID: winID, Operation: res.Operation, Canceled: res.Canceled, Escaped: res.Escaped,
+							PointX: res.Point.X, PointY: res.Point.Y, Err: errText,
+						})
+					}
+				}
+				data, err := wireToTransferValidated(op.Drag.Items)
+				if err != nil {
+					done(transfer.Result{Canceled: true, Err: err})
+					return
+				}
+				req := driver.DragRequest{
+					Data: data, Operations: op.Drag.Operations, Session: op.Drag.Session,
 					X: op.Drag.X, Y: op.Drag.Y, Preview: op.Drag.Preview,
 					Width: op.Drag.Width, Height: op.Drag.Height, HotX: op.Drag.HotX, HotY: op.Drag.HotY,
-					Done: func(res transfer.Result) {
-						errText := ""
-						if res.Err != nil {
-							errText = res.Err.Error()
-						}
-						if !h.isClientActive(cc) {
-							return
-						}
-						target := cc
-						if target == nil {
-							target = h.activeClient()
-						}
-						if target != nil {
-							_ = target.sendJSON(proto.MsgDragDone, proto.DragDone{
-								WinID: winID, Operation: res.Operation, Canceled: res.Canceled, Escaped: res.Escaped,
-								PointX: res.Point.X, PointY: res.Point.Y, Err: errText,
-							})
-						}
-					},
-				})
+					Done: done,
+				}
+				if err := driver.ValidateDragRequest(&req); err != nil {
+					done(transfer.Result{Canceled: true, Err: err})
+					return
+				}
+				surf.StartDataDrag(req)
 			}
 		case proto.SurfOpCancelDataDrag:
 			surf.CancelDataDrag()
@@ -850,16 +861,47 @@ func transferToWire(data transfer.Data) []proto.DragItemWire {
 	return out
 }
 
+func isValidWireFormat(f transfer.Format) bool {
+	return f != "" && !strings.ContainsAny(string(f), "\x00\r\n")
+}
+
 func wireToTransfer(wire []proto.DragItemWire) transfer.Data {
 	items := make([]transfer.Item, 0, len(wire))
 	for _, wi := range wire {
 		reps := make([]transfer.Representation, 0, len(wi.Formats))
 		for fk, raw := range wi.Formats {
+			if !isValidWireFormat(fk) {
+				continue
+			}
 			reps = append(reps, transfer.Bytes(fk, raw))
+		}
+		if len(reps) == 0 {
+			continue
 		}
 		items = append(items, transfer.NewItem(reps...))
 	}
 	return transfer.New(items...)
+}
+
+func wireToTransferValidated(wire []proto.DragItemWire) (transfer.Data, error) {
+	if len(wire) == 0 {
+		return transfer.Data{}, errors.New("etch: a data drag needs non-reserved representations")
+	}
+	items := make([]transfer.Item, 0, len(wire))
+	for _, wi := range wire {
+		if len(wi.Formats) == 0 {
+			return transfer.Data{}, errors.New("etch: a data drag needs non-reserved representations")
+		}
+		reps := make([]transfer.Representation, 0, len(wi.Formats))
+		for fk, raw := range wi.Formats {
+			if !isValidWireFormat(fk) {
+				return transfer.Data{}, errors.New("etch: invalid drag transfer format")
+			}
+			reps = append(reps, transfer.Bytes(fk, raw))
+		}
+		items = append(items, transfer.NewItem(reps...))
+	}
+	return transfer.New(items...), nil
 }
 
 func (h *Host) handleClipboardSubRPC(b driver.Backend, req proto.HostRPCReq, rep *proto.HostRPCReply) {

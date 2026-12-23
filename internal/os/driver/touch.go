@@ -23,6 +23,7 @@ type TouchGesture struct {
 	// tap tells that the only finger down stayed within TouchSlop of
 	// where it landed, at startX, startY at time start.
 	tap            bool
+	scrolling      bool
 	startX, startY float64
 	start          uint32
 	// x, y is where the fingers last scrolled from: the finger, or the
@@ -37,7 +38,7 @@ type touchFinger struct {
 
 // Reset forgets the fingers down, as when the first finger of new
 // touches lands and those before ended unseen, as under a grab.
-func (g *TouchGesture) Reset() { g.fingers, g.tap = g.fingers[:0], false }
+func (g *TouchGesture) Reset() { g.fingers, g.tap, g.scrolling = g.fingers[:0], false, false }
 
 // Holds reports whether the finger id is down.
 func (g *TouchGesture) Holds(id uintptr) bool { return g.find(id) >= 0 }
@@ -124,6 +125,14 @@ func (g *TouchGesture) End(id uintptr, x, y float64, t uint32, canceled bool) []
 		}
 		return g.out[:g.n]
 	}
+	if g.scrolling {
+		g.scrolling = false
+		phase := ScrollPhaseEnded
+		if canceled {
+			phase = ScrollPhaseCancelled
+		}
+		g.emit(SurfaceEvent{Kind: PointerScroll, X: g.x, Y: g.y, Precise: true, ScrollPhase: phase})
+	}
 	if g.tap && !canceled {
 		button := 0
 		if t-g.start >= LongPress {
@@ -142,7 +151,12 @@ func (g *TouchGesture) End(id uintptr, x, y float64, t uint32, canceled bool) []
 // the fingers: the other way from a scroll bar's thumb.
 func (g *TouchGesture) scroll(x, y float64) {
 	if x != g.x || y != g.y {
-		g.emit(SurfaceEvent{Kind: PointerScroll, X: g.x, Y: g.y, DX: g.x - x, DY: g.y - y, Precise: true})
+		phase := ScrollPhaseChanged
+		if !g.scrolling {
+			g.scrolling = true
+			phase = ScrollPhaseBegan
+		}
+		g.emit(SurfaceEvent{Kind: PointerScroll, X: g.x, Y: g.y, DX: g.x - x, DY: g.y - y, Precise: true, ScrollPhase: phase})
 	}
 	g.x, g.y = x, y
 }

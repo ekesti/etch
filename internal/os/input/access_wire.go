@@ -128,9 +128,6 @@ func (d *AccessDelta) applySmall(prev *AccessTree) (*AccessTree, bool) {
 	touched := touchedBuf[:0]
 	for _, u := range d.Upserts {
 		if idx := findID(u.ID); idx >= 0 {
-			if u.ParentID == 0 && u.Parent >= 0 && u.Parent < len(prev.Nodes) {
-				u.ParentID = prev.Nodes[u.Parent].ID
-			}
 			out.Nodes[idx] = u
 			touched = append(touched, idx)
 		} else {
@@ -239,6 +236,7 @@ func (d *AccessDelta) finishApply(out *AccessTree, indexByID map[uint64]int) {
 				}
 				seen[i] = true
 				n.Parent = -1
+				n.ParentID = 0
 				ordered = append(ordered, n)
 				emit(n.ID)
 			}
@@ -249,8 +247,17 @@ func (d *AccessDelta) finishApply(out *AccessTree, indexByID map[uint64]int) {
 			indexByID[n.ID] = i
 		}
 		for i := range out.Nodes {
+			if out.Nodes[i].ParentID == 0 {
+				out.Nodes[i].Parent = -1
+				continue
+			}
 			if pi, ok := indexByID[out.Nodes[i].ParentID]; ok {
-				out.Nodes[i].Parent = pi
+				if pi < i {
+					out.Nodes[i].Parent = pi
+				} else {
+					out.Nodes[i].Parent = -1
+					out.Nodes[i].ParentID = 0
+				}
 			} else {
 				out.Nodes[i].Parent = -1
 			}

@@ -22,8 +22,8 @@ func TestTouchGesture(t *testing.T) {
 	up := func(x, y float64, button int) SurfaceEvent {
 		return SurfaceEvent{Kind: PointerUp, X: x, Y: y, Button: button}
 	}
-	scroll := func(x, y, dx, dy float64) SurfaceEvent {
-		return SurfaceEvent{Kind: PointerScroll, X: x, Y: y, DX: dx, DY: dy, Precise: true}
+	scroll := func(x, y, dx, dy float64, phase ScrollPhase) SurfaceEvent {
+		return SurfaceEvent{Kind: PointerScroll, X: x, Y: y, DX: dx, DY: dy, Precise: true, ScrollPhase: phase}
 	}
 	zoom := func(x, y, scale float64) SurfaceEvent {
 		return SurfaceEvent{Kind: PointerZoom, X: x, Y: y, Scale: scale}
@@ -47,17 +47,22 @@ func TestTouchGesture(t *testing.T) {
 		// Past the slop the content under the finger follows it, from
 		// where it landed: dragging up scrolls down the content.
 		{"drag", []touch{{kind: 'b', seq: 1, x: 100, y: 100}, {kind: 'm', seq: 1, x: 100, y: 95}, {kind: 'm', seq: 1, x: 100, y: 90}, {kind: 'm', seq: 1, x: 103, y: 70}, {kind: 'e', seq: 1, x: 103, y: 70, ms: 100}},
-			[]SurfaceEvent{scroll(100, 100, 0, 10), scroll(100, 90, -3, 20), leave}},
+			[]SurfaceEvent{scroll(100, 100, 0, 10, ScrollPhaseBegan), scroll(100, 90, -3, 20, ScrollPhaseChanged), scroll(103, 70, 0, 0, ScrollPhaseEnded), leave}},
 		{"drag ending further", []touch{{kind: 'b', seq: 1, x: 100, y: 100}, {kind: 'm', seq: 1, x: 100, y: 80}, {kind: 'e', seq: 1, x: 100, y: 75}},
-			[]SurfaceEvent{scroll(100, 100, 0, 20), scroll(100, 80, 0, 5), leave}},
+			[]SurfaceEvent{scroll(100, 100, 0, 20, ScrollPhaseBegan), scroll(100, 80, 0, 5, ScrollPhaseChanged), scroll(100, 75, 0, 0, ScrollPhaseEnded), leave}},
+		{"canceled drag emits cancelled phase", []touch{{kind: 'b', seq: 1, x: 100, y: 100}, {kind: 'm', seq: 1, x: 100, y: 80}, {kind: 'c', seq: 1, x: 100, y: 75}},
+			[]SurfaceEvent{scroll(100, 100, 0, 20, ScrollPhaseBegan), scroll(100, 80, 0, 0, ScrollPhaseCancelled), leave}},
+		{"drag crossing slop on end", []touch{{kind: 'b', seq: 1, x: 100, y: 100}, {kind: 'e', seq: 1, x: 100, y: 80}},
+			[]SurfaceEvent{scroll(100, 100, 0, 20, ScrollPhaseBegan), scroll(100, 80, 0, 0, ScrollPhaseEnded), leave}},
 		{"pinch", []touch{
 			{kind: 'b', seq: 1, x: 100, y: 100}, {kind: 'b', seq: 2, x: 200, y: 100},
 			{kind: 'm', seq: 2, x: 300, y: 100},
 			{kind: 'm', seq: 1, x: 0, y: 100},
 			{kind: 'e', seq: 1, x: 0, y: 100}, {kind: 'e', seq: 2, x: 300, y: 100},
 		}, []SurfaceEvent{
-			scroll(150, 100, -50, 0), zoom(200, 100, 2),
-			scroll(200, 100, 50, 0), zoom(150, 100, 1.5),
+			scroll(150, 100, -50, 0, ScrollPhaseBegan), zoom(200, 100, 2),
+			scroll(200, 100, 50, 0, ScrollPhaseChanged), zoom(150, 100, 1.5),
+			scroll(300, 100, 0, 0, ScrollPhaseEnded),
 			leave,
 		}},
 		{"two fingers scrolling", []touch{
@@ -65,8 +70,9 @@ func TestTouchGesture(t *testing.T) {
 			{kind: 'm', seq: 1, x: 100, y: 60}, {kind: 'm', seq: 2, x: 200, y: 60},
 			{kind: 'e', seq: 1, x: 100, y: 60}, {kind: 'e', seq: 2, x: 200, y: 60},
 		}, []SurfaceEvent{
-			scroll(150, 100, 0, 20), zoom(150, 80, math.Hypot(100, 40)/100),
-			scroll(150, 80, 0, 20), zoom(150, 60, 100/math.Hypot(100, 40)),
+			scroll(150, 100, 0, 20, ScrollPhaseBegan), zoom(150, 80, math.Hypot(100, 40)/100),
+			scroll(150, 80, 0, 20, ScrollPhaseChanged), zoom(150, 60, 100/math.Hypot(100, 40)),
+			scroll(200, 60, 0, 0, ScrollPhaseEnded),
 			leave,
 		}},
 		// The finger left scrolls on from where it is, without a jump.
@@ -75,7 +81,7 @@ func TestTouchGesture(t *testing.T) {
 			{kind: 'e', seq: 2, x: 200, y: 100},
 			{kind: 'm', seq: 1, x: 100, y: 101},
 			{kind: 'e', seq: 1, x: 100, y: 101},
-		}, []SurfaceEvent{scroll(100, 100, 0, -1), leave}},
+		}, []SurfaceEvent{scroll(100, 100, 0, -1, ScrollPhaseBegan), scroll(100, 101, 0, 0, ScrollPhaseEnded), leave}},
 		{"a second finger is no tap", []touch{
 			{kind: 'b', seq: 1, x: 100, y: 100}, {kind: 'b', seq: 2, x: 200, y: 100},
 			{kind: 'e', seq: 2, x: 200, y: 100}, {kind: 'e', seq: 1, x: 100, y: 100},
@@ -95,6 +101,16 @@ func TestTouchGesture(t *testing.T) {
 			{kind: 'b', seq: 1, x: 100, y: 100},
 			{kind: 'r'}, {kind: 'b', seq: 2, x: 10, y: 20}, {kind: 'e', seq: 2, x: 10, y: 20},
 		}, []SurfaceEvent{down(10, 20, 0), up(10, 20, 0), leave}},
+		{"reset mid-scroll restarts with began", []touch{
+			{kind: 'b', seq: 1, x: 100, y: 100}, {kind: 'm', seq: 1, x: 100, y: 80},
+			{kind: 'r'},
+			{kind: 'b', seq: 2, x: 50, y: 50}, {kind: 'm', seq: 2, x: 50, y: 30}, {kind: 'e', seq: 2, x: 50, y: 30},
+		}, []SurfaceEvent{
+			scroll(100, 100, 0, 20, ScrollPhaseBegan),
+			scroll(50, 50, 0, 20, ScrollPhaseBegan),
+			scroll(50, 30, 0, 0, ScrollPhaseEnded),
+			leave,
+		}},
 	} {
 		var g TouchGesture
 		var got []SurfaceEvent

@@ -2,6 +2,7 @@ package host
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,12 +11,13 @@ import (
 	"time"
 
 	"ekesti.dev/etch/gfx/geom"
-	"ekesti.dev/etch/internal/gfx/scene"
 	"ekesti.dev/etch/internal/devhost/client"
 	"ekesti.dev/etch/internal/devhost/proto"
+	"ekesti.dev/etch/internal/gfx/scene"
 	"ekesti.dev/etch/internal/os/driver"
 	"ekesti.dev/etch/internal/os/mock"
 	"ekesti.dev/etch/internal/rt"
+	"ekesti.dev/etch/sys/transfer"
 )
 
 type noopAppHandler struct{}
@@ -599,3 +601,185 @@ func TestHostNewCtlErrorNoDeadlockAndCleansSHM(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleSurfaceOpStartDataDragValidation(t *testing.T) {
+	b := mock.New()
+	win, err := b.NewWindow(&driver.WindowOptions{Width: 320, Height: 240, Surface: true}, &mockWinNoopHandler{})
+	if err != nil {
+		t.Fatalf("NewWindow: %v", err)
+	}
+	surf := win.Surface().(*mock.Surface)
+
+	srvConn, cliConn := net.Pipe()
+	defer srvConn.Close()
+	defer cliConn.Close()
+
+	cc := &clientConn{
+		conn: srvConn,
+		fw:   proto.NewFrameWriter(srvConn),
+	}
+	h := &Host{
+		wins:   map[uint32]driver.Window{1: win},
+		client: cc,
+		res:    newHostResources(),
+	}
+	// Headless-style synchronous main dispatch for testing handleSurfaceOp directly.
+	h.headlessWake = make(chan struct{}, 1)
+	h.headlessDone = make(chan struct{})
+	h.quitCh = make(chan struct{})
+	started := make(chan struct{})
+	go h.runHeadlessMainLoop(started)
+	<-started
+	defer func() {
+		h.quitOnce.Do(func() { close(h.quitCh) })
+		h.stopHeadlessMainLoop()
+	}()
+
+	fr := proto.NewFrameReader(cliConn)
+	readDragDone := func(t *testing.T) proto.DragDone {
+		t.Helper()
+		_ = cliConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		kind, payload, err := fr.ReadFrame()
+		if err != nil {
+			t.Fatalf("ReadFrame: %v", err)
+		}
+		if kind != proto.MsgDragDone {
+			t.Fatalf("kind = %v, want MsgDragDone", kind)
+		}
+		dd, err := proto.DecodeJSON[proto.DragDone](payload)
+		if err != nil {
+			t.Fatalf("DecodeJSON(DragDone): %v", err)
+		}
+		return dd
+	}
+
+	getDrag := func() *driver.DragRequest {
+		var got *driver.DragRequest
+		_ = h.runOnMainSafe(func() {
+			got = surf.DataDrag()
+		})
+		return got
+	}
+
+	validItem := proto.DragItemWire{Formats: map[transfer.Format][]byte{transfer.Text: []byte("ok")}}
+	for _, tc := range []struct {
+		name string
+		drag *proto.DragStartWire
+	}{
+		{
+			name: "undersized preview",
+			drag: &proto.DragStartWire{
+				Operations: transfer.Copy,
+				Items:      []proto.DragItemWire{validItem},
+				Preview:    []byte{1, 2, 3},
+				Width:      2,
+				Height:     2,
+			},
+		},
+		{
+			name: "oversized preview dims",
+			drag: &proto.DragStartWire{
+				Operations: transfer.Copy,
+				Items:      []proto.DragItemWire{validItem},
+				Preview:    make([]byte, 4),
+				Width:      driver.MaxDragPreviewDim + 1,
+				Height:     1,
+			},
+		},
+		{
+			name: "empty items",
+			drag: &proto.DragStartWire{
+				Operations: transfer.Copy,
+			},
+		},
+		{
+			name: "invalid format key with NUL",
+			drag: &proto.DragStartWire{
+				Operations: transfer.Copy,
+				Items:      []proto.DragItemWire{{Formats: map[transfer.Format][]byte{"bad\x00fmt": []byte("x")}}},
+			},
+		},
+		{
+			name: "reserved session format",
+			drag: &proto.DragStartWire{
+				Operations: transfer.Copy,
+				Items:      []proto.DragItemWire{{Formats: map[transfer.Format][]byte{driver.DragSessionFormat: []byte("tok")}}},
+			},
+		},
+		{
+			name: "no supported operation",
+			drag: &proto.DragStartWire{
+				Operations: transfer.Operation(1 << 7),
+				Items:      []proto.DragItemWire{validItem},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h.handleSurfaceOp(cc, proto.SurfaceOp{
+				WinID: 1,
+				Kind:  proto.SurfOpStartDataDrag,
+				Drag:  tc.drag,
+			})
+			dd := readDragDone(t)
+			if !dd.Canceled || dd.Err == "" {
+				t.Fatalf("DragDone = %+v, want Canceled=true and non-empty Err", dd)
+			}
+			if getDrag() != nil {
+				t.Fatalf("invalid wire drag %q reached surf.StartDataDrag", tc.name)
+			}
+		})
+	}
+
+	// Valid wire drag passes validation and reaches surf.StartDataDrag.
+	h.handleSurfaceOp(cc, proto.SurfaceOp{
+		WinID: 1,
+		Kind:  proto.SurfOpStartDataDrag,
+		Drag: &proto.DragStartWire{
+			Session:    "sess-ok",
+			Operations: transfer.Copy,
+			Items:      []proto.DragItemWire{validItem},
+			Preview:    make([]byte, 16),
+			Width:      2,
+			Height:     2,
+		},
+	})
+	var got *driver.DragRequest
+	deadline := time.Now().Add(2 * time.Second)
+	for got == nil && time.Now().Before(deadline) {
+		got = getDrag()
+		if got == nil {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if got == nil || got.Session != "sess-ok" || got.Width != 2 || got.Height != 2 {
+		t.Fatalf("valid drag did not reach surface cleanly: %+v", got)
+	}
+	_ = h.runOnMainSafe(func() {
+		surf.FinishDataDrag(transfer.Result{Operation: transfer.Copy})
+	})
+	dd := readDragDone(t)
+	if dd.Canceled || dd.Err != "" || dd.Operation != transfer.Copy {
+		t.Fatalf("valid DragDone = %+v, want Operation=Copy without error", dd)
+	}
+}
+
+type mockWinNoopHandler struct{}
+
+func (*mockWinNoopHandler) ShouldClose() bool                         { return true }
+func (*mockWinNoopHandler) Closed()                                   {}
+func (*mockWinNoopHandler) Focused()                                  {}
+func (*mockWinNoopHandler) Blurred()                                  {}
+func (*mockWinNoopHandler) MenuItemClicked(int)                       {}
+func (*mockWinNoopHandler) Resized()                                  {}
+func (*mockWinNoopHandler) Moved()                                    {}
+func (*mockWinNoopHandler) Minimized()                                {}
+func (*mockWinNoopHandler) Restored()                                 {}
+func (*mockWinNoopHandler) Maximized()                                {}
+func (*mockWinNoopHandler) Unmaximized()                              {}
+func (*mockWinNoopHandler) EnteredFullScreen()                        {}
+func (*mockWinNoopHandler) LeftFullScreen()                           {}
+func (*mockWinNoopHandler) SurfaceEvent(driver.SurfaceEvent) driver.EventOutcome {
+	return driver.OutcomeIgnored
+}
+func (*mockWinNoopHandler) TitleBarChanged()                          {}
+func (*mockWinNoopHandler) ThumbButtonClicked(int)                    {}

@@ -284,3 +284,74 @@ func TestHostWindowsConcurrentWithCloseRace(t *testing.T) {
 		t.Fatal("Detach observed cleared Title prematurely")
 	}
 }
+
+func TestWindowOnFileDropWithoutContentOrEventHandler(t *testing.T) {
+	sample := filepath.Join(t.TempDir(), "dropped.txt")
+	files, err := transfer.FileData(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Window with no Content at all must still accept and deliver OnFileDrop.
+	wNoContent, fwNoContent := testWindow(t, WindowOptions{Hidden: true})
+	var dropped []string
+	var dropX, dropY int
+	wNoContent.OnFileDrop(func(e *FileDropEvent) {
+		dropped = append(dropped, e.Paths...)
+		dropX, dropY = e.X, e.Y
+	})
+
+	over := &driver.DataDragEvent{
+		Offer:    transfer.Offer{Formats: files.Formats(), Operations: transfer.Copy},
+		HasFiles: true,
+	}
+	if out := onMainValue(func() driver.EventOutcome {
+		return fwNoContent.H.SurfaceEvent(driver.SurfaceEvent{Kind: driver.DataDragOver, X: 42, Y: 73, Drag: over})
+	}); out != driver.OutcomeHandled || over.Operation != transfer.Copy {
+		t.Fatalf("DataDragOver without Content = (%v, op=%v), want (OutcomeHandled, Copy)", out, over.Operation)
+	}
+
+	dropEv := &driver.DataDragEvent{
+		Offer:    transfer.Offer{Formats: files.Formats(), Operations: transfer.Copy},
+		Data:     files,
+		HasFiles: true,
+	}
+	if out := onMainValue(func() driver.EventOutcome {
+		return fwNoContent.H.SurfaceEvent(driver.SurfaceEvent{Kind: driver.DataDrop, X: 42, Y: 73, Drag: dropEv})
+	}); out != driver.OutcomeHandled {
+		t.Fatalf("DataDrop without Content = %v, want OutcomeHandled", out)
+	}
+	if len(dropped) != 1 || dropped[0] != sample || dropX != 42 || dropY != 73 {
+		t.Fatalf("OnFileDrop without Content got (%v, %d, %d), want ([%s], 42, 73)", dropped, dropX, dropY, sample)
+	}
+
+	// 2. Window without OnFileDrop listener must reject drop and clear Operation + Formats.
+	_, fwNoListener := testWindow(t, WindowOptions{Hidden: true})
+	rej := &driver.DataDragEvent{
+		Offer:    transfer.Offer{Formats: files.Formats(), Operations: transfer.Copy},
+		HasFiles: true,
+	}
+	if out := onMainValue(func() driver.EventOutcome {
+		return fwNoListener.H.SurfaceEvent(driver.SurfaceEvent{Kind: driver.DataDragOver, X: 10, Y: 10, Drag: rej})
+	}); out != driver.OutcomeIgnored || rej.Operation != transfer.None || len(rej.Formats) != 0 {
+		t.Fatalf("rejected DataDragOver = (%v, op=%v, formats=%v), want (OutcomeIgnored, None, empty)", out, rej.Operation, rej.Formats)
+	}
+
+	// 3. Window with Content whose conn.Event == nil must also deliver OnFileDrop.
+	wNilEvent, fwNilEvent := testWindow(t, WindowOptions{
+		Hidden:  true,
+		Content: Content{attach: func(*content.Conn) {}},
+	})
+	dropped = nil
+	wNilEvent.OnFileDrop(func(e *FileDropEvent) { dropped = append(dropped, e.Paths...) })
+	dropNilEv := &driver.DataDragEvent{
+		Offer:    transfer.Offer{Formats: files.Formats(), Operations: transfer.Copy},
+		Data:     files,
+		HasFiles: true,
+	}
+	if out := onMainValue(func() driver.EventOutcome {
+		return fwNilEvent.H.SurfaceEvent(driver.SurfaceEvent{Kind: driver.DataDrop, X: 5, Y: 6, Drag: dropNilEv})
+	}); out != driver.OutcomeHandled || len(dropped) != 1 || dropped[0] != sample {
+		t.Fatalf("DataDrop with conn.Event==nil = (%v, %v), want (OutcomeHandled, [%s])", out, dropped, sample)
+	}
+}

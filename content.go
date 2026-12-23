@@ -423,51 +423,51 @@ func (h *windowHandler) dispatchSurfaceEvent(ev driver.SurfaceEvent) driver.Even
 		h.w.accessibilityOn.Store(false)
 	}
 	c := h.w.conn.Load()
-	if c == nil {
-		return driver.OutcomeIgnored
-	}
-	switch ev.Kind {
-	case driver.SurfaceShown:
-		if c.Env.Occluded {
-			c.Env.Occluded = false
-			if c.EnvChanged != nil {
-				c.EnvChanged(c.Env, content.EnvOccluded)
+	if c != nil {
+		switch ev.Kind {
+		case driver.SurfaceShown:
+			if c.Env.Occluded {
+				c.Env.Occluded = false
+				if c.EnvChanged != nil {
+					c.EnvChanged(c.Env, content.EnvOccluded)
+				}
+			}
+		case driver.SurfaceHidden:
+			if !c.Env.Occluded {
+				c.Env.Occluded = true
+				if c.EnvChanged != nil {
+					c.EnvChanged(c.Env, content.EnvOccluded)
+				}
+			}
+		case driver.AccessibilityOn:
+			if !c.Env.AccessibilityOn {
+				c.Env.AccessibilityOn = true
+				if c.EnvChanged != nil {
+					c.EnvChanged(c.Env, content.EnvAccessibility)
+				}
+			}
+		case driver.AccessibilityOff:
+			if c.Env.AccessibilityOn {
+				c.Env.AccessibilityOn = false
+				if c.EnvChanged != nil {
+					c.EnvChanged(c.Env, content.EnvAccessibility)
+				}
+			}
+		case driver.SurfaceResize:
+			h.w.syncSurfaceEnv()
+		}
+		if c.Event != nil {
+			if out := c.Event(ev); out.Consumed() {
+				return out
 			}
 		}
-	case driver.SurfaceHidden:
-		if !c.Env.Occluded {
-			c.Env.Occluded = true
-			if c.EnvChanged != nil {
-				c.EnvChanged(c.Env, content.EnvOccluded)
-			}
-		}
-	case driver.AccessibilityOn:
-		if !c.Env.AccessibilityOn {
-			c.Env.AccessibilityOn = true
-			if c.EnvChanged != nil {
-				c.EnvChanged(c.Env, content.EnvAccessibility)
-			}
-		}
-	case driver.AccessibilityOff:
-		if c.Env.AccessibilityOn {
-			c.Env.AccessibilityOn = false
-			if c.EnvChanged != nil {
-				c.EnvChanged(c.Env, content.EnvAccessibility)
-			}
-		}
-	case driver.SurfaceResize:
-		h.w.syncSurfaceEnv()
-	}
-	if c.Event == nil {
-		return driver.OutcomeIgnored
-	}
-	if out := c.Event(ev); out.Consumed() {
-		return out
 	}
 	if d := ev.Drag; d != nil {
 		switch ev.Kind {
 		case driver.DataDragLeave:
-			c.Event(driver.SurfaceEvent{Kind: driver.FileDragLeave})
+			if c != nil && c.Event != nil {
+				c.Event(driver.SurfaceEvent{Kind: driver.FileDragLeave})
+			}
 		case driver.DataDragOver, driver.DataDrop:
 			if d.HasFiles || slices.Contains(d.Offer.Formats, transfer.FileList) {
 				d.Operation = transfer.Negotiate(d.Offer.Operations, transfer.Copy, d.Offer.Suggested)
@@ -483,6 +483,7 @@ func (h *windowHandler) dispatchSurfaceEvent(ev driver.SurfaceEvent) driver.Even
 					}
 					if len(paths) == 0 {
 						d.Operation = transfer.None
+						d.Formats = nil
 						return driver.OutcomeIgnored
 					}
 					fileEvent.Files = paths
@@ -494,6 +495,7 @@ func (h *windowHandler) dispatchSurfaceEvent(ev driver.SurfaceEvent) driver.Even
 			}
 		}
 		d.Operation = transfer.None
+		d.Formats = nil
 	}
 	switch ev.Kind {
 	case driver.FileDragOver:
