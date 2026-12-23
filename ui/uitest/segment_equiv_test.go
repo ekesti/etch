@@ -4,6 +4,7 @@ package uitest_test
 
 import (
 	"fmt"
+	"image"
 	"testing"
 
 	"ekesti.dev/etch/gfx/geom"
@@ -13,7 +14,8 @@ import (
 	"ekesti.dev/etch/ui/uitest"
 )
 
-func TestSegmentMetalPixelEquivalence(t *testing.T) {
+func runSegmentMetalPixelEquivalence(t *testing.T) *image.NRGBA {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping Metal offscreen pixel equivalence test under -short")
 	}
@@ -72,7 +74,8 @@ func TestSegmentMetalPixelEquivalence(t *testing.T) {
 	defer tvInc.Close()
 	tvInc.Settle()
 
-	checkEquiv := func(name string, maxFrac float64) {
+	var menuOpenImg *image.NRGBA
+	checkEquiv := func(name string, maxFrac float64) *image.NRGBA {
 		t.Helper()
 		drs := uibridge.Surface(tvInc.Root()).WorkScene().DirtyRects
 		if len(drs) == 0 {
@@ -105,6 +108,7 @@ func TestSegmentMetalPixelEquivalence(t *testing.T) {
 		if diffs > 0 {
 			t.Fatalf("%s: incremental Segment pixels differ from fresh rebuild: diffs=%d maxDelta=%d at (%d,%d)", name, diffs, maxDelta, fx, fy)
 		}
+		return want
 	}
 
 	selected.Set(2)
@@ -113,7 +117,24 @@ func TestSegmentMetalPixelEquivalence(t *testing.T) {
 
 	showMenu.Set(true)
 	tvInc.Settle()
-	checkEquiv("menu_open", 0.25)
+	menuOpenImg = checkEquiv("menu_open", 0.25)
+
+	// Guard against both incremental and fresh rebuild silently blanking glyphs
+	// (e.g. missing atlas residency on GPUs without MTLResidencySet): the open
+	// menu at (420..580, 44..128) must contain bright "Export CSV"/"Export PDF"
+	// text pixels well above the 0x1E293B background.
+	brightTextPx := 0
+	for y := 48; y < 120; y++ {
+		for x := 424; x < 576; x++ {
+			c := menuOpenImg.NRGBAAt(x, y)
+			if c.R > 180 && c.G > 180 && c.B > 180 {
+				brightTextPx++
+			}
+		}
+	}
+	if brightTextPx < 50 {
+		t.Fatalf("menu_open: expected visible text glyph pixels in menu box, got only %d bright pixels", brightTextPx)
+	}
 
 	tab.Set(2)
 	tvInc.Settle()
@@ -122,4 +143,22 @@ func TestSegmentMetalPixelEquivalence(t *testing.T) {
 	showMenu.Set(false)
 	tvInc.Settle()
 	checkEquiv("menu_close", 0.25)
+	return menuOpenImg
+}
+
+func TestSegmentMetalPixelEquivalence(t *testing.T) {
+	runSegmentMetalPixelEquivalence(t)
+}
+
+func TestSegmentMetalPixelEquivalenceNoResidencySet(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping Metal offscreen pixel equivalence test under -short")
+	}
+	want := runSegmentMetalPixelEquivalence(t)
+	t.Setenv("ETCH_METAL_NO_RESIDENCY_SET", "1")
+	got := runSegmentMetalPixelEquivalence(t)
+	diffs, maxDelta, fx, fy := uitest.CompareGolden(got, want, uitest.GoldenOptions{})
+	if diffs > 0 {
+		t.Fatalf("no-residency-set Metal pixels differ from default Metal: diffs=%d maxDelta=%d at (%d,%d)", diffs, maxDelta, fx, fy)
+	}
 }

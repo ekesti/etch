@@ -3,12 +3,22 @@
 package metal
 
 import (
+	"os"
 	"runtime"
+	"sync/atomic"
 	"unsafe"
 
 	"ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/gfx/scene"
 	"ekesti.dev/etch/internal/os/driver"
+)
+
+var (
+	// Test-only fault-injection hooks for simulating Metal devices (such as
+	// Apple Paravirtual GPU on macOS VMs) where MTLResidencySet creation fails
+	// at runtime even though the selector exists.
+	forceDisableResidencySet      atomic.Bool
+	forceFailRendererResidencySet atomic.Bool
 )
 
 type residencySet struct {
@@ -19,21 +29,53 @@ type residencySet struct {
 	attached, resident bool
 }
 
+func newMTLResidencySet(mtlDev id, initialCap uintptr) id {
+	if forceDisableResidencySet.Load() || os.Getenv("ETCH_METAL_NO_RESIDENCY_SET") == "1" {
+		return 0
+	}
+	if mtlDev == 0 || clsMTLResidencySetDescriptor == 0 ||
+		msg1(mtlDev, selRespondsToSelector, uintptr(selNewResidencySetWithDescError))&0xff == 0 {
+		return 0
+	}
+	runtime.LockOSThread()
+	pool := poolPush()
+	defer func() { poolPop(pool); runtime.UnlockOSThread() }()
+	desc := msg0(msg0(id(clsMTLResidencySetDescriptor), selAlloc), selInit)
+	if desc == 0 {
+		return 0
+	}
+	defer releaseObj(desc)
+	msg1(desc, selSetInitialCapacity, initialCap)
+	var errObj id
+	return msg2(mtlDev, selNewResidencySetWithDescError, uintptr(desc), uintptr(unsafe.Pointer(&errObj)))
+}
+
+func probeResidencySet(mtlDev, queue id) bool {
+	if queue == 0 || msg1(queue, selRespondsToSelector, uintptr(selAddResidencySet))&0xff == 0 {
+		return false
+	}
+	set := newMTLResidencySet(mtlDev, 1)
+	if set == 0 {
+		return false
+	}
+	releaseObj(set)
+	return true
+}
+
 func newResidencySet(dev *Device) *residencySet {
-	rs := &residencySet{dev: dev, tracked: make(map[id]struct{}, 64)}
-	if dev == nil || !dev.hasResidencySet {
+	rs := &residencySet{dev: dev}
+	if dev == nil || !dev.hasResidencySet || forceFailRendererResidencySet.Load() {
 		return rs
 	}
-	if desc := msg0(msg0(id(clsMTLResidencySetDescriptor), selAlloc), selInit); desc != 0 {
-		msg1(desc, selSetInitialCapacity, 64)
-		var errObj id
-		if rs.set = msg2(dev.mtlDev, selNewResidencySetWithDescError, uintptr(desc), uintptr(unsafe.Pointer(&errObj))); rs.set != 0 {
-			msg1(dev.queue, selAddResidencySet, uintptr(rs.set))
-			rs.attached = true
-		}
-		releaseObj(desc)
+	if rs.set = newMTLResidencySet(dev.mtlDev, 64); rs.set != 0 {
+		rs.tracked = make(map[id]struct{}, 64)
+		msg1(dev.queue, selAddResidencySet, uintptr(rs.set))
+		rs.attached = true
 	}
 	return rs
+}
+func (rs *residencySet) active() bool {
+	return rs != nil && rs.set != 0
 }
 func (rs *residencySet) add(alloc id) {
 	if rs != nil && rs.set != 0 && alloc != 0 {

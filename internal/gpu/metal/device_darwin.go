@@ -190,7 +190,7 @@ func NewDevice() (*Device, error) {
 			matRegs:                  make(map[uint64]weak.Pointer[gpu.MaterialRegistry], 4),
 			hasUnifiedMemory:         msg0(mtlDev, selHasUnifiedMemory)&0xff != 0,
 			supportsFramebufferFetch: msg1(mtlDev, selSupportsFamily, uintptr(mtlGPUFamilyApple1))&0xff != 0,
-			hasResidencySet:          clsMTLResidencySetDescriptor != 0 && msg1(mtlDev, selRespondsToSelector, uintptr(selNewResidencySetWithDescError))&0xff != 0,
+			hasResidencySet:          probeResidencySet(mtlDev, queue),
 		}
 		mkSamp := func(f uint64) id {
 			desc := msg0(msg0(id(clsMTLSamplerDescriptor), selAlloc), selInit)

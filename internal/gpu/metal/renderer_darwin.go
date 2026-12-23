@@ -191,7 +191,7 @@ func (r *Renderer) Caps() gpu.Caps {
 	return gpu.Caps{
 		Backend: gpu.BackendMetal, UnifiedMemory: r.dev != nil && r.dev.hasUnifiedMemory, PartialDamage: true, MemorylessStencil: true,
 		BackdropBlur: true, NativeCompositor: true, WideGamut: r.wideGamut, ExternalTexture: true, ExternalYCbCr: true, SubtreeExport: true,
-		CustomShaders: true, HasResidencySet: r.dev != nil && r.dev.hasResidencySet, SupportsComputeROIBlur: true,
+		CustomShaders: true, HasResidencySet: r.resSet.active(), SupportsComputeROIBlur: true,
 		MaxMemorylessDepth: gpu.DefaultMaxMemorylessDepth, IMRScratchBudgetBytes: gpu.DefaultIMRScratchBudgetBytes,
 		MaxTextureSize: 16384, MaxInFlight: maxInFlight, HardwareMSAA: 1,
 	}

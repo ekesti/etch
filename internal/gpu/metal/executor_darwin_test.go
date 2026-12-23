@@ -1706,8 +1706,22 @@ func TestMetalVolatileBufferResidencyAndDirectWakeup(t *testing.T) {
 		if err := r1.Present(); err != nil {
 			t.Fatalf("cull=%v rich Present: %v", cull, err)
 		}
-		if dev.hasResidencySet && (!r1.resSet.attached || !r1.resSet.resident) {
-			t.Fatalf("cull=%v expected r1.resSet attached & resident after rich render", cull)
+		if r1.Caps().HasResidencySet != dev.hasResidencySet {
+			t.Fatalf("cull=%v Caps().HasResidencySet=%v want %v", cull, r1.Caps().HasResidencySet, dev.hasResidencySet)
+		}
+		if dev.hasResidencySet {
+			if !r1.resSet.active() || !r1.resSet.attached || !r1.resSet.resident {
+				t.Fatalf("cull=%v expected r1.resSet attached & resident after rich render", cull)
+			}
+		} else if r1.resSet.active() || r1.resSet.attached || r1.resSet.resident {
+			t.Fatalf("cull=%v expected inactive r1.resSet when device lacks MTLResidencySet", cull)
+		}
+		buf := make([]byte, W*H*4)
+		if _, _, _, ok := r1.Readback(buf); !ok {
+			t.Fatalf("cull=%v rich Readback failed", cull)
+		}
+		if p := pxAt(buf, W, 24, 24); p[0] < 245 || p[1] > 5 || p[2] > 5 {
+			t.Fatalf("cull=%v rich image pixel(24,24)=%v, want red (useResource fallback check)", cull, p)
 		}
 
 		// Transition r1 to Hidden -> detaches residency set and marks slot buffers volatile + removed.
@@ -1753,7 +1767,6 @@ func TestMetalVolatileBufferResidencyAndDirectWakeup(t *testing.T) {
 				t.Fatalf("cull=%v unused volatile brushes buffer re-entered r1.resSet", cull)
 			}
 		}
-		buf := make([]byte, W*H*4)
 		if _, _, _, ok := r1.Readback(buf); !ok {
 			t.Fatalf("cull=%v Readback after Active failed", cull)
 		}

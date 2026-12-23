@@ -633,7 +633,7 @@ func (r *Renderer) blitTextureCopyValid(cmd, srcTex, dstTex id, srcX, srcY, w, h
 		msg2(bpe, selWaitForFenceBeforeStages, uintptr(r.computeFence), uintptr(mtlRenderStageFragment))
 		r.waitCompute = false
 	}
-	if !r.dev.hasResidencySet {
+	if !r.resSet.active() {
 		r.resSet.useRenderResource(bpe, srcTex, mtlResourceUsageRead)
 	}
 	msg2(bpe, selSetFragmentTextureAtIndex, uintptr(srcTex), 0)
@@ -655,7 +655,7 @@ func (r *Renderer) blitSubRectLinear(cmd, srcTex, dstTex id, srcX, srcY, srcW, s
 		msg2(bpe, selWaitForFenceBeforeStages, uintptr(r.computeFence), uintptr(mtlRenderStageFragment))
 		r.waitCompute = false
 	}
-	if !r.dev.hasResidencySet {
+	if !r.resSet.active() {
 		r.resSet.useRenderResource(bpe, srcTex, mtlResourceUsageRead)
 	}
 	msg2(bpe, selSetFragmentTextureAtIndex, uintptr(srcTex), 0)
@@ -668,7 +668,7 @@ func (r *Renderer) blitSubRectLinear(cmd, srcTex, dstTex id, srcX, srcY, srcW, s
 	msg0(bpe, selEndEncoding)
 }
 func (r *Renderer) drawScratchPop(enc, srcTex, maskTex, dstCopy, popPSO id, stats *gpu.FrameStats) {
-	if !r.dev.hasResidencySet {
+	if !r.resSet.active() {
 		r.resSet.useRenderResource(enc, srcTex, mtlResourceUsageRead)
 		r.resSet.useRenderResource(enc, maskTex, mtlResourceUsageRead)
 		r.resSet.useRenderResource(enc, dstCopy, mtlResourceUsageRead)
@@ -1329,7 +1329,7 @@ func (r *Renderer) encodeComputeCull(cmd id, slot *frameSlot, nItems, nSpans, di
 	zb := r.zeroBuf.buf
 	nChunks := uint32(len(r.chunksHost))
 	r.binds.uni = frameUniformsGPU{ItemCount: nItems, SpanCount: nSpans, VPW: vpW, VPH: vpH, Scale: scale, DirtyRectCount: dirtyCount, ChunkCount: nChunks, SceneFlags: sceneFlags}
-	if !r.dev.hasResidencySet {
+	if !r.resSet.active() {
 		if zb != 0 {
 			msg2(ce, selUseResourceUsage, uintptr(zb), uintptr(mtlResourceUsageRead))
 		}
@@ -1424,7 +1424,7 @@ func computeROIBlurPlan(srcW, srcH int32, radPx float32, progDir [2]float32) (ds
 	return dstW, dstH, numPasses, sigmaScaleXY
 }
 func (r *Renderer) dispatchBlur(ce, srcTex, dstTex id, ox, oy, srcW, srcH, dstW, dstH int32, radPx float32, sigmaScaleXY [2]float32, copyROI, layerBounds [4]float32, progDir [2]float32, progStartFrac float32) {
-	if !r.dev.hasResidencySet {
+	if !r.resSet.active() {
 		msg2(ce, selUseResourceUsage, uintptr(srcTex), uintptr(mtlResourceUsageRead))
 		msg2(ce, selUseResourceUsage, uintptr(dstTex), uintptr(mtlResourceUsageReadWrite))
 	}
@@ -1690,15 +1690,20 @@ func (r *Renderer) bindAllMainResources(enc id, slot *frameSlot) {
 	r.binds.fbufs = [8]uintptr{uintptr(liveBuf(&slot.curveBands, zb)), uintptr(liveBuf(&slot.curveIndices, zb)), uintptr(liveBuf(&slot.brushes, zb)), uintptr(liveBuf(&slot.gradStops, zb)), uintptr(liveBuf(&slot.texSlotMap, zb)), uintptr(liveBuf(&slot.texMetas, zb))}
 	r.binds.setFragmentBuffers(enc, 8, 6)
 	msg3(enc, selSetFragmentBufferOffsetAtIndex, uintptr(liveBuf(&slot.texTable, zb)), 0, 16)
-	if !r.dev.hasResidencySet {
+	if !r.resSet.active() {
 		r.resSet.useRenderResource(enc, zb, mtlResourceUsageRead)
 		for _, b := range slot.allBufs() {
 			if b.buf != 0 && !b.volatile {
 				r.resSet.useRenderResource(enc, b.buf, mtlResourceUsageRead)
 			}
 		}
-		for _, t := range r.binds.ftexs {
-			r.resSet.useRenderResource(enc, id(t), mtlResourceUsageRead)
+		wt, zt := r.store.whiteTex, r.store.zeroTex
+		r.resSet.useRenderResource(enc, wt, mtlResourceUsageRead)
+		r.resSet.useRenderResource(enc, zt, mtlResourceUsageRead)
+		for _, raw := range r.binds.ftexs {
+			if t := id(raw); t != 0 && t != wt && t != zt {
+				r.resSet.useRenderResource(enc, t, mtlResourceUsageRead)
+			}
 		}
 	}
 }
@@ -2053,7 +2058,7 @@ func (r *Renderer) drawCustomItem(cmd id, passCtx activePassCtx, enc id, sc *sce
 				tex = ext.tex
 			}
 		}
-		if !r.dev.hasResidencySet && tex != 0 {
+		if !r.resSet.active() && tex != 0 {
 			r.resSet.useRenderResource(enc, tex, mtlResourceUsageRead)
 		}
 		msg2(enc, selSetFragmentTextureAtIndex, uintptr(tex), uintptr(t))
