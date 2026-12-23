@@ -1,9 +1,11 @@
 package locale
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -230,5 +232,95 @@ func TestDevOverrideTransientAndPseudo(t *testing.T) {
 	}
 	if Locale() != "ja" || devOverride() != "" || IsRTL() {
 		t.Fatalf("after reset: Locale=%q devOverride=%q IsRTL=%v", Locale(), devOverride(), IsRTL())
+	}
+}
+
+func TestLoadLocaleConcurrentStartupAndLoopStopped(t *testing.T) {
+	// Drain any pending main-thread locale tasks before touching host hooks.
+	_ = ChosenLocale()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, localeFile), []byte("fr\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	origAppPath := host.AppPath
+	origInit := host.Initialized
+	origPost := host.PostMain
+	origIsMain := host.IsMainThread
+
+	var slowFirst atomic.Bool
+	host.AppPath = func(string) (string, error) {
+		if slowFirst.CompareAndSwap(false, true) {
+			time.Sleep(15 * time.Millisecond)
+		}
+		return dir, nil
+	}
+	host.Initialized = func() bool { return false }
+	t.Cleanup(func() {
+		host.AppPath = origAppPath
+		host.Initialized = origInit
+		host.PostMain = origPost
+		host.IsMainThread = origIsMain
+		locales.loadMu.Lock()
+		locales.mu.Lock()
+		locales.loaded = false
+		locales.chosen = false
+		locales.override = ""
+		locales.fromEnv = false
+		locales.mu.Unlock()
+		locales.loadMu.Unlock()
+		_ = SetLocale("")
+		_ = ChosenLocale()
+	})
+
+	// Reset state to simulate pre-App.Run startup with saved locale "fr".
+	locales.loadMu.Lock()
+	locales.mu.Lock()
+	locales.loaded = false
+	locales.chosen = false
+	locales.override = ""
+	locales.fromEnv = false
+	locales.mu.Unlock()
+	locales.loadMu.Unlock()
+
+	var wg sync.WaitGroup
+	results := make([]string, 8)
+	for i := range results {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx] = ChosenLocale()
+		}(i)
+	}
+	wg.Wait()
+	for i, got := range results {
+		if got != "fr" {
+			t.Fatalf("concurrent pre-Run ChosenLocale()[%d] = %q, want %q", i, got, "fr")
+		}
+	}
+
+	// Verify startLocale reload is serialized with concurrent loadLocale calls and respects chosen override.
+	locales.loadMu.Lock()
+	locales.mu.Lock()
+	locales.loaded = false
+	locales.chosen = false
+	locales.override = ""
+	locales.mu.Unlock()
+	locales.loadMu.Unlock()
+	if err := os.WriteFile(filepath.Join(dir, localeFile), []byte("de\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	host.IsMainThread = func() bool { return false }
+	host.PostMain = func(func()) bool { return false }
+	if err := SetLocale("es"); !errors.Is(err, host.ErrLoopStopped) {
+		t.Fatalf("SetLocale after loop stopped = %v, want ErrLoopStopped", err)
+	}
+
+	host.PostMain = origPost
+	host.IsMainThread = origIsMain
+	host.Initialized = origInit
+	host.OnMain(func() { startLocale() })
+	if got := ChosenLocale(); got != "de" {
+		t.Fatalf("ChosenLocale after startLocale reload = %q, want %q", got, "de")
 	}
 }

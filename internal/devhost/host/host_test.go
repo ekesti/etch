@@ -548,3 +548,54 @@ func TestHostDragRegionAtSyncReplyAndOverlayIsolation(t *testing.T) {
 		t.Fatalf("DragRegionAt(120, 16) after DismissError = %v, want OutcomeHandled", got)
 	}
 }
+
+func TestHostNewCtlErrorNoDeadlockAndCleansSHM(t *testing.T) {
+	// Use a path inside a non-existent parent directory so ctl.Listen fails immediately on all OSes.
+	badCtl := filepath.Join(t.TempDir(), "missing-parent", "ctl.sock")
+
+	for _, tc := range []struct {
+		name    string
+		backend driver.Backend
+	}{
+		{name: "headless", backend: nil},
+		{name: "gui", backend: mock.New()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shmDir := t.TempDir()
+			errCh := make(chan error, 1)
+			go func() {
+				h, err := New(Config{
+					Addr:    "127.0.0.1:0",
+					CtlAddr: badCtl,
+					SHMDir:  shmDir,
+					Backend: tc.backend,
+				})
+				if h != nil {
+					h.Quit()
+				}
+				errCh <- err
+			}()
+
+			select {
+			case err := <-errCh:
+				if err == nil {
+					t.Fatal("expected New() error for invalid CtlAddr")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("host.New(%s) deadlocked on ctl bridge error", tc.name)
+			}
+
+			entries, err := os.ReadDir(shmDir)
+			if err != nil {
+				t.Fatalf("ReadDir(%q): %v", shmDir, err)
+			}
+			if len(entries) != 0 {
+				var names []string
+				for _, e := range entries {
+					names = append(names, e.Name())
+				}
+				t.Fatalf("host.New(%s) error path leaked SHM files: %v", tc.name, names)
+			}
+		})
+	}
+}

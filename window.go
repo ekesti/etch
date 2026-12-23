@@ -324,10 +324,12 @@ type Window struct {
 	invalidating    atomic.Bool
 	accessibilityOn atomic.Bool
 
-	// native is only accessed on the main thread; nil once destroyed.
+	// native is only accessed on the main thread (and read under windows.Mutex
+	// by host.Windows); nil once destroyed.
 	native    driver.Window
 	destroyed atomic.Bool
-	closing   bool // re-entrancy guard in close(); main thread only.
+	closing   bool // re-entrancy guard in close()/ShouldClose(); main thread only.
+	closed    bool // re-entrancy guard in Closed()/destroy(); main thread only.
 	shown     bool
 	readyShow bool
 	// showLater tells that NewWindow left showing the window of native UI
@@ -796,6 +798,9 @@ func (w *Window) close() bool {
 	defer func() { w.closing = false }()
 	e := &CloseEvent{Window: w}
 	fire1(&w.onClose, e)
+	if w.native == nil {
+		return true
+	}
 	if e.prevented {
 		return false
 	}
@@ -818,6 +823,9 @@ func (w *Window) SetVibrancyInteractive(v bool) {
 }
 
 func (w *Window) destroy() {
+	if w.closed {
+		return
+	}
 	if n := w.native; n != nil {
 		w.closeState()
 		w.detachContent()

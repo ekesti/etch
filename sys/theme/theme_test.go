@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"ekesti.dev/etch"
 	"ekesti.dev/etch/internal/os/driver"
@@ -156,5 +157,46 @@ func TestThemePreferencesAreReadOnce(t *testing.T) {
 	_ = Preferences()
 	if n := fb.PreferenceReads() - before; n != 0 {
 		t.Errorf("Preferences read the desktop %d times after a change, want 0", n)
+	}
+}
+
+func TestSystemIsDarkBeforeInitSafe(t *testing.T) {
+	origInit := host.Initialized
+	origBackend := host.Backend
+	origOnMain := host.OnMain
+	origIsMain := host.IsMainThread
+	t.Cleanup(func() {
+		host.Initialized = origInit
+		host.Backend = origBackend
+		host.OnMain = origOnMain
+		host.IsMainThread = origIsMain
+	})
+
+	host.Initialized = func() bool { return false }
+	host.Backend = func() driver.Backend {
+		t.Fatal("SystemIsDark called host.Backend() before App.Run initialization")
+		return nil
+	}
+	host.OnMain = func(fn func()) {
+		t.Fatal("SystemIsDark called host.OnMain() before App.Run initialization")
+	}
+
+	// Main-thread pre-init check (would SIGSEGV on Linux nil portal without Initialized guard).
+	host.IsMainThread = func() bool { return true }
+	if SystemIsDark() {
+		t.Fatal("SystemIsDark() before init on main thread = true, want false")
+	}
+
+	// Off-main pre-init check (would deadlock waiting for unstarted event loop without Initialized guard).
+	host.IsMainThread = func() bool { return false }
+	done := make(chan bool, 1)
+	go func() { done <- SystemIsDark() }()
+	select {
+	case dark := <-done:
+		if dark {
+			t.Fatal("SystemIsDark() before init off-main = true, want false")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("SystemIsDark() before init off-main deadlocked")
 	}
 }

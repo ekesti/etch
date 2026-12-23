@@ -46,3 +46,14 @@ func newTray(b *Backend) error {
 	_, err := b.NewTray("Etch", nil)
 	return err
 }
+
+func TestStubBackendStopping(t *testing.T) {
+	var b driver.Backend = New()
+	sb, ok := b.(driver.StoppingBackend)
+	if !ok {
+		t.Fatal("stub.Backend must implement driver.StoppingBackend")
+	}
+	if !sb.Stopping() {
+		t.Fatal("stub.Backend.Stopping() = false, want true")
+	}
+}

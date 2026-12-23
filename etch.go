@@ -56,6 +56,7 @@ func init() {
 	host.WhenReady = App.WhenReady
 	host.IsReady = App.IsReady
 	host.Stopped = loop.stopped
+	host.Done = loop.done
 	host.Initialized = func() bool { return App.initialized.Load() }
 	host.OnQuit = App.OnQuit
 	host.AppName = App.Name
@@ -101,13 +102,12 @@ func init() {
 		}
 	}
 	host.Windows = func() []host.WindowHandle {
-		var out []host.WindowHandle
-		withWindowsSnapshot(func(list []*Window) {
-			out = make([]host.WindowHandle, 0, len(list))
-			for _, w := range list {
-				out = append(out, host.WindowHandle{Win: w, Native: w.native})
-			}
-		})
+		windows.Lock()
+		out := make([]host.WindowHandle, len(windows.list))
+		for i, w := range windows.list {
+			out[i] = host.WindowHandle{Win: w, Native: w.native}
+		}
+		windows.Unlock()
 		return out
 	}
 	host.UpdateBackgrounds = updateBackgrounds
@@ -124,10 +124,11 @@ func init() {
 }
 
 var (
-	backendOnce sync.Once
-	theBackend  driver.Backend
-	policyMu    sync.Mutex
-	appPolicy   = "regular"
+	backendOnce       sync.Once
+	theBackend        driver.Backend
+	policyMu          sync.Mutex
+	appPolicy         = "regular"
+	policyInitialized bool
 )
 
 func activationPolicyString() string {
@@ -145,9 +146,10 @@ func setActivationPolicyString(p string) {
 	}
 	policyMu.Lock()
 	appPolicy = p
+	inited := policyInitialized
 	policyMu.Unlock()
-	if App.initialized.Load() {
-		onMain(func() { backend().App().SetActivationPolicy(p) })
+	if inited {
+		onMain(func() { backend().App().SetActivationPolicy(activationPolicyString()) })
 	}
 }
 

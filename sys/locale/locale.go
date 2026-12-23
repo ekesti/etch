@@ -33,7 +33,10 @@ type Region struct {
 // localeState is what the app knows of its languages. Guarded by mu except
 // shown, which the main thread sets and every goroutine reads.
 type localeState struct {
-	mu sync.Mutex
+	// loadMu serializes disk/env locale loading and startLocale reloads.
+	// Lock order is strictly loadMu -> mu.
+	loadMu sync.Mutex
+	mu     sync.Mutex
 	// languages are those SetLanguages set, or nil for the default.
 	languages []string
 	// override is the language the app chose (SetLocale, the one saved,
@@ -196,7 +199,9 @@ func SetLocale(tag string) error {
 	if host.IsMainThread != nil && host.IsMainThread() {
 		apply()
 	} else if host.PostMain != nil {
-		host.PostMain(apply)
+		if !host.PostMain(apply) {
+			return host.ErrLoopStopped
+		}
 	} else {
 		apply()
 	}
@@ -379,6 +384,7 @@ func fallbackShown() *shownLocale {
 // startLocale tells the backend the app's languages, once it runs. Main
 // thread only.
 func startLocale() {
+	locales.loadMu.Lock()
 	locales.mu.Lock()
 	if !locales.chosen {
 		// Read before Run, the saved language may have been looked for
@@ -387,6 +393,8 @@ func startLocale() {
 		locales.loaded = false
 	}
 	locales.mu.Unlock()
+	loadLocaleLocked()
+	locales.loadMu.Unlock()
 	updateLocale(false)
 	if host.Backend != nil {
 		if b := host.Backend(); b != nil {
@@ -515,14 +523,20 @@ func normalizeTags(tags []string) []string {
 }
 
 // loadLocale reads the language the app chose in an earlier run, or
-// ETCH_LOCALE, which wins and is never saved, once. Main thread only.
+// ETCH_LOCALE, which wins and is never saved, once.
 func loadLocale() {
+	locales.loadMu.Lock()
+	defer locales.loadMu.Unlock()
+	loadLocaleLocked()
+}
+
+// loadLocaleLocked requires locales.loadMu to be held.
+func loadLocaleLocked() {
 	locales.mu.Lock()
 	if locales.loaded {
 		locales.mu.Unlock()
 		return
 	}
-	locales.loaded = true
 	locales.mu.Unlock()
 	tag, fromEnv := os.Getenv("ETCH_LOCALE"), true
 	if strings.TrimSpace(tag) == "" {
@@ -530,8 +544,14 @@ func loadLocale() {
 	}
 	tag = normalizeLocale(tag)
 	locales.mu.Lock()
-	locales.override, locales.fromEnv = tag, fromEnv && tag != ""
-	locales.fallback.Store(nil)
+	if !locales.loaded {
+		locales.fromEnv = fromEnv && tag != ""
+		if !locales.chosen {
+			locales.override = tag
+		}
+		locales.loaded = true
+		locales.fallback.Store(nil)
+	}
 	locales.mu.Unlock()
 }
 

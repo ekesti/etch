@@ -436,8 +436,10 @@ func New(cfg Config) (*Host, error) {
 	if cfg.CtlAddr != "" {
 		br, err := newCtlBridge(h, cfg.CtlAddr, cfg.UpstreamCtlAddr, rec)
 		if err != nil {
+			h.quitOnce.Do(func() { close(h.quitCh) })
 			h.cleanupTransport()
 			h.stopHeadlessMainLoop()
+			h.teardownOnce.Do(h.teardownOnMain)
 			return nil, err
 		}
 		br.mountMu.Lock()

@@ -45,6 +45,7 @@ var (
 	WhenReady                 func(func())
 	IsReady                   func() bool
 	Stopped                   func() bool
+	Done                      func() <-chan struct{}
 	Initialized               func() bool
 	OnQuit                    func(func()) func()
 	AppName                   func() string
@@ -166,14 +167,15 @@ func Await[T any](ch <-chan T) T {
 // AwaitOK blocks until a value arrives on ch while pumping native events on the
 // main thread. It returns (zero, false) if the event loop stops before ch delivers.
 func AwaitOK[T any](ch <-chan T) (T, bool) {
-	if IsMainThread == nil || !IsMainThread() {
-		return <-ch, true
-	}
 	var b driver.Backend
 	if Backend != nil {
 		b = Backend()
 	}
-	for {
+	var doneCh <-chan struct{}
+	if Done != nil {
+		doneCh = Done()
+	}
+	if IsMainThread == nil || !IsMainThread() {
 		select {
 		case v := <-ch:
 			return v, true
@@ -188,8 +190,61 @@ func AwaitOK[T any](ch <-chan T) (T, bool) {
 				return zero, false
 			}
 		}
-		if b == nil {
+		if doneCh == nil {
 			return <-ch, true
+		}
+		select {
+		case v := <-ch:
+			return v, true
+		case <-doneCh:
+			select {
+			case v := <-ch:
+				return v, true
+			default:
+				var zero T
+				return zero, false
+			}
+		}
+	}
+	for {
+		select {
+		case v := <-ch:
+			return v, true
+		default:
+		}
+		stopped := (Stopped != nil && Stopped()) || backendStopping(b)
+		if !stopped && doneCh != nil {
+			select {
+			case <-doneCh:
+				stopped = true
+			default:
+			}
+		}
+		if stopped {
+			select {
+			case v := <-ch:
+				return v, true
+			default:
+				var zero T
+				return zero, false
+			}
+		}
+		if b == nil {
+			if doneCh == nil {
+				return <-ch, true
+			}
+			select {
+			case v := <-ch:
+				return v, true
+			case <-doneCh:
+				select {
+				case v := <-ch:
+					return v, true
+				default:
+					var zero T
+					return zero, false
+				}
+			}
 		}
 		b.Step()
 	}

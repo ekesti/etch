@@ -226,12 +226,17 @@ func (t *CompanionTracker) OnParentFullScreen(inFS bool) (fallbackInWindow bool)
 		companion := t.companion
 		wasFS := t.inFullScreen
 		t.inFullScreen = true
-		if !wasFS && companion != nil && !isWindowClosed(companion) {
-			t.hiddenByFS = companion.IsVisible()
-		}
 		t.mu.Unlock()
 
 		if companion != nil && !isWindowClosed(companion) {
+			if !wasFS {
+				visible := companion.IsVisible()
+				t.mu.Lock()
+				if t.inFullScreen && t.companion == companion {
+					t.hiddenByFS = visible
+				}
+				t.mu.Unlock()
+			}
 			companion.Hide()
 		}
 		return true

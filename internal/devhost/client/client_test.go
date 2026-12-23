@@ -15,6 +15,7 @@ import (
 	"ekesti.dev/etch/internal/devhost/proto"
 	"ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/os/driver"
+	"ekesti.dev/etch/internal/os/host"
 )
 
 type testAppHandler struct {
@@ -1042,5 +1043,46 @@ func TestRemoteRendererDropsRawGPUHandlesAndDowngradesCPUFallback(t *testing.T) 
 	got, exists := dstTex.Get(fallbackID)
 	if !exists || got.Desc.Kind != gpu.ExternalHandleSoftwareBuffer || got.Desc.FD != -1 || got.Desc.Handle != 0 {
 		t.Fatalf("host mirror texture mismatch: exists=%v desc=%+v", exists, got.Desc)
+	}
+}
+
+func TestClientBackendStoppingOverridesStub(t *testing.T) {
+	b := NewBackend("127.0.0.1:0")
+	var sb driver.StoppingBackend = b
+	if sb.Stopping() {
+		t.Fatal("live devhost client.Backend inherited stub.Backend.Stopping()=true")
+	}
+
+	// Verify host.AwaitOK pumps a live client.Backend instead of failing immediately.
+	origBackend := host.Backend
+	origIsMain := host.IsMainThread
+	origStopped := host.Stopped
+	origDone := host.Done
+	t.Cleanup(func() {
+		host.Backend = origBackend
+		host.IsMainThread = origIsMain
+		host.Stopped = origStopped
+		host.Done = origDone
+	})
+	host.Backend = func() driver.Backend { return b }
+	host.IsMainThread = func() bool { return true }
+	host.Stopped = func() bool { return false }
+	host.Done = nil
+
+	ch := make(chan int, 1)
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		host.Deliver(ch, 99)
+	}()
+	if v, ok := host.AwaitOK(ch); !ok || v != 99 {
+		t.Fatalf("host.AwaitOK on live client.Backend = (%d, %v), want (99, true)", v, ok)
+	}
+
+	b.Quit()
+	if !sb.Stopping() {
+		t.Fatal("devhost client.Backend.Stopping() = false after Quit(), want true")
+	}
+	if v, ok := host.AwaitOK(make(chan int, 1)); ok || v != 0 {
+		t.Fatalf("host.AwaitOK after client.Backend.Quit() = (%d, %v), want (0, false)", v, ok)
 	}
 }

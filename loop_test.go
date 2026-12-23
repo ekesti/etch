@@ -85,3 +85,43 @@ func TestMainLoopSignalCoalescingAndReentrantDrain(t *testing.T) {
 		t.Fatalf("nested drain order = %v, want [1 2 3]", order)
 	}
 }
+
+func TestMainLoopAbortDropsQueuedAndUnblocksWaiters(t *testing.T) {
+	var ml mainLoop
+	ml.signalFn = func() {}
+
+	var ran atomic.Int32
+	if !ml.post(func() { ran.Add(1) }) {
+		t.Fatal("post failed before abort")
+	}
+
+	ok, closedCh := ml.postWithDone(func() { ran.Add(1) })
+	if !ok || closedCh == nil {
+		t.Fatal("postWithDone failed before abort")
+	}
+
+	unblocked := make(chan struct{})
+	go func() {
+		<-closedCh
+		close(unblocked)
+	}()
+
+	ml.abort()
+
+	select {
+	case <-unblocked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("abort() did not close done channel")
+	}
+	if got := ran.Load(); got != 0 {
+		t.Fatalf("abort() executed %d queued closures, want 0", got)
+	}
+	if !ml.stopped() {
+		t.Fatal("ml.stopped() = false after abort()")
+	}
+	if ml.post(func() { ran.Add(1) }) {
+		t.Fatal("post succeeded after abort()")
+	}
+	// Idempotent second abort must not panic.
+	ml.abort()
+}

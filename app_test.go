@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -258,6 +260,26 @@ func endSession(mode string) {
 			})
 			return
 		}
+		if mode == "child" {
+			child, err := NewWindow(WindowOptions{Parent: w})
+			if err != nil {
+				fmt.Println(err)
+				os.Exit(1)
+			}
+			child.OnClose(func(e *CloseEvent) {
+				fmt.Println("close child")
+				e.PreventDefault()
+			})
+			PostOnMain(func() {
+				fb.EndSession()
+				if !w.IsDestroyed() || !child.IsDestroyed() {
+					fmt.Println("window still open")
+				}
+				fmt.Println("ended")
+				os.Exit(0)
+			})
+			return
+		}
 		PostOnMain(func() {
 			fb.EndSession()
 			if !w.IsDestroyed() {
@@ -365,5 +387,203 @@ func TestEndSessionOverridesInFlightInteractiveQuit(t *testing.T) {
 	want := "before false\nbefore true\nclose\nwill true\nquit\nended\n"
 	if string(out) != want {
 		t.Fatalf("output:\n%s\nwant:\n%s", string(out), want)
+	}
+}
+
+func TestQuitHonorsChildOnCloseLIFO(t *testing.T) {
+	parent, _ := testWindow(t, WindowOptions{Hidden: true})
+	child, _ := testWindow(t, WindowOptions{Hidden: true, Parent: parent})
+
+	var order []string
+	var vetoChild = true
+	parent.OnClose(func(e *CloseEvent) { order = append(order, "parent") })
+	child.OnClose(func(e *CloseEvent) {
+		order = append(order, "child")
+		if vetoChild {
+			e.PreventDefault()
+		}
+	})
+
+	if onMainValue(fb.QuitRequested) {
+		t.Fatal("quit was not vetoed by child OnClose")
+	}
+	if !slices.Equal(order, []string{"child"}) {
+		t.Fatalf("vetoed quit OnClose order = %v, want [child]", order)
+	}
+	if parent.IsDestroyed() || child.IsDestroyed() {
+		t.Fatal("parent or child was destroyed despite child veto")
+	}
+
+	// Allow both to close but stop quit at OnWillQuit so test app stays alive.
+	order = nil
+	vetoChild = false
+	offWill := App.OnWillQuit(func(e *QuitEvent) { e.PreventDefault() })
+	defer offWill()
+	if onMainValue(fb.QuitRequested) {
+		t.Fatal("expected OnWillQuit to cancel quit")
+	}
+	if !slices.Equal(order, []string{"child", "parent"}) {
+		t.Fatalf("LIFO quit OnClose order = %v, want [child parent]", order)
+	}
+	if !parent.IsDestroyed() || !child.IsDestroyed() {
+		t.Fatal("expected both child and parent to be destroyed")
+	}
+}
+
+func TestEndSessionHonorsChildOnCloseLIFO(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^$")
+	cmd.Env = append(os.Environ(), "ETCH_TEST_END_SESSION=child")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("subprocess failed: %v\n%s", err, out)
+	}
+	want := "before true\nclose child\nclose\nwill true\nquit\nended\n"
+	if string(out) != want {
+		t.Fatalf("output:\n%s\nwant:\n%s", string(out), want)
+	}
+}
+
+func TestRelaunchOverlappingQuitAndSessionEnding(t *testing.T) {
+	// 1. Overlapping Relaunch during an in-flight Quit must NOT leave stale relaunch armed if Quit cancels.
+	var sawOverlapRelaunch bool
+	off := App.OnBeforeQuit(func(e *QuitEvent) {
+		// Simulate overlapping App.Relaunch arriving while interactive quit dialog is open.
+		App.Relaunch("--overlap-cancel")
+		loop.drain()
+		sawOverlapRelaunch = App.relaunch && slices.Equal(App.relaunchArgs, []string{"--overlap-cancel"})
+		e.PreventDefault()
+	})
+	if onMainValue(func() bool { return App.prepareQuitWith(false) }) {
+		t.Fatal("expected quit to be canceled")
+	}
+	off()
+	if !sawOverlapRelaunch {
+		t.Fatal("overlapping Relaunch did not arm relaunch during in-flight quit")
+	}
+	if onMainValue(func() bool { return App.relaunch || App.relaunchArgs != nil }) {
+		t.Fatal("canceled quit left stale relaunch armed after overlapping Relaunch")
+	}
+
+	// 2. Overlapping Relaunch during an in-flight Relaunch updates args without clearing relaunch.
+	var keptRelaunch bool
+	var keptArgs []string
+	relaunchDone := make(chan struct{}, 1)
+	off2 := App.OnBeforeQuit(func(e *QuitEvent) {
+		App.Relaunch("--second")
+		loop.drain()
+		keptRelaunch = App.relaunch
+		keptArgs = slices.Clone(App.relaunchArgs)
+		e.PreventDefault()
+		relaunchDone <- struct{}{}
+	})
+	App.Relaunch("--first")
+	testutil.For(t, "overlapping Relaunch", relaunchDone)
+	off2()
+	if !keptRelaunch || !slices.Equal(keptArgs, []string{"--second"}) {
+		t.Fatalf("overlapping Relaunch state during quit = (%v, %v), want (true, [--second])", keptRelaunch, keptArgs)
+	}
+	if onMainValue(func() bool { return App.relaunch || App.relaunchArgs != nil }) {
+		t.Fatal("canceled relaunch did not clear pending relaunch state")
+	}
+
+	// 3. Relaunch during sessionEnding must be ignored.
+	onMain(func() {
+		prevEnding := App.sessionEnding
+		prevStopping := App.stopping
+		App.sessionEnding = true
+		App.stopping = true
+		defer func() {
+			App.sessionEnding = prevEnding
+			App.stopping = prevStopping
+			App.relaunch, App.relaunchArgs = false, nil
+		}()
+		App.Relaunch("--during-logout")
+		loop.drain()
+		if App.relaunch || App.relaunchArgs != nil {
+			t.Fatalf("Relaunch during sessionEnding armed relaunch=%v args=%v", App.relaunch, App.relaunchArgs)
+		}
+	})
+}
+
+func TestExitSubprocessBeforeAndAfterRun(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"before-run-offmain", "after-run"} {
+		t.Run(mode, func(t *testing.T) {
+			cmd := exec.Command(exe, "-test.run=^$")
+			cmd.Env = append(os.Environ(), "ETCH_TEST_EXIT="+mode)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("mode %s failed: %v\n%s", mode, err, out)
+			}
+			if strings.Contains(string(out), "UNEXPECTED") {
+				t.Fatalf("mode %s fired forbidden lifecycle hook:\n%s", mode, out)
+			}
+		})
+	}
+}
+
+func exitTestMode(mode string) {
+	switch mode {
+	case "before-run-offmain":
+		done := make(chan struct{})
+		go func() {
+			App.Exit(0)
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			fmt.Println("UNEXPECTED: off-main App.Exit deadlocked before Run")
+			os.Exit(1)
+		}
+	case "after-run":
+		App.OnWindowAllClosed(func() { fmt.Println("UNEXPECTED: OnWindowAllClosed") })
+		App.OnBeforeQuit(func(*QuitEvent) { fmt.Println("UNEXPECTED: OnBeforeQuit") })
+		App.OnWillQuit(func(*QuitEvent) { fmt.Println("UNEXPECTED: OnWillQuit") })
+		App.OnQuit(func() { fmt.Println("UNEXPECTED: OnQuit") })
+		App.WhenReady(func() {
+			w, err := NewWindow(WindowOptions{Hidden: true})
+			if err != nil {
+				fmt.Println("UNEXPECTED:", err)
+				os.Exit(1)
+			}
+			w.OnClose(func(*CloseEvent) { fmt.Println("UNEXPECTED: OnClose") })
+			App.Exit(0)
+		})
+		_ = App.Run()
+		fmt.Println("UNEXPECTED: Run returned")
+		os.Exit(1)
+	}
+}
+
+func TestActivationPolicyConcurrentConvergence(t *testing.T) {
+	orig := activationPolicyString()
+	t.Cleanup(func() { setActivationPolicyString(orig) })
+
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			for j := range 20 {
+				if (n+j)%2 == 0 {
+					setActivationPolicyString("accessory")
+				} else {
+					setActivationPolicyString("regular")
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	setActivationPolicyString("prohibited")
+	if got := activationPolicyString(); got != "prohibited" {
+		t.Fatalf("activationPolicyString = %q, want prohibited", got)
 	}
 }

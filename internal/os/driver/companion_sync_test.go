@@ -1,6 +1,7 @@
 package driver_test
 
 import (
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -499,5 +500,76 @@ func TestCompanionTrackerPreservesManualResizeAcrossParentDrag(t *testing.T) {
 	wantMovedWH := driver.Rect{X: 782, Y: 160, Width: 450, Height: 310}
 	if comp.Bounds() != wantMovedWH {
 		t.Fatalf("after parent drag+resize expected 450x310 preserved, got %+v want %+v", comp.Bounds(), wantMovedWH)
+	}
+}
+
+func TestViewPlacementZeroFrameNoNaN(t *testing.T) {
+	vp := driver.ViewPlacement{
+		Frame:  driver.RectF{X: 10, Y: 20, W: 0, H: 100},
+		Clip:   driver.RectF{X: 0, Y: 0, W: 200, H: 200},
+		Width:  100,
+		Height: 100,
+		Radii:  [4]float64{8, 8, 8, 8},
+	}
+	sx, sy := vp.Scale()
+	if math.IsNaN(sx) || math.IsNaN(sy) || sx != 1 || sy != 1 {
+		t.Fatalf("Scale() on zero-width Frame = (%v, %v), want (1, 1)", sx, sy)
+	}
+	if vp.At(10, 20) {
+		t.Fatal("At() on zero-width Frame returned true, want false")
+	}
+	vx, vy := vp.ToView(10, 20)
+	if math.IsNaN(vx) || math.IsNaN(vy) || math.IsInf(vx, 0) || math.IsInf(vy, 0) {
+		t.Fatalf("ToView() on zero-width Frame produced non-finite coords (%v, %v)", vx, vy)
+	}
+}
+
+type reentrantVisibleWindow struct {
+	driver.Window
+	onIsVisible func()
+}
+
+func (w *reentrantVisibleWindow) IsVisible() bool {
+	if w.onIsVisible != nil {
+		w.onIsVisible()
+	}
+	return w.Window.IsVisible()
+}
+
+func TestCompanionTrackerOnParentFullScreenReleasesLockBeforeDriver(t *testing.T) {
+	setTestDisplays(t, []driver.Display{
+		{
+			ID:       1,
+			Primary:  true,
+			Bounds:   driver.Rect{X: 0, Y: 0, Width: 1440, Height: 900},
+			WorkArea: driver.Rect{X: 0, Y: 25, Width: 1440, Height: 875},
+		},
+	})
+	b, parent, comp, _, _ := newCompanionPair(t, true, driver.Rect{X: 200, Y: 100, Width: 600, Height: 420})
+	comp.Show()
+	var tr *driver.CompanionTracker
+	reentered := false
+	wrap := &reentrantVisibleWindow{
+		Window: comp,
+		onIsVisible: func() {
+			// Re-acquiring tr's lock inside IsVisible must not deadlock.
+			reentered = tr.Bounds().Width > 0
+		},
+	}
+	tr = driver.NewCompanionTracker(b, parent, wrap, driver.CompanionRight, driver.Size{Width: 320}, 2)
+	if !tr.OnParentFullScreen(true) {
+		t.Fatal("OnParentFullScreen(true) returned false")
+	}
+	if !reentered {
+		t.Fatal("reentrant IsInFullScreen inside IsVisible was not called or returned false")
+	}
+	if comp.IsVisible() {
+		t.Fatal("companion should be hidden during parent fullscreen")
+	}
+	if tr.OnParentFullScreen(false) {
+		t.Fatal("OnParentFullScreen(false) returned true")
+	}
+	if !comp.IsVisible() {
+		t.Fatal("companion should be restored after leaving parent fullscreen")
 	}
 }

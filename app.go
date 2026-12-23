@@ -80,17 +80,28 @@ func (a *Application) Run() error {
 	a.mu.Unlock()
 
 	b := backend()
+	initialPolicy := activationPolicyString()
 	if err := b.Init(appHandler{}, driver.AppOptions{
 		Name:             a.Name(),
-		ActivationPolicy: activationPolicyString(),
+		ActivationPolicy: initialPolicy,
 	}); err != nil {
 		a.mu.Lock()
 		a.running = false
 		a.mu.Unlock()
-		loop.shutdown()
+		loop.abort()
 		return err
 	}
 	a.initialized.Store(true)
+	policyMu.Lock()
+	policyInitialized = true
+	curPolicy := appPolicy
+	if curPolicy == "" {
+		curPolicy = "regular"
+	}
+	policyMu.Unlock()
+	if curPolicy != initialPolicy {
+		b.App().SetActivationPolicy(curPolicy)
+	}
 	// Settings made before Run, which the backend could not take yet.
 	if host.ThemeInvalidate != nil {
 		host.ThemeInvalidate()
@@ -204,18 +215,25 @@ func (a *Application) forceStop() {
 // Exit terminates the process immediately with the given exit code,
 // without emitting quit events or asking windows.
 func (a *Application) Exit(code int) {
-	onMain(func() {
-		beginDeferWindowStateSave()
-		withWindowsSnapshot(func(list []*Window) {
-			for _, w := range list {
-				w.destroy()
-			}
-		})
-		endDeferWindowStateSave()
-		saveWindowStates()
-		backendExiting()
-	})
+	if !a.initialized.Load() {
+		os.Exit(code)
+	}
+	onMain(a.exitCleanup)
 	os.Exit(code)
+}
+
+func (a *Application) exitCleanup() {
+	a.quitting = true
+	a.stopping = true
+	beginDeferWindowStateSave()
+	withWindowsSnapshot(func(list []*Window) {
+		for i := len(list) - 1; i >= 0; i-- {
+			list[i].destroy()
+		}
+	})
+	endDeferWindowStateSave()
+	saveWindowStates()
+	backendExiting()
 }
 
 // prepareQuit runs the quit sequence on the main thread and reports whether
@@ -229,20 +247,25 @@ func (a *Application) prepareQuitWith(reloading bool) bool {
 		return false
 	}
 	a.quitting = true
+	cancelQuit := func() {
+		a.quitting = false
+		a.relaunch, a.relaunchArgs = false, nil
+		fire(&a.onQuitCanceled)
+	}
 	before := &QuitEvent{Reloading: reloading}
 	fire1(&a.onBeforeQuit, before)
 	if a.sessionEnding || a.stopping || a.ended {
 		return false
 	}
 	if before.prevented {
-		a.quitting = false
-		fire(&a.onQuitCanceled)
+		cancelQuit()
 		return false
 	}
 	aborted := false
 	beginDeferWindowStateSave()
 	withWindowsSnapshot(func(list []*Window) {
-		for _, w := range list {
+		for i := len(list) - 1; i >= 0; i-- {
+			w := list[i]
 			if a.sessionEnding || a.stopping || a.ended {
 				return
 			}
@@ -258,8 +281,7 @@ func (a *Application) prepareQuitWith(reloading bool) bool {
 		return false
 	}
 	if aborted {
-		a.quitting = false
-		fire(&a.onQuitCanceled)
+		cancelQuit()
 		return false
 	}
 	will := &QuitEvent{Reloading: reloading}
@@ -268,8 +290,7 @@ func (a *Application) prepareQuitWith(reloading bool) bool {
 		return false
 	}
 	if will.prevented {
-		a.quitting = false
-		fire(&a.onQuitCanceled)
+		cancelQuit()
 		return false
 	}
 	// Providers are application-owned, independent of the windows just
@@ -293,10 +314,12 @@ func (a *Application) endSession() {
 	a.sessionEnding = true
 	a.quitting = true // the windows closing below do not quit
 	a.stopping = true // a Quit from a listener only asks the loop to stop
+	a.relaunch, a.relaunchArgs = false, nil
 	fire1(&a.onBeforeQuit, &QuitEvent{SessionEnding: true})
 	beginDeferWindowStateSave()
 	withWindowsSnapshot(func(list []*Window) {
-		for _, w := range list {
+		for i := len(list) - 1; i >= 0; i-- {
+			w := list[i]
 			if w.native != nil {
 				fire1(&w.onClose, &CloseEvent{Window: w})
 				w.destroy()
@@ -416,18 +439,27 @@ func (a *Application) Relaunch(args ...string) {
 		args = slices.Clone(args)
 	}
 	PostOnMain(func() {
-		a.relaunchArgs = args
+		if a.sessionEnding || a.ended {
+			return
+		}
 		if a.stopping {
 			a.relaunch = true
+			a.relaunchArgs = args
+			backend().App().AllowForeground()
 			backend().Quit()
 			return
 		}
+		if a.quitting {
+			a.relaunch = true
+			a.relaunchArgs = args
+			backend().App().AllowForeground()
+			return
+		}
 		a.relaunch = true
+		a.relaunchArgs = args
 		backend().App().AllowForeground()
 		if a.prepareQuit() {
 			a.stopLoop()
-		} else {
-			a.relaunch, a.relaunchArgs = false, nil
 		}
 	})
 }

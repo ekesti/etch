@@ -656,6 +656,9 @@ func (p *ViewPlacement) Size() (w, h float64) {
 // Scale returns how much Frame scales the view: 1, 1 unless a transform
 // scales it.
 func (p *ViewPlacement) Scale() (x, y float64) {
+	if p.Frame.W <= 0 || p.Frame.H <= 0 {
+		return 1, 1
+	}
 	w, h := p.Size()
 	if w <= 0 || h <= 0 {
 		return 1, 1
@@ -674,7 +677,7 @@ func (p *ViewPlacement) Rounded() bool { return p.Radii != [4]float64{} }
 
 // At reports whether the pointer at x, y hits the embedded view.
 func (p *ViewPlacement) At(x, y float64) bool {
-	if !p.Clip.Contains(x, y) {
+	if p.Frame.W <= 0 || p.Frame.H <= 0 || !p.Clip.Contains(x, y) {
 		return false
 	}
 	for _, c := range p.Covers {

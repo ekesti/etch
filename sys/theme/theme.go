@@ -78,11 +78,11 @@ func IsDark() bool {
 // ignoring any app-level SetSource(Light) or SetSource(Dark) override. It is
 // safe to call before App.Run (returning false when the backend is not ready).
 func SystemIsDark() bool {
-	if !hostReady() {
+	if host.Initialized == nil || !host.Initialized() || !hostReady() {
 		return false
 	}
 	return host.OnMainValue(func() bool {
-		if host.Backend == nil || host.Backend() == nil {
+		if host.Initialized == nil || !host.Initialized() || host.Backend == nil || host.Backend() == nil {
 			return false
 		}
 		th := host.Backend().Theme()

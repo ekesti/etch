@@ -78,8 +78,16 @@ func (w *Window) readyToShow() {
 type windowHandler struct{ w *Window }
 
 func (h *windowHandler) ShouldClose() bool {
+	if h.w.native == nil || h.w.closing {
+		return false
+	}
+	h.w.closing = true
+	defer func() { h.w.closing = false }()
 	e := &CloseEvent{Window: h.w}
 	fire1(&h.w.onClose, e)
+	if h.w.native == nil {
+		return false
+	}
 	if !e.prevented {
 		h.w.closeState()
 	}
@@ -88,15 +96,15 @@ func (h *windowHandler) ShouldClose() bool {
 
 func (h *windowHandler) Closed() {
 	w := h.w
-	if w.native == nil {
+	if w.closed || w.native == nil {
 		return
 	}
+	w.closed = true
 	w.cancelDataDrag()
 	w.detachContent()
-	w.native = nil
-	w.destroyed.Store(true)
 
 	windows.Lock()
+	w.native = nil
 	for i, x := range windows.list {
 		if x == w {
 			windows.list = append(windows.list[:i:i], windows.list[i+1:]...)
@@ -117,6 +125,7 @@ func (h *windowHandler) Closed() {
 		}
 	}
 	windows.Unlock()
+	w.destroyed.Store(true)
 
 	// Children close with their parent, which reports the last window
 	// once they are all gone.

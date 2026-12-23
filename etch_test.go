@@ -39,6 +39,9 @@ func TestMain(m *testing.M) {
 	if mode := os.Getenv("ETCH_TEST_END_SESSION"); mode != "" {
 		endSession(mode)
 	}
+	if mode := os.Getenv("ETCH_TEST_EXIT"); mode != "" {
+		exitTestMode(mode)
+	}
 	// A quit that a test lets through must not end the tests.
 	stopGrace = 0
 	if os.Getenv("ETCH_TEST_BEFORE_RUN") == "1" {

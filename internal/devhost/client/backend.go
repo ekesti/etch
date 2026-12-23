@@ -112,6 +112,7 @@ func NewBackend(addr string) *Backend {
 
 var (
 	_ driver.CapabilityBackend = (*Backend)(nil)
+	_ driver.StoppingBackend   = (*Backend)(nil)
 )
 
 const proxiedCapabilities = driver.CapLoginItem | driver.CapPreviewItem | driver.CapTrash | driver.CapRecentDocuments | driver.CapAppMenu | driver.CapWindowMenu
@@ -233,6 +234,19 @@ func (b *Backend) Quit() {
 	})
 	_ = b.writeMsg(proto.MsgQuit, nil)
 	b.closeConn()
+}
+
+// Stopping reports whether the remote host connection has closed or quit.
+func (b *Backend) Stopping() bool {
+	if b == nil || b.closed.Load() {
+		return true
+	}
+	select {
+	case <-b.quitCh:
+		return true
+	default:
+		return false
+	}
 }
 
 func (b *Backend) IsMainThread() bool {

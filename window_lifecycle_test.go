@@ -3,12 +3,14 @@ package etch
 import (
 	"errors"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"ekesti.dev/etch/internal/os/content"
 	"ekesti.dev/etch/internal/os/driver"
+	"ekesti.dev/etch/internal/os/host"
 	"ekesti.dev/etch/sys/transfer"
 )
 
@@ -180,5 +182,105 @@ func TestResolveDataDragPreservesExternalDataAfterDragOver(t *testing.T) {
 	}
 	if b, err := live.Data.Read(transfer.Text); err != nil || string(b) != "live" {
 		t.Fatalf("live Data.Read = %q, err=%v", b, err)
+	}
+}
+
+func TestShouldCloseReentrantGuard(t *testing.T) {
+	// 1. Re-entrant ShouldClose / Close inside OnClose must not recurse or stack overflow.
+	w, fw := testWindow(t, WindowOptions{Hidden: true})
+	var calls atomic.Int32
+	w.OnClose(func(e *CloseEvent) {
+		if calls.Add(1) == 1 {
+			if fw.H.ShouldClose() {
+				t.Error("reentrant ShouldClose returned true")
+			}
+			w.Close()
+		}
+		e.PreventDefault()
+	})
+	if onMainValue(fw.H.ShouldClose) {
+		t.Fatal("ShouldClose returned true despite PreventDefault")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("OnClose fired %d times, want 1", got)
+	}
+
+	// 2. If OnClose destroys the window synchronously, ShouldClose must return false.
+	w2, fw2 := testWindow(t, WindowOptions{Hidden: true})
+	w2.OnClose(func(e *CloseEvent) {
+		w2.Destroy()
+	})
+	if onMainValue(fw2.H.ShouldClose) {
+		t.Fatal("ShouldClose returned true after OnClose destroyed the window")
+	}
+	if !w2.IsDestroyed() {
+		t.Fatal("expected w2 to be destroyed")
+	}
+}
+
+func TestHostWindowsConcurrentWithCloseRace(t *testing.T) {
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					for _, wh := range host.Windows() {
+						_ = wh.Win
+						_ = wh.Native
+					}
+				}
+			}
+		}()
+	}
+
+	var detachSawDestroyed atomic.Bool
+	var detachSawEmptyTitle atomic.Bool
+	for range 25 {
+		w, err := NewWindow(WindowOptions{
+			Hidden: true,
+			Title:  "RaceWin",
+			Content: Content{attach: func(c *content.Conn) {
+				c.Detach = func() {
+					// SHELL-06 caveat: Detach must observe IsDestroyed()==false and intact title.
+					if w := c.Window; w != nil {
+						_ = w
+					}
+				}
+			}},
+		})
+		if err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("NewWindow: %v", err)
+		}
+		// Attach a check closure that captures w directly.
+		onMain(func() {
+			if c := w.conn.Load(); c != nil {
+				c.Detach = func() {
+					if w.IsDestroyed() {
+						detachSawDestroyed.Store(true)
+					}
+					if w.Title() != "RaceWin" {
+						detachSawEmptyTitle.Store(true)
+					}
+				}
+			}
+		})
+		w.Destroy()
+	}
+
+	close(stop)
+	wg.Wait()
+	if detachSawDestroyed.Load() {
+		t.Fatal("Detach observed IsDestroyed()==true prematurely")
+	}
+	if detachSawEmptyTitle.Load() {
+		t.Fatal("Detach observed cleared Title prematurely")
 	}
 }
