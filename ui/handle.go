@@ -233,7 +233,7 @@ func (h Node) RowColGap(row, col float32) Node {
 		}
 		if st := h.c.v.sty(h.id); st.GapRow != row || st.GapCol != col {
 			st.GapRow, st.GapCol = row, col
-			if h.c.v.hdr(h.id).FirstChild != 0 {
+			if h.c.v.hdr(h.id).FirstChild != 0 && (!h.c.v.inScopeBuild || h.c.v.hdr(h.id).Flags&nodeFlagReusedBuild == 0) {
 				h.c.v.invalidateChildScopeCaches(h.id)
 			}
 			h.c.v.markLayoutFacetDirty(h.id)
@@ -249,7 +249,7 @@ func (h Node) Align(main, cross Align) Node {
 		if st := h.c.v.sty(h.id); st.MainAlign != main || st.CrossAlign != cross {
 			crossChanged := st.CrossAlign != cross
 			st.MainAlign, st.CrossAlign = main, cross
-			if crossChanged && h.c.v.hdr(h.id).FirstChild != 0 {
+			if crossChanged && h.c.v.hdr(h.id).FirstChild != 0 && (!h.c.v.inScopeBuild || h.c.v.hdr(h.id).Flags&nodeFlagReusedBuild == 0) {
 				h.c.v.invalidateChildScopeCaches(h.id)
 			}
 			h.c.v.markLayoutFacetDirty(h.id)
@@ -439,7 +439,7 @@ func (h Node) Dir(d Dir) Node {
 		hdr := h.c.v.hdr(h.id)
 		if hdr.Dir != d {
 			hdr.Dir = d
-			if hdr.FirstChild != 0 {
+			if hdr.FirstChild != 0 && (!h.c.v.inScopeBuild || hdr.Flags&nodeFlagReusedBuild == 0) {
 				h.c.v.invalidateChildScopeCaches(h.id)
 			}
 			h.c.v.markLayoutFacetDirty(h.id)

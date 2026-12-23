@@ -285,16 +285,25 @@ func (v *Root) relayoutLocalSubtree(bid NodeID, vpW, vpH float32, allowFixed boo
 		return false
 	}
 	oldRect := v.box(bid).Rect
+	oldBaseline := v.box(bid).Baseline
 	c, st := v.cache(bid), v.sty(bid)
 	var availW, availH float32
 	var fw, fh, rtl bool
 	if c.arrFlags&memoValid != 0 {
 		availW, availH, fw, fh, rtl = c.arrAvailW, c.arrAvailH, c.arrFlags&memoForceW != 0, c.arrFlags&memoForceH != 0, c.arrFlags&memoRTL != 0
-		if v.isTransparentEmptyScope(bid) && (oldRect[2] > 0 || oldRect[3] > 0) {
-			return false
-		}
 		if v.hdr(bid).Kind == nodeScope {
+			scID := v.hdr(bid).OwnedScope
+			if scID == 0 || int(scID) >= len(v.scopes) || !v.scopes[scID].relayoutSigValid {
+				return false
+			}
+			ss := &v.scopes[scID]
+			if v.isTransparentEmptyScope(bid) != ss.relayoutEmpty || v.isEffectiveFloat(bid) != ss.relayoutFloat {
+				return false
+			}
 			effW, effH := v.effectiveAxis(bid, 0), v.effectiveAxis(bid, 1)
+			if effW != ss.relayoutEffW || effH != ss.relayoutEffH {
+				return false
+			}
 			if fw && effW.Kind() != SizeFill && !(effW.Kind() == SizeFixed && effW.Value() == availW) {
 				return false
 			}
@@ -315,7 +324,7 @@ func (v *Root) relayoutLocalSubtree(bid NodeID, vpW, vpH float32, allowFixed boo
 	v.restoreDeferWindow(prev)
 	newRect := v.box(bid).Rect
 	v.box(bid).Rect[0], v.box(bid).Rect[1] = oldRect[0], oldRect[1]
-	if newRect[2] != oldRect[2] || newRect[3] != oldRect[3] {
+	if newRect[2] != oldRect[2] || newRect[3] != oldRect[3] || v.box(bid).Baseline != oldBaseline {
 		v.hdr(bid).Dirty |= nodeDirtyLayout
 		c = v.cache(bid)
 		c.flags, c.arrFlags = 0, 0

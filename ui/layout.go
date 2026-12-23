@@ -96,11 +96,16 @@ func hasSizeLimits(st *layoutStyle) bool {
 		st.MinH.Kind() != SizeAuto || st.MaxH.Kind() != SizeAuto || st.Aspect > 0
 }
 
+const layoutUnbounded = float32(1e18)
+
 func resolveLimitBound(sz Size, avail, defVal float32) float32 {
 	if sz.Kind() == SizeFixed {
 		return max(sz.Value(), 0)
 	}
 	if sz.Kind() == SizePercent {
+		if avail >= layoutUnbounded {
+			return defVal
+		}
 		return max(avail*sz.Value(), 0)
 	}
 	return defVal
@@ -130,12 +135,34 @@ func (v *Root) sizeLimits(id NodeID, availW, availH float32) (minW, maxW, minH, 
 
 func clampConstraintSize(w, h, minW, maxW, minH, maxH, aspect float32, wFixed, hFixed bool) (float32, float32) {
 	if aspect > 0 {
-		if wFixed && !hFixed {
-			h = w / aspect
-		} else if hFixed && !wFixed {
-			w = h * aspect
-		} else if !wFixed && !hFixed && h > 0 {
-			w = h * aspect
+		switch {
+		case wFixed && !hFixed:
+			w = min(max(w, minW), maxW)
+			h = min(max(w/aspect, minH), maxH)
+			return w, h
+		case hFixed && !wFixed:
+			h = min(max(h, minH), maxH)
+			w = min(max(h*aspect, minW), maxW)
+			return w, h
+		case !wFixed && !hFixed:
+			tMinW := max(minW, minH*aspect)
+			tMaxW := min(maxW, maxH*aspect)
+			if tMaxW < minW {
+				tMaxW = minW
+			}
+			if tMinW > maxW {
+				tMinW = maxW
+			}
+			if w > 0 && h <= 0 {
+				w = min(max(w, tMinW), tMaxW)
+				h = w / aspect
+			} else if h > 0 {
+				w = min(max(h*aspect, tMinW), tMaxW)
+				h = w / aspect
+			} else if minW > 0 || minH > 0 {
+				w = min(max(tMinW, minW), maxW)
+				h = w / aspect
+			}
 		}
 	}
 	return min(max(w, minW), maxW), min(max(h, minH), maxH)
@@ -292,8 +319,8 @@ func (v *Root) layoutNodeAt(id NodeID, x, y, availW, availH float32, forceW, for
 	}
 
 	szW, szH := st.W, st.H
-	wFixed := forceW || szW.Kind() == SizeFixed || szW.Kind() == SizePercent || (szW.Kind() == SizeFill && availW > 0)
-	hFixed := forceH || szH.Kind() == SizeFixed || szH.Kind() == SizePercent || (szH.Kind() == SizeFill && availH > 0)
+	wFixed := forceW || szW.Kind() == SizeFixed || (szW.Kind() == SizePercent && availW < layoutUnbounded) || (szW.Kind() == SizeFill && availW > 0 && availW < layoutUnbounded)
+	hFixed := forceH || szH.Kind() == SizeFixed || (szH.Kind() == SizePercent && availH < layoutUnbounded) || (szH.Kind() == SizeFill && availH > 0 && availH < layoutUnbounded)
 	w, h := resolveFixedSize(szW, availW, forceW), resolveFixedSize(szH, availH, forceH)
 	if wFixed {
 		w = min(max(w, minW), maxW)
@@ -411,7 +438,8 @@ func (v *Root) layoutNodeAt(id NodeID, x, y, availW, availH float32, forceW, for
 				usedW, usedH, childBase, hasFloat = v.layoutGrid(id, rtl, insets, childInnerW, childInnerH, hugW || scrollH, hugH || scrollV)
 			default:
 				if custom := v.customs[id]; st.HasCustom && custom != nil {
-					usedW, usedH, childBase, hasFloat = v.layoutCustom(id, custom, rtl, insets, childInnerW, childInnerH, hugW || scrollH, hugH || scrollV, false)
+					solved = false
+					contentW, contentH, baseline, hasFloat = v.layoutCustomArrange(id, custom, x, y, &w, &h, minW, maxW, minH, maxH, aspect, wFixed, hFixed, scrollH, scrollV, rtl, insets, childInnerW, childInnerH)
 				} else {
 					solved = false
 					contentW, contentH, baseline, hasFloat = v.layoutBoxOrStack(id, x, y, &w, &h, minW, maxW, minH, maxH, aspect, wFixed, hFixed, forceW, forceH, scrollH, scrollV, rtl, insets, childInnerW, childInnerH, markPosDirty)
@@ -465,6 +493,15 @@ func (v *Root) layoutNodeAt(id NodeID, x, y, availW, availH float32, forceW, for
 	}
 	c := v.cache(id)
 	c.arrAvailW, c.arrAvailH, c.arrFlags = availW, availH, mf
+	if hdr := v.hdr(id); hdr.Kind == nodeScope && hdr.OwnedScope != 0 && int(hdr.OwnedScope) < len(v.scopes) {
+		ss := &v.scopes[hdr.OwnedScope]
+		ss.relayoutSigValid = true
+		ss.relayoutEmpty = v.isTransparentEmptyScope(id)
+		ss.relayoutFloat = v.isEffectiveFloat(id)
+		ss.relayoutEffW = v.effectiveAxis(id, 0)
+		ss.relayoutEffH = v.effectiveAxis(id, 1)
+		ss.relayoutBaseline = box.Baseline
+	}
 }
 
 func (v *Root) layoutBoxOrStack(
@@ -531,10 +568,58 @@ func (v *Root) layoutBoxOrStack(
 		if (alignBox && !markPos) || hugFillW || hugFillH {
 			v.layoutChildScratch = append(v.layoutChildScratch, layoutChildItem{id: ch, x: cr[0], y: cr[1], frozen: !markPos})
 		}
-		maxR, maxB = max(maxR, cr[0]+cr[2]), max(maxB, cr[1]+cr[3])
-		if firstBase < 0 {
-			if cb := v.nodeBaseline(ch); cb > 0 {
-				firstBase = cr[1] + cb
+		maxR = max(maxR, cr[0]+cr[2])
+		if !(hugFillW && !hugFillH) {
+			maxB = max(maxB, cr[1]+cr[3])
+			if firstBase < 0 {
+				if cb := v.nodeBaseline(ch); cb > 0 {
+					firstBase = cr[1] + cb
+				}
+			}
+		}
+	}
+
+	contentW = maxR + insets.Right
+	if !wFixed {
+		*w = min(max(contentW, minW), maxW)
+	}
+	if needFillPass2 && !wFixed {
+		finInnerW := max(*w-insets.Left-insets.Right, 0)
+		boxItems := v.layoutChildScratch[scratchBase:]
+		for i := range boxItems {
+			ch := boxItems[i].id
+			fillW := !scrollH && v.effectiveAxis(ch, 0).Kind() == SizeFill
+			fillH := !scrollV && v.effectiveAxis(ch, 1).Kind() == SizeFill
+			if !fillW || fillH {
+				continue
+			}
+			mayShiftAlign := false
+			if boxItems[i].frozen {
+				axV := crossAl
+				if cst := v.sty(ch); cst.HasAlignSelf {
+					axV = resolveAlign(cst.AlignSelf, crossAl)
+				}
+				mayShiftAlign = axV != AlignStart
+			}
+			if v.deferClipActive && (mayShiftAlign || insets.Top != 0 || insets.Left != 0) {
+				prev := v.saveDeferWindow()
+				if mayShiftAlign {
+					v.deferClipActive = false
+				} else {
+					v.shiftDeferWindow(insets.Left, insets.Top)
+				}
+				v.layoutNodeAt(ch, insets.Left, insets.Top, finInnerW, childInnerH, true, false, !boxItems[i].frozen, rtl)
+				v.restoreDeferWindow(prev)
+			} else {
+				v.layoutNodeAt(ch, insets.Left, insets.Top, finInnerW, childInnerH, true, false, !boxItems[i].frozen, rtl)
+			}
+			cr := v.box(ch).Rect
+			maxR = max(maxR, cr[0]+cr[2])
+			maxB = max(maxB, cr[1]+cr[3])
+			if firstBase < 0 {
+				if cb := v.nodeBaseline(ch); cb > 0 {
+					firstBase = cr[1] + cb
+				}
 			}
 		}
 	}
@@ -557,7 +642,8 @@ func (v *Root) layoutBoxOrStack(
 		for i := range boxItems {
 			ch := boxItems[i].id
 			fillW, fillH := !scrollH && v.effectiveAxis(ch, 0).Kind() == SizeFill, !scrollV && v.effectiveAxis(ch, 1).Kind() == SizeFill
-			if (!wFixed && fillW) || (!hFixed && fillH) {
+			needSecond := (!hFixed && fillH) || (!wFixed && fillW && v.box(ch).Rect[2] != finInnerW)
+			if needSecond {
 				mayShiftAlign := false
 				if boxItems[i].frozen {
 					axH, axV := mainAl, crossAl
@@ -803,6 +889,9 @@ func resolveAxis(sz Size, avail float32, forceFill bool) float32 {
 	case SizeFixed:
 		return max(sz.Value(), 0)
 	case SizePercent:
+		if avail >= layoutUnbounded {
+			return 0
+		}
 		return max(avail*sz.Value(), 0)
 	case SizeFill:
 		return max(avail, 0)

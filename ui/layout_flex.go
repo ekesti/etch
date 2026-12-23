@@ -59,25 +59,34 @@ func (v *Root) axisSizeLimits(ch NodeID, horizontal bool, availMain, availCross 
 	return mMin, mMax, cMin, cMax, aspect, true
 }
 
-func aspectMainSize(crossAxis Size, horizontal bool, availCross, mMin, mMax, cMin, cMax, aspect float32) (float32, bool) {
-	if aspect <= 0 || (crossAxis.Kind() != SizeFixed && crossAxis.Kind() != SizePercent) {
+func aspectMainSize(crossAxis Size, horizontal, crossFill, hugCross bool, availCross, mMin, mMax, cMin, cMax, aspect float32) (float32, bool) {
+	if aspect <= 0 {
 		return 0, false
 	}
-	cv := min(max(resolveAxis(crossAxis, availCross, false), cMin), cMax)
+	var cv float32
+	switch {
+	case crossAxis.Kind() == SizeFixed || (crossAxis.Kind() == SizePercent && availCross < layoutUnbounded):
+		cv = resolveAxis(crossAxis, availCross, false)
+	case crossFill && !hugCross && availCross < layoutUnbounded:
+		cv = max(availCross, 0)
+	default:
+		return 0, false
+	}
+	cv = min(max(cv, cMin), cMax)
 	if horizontal {
 		return min(max(cv*aspect, mMin), mMax), true
 	}
 	return min(max(cv/aspect, mMin), mMax), true
 }
 
-func resolveLinearMainSize(mainAxis, crossAxis Size, horizontal bool, availMain, availCross, mMin, mMax, cMin, cMax, aspect float32) (mainSz float32, fillMain bool) {
-	if mainAxis.Kind() == SizeFixed || mainAxis.Kind() == SizePercent {
+func resolveLinearMainSize(mainAxis, crossAxis Size, horizontal, crossFill, hugCross bool, availMain, availCross, mMin, mMax, cMin, cMax, aspect float32) (mainSz float32, fillMain bool) {
+	if mainAxis.Kind() == SizeFixed || (mainAxis.Kind() == SizePercent && availMain < layoutUnbounded) {
 		return min(max(resolveAxis(mainAxis, availMain, false), mMin), mMax), true
 	}
 	if mainAxis.Kind() == SizeFill {
 		return 0, false
 	}
-	if ams, ok := aspectMainSize(crossAxis, horizontal, availCross, mMin, mMax, cMin, cMax, aspect); ok {
+	if ams, ok := aspectMainSize(crossAxis, horizontal, crossFill, hugCross, availCross, mMin, mMax, cMin, cMax, aspect); ok {
 		return ams, true
 	}
 	return availMain, false
@@ -301,7 +310,7 @@ func (v *Root) layoutLinear(parent NodeID, horizontal, rtl bool, insets Edge, in
 	}
 
 	baseIdx := len(v.layoutChildScratch)
-	var fixedSum, totalFlex float32
+	var fixedSum, nonFlexSum, totalFlex float32
 	hasShrink := false
 
 	for ch := startCh; ch != 0; ch = v.hdr(ch).NextSibling {
@@ -331,22 +340,25 @@ func (v *Root) layoutLinear(parent NodeID, horizontal, rtl bool, insets Edge, in
 			totalFlex += it.flexW
 		case SizeFixed, SizePercent:
 			it.mainSize = min(max(resolveAxis(mainAxis, availMain, false), mMin), mMax)
+			nonFlexSum += it.mainSize
 		default:
-			if chHdr.FirstChild == 0 && !chSt.HasCustom && chHdr.Kind != nodeText && chHdr.Kind != nodeScope {
+			ca := crossAl
+			if chSt.HasAlignSelf {
+				ca = resolveAlign(chSt.AlignSelf, crossAl)
+			}
+			_, crossFill, _ := linearCrossParams(crossAxis, ca, hugCross, availCross)
+			if chHdr.FirstChild == 0 && !chSt.HasCustom && chHdr.Kind != nodeText && chHdr.Kind != nodeScope &&
+				chSt.Pad == (Edge{}) && !v.vis(ch).HasBorder && cAspect <= 0 {
 				it.mainSize = mMin
 			} else {
-				ca := crossAl
-				if chSt.HasAlignSelf {
-					ca = resolveAlign(chSt.AlignSelf, crossAl)
-				}
-				_, crossFill, _ := linearCrossParams(crossAxis, ca, hugCross, availCross)
 				mw, mh, _ := v.measureNode(ch, innerW, innerH, !horizontal && crossFill, horizontal && crossFill, rtl)
 				ms, _ := axisSplit(horizontal, mw, mh)
 				it.mainSize = min(max(ms, mMin), mMax)
 			}
-			if ams, ok := aspectMainSize(crossAxis, horizontal, availCross, mMin, mMax, cMin, cMax, cAspect); ok {
+			if ams, ok := aspectMainSize(crossAxis, horizontal, crossFill, hugCross, availCross, mMin, mMax, cMin, cMax, cAspect); ok {
 				it.mainSize = ams
 			}
+			nonFlexSum += it.mainSize
 		}
 		fixedSum += it.mainSize
 		if it.shrinkW > 0 {
@@ -369,7 +381,7 @@ func (v *Root) layoutLinear(parent NodeID, horizontal, rtl bool, insets Edge, in
 	// Freeze-and-redistribute flex loop for surplus (Fill) and deficit (Shrink) clamping.
 	rem := tailAvailMain - fixedSum - totalGaps
 	if totalFlex > 0 && rem > 1e-4 {
-		distributeFlexClamp(items, rem, true)
+		distributeFlexProportional(items, tailAvailMain-nonFlexSum-totalGaps)
 	} else if hasShrink && rem < -1e-4 {
 		distributeFlexClamp(items, -rem, false)
 	}
@@ -650,7 +662,7 @@ func (v *Root) layoutLinearHugMain(parent NodeID, horizontal, rtl bool, insets E
 
 		mMin, mMax, cMin, cMax, cAspect, hasExtra := v.axisSizeLimits(ch, horizontal, availMain, availCross)
 		prevRect := v.box(ch).Rect
-		mainSz, fillMain := resolveLinearMainSize(mainAxis, crossAxis, horizontal, availMain, availCross, mMin, mMax, cMin, cMax, cAspect)
+		mainSz, fillMain := resolveLinearMainSize(mainAxis, crossAxis, horizontal, crossFill, hugCross, availMain, availCross, mMin, mMax, cMin, cMax, cAspect)
 		provisionalPos := needFixup || hasMainFlex
 		deferred := false
 		if (!hasExtra || cAspect == 0) && !provisionalPos {
@@ -788,6 +800,45 @@ func (v *Root) layoutLinearHugMain(parent NodeID, horizontal, rtl bool, insets E
 	outBaseline = v.finalizeLinearFixup(items, insets, horizontal, rtl, hugCross, availCross, finalCross, gap, startMain, leadExtra, stepExtra, finalMain, startCross, crossAl, maxAscentBase, hasBaselineChild, true, outBaseline)
 	v.layoutChildScratch = v.layoutChildScratch[:baseIdx]
 	return usedMain, maxCross, outBaseline, hasFloat
+}
+
+func distributeFlexProportional(items []layoutChildItem, avail float32) {
+	rem := max(avail, 0)
+	for iter := 0; iter < len(items); iter++ {
+		var wSum float32
+		for i := range items {
+			if it := &items[i]; !it.frozen && it.flexW > 0 {
+				wSum += it.flexW
+			}
+		}
+		if wSum <= 0 {
+			return
+		}
+		unit := rem / wSum
+		clamped := false
+		for i := range items {
+			it := &items[i]
+			if it.frozen || it.flexW <= 0 {
+				continue
+			}
+			want := unit * it.flexW
+			if want < it.mainMin {
+				it.mainSize, it.frozen, clamped = it.mainMin, true, true
+				rem = max(rem-it.mainMin, 0)
+			} else if want > it.mainMax {
+				it.mainSize, it.frozen, clamped = it.mainMax, true, true
+				rem = max(rem-it.mainMax, 0)
+			}
+		}
+		if !clamped {
+			for i := range items {
+				if it := &items[i]; !it.frozen && it.flexW > 0 {
+					it.mainSize = max(unit*it.flexW, 0)
+				}
+			}
+			return
+		}
+	}
 }
 
 func distributeFlexClamp(items []layoutChildItem, amount float32, surplus bool) {

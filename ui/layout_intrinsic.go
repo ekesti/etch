@@ -7,6 +7,12 @@ import (
 	"ekesti.dev/etch/gfx/text"
 )
 
+type intrCacheKey struct {
+	id     NodeID
+	availH uint32
+	rtl    bool
+}
+
 func (v *Root) measureNode(id NodeID, availW, availH float32, forceW, forceH, parentRTL bool) (w, h, baseline float32) {
 	w, h, baseline, _, _ = v.measureNodeIndep(id, availW, availH, forceW, forceH, parentRTL)
 	return w, h, baseline
@@ -77,8 +83,8 @@ func (v *Root) measureNodeIndep(id NodeID, availW, availH float32, forceW, force
 	fitW := false
 
 	if hdr.Kind == nodeText {
-		wFixed := forceW || szW.Kind() == SizeFixed || szW.Kind() == SizePercent
-		hFixed := forceH || szH.Kind() == SizeFixed || szH.Kind() == SizePercent
+		wFixed := forceW || szW.Kind() == SizeFixed || (szW.Kind() == SizePercent && availW < layoutUnbounded)
+		hFixed := forceH || szH.Kind() == SizeFixed || (szH.Kind() == SizePercent && availH < layoutUnbounded)
 		textAvailW := max(availW, 0)
 		if wFixed {
 			textAvailW = min(max(resolveFixedSize(szW, availW, forceW), minW), maxW)
@@ -88,10 +94,10 @@ func (v *Root) measureNodeIndep(id NodeID, availW, availH float32, forceW, force
 		mw, mh, tBase := v.measureTextNodeProbe(id, max(textAvailW-insets.Left-insets.Right, 0), rtl)
 		w, h = mw+insets.Left+insets.Right, mh+insets.Top+insets.Bottom
 		if wFixed {
-			w = resolveFixedSize(szW, availW, forceW)
+			w = min(max(resolveFixedSize(szW, availW, forceW), minW), maxW)
 		}
 		if hFixed {
-			h = resolveFixedSize(szH, availH, forceH)
+			h = min(max(resolveFixedSize(szH, availH, forceH), minH), maxH)
 		}
 		w, h = clampConstraintSize(w, h, minW, maxW, minH, maxH, aspect, wFixed, hFixed)
 		if tBase > 0 {
@@ -125,14 +131,21 @@ func (v *Root) measureNodeIndep(id NodeID, availW, availH float32, forceW, force
 		return w, h, baseline, indepW, indepH
 	}
 
-	wKnown := forceW || szW.Kind() == SizeFixed || szW.Kind() == SizePercent
-	hKnown := forceH || szH.Kind() == SizeFixed || szH.Kind() == SizePercent
+	wKnown := forceW || szW.Kind() == SizeFixed || (szW.Kind() == SizePercent && availW < layoutUnbounded)
+	hKnown := forceH || szH.Kind() == SizeFixed || (szH.Kind() == SizePercent && availH < layoutUnbounded)
 	w, h = -1, -1
 	if wKnown {
 		w = min(max(resolveFixedSize(szW, availW, forceW), minW), maxW)
 	}
 	if hKnown {
 		h = min(max(resolveFixedSize(szH, availH, forceH), minH), maxH)
+	}
+	if aspect > 0 {
+		if wKnown && !hKnown {
+			h, hKnown = min(max(w/aspect, minH), maxH), true
+		} else if hKnown && !wKnown {
+			w, wKnown = min(max(h*aspect, minW), maxW), true
+		}
 	}
 	if w >= 0 && h >= 0 {
 		w, h = clampConstraintSize(w, h, minW, maxW, minH, maxH, aspect, true, true)
@@ -148,6 +161,26 @@ func (v *Root) measureNodeIndep(id NodeID, availW, availH float32, forceW, force
 	}
 	if h >= 0 {
 		innerAvailH = max(h-insets.Top-insets.Bottom, 0)
+	}
+	var scrollAxes ScrollAxes
+	if st.HasScroll {
+		if sn := v.scrolls[id]; sn != nil {
+			scrollAxes = sn.opts.Axes
+			if scrollAxes == ScrollNone {
+				scrollAxes = ScrollVertical
+			}
+		} else {
+			scrollAxes = ScrollVertical
+		}
+	}
+	scrollH, scrollV := scrollAxes&ScrollHorizontal != 0, scrollAxes&ScrollVertical != 0
+	const scrollUnbounded = float32(1e6)
+	childAvailW, childAvailH := innerAvailW, innerAvailH
+	if scrollH {
+		childAvailW = scrollUnbounded
+	}
+	if scrollV {
+		childAvailH = scrollUnbounded
 	}
 
 	var cwSum, chSum, cwMax, chMax float32
@@ -240,7 +273,7 @@ func (v *Root) measureNodeIndep(id NodeID, availW, availH float32, forceW, force
 	default:
 		if st.HasCustom {
 			if custom := v.customs[id]; custom != nil {
-				cw, ch, cb, _ := v.layoutCustom(id, custom, rtl, insets, innerAvailW, innerAvailH, w < 0, h < 0, true)
+				cw, ch, cb, _ := v.layoutCustomMeasure(id, custom, rtl, insets, childAvailW, childAvailH, w < 0 || scrollH, h < 0 || scrollV)
 				if w < 0 {
 					w = cw + insets.Left + insets.Right
 				}
@@ -274,21 +307,24 @@ func (v *Root) measureNodeIndep(id NodeID, availW, availH float32, forceW, force
 			}
 			switch lk {
 			case nodeRow:
-				return false, h >= 0 && (eh == SizeFill || (ca == AlignStretch && eh == SizeAuto))
+				return false, !scrollV && h >= 0 && (eh == SizeFill || (ca == AlignStretch && eh == SizeAuto))
 			case nodeCol:
-				return w >= 0 && (ew == SizeFill || (ca == AlignStretch && ew == SizeAuto)), false
+				return !scrollH && w >= 0 && (ew == SizeFill || (ca == AlignStretch && ew == SizeAuto)), false
 			default:
-				return !st.HasScroll && w >= 0 && ew == SizeFill, !st.HasScroll && h >= 0 && eh == SizeFill
+				return !scrollH && w >= 0 && ew == SizeFill, !scrollV && h >= 0 && eh == SizeFill
 			}
 		}
 		horizontal := lk == nodeRow
-		mainKnown := (horizontal && w >= 0) || (lk == nodeCol && h >= 0)
-		gap, availMain, axis := gapRow, innerAvailH, 1
+		mainKnown := (horizontal && w >= 0 && !scrollH) || (lk == nodeCol && h >= 0 && !scrollV)
+		gap, availMain, availCross, axis := gapRow, childAvailH, childAvailW, 1
 		if horizontal {
-			gap, availMain, axis = gapCol, innerAvailW, 0
+			gap, availMain, availCross, axis = gapCol, childAvailW, childAvailH, 0
 		}
-		var nonFlexMain, flexWeightSum float32
-		hasFlexMain := false
+		var mBuf [8]layoutChildItem
+		mItems := mBuf[:0]
+		useLinearSolve := (lk == nodeRow || lk == nodeCol) && mainKnown && availMain < layoutUnbounded
+		var fixedSum, nonFlexMain, flexWeightSum float32
+		hasShrink := false
 		for ch := hdr.FirstChild; ch != 0; ch = v.hdr(ch).NextSibling {
 			if lk == nodeRow || lk == nodeCol {
 				if fl := v.activeForListAt(id, ch); fl != nil && fl.horizontal == horizontal {
@@ -308,7 +344,7 @@ func (v *Root) measureNodeIndep(id NodeID, availW, availH float32, forceW, force
 									return
 								}
 								cfw, cfh := childForce(fid)
-								fcw, fch, fcb, _, _ := v.measureNodeIndep(fid, innerAvailW, innerAvailH, cfw, cfh, rtl)
+								fcw, fch, fcb, _, _ := v.measureNodeIndep(fid, childAvailW, childAvailH, cfw, cfh, rtl)
 								_, fc := axisSplit(horizontal, fcw, fch)
 								flCross = max(flCross, fc)
 								if firstBase < 0 && fcb > 0 {
@@ -340,13 +376,13 @@ func (v *Root) measureNodeIndep(id NodeID, availW, availH float32, forceW, force
 							}
 						}
 						cnt++
+						fixedSum += flMain
+						nonFlexMain += flMain
 						if horizontal {
 							cwSum += flMain
-							nonFlexMain += flMain
 							chMax = max(chMax, flCross)
 						} else {
 							chSum += flMain
-							nonFlexMain += flMain
 							cwMax = max(cwMax, flCross)
 						}
 						allIndepW, allIndepH = false, false
@@ -359,59 +395,71 @@ func (v *Root) measureNodeIndep(id NodeID, availW, availH float32, forceW, force
 				continue
 			}
 			cnt++
-			if mainKnown {
-				if ma := v.effectiveAxis(ch, axis); ma.Kind() == SizeFill {
-					flexWeightSum += max(ma.Value(), 0)
-					hasFlexMain = true
-					continue
-				}
-			}
-			cfw, cfh := childForce(ch)
-			cw, chSz, cb, ciW, ciH := v.measureNodeIndep(ch, innerAvailW, innerAvailH, cfw, cfh, rtl)
-			recordChild(cw, chSz, cb, ciW, ciH)
-			if horizontal {
-				nonFlexMain += cw
-			} else {
-				nonFlexMain += chSz
-			}
-		}
-		if hasFlexMain {
-			remMain := max(availMain-nonFlexMain-max(float32(cnt-1), 0)*max(gap, 0), 0)
-			for ch := hdr.FirstChild; ch != 0; ch = v.hdr(ch).NextSibling {
-				if lk == nodeRow || lk == nodeCol {
-					if fl := v.activeForListAt(id, ch); fl != nil && fl.horizontal == horizontal {
-						ch = fl.nodes[len(fl.nodes)-1]
-						continue
-					}
-				}
-				if v.hdr(ch).Flags&nodeFlagCollapsed != 0 || v.isEffectiveFloat(ch) || v.isTransparentEmptyScope(ch) {
-					continue
-				}
+			if useLinearSolve {
 				ma := v.effectiveAxis(ch, axis)
-				if ma.Kind() != SizeFill {
-					continue
-				}
-				share := float32(0)
-				if flexWeightSum > 0 && availMain < 1e8 {
-					share = remMain * (max(ma.Value(), 0) / flexWeightSum)
-				}
-				if hasSizeLimits(v.sty(ch)) {
-					cMinW, cMaxW, cMinH, cMaxH, _ := v.sizeLimits(ch, innerAvailW, innerAvailH)
-					if horizontal {
-						share = min(max(share, cMinW), cMaxW)
-					} else {
-						share = min(max(share, cMinH), cMaxH)
+				mMin, mMax, _, _, _, _ := v.axisSizeLimits(ch, horizontal, availMain, availCross)
+				sw := v.effectiveShrinkWeight(ch, horizontal)
+				if ma.Kind() == SizeFill {
+					fw := max(ma.Value(), 0)
+					if sw == 0 {
+						sw = fw
 					}
+					flexWeightSum += fw
+					fixedSum += mMin
+					if sw > 0 {
+						hasShrink = true
+					}
+					mItems = append(mItems, layoutChildItem{
+						id: ch, mainSize: mMin, mainMin: mMin, mainMax: mMax, flexW: fw, shrinkW: sw, keepMain: true,
+					})
+					continue
 				}
 				cfw, cfh := childForce(ch)
-				if horizontal {
-					cw, chSz, cb, ciW, ciH := v.measureNodeIndep(ch, share, innerAvailH, availMain < 1e8, cfh, rtl)
-					allIndepW = false
-					recordChild(cw, chSz, cb, ciW, ciH)
+				cw, chSz, cb, ciW, ciH := v.measureNodeIndep(ch, childAvailW, childAvailH, cfw, cfh, rtl)
+				allIndepW, allIndepH = allIndepW && ciW, allIndepH && ciH
+				ms, cs := axisSplit(horizontal, cw, chSz)
+				fixedSum += ms
+				nonFlexMain += ms
+				if sw > 0 {
+					hasShrink = true
+				}
+				mItems = append(mItems, layoutChildItem{
+					id: ch, mainSize: ms, crossSz: cs, baseline: cb, mainMin: mMin, mainMax: mMax, shrinkW: sw, x: ms,
+				})
+				continue
+			}
+			cfw, cfh := childForce(ch)
+			cw, chSz, cb, ciW, ciH := v.measureNodeIndep(ch, childAvailW, childAvailH, cfw, cfh, rtl)
+			recordChild(cw, chSz, cb, ciW, ciH)
+		}
+		if useLinearSolve && len(mItems) > 0 {
+			totalGaps := max(float32(cnt-1), 0) * max(gap, 0)
+			rem := availMain - fixedSum - totalGaps
+			if flexWeightSum > 0 && rem > 1e-4 {
+				distributeFlexProportional(mItems, availMain-nonFlexMain-totalGaps)
+			} else if hasShrink && rem < -1e-4 {
+				distributeFlexClamp(mItems, -rem, false)
+			}
+			for i := range mItems {
+				it := &mItems[i]
+				if it.keepMain || math.Abs(float64(it.mainSize-it.x)) > 1e-4 {
+					cfw, cfh := childForce(it.id)
+					if horizontal {
+						cw, chSz, cb, ciW, ciH := v.measureNodeIndep(it.id, it.mainSize, childAvailH, true, cfh, rtl)
+						allIndepW = false
+						recordChild(cw, chSz, cb, ciW, ciH)
+					} else {
+						cw, chSz, cb, ciW, ciH := v.measureNodeIndep(it.id, childAvailW, it.mainSize, cfw, true, rtl)
+						allIndepH = false
+						recordChild(cw, chSz, cb, ciW, ciH)
+					}
 				} else {
-					cw, chSz, cb, ciW, ciH := v.measureNodeIndep(ch, innerAvailW, share, cfw, availMain < 1e8, rtl)
-					allIndepH = false
-					recordChild(cw, chSz, cb, ciW, ciH)
+					cw, chSz := axisSplit(horizontal, it.mainSize, it.crossSz)
+					if firstBase < 0 && it.baseline > 0 {
+						firstBase = insets.Top + it.baseline
+					}
+					cwSum, chSum = cwSum+cw, chSum+chSz
+					cwMax, chMax = max(cwMax, cw), max(chMax, chSz)
 				}
 			}
 		}
@@ -419,7 +467,7 @@ func (v *Root) measureNodeIndep(id NodeID, availW, availH float32, forceW, force
 			indepW = indepW && allIndepW && (aspect <= 0 || allIndepH)
 		}
 		if !hFixedOwn {
-			indepH = indepH && allIndepH && allIndepW
+			indepH = indepH && allIndepH
 		}
 		outW, outH := cwMax, chMax
 		if lk == nodeRow {
@@ -471,6 +519,29 @@ func (v *Root) intrinsicWidths(id NodeID, availH float32, parentRTL bool) (minW,
 		return 0, 0
 	}
 	rtl := v.resolveRTL(id, parentRTL)
+	canCache := hdr.Dirty&nodeDirtyAnyLayout == 0 || hdr.Dirty&nodeDirtyCacheCleared != 0
+	var key intrCacheKey
+	if canCache && v.layoutGen != 0 {
+		if v.intrCacheGen != v.layoutGen {
+			if len(v.intrCache) > 0 {
+				clear(v.intrCache)
+			}
+			v.intrCacheGen = v.layoutGen
+		}
+		key = intrCacheKey{id: id, availH: math.Float32bits(availH), rtl: rtl}
+		if hit, ok := v.intrCache[key]; ok {
+			return hit[0], hit[1]
+		}
+	}
+	store := func(mn, mx float32) (float32, float32) {
+		if canCache && v.layoutGen != 0 {
+			if v.intrCache == nil {
+				v.intrCache = make(map[intrCacheKey][2]float32, 16)
+			}
+			v.intrCache[key] = [2]float32{mn, mx}
+		}
+		return mn, mx
+	}
 	var insets Edge
 	if v.sty(id).Pad != (Edge{}) || v.vis(id).HasBorder {
 		insets = v.nodeContentInsets(id, rtl)
@@ -484,7 +555,7 @@ func (v *Root) intrinsicWidths(id NodeID, availH float32, parentRTL bool) (minW,
 	if hdr.Kind == nodeText {
 		if szW := v.sty(id).W; szW.Kind() == SizeFixed {
 			fw := min(max(szW.Value(), cMinW), cMaxW)
-			return fw, fw
+			return store(fw, fw)
 		}
 		if tx := v.nodeText(id); tx != nil && v.textSys != nil {
 			if tx.src != nil && len(tx.spans) == 0 && effectiveMaxLines(tx.opts) == 0 {
@@ -505,9 +576,9 @@ func (v *Root) intrinsicWidths(id NodeID, availH float32, parentRTL bool) (minW,
 				}
 				maxW = min(max(dl.Width()+insets.Left+insets.Right, cMinW), cMaxW)
 				if tx.opts.NoWrap {
-					return maxW, maxW
+					return store(maxW, maxW)
 				}
-				return min(max(insets.Left+insets.Right, cMinW), cMaxW), maxW
+				return store(min(max(insets.Left+insets.Right, cMinW), cMaxW), maxW)
 			}
 			params := v.textParamsForRTL(tx, 0, rtl)
 			if tx.src != nil && tx.src.Version() != tx.srcVer {
@@ -516,12 +587,12 @@ func (v *Root) intrinsicWidths(id NodeID, availH float32, parentRTL bool) (minW,
 			minTW, maxTW := v.textSys.IntrinsicWidths(params)
 			minW = min(max(minTW+insets.Left+insets.Right, cMinW), cMaxW)
 			maxW = min(max(maxTW+insets.Left+insets.Right, cMinW), cMaxW)
-			return minW, maxW
+			return store(minW, maxW)
 		}
 	}
 
 	mw, _, _ := v.measureNode(id, math.MaxFloat32, availH, false, false, parentRTL)
-	return mw, mw
+	return store(mw, mw)
 }
 
 func effectiveMaxLines(o TextOpts) int {

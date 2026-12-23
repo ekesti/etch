@@ -48,11 +48,6 @@ func (v *Root) layoutWrap(parent NodeID, rtl bool, insets Edge, innerW, innerH f
 	}
 
 	wrapLimit := innerW
-	if hugW && st.W.Kind() != SizePercent {
-		if _, mW, _, _, _ := v.sizeLimits(parent, innerW+insets.Left+insets.Right, innerH+insets.Top+insets.Bottom); mW < math.MaxFloat32 {
-			wrapLimit = max(mW-insets.Left-insets.Right, 0)
-		}
-	}
 
 	for start := 0; start < len(items); {
 		lineW, end := items[start].mainSize, start+1
@@ -79,16 +74,19 @@ func (v *Root) layoutWrap(parent NodeID, rtl bool, insets Edge, innerW, innerH f
 				}
 			}
 		}
-		maxLineW = max(maxLineW, ln.mainUsed)
-		var maxBase, maxDesc float32
+		var maxBase, maxDesc, actualMain float32
 		hasBase := false
 		for i := ln.start; i < ln.end; i++ {
 			it := &items[i]
 			prevRect := v.box(it.id).Rect
 			it.x, it.y = prevRect[0], prevRect[1]
+			pass1H := innerH
+			if v.effectiveAxis(it.id, 1).Kind() == SizeFill {
+				pass1H = 0
+			}
 			prevDef := v.saveDeferWindow()
 			v.deferClipActive = false
-			v.layoutNodeAt(it.id, 0, 0, it.mainSize, innerH, true, false, false, rtl)
+			v.layoutNodeAt(it.id, 0, 0, it.mainSize, pass1H, true, false, false, rtl)
 			v.restoreDeferWindow(prevDef)
 			cr := v.box(it.id).Rect
 			it.mainSize, it.crossSz, it.baseline = cr[2], cr[3], v.nodeBaseline(it.id)
@@ -96,6 +94,10 @@ func (v *Root) layoutWrap(parent NodeID, rtl bool, insets Edge, innerW, innerH f
 				it.baseline = cr[3]
 			}
 			it.frozen = prevRect[2] != cr[2] || prevRect[3] != cr[3]
+			if i > ln.start {
+				actualMain += colGap
+			}
+			actualMain += it.mainSize
 			ca := crossAl
 			if v.sty(it.id).HasAlignSelf {
 				ca = resolveAlign(v.sty(it.id).AlignSelf, crossAl)
@@ -106,6 +108,8 @@ func (v *Root) layoutWrap(parent NodeID, rtl bool, insets Edge, innerW, innerH f
 				ln.crossSize = max(ln.crossSize, it.crossSz)
 			}
 		}
+		ln.mainUsed = actualMain
+		maxLineW = max(maxLineW, ln.mainUsed)
 		if hasBase {
 			ln.maxBase, ln.crossSize = maxBase, max(ln.crossSize, maxBase+maxDesc)
 		}
@@ -142,13 +146,27 @@ func (v *Root) layoutWrap(parent NodeID, rtl bool, insets Edge, innerW, innerH f
 			if v.sty(it.id).HasAlignSelf {
 				ca = resolveAlign(v.sty(it.id).AlignSelf, crossAl)
 			}
-			offY := crossAlignOffset(ca, it.crossSz, ln.crossSize)
-			if ca == AlignBaseline && ln.maxBase > 0 {
-				offY = ln.maxBase - it.baseline
-			}
+			szH := v.effectiveAxis(it.id, 1)
+			wantStretch := szH.Kind() == SizeFill || (ca == AlignStretch && szH.Kind() == SizeAuto)
 			px := curX
 			if rtl {
 				px = insets.Left + (targetW - (curX - insets.Left + it.mainSize))
+			}
+			if wantStretch && ln.crossSize > 0 && it.crossSz != ln.crossSize {
+				prevDef := v.saveDeferWindow()
+				v.deferClipActive = false
+				v.layoutNodeAt(it.id, px, curY, it.mainSize, ln.crossSize, true, true, false, rtl)
+				v.restoreDeferWindow(prevDef)
+				cr := v.box(it.id).Rect
+				it.crossSz = cr[3]
+				it.baseline = v.nodeBaseline(it.id)
+				if it.baseline <= 0 {
+					it.baseline = cr[3]
+				}
+			}
+			offY := crossAlignOffset(ca, it.crossSz, ln.crossSize)
+			if ca == AlignBaseline && ln.maxBase > 0 {
+				offY = ln.maxBase - it.baseline
 			}
 			v.box(it.id).Rect[0], v.box(it.id).Rect[1] = px, curY+offY
 			curX += it.mainSize
@@ -157,9 +175,9 @@ func (v *Root) layoutWrap(parent NodeID, rtl bool, insets Edge, innerW, innerH f
 	}
 
 	if lines[0].maxBase > 0 {
-		outBaseline = insets.Top + lines[0].maxBase
+		outBaseline = insets.Top + lineLeadY + lines[0].maxBase
 	} else if base0 := v.nodeBaseline(items[0].id); base0 > 0 {
-		outBaseline = insets.Top + base0
+		outBaseline = v.box(items[0].id).Rect[1] + base0
 	}
 	v.layoutChildScratch, v.layoutLineScratch = v.layoutChildScratch[:childBase], v.layoutLineScratch[:lineBase]
 	return usedW, usedH, outBaseline, hasFloat

@@ -384,9 +384,15 @@ type scopeSlot struct {
 	forList         *forList
 	forIdx          int32
 	forExt          float32
-	building        bool
-	hasPresenceFrom bool
-	localCtxDelta   []contextEntry
+	building         bool
+	hasPresenceFrom  bool
+	relayoutSigValid bool
+	relayoutEmpty    bool
+	relayoutFloat    bool
+	relayoutEffW     Size
+	relayoutEffH     Size
+	relayoutBaseline float32
+	localCtxDelta    []contextEntry
 	ctxReads        []ctxReadSnap
 	ctxSubtreeReads []ctxReadSnap
 	extTargets      []extTargetEntry

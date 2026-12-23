@@ -899,8 +899,8 @@ func (v *Root) deferForItem(fl *forList, k int, horizontal bool, kPos, startCros
 			}
 			mainAxis, crossAxis := v.linearChildAxes(ch, horizontal)
 			mMin, mMax, cMin, cMax, cAspect, _ := v.axisSizeLimits(ch, horizontal, kExt, availCross)
-			mainSz, fillMain := resolveLinearMainSize(mainAxis, crossAxis, horizontal, kExt, availCross, mMin, mMax, cMin, cMax, cAspect)
 			_, crossFill, pass1CrossAvail := linearCrossParams(crossAxis, ca, hugCross, availCross)
+			mainSz, fillMain := resolveLinearMainSize(mainAxis, crossAxis, horizontal, crossFill, hugCross, kExt, availCross, mMin, mMax, cMin, cMax, cAspect)
 			v.layoutAxisChild(ch, horizontal, kPos, startCross, mainSz, pass1CrossAvail, fillMain, crossFill, true, v.parentRTL(ch))
 			cr := v.box(ch).Rect
 			cMain, cCross := axisSplit(horizontal, cr[2], cr[3])
@@ -1022,8 +1022,8 @@ func (v *Root) layoutForListLinear(
 		}
 		mainAxis, crossAxis := v.linearChildAxes(ch, horizontal)
 		mMin, mMax, cMin, cMax, cAspect, _ := v.axisSizeLimits(ch, horizontal, availMain, availCross)
-		mainSz, fillMain := resolveLinearMainSize(mainAxis, crossAxis, horizontal, availMain, availCross, mMin, mMax, cMin, cMax, cAspect)
 		_, crossFill, pass1CrossAvail := linearCrossParams(crossAxis, ca, hugCross, availCross)
+		mainSz, fillMain := resolveLinearMainSize(mainAxis, crossAxis, horizontal, crossFill, hugCross, availMain, availCross, mMin, mMax, cMin, cMax, cAspect)
 
 		v.layoutAxisChild(ch, horizontal, curPos, startCross, mainSz, pass1CrossAvail, fillMain, crossFill, true, rtl)
 

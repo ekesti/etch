@@ -601,6 +601,10 @@ func (v *Root) popParentMode(c *Ctx, stashInOuter bool) {
 			(curSparse&sparseGrid != 0 && hashGrid(v.grids[rc.id]) != rc.sparseGridHash)
 		if *curSty != rc.sty || rn.Dir != rc.dir || curLayoutFlags != rc.layoutFlags || borderChanged || gridChanged {
 			v.markNodeDirty(rc.id, nodeDirtyLayout)
+			if rn.FirstChild != 0 && (curSty.GapRow != rc.sty.GapRow || curSty.GapCol != rc.sty.GapCol ||
+				curSty.CrossAlign != rc.sty.CrossAlign || curSty.HasCustom != rc.sty.HasCustom || rn.Dir != rc.dir) {
+				v.invalidateChildScopeCaches(rc.id)
+			}
 		}
 		sparseVisChanged := (curSparse^rc.prevSparse)&sparseVisualCheckMask != 0 ||
 			(curSparse&sparseVisualCheckMask != 0 && v.hashSparseVisuals(rc.id, curSparse) != rc.sparseVisHash)

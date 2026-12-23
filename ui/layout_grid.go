@@ -3,14 +3,17 @@ package ui
 import "math"
 
 type gridTrackState struct {
-	kind     TrackKind
-	minVal   float32
-	maxVal   float32
-	fr       float32
-	fitLimit float32
-	size     float32
-	pos      float32
-	frozen   bool
+	kind       TrackKind
+	minVal     float32
+	maxVal     float32
+	fr         float32
+	fitLimit   float32
+	size       float32
+	pos        float32
+	maxAscent  float32
+	maxDescent float32
+	hasBase    bool
+	frozen     bool
 }
 
 type gridItemState struct {
@@ -175,7 +178,9 @@ func resolveGridTracks(tracks []gridTrackState, avail, gap float32, hug, hasFr b
 		case TrackKindMinMax:
 			tr.size = tr.minVal
 			nonFrBase += tr.size
-			totalDesiredAuto += max(tr.maxVal-tr.minVal, 0)
+			if !hasFr {
+				totalDesiredAuto += max(tr.maxVal-tr.minVal, 0)
+			}
 		case TrackKindAuto:
 			tr.size = tr.maxVal
 			nonFrBase += tr.minVal
@@ -430,7 +435,7 @@ func (v *Root) solveGrid(parent NodeID, rtl bool, insets Edge, innerW, innerH fl
 		maxColSpan = max(maxColSpan, int(it.colSpan))
 		if trCol := v.gridTrackScratch[trackBase+int(it.col)]; it.colSpan == 1 && trCol.kind != TrackKindFixed && (hugW || trCol.kind != TrackKindFr) {
 			minW, maxW := v.intrinsicWidths(it.id, innerH, rtl)
-			if szW := v.sty(it.id).W; szW.Kind() == SizePercent && !hugW {
+			if szW := v.effectiveAxis(it.id, 0); szW.Kind() == SizePercent && !hugW && innerW < layoutUnbounded {
 				pw := resolveAxis(szW, innerW, false)
 				minW, maxW = pw, pw
 			}
@@ -507,6 +512,9 @@ func (v *Root) solveGrid(parent NodeID, rtl bool, insets Edge, innerW, innerH fl
 		var cw, chSz, cBase float32
 		if measureOnly {
 			cw, chSz, cBase = v.measureNode(it.id, spanW, innerH, fillW, false, rtl)
+			if cBase <= 0 {
+				cBase = chSz
+			}
 		} else {
 			caV := crossAl
 			if chSt.HasAlignSelf {
@@ -517,7 +525,7 @@ func (v *Root) solveGrid(parent NodeID, rtl bool, insets Edge, innerW, innerH fl
 			if it.rowSpan == 1 && v.gridTrackScratch[rowTrackOff+int(it.row)].kind == TrackKindFixed {
 				rowHAvail = v.gridTrackScratch[rowTrackOff+int(it.row)].size
 				forceRowH = fillH
-			} else if szH.Kind() == SizeFill {
+			} else if szH.Kind() == SizeFill || szH.Kind() == SizePercent {
 				rowHAvail = 0
 			}
 			prevDef := v.saveDeferWindow()
@@ -538,16 +546,24 @@ func (v *Root) solveGrid(parent NodeID, rtl bool, insets Edge, innerW, innerH fl
 
 		if it.rowSpan == 1 {
 			if tr := &v.gridTrackScratch[rowTrackOff+int(it.row)]; tr.kind != TrackKindFixed {
-				if chSz > tr.minVal {
-					if tr.kind == TrackKindMinMax {
+				switch tr.kind {
+				case TrackKindMinMax:
+					if chSz > tr.minVal {
 						tr.minVal = min(chSz, tr.maxVal)
 						tr.fitLimit = max(tr.fitLimit, min(chSz, tr.maxVal))
-					} else {
+					}
+				case TrackKindFitContent:
+					tr.maxVal = max(tr.maxVal, chSz)
+					if capped := min(chSz, tr.fitLimit); capped > tr.minVal {
+						tr.minVal = capped
+					}
+				default:
+					if chSz > tr.minVal {
 						tr.minVal, tr.fitLimit = chSz, chSz
 					}
-				}
-				if tr.kind != TrackKindMinMax && tr.kind != TrackKindFr {
-					tr.maxVal = max(tr.maxVal, chSz)
+					if tr.kind != TrackKindFr {
+						tr.maxVal = max(tr.maxVal, chSz)
+					}
 				}
 			}
 		}
@@ -563,11 +579,9 @@ func (v *Root) solveGrid(parent NodeID, rtl bool, insets Edge, innerW, innerH fl
 	}
 	usedH = resolveGridTracks(rows, innerH, rowGap, hugH, hasRowFr)
 
-	var firstRowBase, maxAscent, maxDescent float32
-	hasRow0Base := false
 	for i := range numItems {
 		it := v.gridItemScratch[itemBase+i]
-		if it.row != 0 {
+		if it.rowSpan != 1 || int(it.row) >= numRows {
 			continue
 		}
 		ca := crossAl
@@ -575,21 +589,34 @@ func (v *Root) solveGrid(parent NodeID, rtl bool, insets Edge, innerW, innerH fl
 			ca = resolveAlign(v.sty(it.id).AlignSelf, crossAl)
 		}
 		if ca == AlignBaseline {
-			hasRow0Base = true
-			maxAscent = max(maxAscent, it.baseline)
-			maxDescent = max(maxDescent, it.measH-it.baseline)
+			r := &rows[it.row]
+			r.hasBase = true
+			r.maxAscent = max(r.maxAscent, it.baseline)
+			r.maxDescent = max(r.maxDescent, it.measH-it.baseline)
 		}
 	}
-	if hasRow0Base {
-		firstRowBase = insets.Top + maxAscent
-		if !hasRowFr && numRows > 0 && rows[0].kind != TrackKindFixed && maxAscent+maxDescent > rows[0].size {
-			delta := (maxAscent + maxDescent) - rows[0].size
-			rows[0].size += delta
-			for r := 1; r < numRows; r++ {
-				rows[r].pos += delta
+	if !hasRowFr {
+		expandedAny := false
+		for r := range rows {
+			if rows[r].hasBase && rows[r].kind != TrackKindFixed {
+				if need := rows[r].maxAscent + rows[r].maxDescent; need > rows[r].size {
+					usedH += need - rows[r].size
+					rows[r].size = need
+					expandedAny = true
+				}
 			}
-			usedH += delta
 		}
+		if expandedAny {
+			curPos := float32(0)
+			for r := range rows {
+				rows[r].pos = curPos
+				curPos += rows[r].size + rowGap
+			}
+		}
+	}
+	var firstRowBase float32
+	if numRows > 0 && rows[0].hasBase {
+		firstRowBase = insets.Top + rows[0].maxAscent
 	} else {
 		firstRowBase = insets.Top + v.gridItemScratch[itemBase].baseline
 	}
@@ -624,8 +651,9 @@ func (v *Root) solveGrid(parent NodeID, rtl bool, insets Edge, innerW, innerH fl
 		szW, szH := v.effectiveAxis(it.id, 0), v.effectiveAxis(it.id, 1)
 		fillW := szW.Kind() == SizeFill || (axH == AlignStretch && szW.Kind() == SizeAuto)
 		fillH := szH.Kind() == SizeFill || (axV == AlignStretch && szH.Kind() == SizeAuto)
+		pctH := szH.Kind() == SizePercent && spanH > 0 && (it.rowSpan > 1 || rows[it.row].kind != TrackKindFixed)
 		cr := v.box(it.id).Rect
-		if (fillH && cr[3] != spanH) || (fillW && cr[2] != spanW) {
+		if (fillH && cr[3] != spanH) || (fillW && cr[2] != spanW) || pctH {
 			if v.deferClipActive {
 				prevDef := v.saveDeferWindow()
 				if (fillW || axH == AlignStart) && (fillH || axV == AlignStart) {
@@ -643,8 +671,8 @@ func (v *Root) solveGrid(parent NodeID, rtl bool, insets Edge, innerW, innerH fl
 
 		offX := crossAlignOffset(axH, cr[2], spanW)
 		offY := crossAlignOffset(axV, cr[3], spanH)
-		if axV == AlignBaseline && it.row == 0 && hasRow0Base {
-			offY = maxAscent - it.baseline
+		if axV == AlignBaseline && it.rowSpan == 1 && int(it.row) < numRows && rows[it.row].hasBase {
+			offY = rows[it.row].maxAscent - it.baseline
 		}
 		v.box(it.id).Rect[0], v.box(it.id).Rect[1] = cellX+offX, cellY+offY
 	}

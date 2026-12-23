@@ -94,11 +94,16 @@ func (lc *LayoutCtx) VisibleRect() geom.RectF {
 	return lc.v.computeNodeVisibleRect(lc.parent)
 }
 
-func (v *Root) layoutCustom(id NodeID, custom CustomLayout, rtl bool, insets Edge, innerW, innerH float32, hugW, hugH, measureOnly bool) (usedW, usedH, outBaseline float32, hasFloat bool) {
+func (v *Root) layoutCustomArrange(
+	id NodeID, custom CustomLayout, x, y float32, w, h *float32,
+	minW, maxW, minH, maxH, aspect float32,
+	wFixed, hFixed, scrollH, scrollV, rtl bool,
+	insets Edge, innerW, innerH float32,
+) (contentW, contentH, outBaseline float32, hasFloat bool) {
 	base := len(v.customChildScratch)
 	for ch := v.hdr(id).FirstChild; ch != 0; ch = v.hdr(ch).NextSibling {
 		collapsed := v.hdr(ch).Flags&nodeFlagCollapsed != 0 || v.isTransparentEmptyScope(ch)
-		if !measureOnly && collapsed {
+		if collapsed {
 			v.layoutNodeAt(ch, 0, 0, 0, 0, true, true, true, rtl)
 			continue
 		}
@@ -106,9 +111,63 @@ func (v *Root) layoutCustom(id NodeID, custom CustomLayout, rtl bool, insets Edg
 			hasFloat = true
 			continue
 		}
-		if !collapsed {
-			v.customChildScratch = append(v.customChildScratch, ch)
+		v.customChildScratch = append(v.customChildScratch, ch)
+	}
+	cnt := len(v.customChildScratch) - base
+	lc := LayoutCtx{v: v, parent: id, insets: insets, childBase: base, childCount: cnt, rtl: rtl}
+	cMinW, cMinH := innerW, innerH
+	if !wFixed || scrollH {
+		cMinW = 0
+	}
+	if !hFixed || scrollV {
+		cMinH = 0
+	}
+	measured := custom.Measure(&lc, Constraints{MinW: cMinW, MaxW: innerW, MinH: cMinH, MaxH: innerH})
+	usedW, usedH := max(measured.W, 0), max(measured.H, 0)
+	contentW, contentH = usedW+insets.Left+insets.Right, usedH+insets.Top+insets.Bottom
+	if !wFixed {
+		*w = contentW
+	}
+	if !hFixed {
+		*h = contentH
+	}
+	*w, *h = clampConstraintSize(*w, *h, minW, maxW, minH, maxH, aspect, wFixed, hFixed)
+	contentW = max(contentW, *w)
+	contentH = max(contentH, *h)
+	// Update node rect via setNodeRectLayout BEFORE Arrange so emit-dirty tracking
+	// detects size changes and lc.VisibleRect() observes final clamped coordinates.
+	v.setNodeRectLayout(id, x, y, *w, *h)
+
+	finW := max(*w-insets.Left-insets.Right, 0)
+	if scrollH {
+		finW = max(usedW, finW)
+	}
+	finH := max(*h-insets.Top-insets.Bottom, 0)
+	if scrollV {
+		finH = max(usedH, finH)
+	}
+	custom.Arrange(&lc, Size2D{W: finW, H: finH})
+	if cnt > 0 {
+		ch0 := v.customChildScratch[base]
+		if b := v.nodeBaseline(ch0); b > 0 {
+			outBaseline = v.box(ch0).Rect[1] + b
 		}
+	}
+	v.customChildScratch = v.customChildScratch[:base]
+	return contentW, contentH, outBaseline, hasFloat
+}
+
+func (v *Root) layoutCustomMeasure(id NodeID, custom CustomLayout, rtl bool, insets Edge, innerW, innerH float32, hugW, hugH bool) (usedW, usedH, outBaseline float32, hasFloat bool) {
+	base := len(v.customChildScratch)
+	for ch := v.hdr(id).FirstChild; ch != 0; ch = v.hdr(ch).NextSibling {
+		if v.hdr(ch).Flags&nodeFlagCollapsed != 0 || v.isTransparentEmptyScope(ch) {
+			continue
+		}
+		if v.isEffectiveFloat(ch) {
+			hasFloat = true
+			continue
+		}
+		v.customChildScratch = append(v.customChildScratch, ch)
 	}
 	cnt := len(v.customChildScratch) - base
 	lc := LayoutCtx{v: v, parent: id, insets: insets, childBase: base, childCount: cnt, rtl: rtl}
@@ -121,26 +180,8 @@ func (v *Root) layoutCustom(id NodeID, custom CustomLayout, rtl bool, insets Edg
 	}
 	measured := custom.Measure(&lc, Constraints{MinW: cMinW, MaxW: innerW, MinH: cMinH, MaxH: innerH})
 	usedW, usedH = max(measured.W, 0), max(measured.H, 0)
-	if !measureOnly {
-		finW, finH := innerW, innerH
-		if hugW {
-			finW = usedW
-		}
-		if hugH {
-			finH = usedH
-		}
-		v.box(id).Rect[2] = usedW + insets.Left + insets.Right
-		v.box(id).Rect[3] = usedH + insets.Top + insets.Bottom
-		custom.Arrange(&lc, Size2D{W: finW, H: finH})
-	}
-	if cnt > 0 {
-		ch0 := v.customChildScratch[base]
-		if b := v.nodeBaseline(ch0); b > 0 {
-			outBaseline = v.box(ch0).Rect[1] + b
-		}
-	}
 	v.customChildScratch = v.customChildScratch[:base]
-	return usedW, usedH, outBaseline, hasFloat
+	return usedW, usedH, 0, hasFloat
 }
 
 type onLayoutMemo struct {

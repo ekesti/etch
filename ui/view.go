@@ -119,6 +119,8 @@ type Root struct {
 	lastSentCurveLens                                                                                                              [4]int
 	childScopeCounter                                                                                                              uint64
 	layoutGen, portalSeq, svgEmitCount                                                                                             uint32
+	intrCacheGen                                                                                                                   uint32
+	intrCache                                                                                                                      map[intrCacheKey][2]float32
 	focused, imeNode, osDropTarget                                                                                                 liveNode
 	deferScrollNode                                                                                                                NodeID
 	focus                                                                                                                          focusOrderIndex
@@ -938,6 +940,7 @@ func (v *Root) Detach() {
 	clear(v.onLayoutMemos)
 	clear(v.extAttaches)
 	clear(v.presenceBases)
+	clear(v.intrCache)
 	clear(v.focusReaders)
 	clear(v.focusWithinReaders)
 	v.globalFocusReaders = v.globalFocusReaders[:0]
