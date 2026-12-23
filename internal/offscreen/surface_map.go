@@ -1,15 +1,16 @@
 package offscreen
 
 import (
+	"errors"
 	"math"
 	"sync/atomic"
 	"time"
 
 	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/internal/gfx/gpu"
+	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/rt"
 	"ekesti.dev/etch/internal/uibridge"
-	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/ui"
 )
 
@@ -54,10 +55,26 @@ type OffscreenView struct {
 	readyFired    bool
 	cursor        input.Cursor
 	readbackBuf   []byte
+	initErr       error
+}
+
+// NewOffscreenViewE constructs a ui.View bound to a headless offscreen Surface and Renderer,
+// returning an error if creating the requested offscreen renderer fails.
+func NewOffscreenViewE(root func(*ui.Ctx), opts OffscreenViewOptions) (*OffscreenView, error) {
+	ov, err := newOffscreenView(root, opts, true)
+	if err != nil {
+		return nil, err
+	}
+	return ov, nil
 }
 
 // NewOffscreenView constructs a ui.View bound to a headless offscreen Surface and Renderer.
 func NewOffscreenView(root func(*ui.Ctx), opts OffscreenViewOptions) *OffscreenView {
+	ov, _ := newOffscreenView(root, opts, false)
+	return ov
+}
+
+func newOffscreenView(root func(*ui.Ctx), opts OffscreenViewOptions, failOnErr bool) (*OffscreenView, error) {
 	w := opts.Width
 	if w <= 0 {
 		w = 800
@@ -79,8 +96,15 @@ func NewOffscreenView(root func(*ui.Ctx), opts OffscreenViewOptions) *OffscreenV
 
 	r := opts.Renderer
 	ownRenderer := false
+	var initErr error
 	if r == nil {
-		if created, err := rt.NewOffscreenRenderer(opts.Backend, pxW, pxH, scale); err == nil {
+		created, err := rt.NewOffscreenRenderer(opts.Backend, pxW, pxH, scale)
+		if err != nil {
+			if failOnErr {
+				return nil, err
+			}
+			initErr = err
+		} else {
 			r = created
 			ownRenderer = true
 		}
@@ -90,13 +114,11 @@ func NewOffscreenView(root func(*ui.Ctx), opts OffscreenViewOptions) *OffscreenV
 	// (including external TextureRegistry / ImageCache) and physical pixel dimensions.
 	surf := rt.NewSurface(nil, float32(w), float32(h), scale)
 	env := opts.Env
-	if env.Scale <= 0 {
-		env.Scale = float64(scale)
-	}
+	env.Scale = float64(scale)
 	surf.SetEnv(env, input.EnvAll)
 	surf.SetResources(opts.Resources)
 
-	ov := &OffscreenView{surf: surf, renderer: r, ownRenderer: ownRenderer, resources: opts.Resources, opts: opts, width: w, height: h, scale: scale, pxW: pxW, pxH: pxH}
+	ov := &OffscreenView{surf: surf, renderer: r, ownRenderer: ownRenderer, resources: opts.Resources, opts: opts, width: w, height: h, scale: scale, pxW: pxW, pxH: pxH, initErr: initErr}
 	ov.needsFrame.Store(true)
 
 	surf.SetWakeFunc(func() {
@@ -116,22 +138,45 @@ func NewOffscreenView(root func(*ui.Ctx), opts OffscreenViewOptions) *OffscreenV
 		}
 	}
 	ov.v = uibridge.NewView(surf, wrappedRoot, &opts.ViewOptions).(*ui.Root)
-	return ov
+	return ov, initErr
+}
+
+// Err returns any renderer initialization error encountered by NewOffscreenView.
+func (o *OffscreenView) Err() error {
+	if o == nil {
+		return nil
+	}
+	return o.initErr
 }
 
 // View returns the underlying retained ui.View.
-func (o *OffscreenView) View() *ui.Root       { if o != nil { return o.v }; return nil }
-func (o *OffscreenView) Surface() *rt.Surface { if o != nil { return o.surf }; return nil }
-func (o *OffscreenView) Renderer() gpu.Renderer { if o != nil { return o.renderer }; return nil }
+func (o *OffscreenView) View() *ui.Root {
+	if o != nil {
+		return o.v
+	}
+	return nil
+}
+func (o *OffscreenView) Surface() *rt.Surface {
+	if o != nil {
+		return o.surf
+	}
+	return nil
+}
+func (o *OffscreenView) Renderer() gpu.Renderer {
+	if o != nil {
+		return o.renderer
+	}
+	return nil
+}
 
 // Render steps one frame on the offscreen view and renders it to the offscreen gpu.Renderer.
 func (o *OffscreenView) Render() {
 	if o == nil || o.v == nil || o.surf == nil {
 		return
 	}
+	o.needsFrame.Store(false)
 	o.now += 16 * time.Millisecond
 	rendered, _ := uibridge.StepFrame(o.v, 16*time.Millisecond, o.now)
-	o.needsFrame.Store(false)
 	if rendered || !o.readyFired {
 		o.renderScene()
 	}
@@ -143,7 +188,7 @@ func (o *OffscreenView) renderScene() {
 	}
 	ws := o.surf.WorkScene()
 	age := o.renderer.BufferAge()
-	rects, areaFrac, _ := o.surf.CommitDirtyRects(age, o.dirtyRects[:0])
+	rects, areaFrac, _ := o.surf.ResolveDirtyRects(age, o.dirtyRects[:0])
 	o.dirtyRects = rects
 	ws.DirtyRects = append(ws.DirtyRects[:0], rects...)
 	cull := rt.SelectSceneCullMode(o.renderer.Caps(), ws, areaFrac, false)
@@ -152,10 +197,21 @@ func (o *OffscreenView) renderScene() {
 
 	stats, err := o.renderer.Render(ws, &o.plan, o.surf.ResolvedResources())
 	if err != nil {
+		if errors.Is(err, gpu.ErrFrameSkipped) {
+			o.surf.MarkFrameSkipped()
+			o.needsFrame.Store(true)
+		}
 		return
 	}
+	if err := o.renderer.Present(); err != nil {
+		if errors.Is(err, gpu.ErrFrameSkipped) {
+			o.surf.MarkFrameSkipped()
+			o.needsFrame.Store(true)
+		}
+		return
+	}
+	o.surf.CommitDirty()
 	o.surf.LastStats = stats
-	_ = o.renderer.Present()
 	if !o.readyFired {
 		o.readyFired = true
 		if o.opts.OnReady != nil {
@@ -166,7 +222,7 @@ func (o *OffscreenView) renderScene() {
 
 // NeedsFrame reports whether the offscreen view has pending dirty work or motion.
 func (o *OffscreenView) NeedsFrame() bool {
-	return o != nil && o.needsFrame.Load()
+	return o != nil && o.surf != nil && o.needsFrame.Load()
 }
 
 // ExportTexture returns a zero-copy GPU or software descriptor for the rendered surface.
@@ -187,7 +243,7 @@ func (o *OffscreenView) ExportPassTexture(exportID uint16) (gpu.ExternalTextureD
 
 // Readback captures the rendered surface as tightly packed RGBA8 pixels.
 func (o *OffscreenView) Readback() (width, height int, rgba []byte) {
-	if o == nil {
+	if o == nil || o.renderer == nil {
 		return 0, 0, nil
 	}
 	return gpu.ReadbackPixels(o.renderer, o.pxW, o.pxH, &o.readbackBuf)
@@ -228,18 +284,29 @@ func (o *OffscreenView) syncCursorAfterEvent(ev input.SurfaceEvent) {
 
 // Resize updates logical DIP size and DPI scale on the offscreen view.
 func (o *OffscreenView) Resize(widthDIP, heightDIP float64, scale float32) {
-	if o == nil || o.surf == nil {
+	if o == nil || o.surf == nil || widthDIP <= 0 || heightDIP <= 0 {
 		return
 	}
 	if scale <= 0 {
 		scale = o.scale
 	}
+	prevScale := o.scale
 	o.width, o.height, o.scale = widthDIP, heightDIP, scale
 	o.pxW = max(int(math.Round(widthDIP*float64(scale))), 1)
 	o.pxH = max(int(math.Round(heightDIP*float64(scale))), 1)
+	// Resize surface before SetEnv so SetEnv observes the updated scale and does not
+	// recursively re-invoke Surface.Resize with stale dimensions.
 	o.surf.Resize(float32(widthDIP), float32(heightDIP), scale)
+	if scale != prevScale || o.surf.Env().Scale != float64(scale) {
+		env := o.surf.Env()
+		env.Scale = float64(scale)
+		o.surf.SetEnv(env, input.EnvScale)
+	}
 	if o.renderer != nil {
-		_ = o.renderer.Resize(o.pxW, o.pxH, scale)
+		if err := o.renderer.Resize(o.pxW, o.pxH, scale); err != nil {
+			o.surf.Dirty().MarkFull()
+			o.surf.WorkScene().FullPoolDirty = true
+		}
 	}
 	o.needsFrame.Store(true)
 }
@@ -265,18 +332,30 @@ func (o *OffscreenView) Cursor() input.Cursor {
 func (o *OffscreenView) TextInputState() input.TextInputState { return input.TextInputState{} }
 func (o *OffscreenView) AccessTree() *input.AccessTree        { return nil }
 
-// Close detaches the View and destroys an owned offscreen gpu.Renderer cleanly.
+// Close detaches the View, destroys the Surface, and destroys an owned offscreen gpu.Renderer cleanly.
 func (o *OffscreenView) Close() {
 	if o == nil {
 		return
 	}
+	o.needsFrame.Store(false)
+	if o.surf != nil {
+		o.surf.SetWakeFunc(nil)
+	}
 	if o.v != nil {
 		o.v.Detach()
+		o.v = nil
+	}
+	if o.surf != nil {
+		o.surf.Destroy()
+		o.surf = nil
 	}
 	if o.ownRenderer && o.renderer != nil {
 		o.renderer.Destroy()
-		o.renderer = nil
 	}
+	o.renderer = nil
+	o.ownRenderer = false
+	o.readbackBuf = nil
+	o.dirtyRects = nil
 }
 
 // SurfaceMap maps 3D rays or projected 2D coordinates into local DIP coordinates
@@ -447,8 +526,18 @@ func (r *SurfaceInputRouter) Add(view *OffscreenView, m SurfaceMap) int {
 	r.targets = append(r.targets, SurfaceRouteTarget{View: view, Map: m})
 	return len(r.targets) - 1
 }
-func (r *SurfaceInputRouter) HoveredIndex() int { if r != nil { return r.hoverIdx }; return -1 }
-func (r *SurfaceInputRouter) FocusedIndex() int { if r != nil { return r.focusIdx }; return -1 }
+func (r *SurfaceInputRouter) HoveredIndex() int {
+	if r != nil {
+		return r.hoverIdx
+	}
+	return -1
+}
+func (r *SurfaceInputRouter) FocusedIndex() int {
+	if r != nil {
+		return r.focusIdx
+	}
+	return -1
+}
 
 func (r *SurfaceInputRouter) pickRay(origin, dir [3]float64) (idx int, x, y float64, ok bool) {
 	bestIdx, bestT := -1, math.Inf(1)

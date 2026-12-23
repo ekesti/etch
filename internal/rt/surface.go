@@ -177,6 +177,12 @@ func (s *Surface) HitIndex() *hit.Index       { return s.hitIdx }
 func (s *Surface) Router() *hit.Router        { return s.router }
 func (s *Surface) WorkScene() *scene.GPUScene { return &s.workScene }
 func (s *Surface) ActiveMeta() *SceneMeta     { return s.curMeta }
+func (s *Surface) Dirty() *DirtyGrid {
+	if s == nil {
+		return nil
+	}
+	return &s.dirty
+}
 func (s *Surface) Env() input.Env             { return s.env }
 func (s *Surface) Scale() float32             { return s.scale }
 func (s *Surface) AccessibilityOn() bool      { return s.accessActive.Load() }
@@ -595,10 +601,17 @@ func (s *Surface) CommitScene(txn *SceneTxn) CommitResult {
 		s.workScene.BeginPoolEpoch(scene.DirtyTrackAll)
 	}
 	s.bank.RestoreAnimAncestorLayers(&s.workScene)
+	hadMeta := s.curMeta != nil
+	prevOpaque := s.store.opaque
+	prevClear := s.workScene.ClearColor
 	dst := &s.sceneMeta
 	res := s.store.ApplyTxn(txn, &s.workScene, dst, s.hitIdx, s.access, &s.dirty, s.dirtyAccum)
 	s.curMeta = dst
-	if txn.FullReplace || txn.FullDamage || (txn.Opaque && txn.ClearColor != s.workScene.ClearColor) {
+	if txn.FullReplace || txn.FullDamage || txn.HasClearState || (txn.Opaque && txn.ClearColor != prevClear) {
+		if txn.HasClearState && hadMeta && (txn.Opaque != prevOpaque || txn.ClearColor != prevClear) {
+			s.dirty.MarkFull()
+			res.AnyChange = true
+		}
 		s.store.clearColor = txn.ClearColor
 		s.store.opaque = txn.Opaque
 		s.workScene.ClearColor = txn.ClearColor
@@ -765,9 +778,13 @@ func (s *Surface) Resize(w, h, scale float32) {
 	if w == s.width && h == s.height && scale == s.scale {
 		return
 	}
+	scaleChanged := scale != s.scale
 	s.width, s.height, s.scale = w, h, scale
 	s.router.SetScrollCanConsume(s.canScrollChannel)
 	s.dirty.Resize(w, h)
+	if scaleChanged {
+		s.dirty.Invalidate()
+	}
 	if s.renderer != nil {
 		s.rendererMu.Lock()
 		if s.renderer != nil {
@@ -1197,8 +1214,8 @@ func (s *Surface) StepFrame(dt, now time.Duration) (rendered bool, err error) {
 		s.workScene.BeginPoolEpoch(scene.DirtyTrackAll)
 		s.workScene.FullPoolDirty = false
 		s.workScene.DirtyItemRanges, s.workScene.DirtyGlyphRanges = s.workScene.DirtyItemRanges[:0], s.workScene.DirtyGlyphRanges[:0]
+		s.workScene.Patches = s.workScene.Patches[:0]
 	}
-	s.workScene.Patches = s.workScene.Patches[:0]
 	resDirty := s.resourceDirty.Swap(false)
 	resEpochs := s.snapshotResourceEpochs()
 	resEpochsChanged := resDirty || resEpochs != s.lastCacheResEpochs
@@ -1288,6 +1305,7 @@ func (s *Surface) StepFrame(dt, now time.Duration) (rendered bool, err error) {
 	if s.renderer != nil && s.curMeta != nil {
 		if s.hasConn.Load() && !s.firstPresented && !s.layoutMatchesSurface() {
 			s.dirtyRender = true
+			s.dirtyAccum = true
 			s.requestFrame(s.requestUrgency(), true)
 			s.pacerMu.Lock()
 			s.pacer.EndFrame(now + time.Since(stepWallStart))
@@ -1325,6 +1343,7 @@ func (s *Surface) StepFrame(dt, now time.Duration) (rendered bool, err error) {
 			}
 			if skipped {
 				s.dirtyRender = true
+				s.dirtyAccum = true
 			} else {
 				s.dirtyAccum = false
 			}
@@ -1397,6 +1416,34 @@ func (s *Surface) DrainViewportNeeds(dst []ViewportNeed) []ViewportNeed {
 func (s *Surface) CommitDirtyRects(bufferAge uint32, dst []geom.RectF) (rects []geom.RectF, areaFrac float32, full bool) {
 	s.store.FlushLocalDamage(&s.workScene, &s.dirty)
 	return s.dirty.CommitAndResolve(bufferAge, dst)
+}
+
+// ResolveDirtyRects flushes queued local damage and resolves dirty rects for bufferAge
+// without advancing the DirtyGrid ring; pair with CommitDirty after Present succeeds.
+func (s *Surface) ResolveDirtyRects(bufferAge uint32, dst []geom.RectF) (rects []geom.RectF, areaFrac float32, full bool) {
+	if s == nil {
+		return dst[:0], 1.0, true
+	}
+	s.store.FlushLocalDamage(&s.workScene, &s.dirty)
+	return s.dirty.Resolve(bufferAge, dst)
+}
+
+// CommitDirty advances pending DirtyGrid damage into the swapchain history ring.
+func (s *Surface) CommitDirty() {
+	if s != nil {
+		s.dirty.Commit()
+	}
+}
+
+// MarkFrameSkipped restores dirtyRender and dirtyAccum after an external renderer
+// (such as OffscreenView) receives gpu.ErrFrameSkipped so the next StepFrame retries
+// rendering without losing pending WorkScene patches or dirty pool ranges.
+func (s *Surface) MarkFrameSkipped() {
+	if s == nil {
+		return
+	}
+	s.dirtyRender = true
+	s.dirtyAccum = true
 }
 
 // MotionActive reports whether continuous scroll/spring/animation motion is active on s.

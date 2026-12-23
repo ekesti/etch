@@ -246,6 +246,14 @@ func (st *SceneStore) materializeFrom(prefixLen int, gen uint64, work *scene.GPU
 	}
 
 	prevItemLen, prevGlyphLen, prevParamLen, prevCustomBindLen := len(work.Items), len(work.Glyphs), len(work.Params), len(work.CustomBindings)
+	prevBrushLen, prevStopLen := len(work.Brushes), len(work.GradStops)
+	if accumulate {
+		var cutoffXF uint32
+		if prefixLen > 0 && prev != nil {
+			cutoffXF = prev.xfEnd
+		}
+		st.flushPendingLocalDamageBeforeMaterialize(work, cutoffXF)
+	}
 	if len(st.oldOrderScratch) > prefixLen {
 		for _, id := range st.oldOrderScratch[prefixLen:] {
 			if seg := st.byID[id]; seg != nil {
@@ -309,6 +317,14 @@ func (st *SceneStore) materializeFrom(prefixLen int, gen uint64, work *scene.GPU
 		if !accumulate {
 			work.DirtyItemRanges, work.DirtyGlyphRanges = work.DirtyItemRanges[:0], work.DirtyGlyphRanges[:0]
 			work.FullPoolDirty, work.Patches = false, work.Patches[:0]
+		} else if len(work.Patches) > 0 {
+			kept := work.Patches[:0]
+			for _, pr := range work.Patches {
+				if pr.Slot < prev.itemEnd {
+					kept = append(kept, pr)
+				}
+			}
+			work.Patches = kept
 		}
 		work.SnapGen, meta.SnapGen, meta.Opaque = gen, gen, st.opaque
 		meta.FocusedNode, meta.FocusedGen, meta.FocusVisible = st.focusedNode, st.focusedGen, st.focusVisible
@@ -577,6 +593,10 @@ func (st *SceneStore) materializeFrom(prefixLen int, gen uint64, work *scene.GPU
 		work.Spans[0].ItemCount = uint32(len(work.Items))
 	}
 	if prefixLen > 0 && prev != nil {
+		if prevBrushLen > int(prev.brushEnd) || prevStopLen > int(prev.stopEnd) ||
+			len(work.Brushes) > int(prev.brushEnd) || len(work.GradStops) > int(prev.stopEnd) {
+			st.brushVersion++
+		}
 		if len(work.Items) < prevItemLen || len(work.Glyphs) < prevGlyphLen || len(work.Params) < prevParamLen || len(work.CustomBindings) < prevCustomBindLen {
 			work.FullPoolDirty = true
 		}

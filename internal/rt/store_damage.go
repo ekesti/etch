@@ -10,7 +10,44 @@ import (
 
 type localDamageRec struct {
 	xfIdx uint16
+	segID SegmentID
+	rawXF uint16
 	rect  geom.RectF
+}
+
+// flushPendingLocalDamageBeforeMaterialize projects prior-commit pending local damage
+// whose xfIdx will be overwritten by materializeFrom into pendingWorldDmg using current transforms.
+func (st *SceneStore) flushPendingLocalDamageBeforeMaterialize(work *scene.GPUScene, cutoffXF uint32) {
+	if len(st.pendingLocalDmg) == 0 {
+		return
+	}
+	kept := st.pendingLocalDmg[:0]
+	for _, rec := range st.pendingLocalDmg {
+		if rec.segID == 0 && uint32(rec.xfIdx) >= cutoffXF {
+			st.appendWorldDamage(work, rec.xfIdx, rec.rect)
+			continue
+		}
+		kept = append(kept, rec)
+	}
+	st.pendingLocalDmg = kept
+}
+
+// resolvePendingLocalDamage finalizes segment-deferred transform indices after txn.Order
+// and materializeFrom have assigned final seg.globalBaseXF and seg.xfOff values.
+func (st *SceneStore) resolvePendingLocalDamage() {
+	for i := range st.pendingLocalDmg {
+		rec := &st.pendingLocalDmg[i]
+		if rec.segID == 0 {
+			continue
+		}
+		if seg := st.byID[rec.segID]; seg != nil && seg.inOrder {
+			rec.xfIdx = remapSegXF(rec.rawXF, seg, seg.globalBaseXF)
+		} else {
+			rec.rect = geom.RectF{}
+		}
+		rec.segID = 0
+		rec.rawXF = 0
+	}
 }
 
 func (st *SceneStore) applyTxnDirty(dirty *DirtyGrid, txn *SceneTxn, trackFirst bool) {
@@ -128,8 +165,13 @@ func rectHeightDiffStrip(oldIt, newIt *scene.Item, oldB, newB *scene.CullBounds)
 		oldB.SpanID != newB.SpanID || oldB.PSOBucket != newB.PSOBucket {
 		return geom.RectF{}, false
 	}
-	pad := float64(maxItemRadius(oldIt) + max(oldIt.Param[0], 0) + 2)
-	y0 := float64(oldIt.Geom[1]+min(oldIt.Geom[3], newIt.Geom[3])) - pad
+	maxR := maxItemRadius(oldIt)
+	minH := min(oldIt.Geom[3], newIt.Geom[3])
+	if maxR*2 > minH {
+		return geom.RectF{}, false
+	}
+	pad := float64(maxR + max(oldIt.Param[0], 0) + 2)
+	y0 := float64(oldIt.Geom[1]+minH) - pad
 	y1 := float64(oldIt.Geom[1]+max(oldIt.Geom[3], newIt.Geom[3])) + pad
 	return geom.RectF{X: float64(oldIt.Geom[0]) - pad, Y: y0, W: float64(oldIt.Geom[2]) + 2*pad, H: max(y1-y0, 0)}, true
 }
@@ -143,6 +185,10 @@ func (st *SceneStore) collectSegItemDamage(work *scene.GPUScene, seg *storeSeg, 
 	paramsChanged = (len(seg.Params) > 0 || len(p.Params) > 0) && !slices.Equal(seg.Params, p.Params)
 	brushesDiff := (len(seg.Brushes) > 0 || len(p.Brushes) > 0 || len(seg.GradStops) > 0 || len(p.GradStops) > 0) &&
 		(!slices.Equal(seg.Brushes, p.Brushes) || !slices.Equal(seg.GradStops, p.GradStops))
+	transformsDiff := (len(seg.Transforms) > 0 || len(p.Transforms) > 0) &&
+		(!slices.Equal(seg.Transforms, p.Transforms) || !slices.Equal(seg.TransformNodes, p.TransformNodes))
+	clipsDiff := (len(seg.Clips) > 0 || len(p.Clips) > 0) && !slices.Equal(seg.Clips, p.Clips)
+	customBindsDiff := (len(seg.CustomBindings) > 0 || len(p.CustomBindings) > 0) && !slices.Equal(seg.CustomBindings, p.CustomBindings)
 
 	itemPayloadDiff := func(it *scene.Item) bool {
 		kind, pid, _ := scene.UnpackItemKind(it.Kind)
@@ -150,28 +196,74 @@ func (st *SceneStore) collectSegItemDamage(work *scene.GPUScene, seg *storeSeg, 
 			(brushesDiff && kind == scene.KindGradient) ||
 			(paramsChanged && pid != 0)
 	}
+	itemUsesLocalXF := func(xfFlags uint32, xfStart uint16, xfLen int) bool {
+		if xfLen == 0 {
+			return false
+		}
+		raw, _ := scene.UnpackXFFlags(xfFlags)
+		return raw >= xfStart && int(raw-xfStart) < xfLen
+	}
+	itemUsesLocalClip := func(clipIdx int32, clipStart int32, clipLen int) bool {
+		if clipLen == 0 || clipIdx == scene.ClipNone {
+			return false
+		}
+		return clipIdx >= clipStart && int(clipIdx-clipStart) < clipLen
+	}
+	itemAuxDiff := func(oi, ni *scene.Item) bool {
+		if transformsDiff && (itemUsesLocalXF(oi.XFFlags, seg.XFStart, len(seg.Transforms)) ||
+			itemUsesLocalXF(ni.XFFlags, p.XFStart, len(p.Transforms)) ||
+			itemUsesLocalClip(oi.ClipIdx, seg.ClipStart, len(seg.Clips)) ||
+			itemUsesLocalClip(ni.ClipIdx, p.ClipStart, len(p.Clips))) {
+			return true
+		}
+		if clipsDiff && (itemUsesLocalClip(oi.ClipIdx, seg.ClipStart, len(seg.Clips)) ||
+			itemUsesLocalClip(ni.ClipIdx, p.ClipStart, len(p.Clips))) {
+			return true
+		}
+		if customBindsDiff {
+			ok, _, _ := scene.UnpackItemKind(oi.Kind)
+			nk, _, _ := scene.UnpackItemKind(ni.Kind)
+			if ok == scene.KindCustom || nk == scene.KindCustom {
+				return true
+			}
+		}
+		return false
+	}
 	resolveOldXF := func(xfFlags uint32) uint16 {
 		raw, _ := scene.UnpackXFFlags(xfFlags)
 		return remapSegXF(raw, seg, seg.globalBaseXF)
 	}
-	resolveNewXF := func(xfFlags uint32) uint16 {
-		raw, _ := scene.UnpackXFFlags(xfFlags)
-		if len(p.Transforms) > 0 && raw >= p.XFStart && int(raw-p.XFStart) < len(p.Transforms) {
-			return rebaseUint16(uint32(seg.xfOff), uint32(raw-p.XFStart))
+	oldItemRect := func(i int) (geom.RectF, bool) {
+		r := cullBoundsRect(&seg.Bounds[i])
+		liveDiff := false
+		if work != nil {
+			if slot := int(seg.itemStart) + i; slot < len(work.Bounds) {
+				wb := work.Bounds[slot]
+				sb := seg.Bounds[i]
+				if wb.LX0 != sb.LX0 || wb.LY0 != sb.LY0 || wb.LX1 != sb.LX1 || wb.LY1 != sb.LY1 {
+					liveDiff = true
+					wr := cullBoundsRect(&wb)
+					if wr.W > 0 && wr.H > 0 {
+						if r.W > 0 && r.H > 0 {
+							r = unionRectF(r, wr)
+						} else {
+							r = wr
+						}
+					}
+				}
+			}
 		}
-		if raw == p.BaseXF {
-			return seg.globalBaseXF
-		}
-		return raw
+		return r, liveDiff
 	}
 	addOldWorldDmg := func(xf uint16, r geom.RectF) {
 		if recordDamage {
 			st.appendWorldDamage(work, xf, r)
 		}
 	}
-	addDmg := func(xf uint16, r geom.RectF) {
+	addNewLocalDmg := func(xfFlags uint32, r geom.RectF) {
 		if recordDamage && r.W > 0 && r.H > 0 {
-			st.pendingLocalDmg = append(st.pendingLocalDmg, localDamageRec{xfIdx: xf, rect: r})
+			raw, _ := scene.UnpackXFFlags(xfFlags)
+			st.pendingLocalDmg = append(st.pendingLocalDmg, localDamageRec{segID: seg.id, rawXF: raw, rect: r})
 		}
 	}
 
@@ -181,18 +273,25 @@ func (st *SceneStore) collectSegItemDamage(work *scene.GPUScene, seg *storeSeg, 
 			oi, ni := &seg.Items[i], &p.Items[i]
 			ob, nb := &seg.Bounds[i], &p.Bounds[i]
 			pDiff := itemPayloadDiff(ni)
+			auxDiff := itemAuxDiff(oi, ni)
 			if *oi == *ni && *ob == *nb && !pDiff {
+				if auxDiff {
+					oldR, _ := oldItemRect(i)
+					addOldWorldDmg(resolveOldXF(oi.XFFlags), oldR)
+					addNewLocalDmg(ni.XFFlags, cullBoundsRect(nb))
+				}
 				continue
 			}
 			itemsChanged = true
-			if !pDiff {
+			oldR, liveDiff := oldItemRect(i)
+			if !pDiff && !auxDiff && !liveDiff {
 				if strip, ok := rectHeightDiffStrip(oi, ni, ob, nb); ok {
-					addDmg(resolveNewXF(ni.XFFlags), strip)
+					addNewLocalDmg(ni.XFFlags, strip)
 					continue
 				}
 			}
-			addOldWorldDmg(resolveOldXF(oi.XFFlags), cullBoundsRect(ob))
-			addDmg(resolveNewXF(ni.XFFlags), cullBoundsRect(nb))
+			addOldWorldDmg(resolveOldXF(oi.XFFlags), oldR)
+			addNewLocalDmg(ni.XFFlags, cullBoundsRect(nb))
 		}
 		return itemsChanged, glyphsChanged, paramsChanged
 	}
@@ -200,20 +299,23 @@ func (st *SceneStore) collectSegItemDamage(work *scene.GPUScene, seg *storeSeg, 
 	itemsChanged = true
 	prefix := 0
 	for prefix < oldN && prefix < newN && prefix < len(seg.Bounds) && prefix < len(p.Bounds) &&
-		seg.Items[prefix] == p.Items[prefix] && seg.Bounds[prefix] == p.Bounds[prefix] && !itemPayloadDiff(&p.Items[prefix]) {
+		seg.Items[prefix] == p.Items[prefix] && seg.Bounds[prefix] == p.Bounds[prefix] &&
+		!itemPayloadDiff(&p.Items[prefix]) && !itemAuxDiff(&seg.Items[prefix], &p.Items[prefix]) {
 		prefix++
 	}
 	oldEnd, newEnd := oldN, newN
 	for oldEnd > prefix && newEnd > prefix && oldEnd-1 < len(seg.Bounds) && newEnd-1 < len(p.Bounds) &&
-		seg.Items[oldEnd-1] == p.Items[newEnd-1] && seg.Bounds[oldEnd-1] == p.Bounds[newEnd-1] && !itemPayloadDiff(&p.Items[newEnd-1]) {
+		seg.Items[oldEnd-1] == p.Items[newEnd-1] && seg.Bounds[oldEnd-1] == p.Bounds[newEnd-1] &&
+		!itemPayloadDiff(&p.Items[newEnd-1]) && !itemAuxDiff(&seg.Items[oldEnd-1], &p.Items[newEnd-1]) {
 		oldEnd--
 		newEnd--
 	}
 	for i := prefix; i < oldEnd && i < len(seg.Bounds); i++ {
-		addOldWorldDmg(resolveOldXF(seg.Items[i].XFFlags), cullBoundsRect(&seg.Bounds[i]))
+		oldR, _ := oldItemRect(i)
+		addOldWorldDmg(resolveOldXF(seg.Items[i].XFFlags), oldR)
 	}
 	for i := prefix; i < newEnd && i < len(p.Bounds); i++ {
-		addDmg(resolveNewXF(p.Items[i].XFFlags), cullBoundsRect(&p.Bounds[i]))
+		addNewLocalDmg(p.Items[i].XFFlags, cullBoundsRect(&p.Bounds[i]))
 	}
 	return itemsChanged, glyphsChanged, paramsChanged
 }

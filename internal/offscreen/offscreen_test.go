@@ -2,9 +2,13 @@ package offscreen
 
 import (
 	"math"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"ekesti.dev/etch/internal/gfx/gpu"
+	"ekesti.dev/etch/internal/gfx/scene"
+	"ekesti.dev/etch/internal/gpu/software"
 	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/uibridge"
 	"ekesti.dev/etch/ui"
@@ -97,10 +101,10 @@ func TestTextureElementAndSubtreeExportAndUIIn3DRouting(t *testing.T) {
 
 	// Producer TextureRegistry.Update wakes watching offscreen.Texture node!
 	_, _ = texReg.Update(texH, gpu.ExternalTextureDesc{
-		Kind:          gpu.ExternalHandleSoftwareBuffer,
-		Width:         2,
-		Height:        2,
-		Format:        gpu.TexFormatRGBA8Premul,
+		Kind:   gpu.ExternalHandleSoftwareBuffer,
+		Width:  2,
+		Height: 2,
+		Format: gpu.TexFormatRGBA8Premul,
 		CPUPixels: []byte{
 			99, 199, 55, 255, 99, 199, 55, 255,
 			99, 199, 55, 255, 99, 199, 55, 255,
@@ -167,4 +171,174 @@ func TestTextureElementAndSubtreeExportAndUIIn3DRouting(t *testing.T) {
 	if _, _, outHit := proj.MapPoint(50, 50); outHit {
 		t.Fatal("expected point outside quad to miss")
 	}
+}
+
+type skipOffscreenRenderer struct {
+	software.Renderer
+	skipNext    bool
+	resizeErr   error
+	bufferAge   uint32
+	renderCalls int
+}
+
+func (r *skipOffscreenRenderer) BufferAge() uint32 {
+	if r.bufferAge > 0 {
+		return r.bufferAge
+	}
+	return r.Renderer.BufferAge()
+}
+
+func (r *skipOffscreenRenderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resources) (gpu.FrameStats, error) {
+	if r.skipNext {
+		r.skipNext = false
+		return gpu.FrameStats{}, gpu.ErrFrameSkipped
+	}
+	r.renderCalls++
+	return r.Renderer.Render(sc, plan, res)
+}
+
+func (r *skipOffscreenRenderer) Resize(w, h int, scale float32) error {
+	if r.resizeErr != nil {
+		return r.resizeErr
+	}
+	return r.Renderer.Resize(w, h, scale)
+}
+
+func TestPROBE07OffscreenViewLifecycleNeedsFrameResizeAndClose(t *testing.T) {
+	t.Parallel()
+
+	// 1. NewOffscreenViewE surfaces explicit backend initialization error.
+	if _, err := NewOffscreenViewE(func(c *ui.Ctx) {}, OffscreenViewOptions{Backend: "nonexistent-backend"}); err == nil {
+		t.Fatal("expected NewOffscreenViewE to return an error for unsupported backend")
+	}
+
+	// 2. NeedsFrame is preserved when an active animation requests another frame during Render().
+	var targetState *ui.State[float32]
+	ov := NewOffscreenView(func(c *ui.Ctx) {
+		target := ui.UseState(c, float32(0))
+		targetState = target
+		tx := ui.Spring(c, target.Get(c), ui.SpringSnappy())
+		ui.Box(c).W(ui.Px(100)).H(ui.Px(60)).Bind().TranslateX(tx).Node().Bg(ui.RGBA(0.2, 0.4, 0.8, 1))
+	}, OffscreenViewOptions{
+		Backend: "software",
+		Width:   100,
+		Height:  60,
+		Scale:   1,
+	})
+	defer ov.Close()
+
+	ov.Render()
+	if targetState == nil {
+		t.Fatal("expected targetState to be initialized")
+	}
+	targetState.Set(50)
+	if !ov.NeedsFrame() {
+		t.Fatal("expected NeedsFrame true after animating")
+	}
+	ov.Render()
+	if !ov.NeedsFrame() {
+		t.Fatal("expected NeedsFrame to remain true while spring animation is still active after Render()")
+	}
+
+	// 3. Resize propagates scale to Surface.Env().Scale without stale-dimension resize, and ignores <= 0 dims.
+	ov.Resize(0, 50, 2)
+	if ov.Surface().Env().Scale != 1 || ov.Surface().DIPViewport().W != 100 {
+		t.Fatalf("non-positive Resize mutated view: envScale=%v vp=%+v", ov.Surface().Env().Scale, ov.Surface().DIPViewport())
+	}
+	ov.Resize(200, 120, 2)
+	if ov.Surface().Scale() != 2 || ov.Surface().Env().Scale != 2 {
+		t.Fatalf("Resize did not sync Surface scale/env: scale=%v envScale=%v", ov.Surface().Scale(), ov.Surface().Env().Scale)
+	}
+	if vp := ov.Surface().DIPViewport(); vp.W != 200 || vp.H != 120 {
+		t.Fatalf("Resize dimensions mismatch: %+v", vp)
+	}
+
+	// 4. ErrFrameSkipped preserves dirty rects + dirtyAccum without committing DirtyGrid,
+	//    keeps NeedsFrame true, and retrying Render() actually renders the skipped frame and commits DirtyGrid.
+	sr := &skipOffscreenRenderer{bufferAge: 1}
+	sr.Renderer = *software.NewRenderer(120, 80, 1)
+	var skipTick *ui.State[int]
+	ovSkip := NewOffscreenView(func(c *ui.Ctx) {
+		st := ui.UseState(c, 0)
+		skipTick = st
+		col := ui.RGBA(0, 1, 0, 1)
+		if st.Get(c) > 0 {
+			col = ui.RGBA(1, 0, 0, 1)
+		}
+		ui.Box(c).W(ui.Px(120)).H(ui.Px(80)).Bg(col)
+	}, OffscreenViewOptions{
+		Renderer: sr,
+		Width:    120,
+		Height:   80,
+		Scale:    1,
+	})
+	defer ovSkip.Close()
+	ovSkip.Render()
+	if sr.renderCalls != 1 {
+		t.Fatalf("expected initial renderCalls=1, got %d", sr.renderCalls)
+	}
+	sr.skipNext = true
+	skipTick.Set(1)
+	ovSkip.Render()
+	if sr.renderCalls != 1 {
+		t.Fatalf("expected skipped Render() not to increment renderCalls, got %d", sr.renderCalls)
+	}
+	if !ovSkip.NeedsFrame() {
+		t.Fatal("expected NeedsFrame true after ErrFrameSkipped in renderScene")
+	}
+	if _, _, full := ovSkip.Surface().Dirty().Resolve(1, nil); !full {
+		t.Fatal("expected DirtyGrid pending damage to remain uncommitted after ErrFrameSkipped")
+	}
+	// Retry Render() with no new UI mutation: must render the skipped red frame and commit DirtyGrid!
+	ovSkip.Render()
+	if sr.renderCalls != 2 {
+		t.Fatalf("expected retry Render() to execute renderScene (renderCalls=2), got %d", sr.renderCalls)
+	}
+	if ovSkip.NeedsFrame() {
+		t.Fatal("expected NeedsFrame false after successful retry Render()")
+	}
+	if rects, _, full := ovSkip.Surface().Dirty().Resolve(1, nil); full || len(rects) != 0 {
+		t.Fatalf("expected DirtyGrid pending damage committed after retry Render(), got full=%v rects=%v", full, rects)
+	}
+	_, _, retryPix := ovSkip.Readback()
+	if len(retryPix) < 4 || retryPix[0] < 240 || retryPix[1] > 15 {
+		t.Fatalf("expected retry Render() to draw skipped red frame, got pixel %v", retryPix[:min(len(retryPix), 4)])
+	}
+
+	// 5. Close clears WakeFunc, destroys Surface, stops wakes, and tolerates post-close calls.
+	var wakeAfterClose atomic.Int32
+	var closed atomic.Bool
+	ovClose := NewOffscreenView(func(c *ui.Ctx) {
+		ui.Box(c).W(ui.Px(64)).H(ui.Px(64)).Bg(ui.RGBA(1, 0, 0, 1))
+	}, OffscreenViewOptions{
+		Backend: "software",
+		Width:   64,
+		Height:  64,
+		Scale:   1,
+		OnRequestFrame: func() {
+			if closed.Load() {
+				wakeAfterClose.Add(1)
+			}
+		},
+	})
+	ovClose.Render()
+	surfRef := ovClose.Surface()
+	closed.Store(true)
+	ovClose.Close()
+	surfRef.RequestWake()
+	if wakeAfterClose.Load() != 0 {
+		t.Fatalf("expected no OnRequestFrame callbacks after Close(), got %d", wakeAfterClose.Load())
+	}
+	// Post-close methods must be safe no-ops.
+	ovClose.Render()
+	ovClose.Resize(100, 100, 1)
+	ovClose.SetAccessibility(true)
+	if w, h, pix := ovClose.Readback(); w != 0 || h != 0 || pix != nil {
+		t.Fatalf("expected zero Readback after Close, got %dx%d len=%d", w, h, len(pix))
+	}
+	if ovClose.NeedsFrame() {
+		t.Fatal("expected NeedsFrame false after Close")
+	}
+	ovClose.Close()
+	_ = time.Millisecond
 }

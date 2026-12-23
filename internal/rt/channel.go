@@ -1318,10 +1318,17 @@ func (b *ChannelBank) applyDirectBinds(meta *SceneMeta, work *scene.GPUScene, gr
 					newH = max(sH.value+cb.FromScalar[1], 0)
 				}
 				if cl.Rect[2] != newW || cl.Rect[3] != newH {
+					oldR := geom.RectF{X: float64(cl.Rect[0]), Y: float64(cl.Rect[1]), W: float64(cl.Rect[2]), H: float64(cl.Rect[3])}
 					cl.Rect[2], cl.Rect[3] = newW, newH
+					if cl.Flags&uint32(scene.ClipFlagAxisRect) != 0 {
+						cl.Flags &^= uint32(scene.ClipFlagAxisRect)
+						syncAxisRectClipFlag(work)
+					}
+					newR := geom.RectF{X: float64(cl.Rect[0]), Y: float64(cl.Rect[1]), W: float64(newW), H: float64(newH)}
 					work.MarkPoolDirty(scene.DirtyTrackClips, uint32(ci), 1)
 					mutated++
-					damage = projectSceneDamage(work, grid, damage, cb.ParentXF, cb.Bounds)
+					clipXF := uint16(cl.XFIdx)
+					damage = projectSceneDamage(work, grid, projectSceneDamage(work, grid, damage, clipXF, oldR), clipXF, newR)
 				}
 			}
 			continue

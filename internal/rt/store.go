@@ -140,6 +140,7 @@ type SceneTxn struct {
 	Scale             float32
 	ClearColor        [4]float32
 	Opaque            bool
+	HasClearState     bool
 	HasExplicitDamage bool
 	FullDamage        bool
 	FullReplace       bool
@@ -611,7 +612,7 @@ func (st *SceneStore) ApplyTxn(txn *SceneTxn, work *scene.GPUScene, meta *SceneM
 	if txn.Scale > 0 {
 		st.scale = txn.Scale
 	}
-	if txn.FullReplace || len(st.order) == 0 {
+	if txn.FullReplace || txn.HasClearState || len(st.order) == 0 {
 		st.clearColor = txn.ClearColor
 		st.opaque = txn.Opaque
 	}
@@ -646,6 +647,7 @@ func (st *SceneStore) ApplyTxn(txn *SceneTxn, work *scene.GPUScene, meta *SceneM
 			}
 		}
 		st.materializeFrom(0, txn.Gen, work, meta, hitIdx, access, false, txn.HasAccessFocus, false)
+		st.resolvePendingLocalDamage()
 		st.applyTxnDirty(dirty, txn, true)
 		st.recordStagedLocalDamage(txn)
 		res.AnyChange, res.FullMaterialize, res.StructuralBindsDiff, res.HitsChanged, res.DropTargetsChanged, res.AccessChanged = true, true, true, true, true, true
@@ -799,6 +801,7 @@ func (st *SceneStore) ApplyTxn(txn *SceneTxn, work *scene.GPUScene, meta *SceneM
 		if sharedInPlace && prefixLen > 0 {
 			syncAxisRectClipFlag(work)
 		}
+		st.resolvePendingLocalDamage()
 		st.applyTxnDirty(dirty, txn, true)
 		st.recordStagedLocalDamage(txn)
 		st.clearTxnSegFlags(txn, true)
@@ -873,6 +876,7 @@ func (st *SceneStore) ApplyTxn(txn *SceneTxn, work *scene.GPUScene, meta *SceneM
 	work.MetricVersion = st.metricVersion
 	work.BrushVersion = st.brushVersion
 
+	st.resolvePendingLocalDamage()
 	st.applyTxnDirty(dirty, txn, false)
 	if hitsChanged && hitIdx != nil {
 		hitIdx.Load(meta.Hits)

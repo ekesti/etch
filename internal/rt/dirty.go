@@ -1,6 +1,8 @@
 package rt
 
 import (
+	"math"
+
 	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/gfx/scene"
@@ -30,14 +32,19 @@ type DirtyGrid struct {
 // MarkFull marks the entire viewport dirty for the current frame.
 func (g *DirtyGrid) MarkFull() { g.pending.full = true }
 
+// Invalidate marks the entire viewport and all swapchain history slots dirty.
+func (g *DirtyGrid) Invalidate() {
+	g.pending = dirtySlot{full: true}
+	for i := range g.slots {
+		g.slots[i] = dirtySlot{full: true}
+	}
+}
+
 // Resize invalidates prior damage history when viewport dimensions change.
 func (g *DirtyGrid) Resize(w, h float32) {
 	if w != g.vpW || h != g.vpH {
 		g.vpW, g.vpH = w, h
-		g.pending = dirtySlot{full: true}
-		for i := range g.slots {
-			g.slots[i] = dirtySlot{full: true}
-		}
+		g.Invalidate()
 	}
 }
 
@@ -93,12 +100,12 @@ func addDisjointRect(s *dirtySlot, cr geom.RectF, vpArea float64) {
 
 // MarkRect marks 1px-inflated viewport-clamped damage into up to 4 disjoint rects.
 func (g *DirtyGrid) MarkRect(r geom.RectF) {
-	if g.pending.full || r.W <= 0 || r.H <= 0 || g.vpW <= 0 || g.vpH <= 0 {
+	if g.pending.full || !(r.W > 0 && r.H > 0) || !(g.vpW > 0 && g.vpH > 0) || math.IsNaN(r.X+r.Y+r.W+r.H) {
 		return
 	}
 	rx0, ry0 := max(r.X-1, 0), max(r.Y-1, 0)
 	rx1, ry1 := min(r.X+r.W+1, float64(g.vpW)), min(r.Y+r.H+1, float64(g.vpH))
-	if rx1 <= rx0 || ry1 <= ry0 {
+	if !(rx1 > rx0 && ry1 > ry0) {
 		return
 	}
 	addDisjointRect(&g.pending, geom.RectF{X: rx0, Y: ry0, W: rx1 - rx0, H: ry1 - ry0}, float64(g.vpW)*float64(g.vpH))
