@@ -81,12 +81,13 @@ type Surface struct {
 	onEventHook                                         func(input.SurfaceEvent) input.EventOutcome
 	onFitHook                                           func() bool
 	wakePosted, wakeDiscrete, frameNowPosted            atomic.Bool
-	wakeSeq, renderedWakeSeq                            atomic.Uint64
+	wakeSeq, renderedWakeSeq, resourceEpoch             atomic.Uint64
 	inStepFrame, residencyPosted, internalDragActive    atomic.Bool
 	accessActive, hasConn, motionActive, resourceDirty  atomic.Bool
 	width, height, scale                                float32
 	env                                                 input.Env
 	res                                                 gpu.Resources
+	lastCacheResEpochs                                  cacheResourceEpochs
 	cursor                                              input.Cursor
 	textInput                                           input.TextInputState
 	motionScale                                         float64
@@ -272,8 +273,16 @@ func (s *Surface) InvalidateResources() {
 	if s == nil {
 		return
 	}
+	s.resourceEpoch.Add(1)
 	s.resourceDirty.Store(true)
 	s.wake()
+}
+
+func (s *Surface) snapshotResourceEpochs() cacheResourceEpochs {
+	if s == nil {
+		return cacheResourceEpochs{}
+	}
+	return snapshotCacheResourceEpochs(s.ResolvedResources(), s.resourceEpoch.Load())
 }
 func (s *Surface) SetWakeFunc(fn func()) {
 	if fn == nil {
@@ -585,6 +594,7 @@ func (s *Surface) CommitScene(txn *SceneTxn) CommitResult {
 	if !s.dirtyAccum {
 		s.workScene.BeginPoolEpoch(scene.DirtyTrackAll)
 	}
+	s.bank.RestoreAnimAncestorLayers(&s.workScene)
 	dst := &s.sceneMeta
 	res := s.store.ApplyTxn(txn, &s.workScene, dst, s.hitIdx, s.access, &s.dirty, s.dirtyAccum)
 	s.curMeta = dst
@@ -596,6 +606,19 @@ func (s *Surface) CommitScene(txn *SceneTxn) CommitResult {
 	}
 	s.syncSurfaceBackground()
 	s.mergeResources(txn.Resources)
+	resEpochs := s.snapshotResourceEpochs()
+	resEpochsChanged := resEpochs != s.lastCacheResEpochs
+	if s.curMeta != nil {
+		var cacheGrid *DirtyGrid
+		if resEpochsChanged {
+			cacheGrid = &s.dirty
+		}
+		if cm, _ := syncCachedLayersWithResources(s.curMeta, &s.workScene, resEpochs, cacheGrid); resEpochsChanged && cm > 0 {
+			res.AnyChange = true
+			s.dirtyRender = true
+		}
+	}
+	s.lastCacheResEpochs = resEpochs
 	if len(s.workScene.Anchors) > 0 {
 		if s.anchorIdx == nil {
 			s.anchorIdx = make(map[uint64]int, max(len(s.workScene.Anchors), 8))
@@ -1176,7 +1199,15 @@ func (s *Surface) StepFrame(dt, now time.Duration) (rendered bool, err error) {
 		s.workScene.DirtyItemRanges, s.workScene.DirtyGlyphRanges = s.workScene.DirtyItemRanges[:0], s.workScene.DirtyGlyphRanges[:0]
 	}
 	s.workScene.Patches = s.workScene.Patches[:0]
-	mutated, damage := s.bank.applyMetaToScene(s.curMeta, &s.workScene, &s.dirty, false)
+	resDirty := s.resourceDirty.Swap(false)
+	resEpochs := s.snapshotResourceEpochs()
+	resEpochsChanged := resDirty || resEpochs != s.lastCacheResEpochs
+	if resDirty {
+		s.dirty.MarkFull()
+		s.dirtyRender = true
+	}
+	mutated, damage := s.bank.applyMetaToSceneWithResources(s.curMeta, &s.workScene, &s.dirty, false, resEpochs, resEpochsChanged)
+	s.lastCacheResEpochs = resEpochs
 	xfMutated := s.bank.AnyXFMutated()
 	if probeOn {
 		animDur = time.Since(animStart)
@@ -1190,7 +1221,7 @@ func (s *Surface) StepFrame(dt, now time.Duration) (rendered bool, err error) {
 			if s.syncInteractiveState() {
 				s.dirtyRender = true
 				_ = s.bank.StepAll(0, s.reducedMotion)
-				mut2, dmg2 := s.bank.applyMetaToScene(s.curMeta, &s.workScene, &s.dirty, false)
+				mut2, dmg2 := s.bank.applyMetaToSceneWithResources(s.curMeta, &s.workScene, &s.dirty, false, resEpochs, false)
 				xfMutated = xfMutated || s.bank.AnyXFMutated()
 				if !s.motionPaused {
 					nextWake, hasL1Wake = s.bank.NextWake()
@@ -1211,10 +1242,6 @@ func (s *Surface) StepFrame(dt, now time.Duration) (rendered bool, err error) {
 	}
 	if hadCommits || xfMutated {
 		s.accessBoundsDirty = true
-	}
-	if s.resourceDirty.Swap(false) {
-		s.dirty.MarkFull()
-		s.dirtyRender = true
 	}
 	if !s.dirtyRender && !bankChanged && mutated == 0 && damage.W <= 0 && !s.forceRender {
 		s.dirtyAccum = false

@@ -694,3 +694,376 @@ func TestAnimColorUsesOklabInterpolation(t *testing.T) {
 		}
 	}
 }
+
+func TestAnimFlagSizeShrinkExpandsAndRestoresAncestorLayerOps(t *testing.T) {
+	// 1. Nested ancestors (cached grandparent LayerOpPush + parent LayerOpEffect) without LayerGeo:
+	//    must expand during child shrink, track downward tightly, and restore exact committed base Bounds on settle.
+	t.Run("nested_ancestors_no_layer_geo", func(t *testing.T) {
+		bank := NewChannelBank()
+		grid := &DirtyGrid{}
+		grid.Resize(800, 600)
+
+		var gpOp, parOp, childOp uint32
+		build := func(snap uint64, w, h float64) (*scene.GPUScene, *SceneMeta) {
+			return testBuildScene(snap, 800, 600, 1, [4]float32{0, 0, 0, 1}, true, func(enc *Encoder) {
+				r := geom.RectF{X: 20, Y: 30, W: w, H: h}
+				enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpPush, Opacity: 0.9, CacheKey: 77, Bounds: r})
+				gpOp = uint32(enc.LastLayerOpIdx())
+				enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpEffect, Opacity: 1, BlurRadius: 4, EffectPad: 8, Bounds: r})
+				parOp = uint32(enc.LastLayerOpIdx())
+				enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpPush, Opacity: 0.8, Bounds: r})
+				childOp = uint32(enc.LastLayerOpIdx())
+				it := enc.FillRect(r, [4]float32{}, [4]float32{0.2, 0.6, 0.9, 1}, 0, scene.KindRect, 0)
+				enc.PopLayer()
+				enc.PopLayer()
+				enc.PopLayer()
+
+				enc.AddAnimNode(AnimNode{
+					Key:         1001,
+					Flags:       AnimFlagSize,
+					Spring:      motion.SpringSpec{Stiffness: 320, Damping: 32, Mass: 1},
+					Rect:        r,
+					RelRect:     r,
+					HasBgItem:   true,
+					BgItemSlot:  it.Slot,
+					BgBaseW:     float32(w),
+					BgBaseH:     float32(h),
+					HasLayerOp:  true,
+					LayerOpSlot: childOp,
+				})
+			})
+		}
+
+		w1, m1 := build(1, 200, 80)
+		bank.applyMetaToScene(m1, w1, grid, true)
+
+		// Shrink 200x80 -> 80x40 (committed ancestor LayerOps shrink tightly to 80x40).
+		w2, m2 := build(2, 80, 40)
+		bank.InstallMeta(m2, w2)
+
+		// Early mid-shrink: both ancestors and child must expand to enclose animated item.
+		bank.StepAll(8*time.Millisecond, false)
+		bank.applyMetaToScene(m2, w2, grid, true)
+		midW1 := float64(w2.Items[0].Geom[2])
+		midH1 := float64(w2.Items[0].Geom[3])
+		if midW1 <= 150 || midH1 <= 60 {
+			t.Fatalf("expected early mid-shrink size > 150x60, got %.1fx%.1f", midW1, midH1)
+		}
+		for _, idx := range []uint32{gpOp, parOp, childOp} {
+			op := w2.LayerOps[idx]
+			if op.Bounds.W < midW1-0.5 || op.Bounds.H < midH1-0.5 {
+				t.Fatalf("layer %d clipped shrinking child: layer=%+v item=%.1fx%.1f", idx, op.Bounds, midW1, midH1)
+			}
+			if sp := w2.Spans[op.SpanIdx]; sp.Bounds.W < midW1-0.5 || sp.Bounds.H < midH1-0.5 {
+				t.Fatalf("span for layer %d clipped shrinking child: span=%+v item=%.1fx%.1f", idx, sp.Bounds, midW1, midH1)
+			}
+		}
+
+		// Later mid-shrink: ancestors must shrink downward tightly rather than staying stuck at peak.
+		for range 8 {
+			bank.StepAll(8*time.Millisecond, false)
+			bank.applyMetaToScene(m2, w2, grid, true)
+		}
+		midW2 := float64(w2.Items[0].Geom[2])
+		if !(midW2 > 82 && midW2 < midW1-20) {
+			t.Fatalf("expected later mid-shrink width strictly between 82 and %.1f, got %.1f", midW1-20, midW2)
+		}
+		if w2.LayerOps[gpOp].Bounds.W >= midW1-5 || w2.LayerOps[parOp].Bounds.W >= midW1-5 {
+			t.Fatalf("ancestor LayerOps stayed bloated at peak %.1f instead of tracking %.1f: gp=%+v par=%+v",
+				midW1, midW2, w2.LayerOps[gpOp].Bounds, w2.LayerOps[parOp].Bounds)
+		}
+
+		// Step until settled: exact committed base bounds restored and 0 leaked ancestor entries!
+		for range 200 {
+			active := bank.StepAll(8*time.Millisecond, false)
+			bank.applyMetaToScene(m2, w2, grid, true)
+			if !active && bank.ActiveAnimLeaseCount() == 0 {
+				break
+			}
+		}
+		wantBase := geom.RectF{X: 20, Y: 30, W: 80, H: 40}
+		for _, idx := range []uint32{gpOp, parOp, childOp} {
+			if got := w2.LayerOps[idx].Bounds; got != wantBase {
+				t.Fatalf("layer %d permanently bloated after settle: got %+v, want %+v", idx, got, wantBase)
+			}
+			if got := w2.Spans[w2.LayerOps[idx].SpanIdx].Bounds; got != wantBase {
+				t.Fatalf("span for layer %d permanently bloated after settle: got %+v, want %+v", idx, got, wantBase)
+			}
+		}
+		if len(bank.animAncestorBases) != 0 {
+			t.Fatalf("expected 0 active animAncestorBases after settle, got %d", len(bank.animAncestorBases))
+		}
+	})
+
+	// 2. Ancestor WITH LayerGeo whose transform translates simultaneously during child shrink.
+	t.Run("ancestor_with_moving_layer_geo", func(t *testing.T) {
+		bank := NewChannelBank()
+		chX := bank.Create(ChanConst, 0)
+		var parOp uint32
+
+		build := func(snap uint64, w float64) (*scene.GPUScene, *SceneMeta) {
+			return testBuildScene(snap, 800, 600, 1, [4]float32{0, 0, 0, 1}, true, func(enc *Encoder) {
+				r := geom.RectF{X: 10, Y: 20, W: w, H: 40}
+				xf := enc.PushLocalTransform2D(scene.IdentityTransform(), false)
+				enc.BindChannel(ChannelBind{
+					TargetKind:    TargetTransform2D,
+					TargetSlot:    uint32(xf),
+					Channel:       chX,
+					AxisX:         1,
+					BaseTransform: scene.IdentityTransform(),
+					Bounds:        r,
+				})
+				enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpPush, Opacity: 0.7, Bounds: r})
+				parOp = uint32(enc.LastLayerOpIdx())
+				enc.AddLayerGeo(parOp, xf, r)
+				it := enc.FillRect(r, [4]float32{}, [4]float32{0.8, 0.3, 0.2, 1}, 0, scene.KindRect, 0)
+				enc.PopLayer()
+				enc.PopTransform()
+
+				enc.AddAnimNode(AnimNode{
+					Key:        1002,
+					Flags:      AnimFlagSize,
+					Spring:     motion.SpringSpec{Stiffness: 320, Damping: 32, Mass: 1},
+					Rect:       r,
+					RelRect:    r,
+					ParentXF:   xf,
+					HasBgItem:  true,
+					BgItemSlot: it.Slot,
+					BgBaseW:    float32(w),
+					BgBaseH:    40,
+				})
+			})
+		}
+
+		w1, m1 := build(1, 200)
+		bank.applyMetaToScene(m1, w1, nil, true)
+
+		w2, m2 := build(2, 80)
+		bank.InstallMeta(m2, w2)
+		bank.StepAll(8*time.Millisecond, false)
+		bank.applyMetaToScene(m2, w2, nil, true)
+		if w2.LayerOps[parOp].Bounds.W <= 150 {
+			t.Fatalf("expected expanded ancestor LayerOp during shrink, got %+v", w2.LayerOps[parOp].Bounds)
+		}
+
+		// Translate parent +50px mid-shrink.
+		bank.Set(chX, 50)
+		bank.StepAll(8*time.Millisecond, false)
+		bank.applyMetaToScene(m2, w2, nil, true)
+		if math.Abs(w2.LayerOps[parOp].Bounds.X-60) > 0.5 || w2.LayerOps[parOp].Bounds.W <= 120 {
+			t.Fatalf("expected translated+expanded ancestor at X=60 W>120, got %+v", w2.LayerOps[parOp].Bounds)
+		}
+
+		// Settle -> exact translated committed bounds {60, 20, 80, 40}.
+		for range 200 {
+			active := bank.StepAll(8*time.Millisecond, false)
+			bank.applyMetaToScene(m2, w2, nil, true)
+			if !active && bank.ActiveAnimLeaseCount() == 0 {
+				break
+			}
+		}
+		want := geom.RectF{X: 60, Y: 20, W: 80, H: 40}
+		if got := w2.LayerOps[parOp].Bounds; got != want {
+			t.Fatalf("settled moving ancestor LayerOp = %+v, want %+v", got, want)
+		}
+		if len(bank.animAncestorBases) != 0 {
+			t.Fatalf("expected 0 animAncestorBases after settle, got %d", len(bank.animAncestorBases))
+		}
+	})
+
+	// 3. Retained-segment CommitScene (unrelated sibling in-place patch) mid-shrink must NOT
+	//    capture the temporarily expanded ancestor bounds as permanent base bounds!
+	t.Run("retained_segment_commit_mid_shrink", func(t *testing.T) {
+		surf := NewSurface(&software.Renderer{}, 600, 400, 1)
+		defer surf.Destroy()
+		enc := NewEncoder()
+		var ancOpIdx int32
+
+		commit := func(gen uint64, childW float64, badgeCol [4]float32, full bool) {
+			txn := surf.BeginScene()
+			txn.Gen = gen
+			txn.LayoutWidth, txn.LayoutHeight, txn.Scale = 600, 400, 1
+			txn.FullReplace = full
+			txn.HasExplicitDamage = true
+			enc.BeginScene(txn, full)
+			if full {
+				r := geom.RectF{X: 10, Y: 10, W: childW, H: 40}
+				enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpPush, Opacity: 0.85, Bounds: r})
+				ancOpIdx = enc.LastLayerOpIdx()
+				it := enc.FillRect(r, [4]float32{}, [4]float32{0.2, 0.5, 0.8, 1}, 0, scene.KindRect, 0)
+				enc.PopLayer()
+				enc.AddAnimNode(AnimNode{
+					Key:        1003,
+					Flags:      AnimFlagSize,
+					Spring:     motion.SpringSpec{Stiffness: 320, Damping: 32, Mass: 1},
+					Rect:       r,
+					RelRect:    r,
+					HasBgItem:  true,
+					BgItemSlot: it.Slot,
+					BgBaseW:    float32(childW),
+					BgBaseH:    40,
+				})
+				enc.CommitSegment(1, 0, 0, false, false, nil)
+			}
+			// Segment 2: unrelated sibling badge patched in-place mid-shrink.
+			enc.FillRect(geom.RectF{X: 300, Y: 10, W: 30, H: 30}, [4]float32{}, badgeCol, 0, scene.KindRect, 0)
+			enc.CommitSegment(2, 300, 10, false, true, nil)
+			enc.EndScene()
+			surf.CommitScene(txn)
+		}
+
+		now := time.Millisecond
+		commit(1, 200, [4]float32{0.1, 0.1, 0.1, 1}, true)
+		_, _ = surf.StepFrame(0, now)
+
+		// Shrink child 200 -> 80.
+		commit(2, 80, [4]float32{0.1, 0.1, 0.1, 1}, true)
+		now += 8 * time.Millisecond
+		_, _ = surf.StepFrame(8*time.Millisecond, now)
+		expandedW := surf.WorkScene().LayerOps[ancOpIdx].Bounds.W
+		if expandedW <= 150 {
+			t.Fatalf("expected expanded ancestor mid-shrink > 150, got %v", expandedW)
+		}
+
+		// Patch ONLY unrelated Segment 2 in-place while Segment 1 is retained mid-shrink!
+		commit(3, 80, [4]float32{0.9, 0.2, 0.2, 1}, false)
+		now += 8 * time.Millisecond
+		_, _ = surf.StepFrame(8*time.Millisecond, now)
+
+		// Step until settled -> ancestor MUST restore to 80 (never permanently stuck at expandedW!).
+		for range 200 {
+			now += 8 * time.Millisecond
+			_, _ = surf.StepFrame(8*time.Millisecond, now)
+			if surf.ChannelBank().ActiveAnimLeaseCount() == 0 {
+				break
+			}
+		}
+		if got := surf.WorkScene().LayerOps[ancOpIdx].Bounds.W; math.Abs(got-80) > 1e-3 {
+			t.Fatalf("retained ancestor permanently bloated after mid-shrink sibling commit: got W=%v, want 80 (was expanded to %v)", got, expandedW)
+		}
+		if len(surf.ChannelBank().animAncestorBases) != 0 {
+			t.Fatalf("expected 0 animAncestorBases after settle, got %d", len(surf.ChannelBank().animAncestorBases))
+		}
+	})
+
+	// 4. Ancestor WITH LayerGeo under a translated channel + mid-shrink CommitScene
+	//    (both full rebuild and retained-segment in-place patch).
+	for _, fullRebuild := range []bool{true, false} {
+		mode := "retained_patch"
+		if fullRebuild {
+			mode = "full_rebuild"
+		}
+		t.Run("layer_geo_mid_shrink_commit_"+mode, func(t *testing.T) {
+			surf := NewSurface(&software.Renderer{}, 600, 400, 1)
+			defer surf.Destroy()
+			chX := surf.CreateChannel(ChanConst, 50)
+			enc := NewEncoder()
+			var ancOpIdx int32
+
+			commit := func(gen uint64, childW float64, badgeCol [4]float32, full bool) {
+				txn := surf.BeginScene()
+				txn.Gen = gen
+				txn.LayoutWidth, txn.LayoutHeight, txn.Scale = 600, 400, 1
+				txn.FullReplace = full
+				txn.HasExplicitDamage = true
+				enc.BeginScene(txn, full)
+				if full {
+					r := geom.RectF{X: 10, Y: 20, W: childW, H: 40}
+					xf := enc.PushLocalTransform2D(scene.IdentityTransform(), false)
+					enc.BindChannel(ChannelBind{
+						TargetKind:    TargetTransform2D,
+						TargetSlot:    uint32(xf),
+						Channel:       chX,
+						AxisX:         1,
+						BaseTransform: scene.IdentityTransform(),
+						Bounds:        r,
+					})
+					enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpPush, Opacity: 0.85, Bounds: r})
+					ancOpIdx = enc.LastLayerOpIdx()
+					enc.AddLayerGeo(uint32(ancOpIdx), xf, r)
+					it := enc.FillRect(r, [4]float32{}, [4]float32{0.2, 0.5, 0.8, 1}, 0, scene.KindRect, 0)
+					enc.PopLayer()
+					enc.PopTransform()
+					enc.AddAnimNode(AnimNode{
+						Key:        1004,
+						Flags:      AnimFlagSize,
+						Spring:     motion.SpringSpec{Stiffness: 320, Damping: 32, Mass: 1},
+						Rect:       r,
+						RelRect:    r,
+						ParentXF:   xf,
+						HasBgItem:  true,
+						BgItemSlot: it.Slot,
+						BgBaseW:    float32(childW),
+						BgBaseH:    40,
+					})
+					enc.CommitSegment(1, 0, 0, false, false, nil)
+				}
+				enc.FillRect(geom.RectF{X: 400, Y: 20, W: 30, H: 30}, [4]float32{}, badgeCol, 0, scene.KindRect, 0)
+				enc.CommitSegment(2, 400, 20, false, true, nil)
+				enc.EndScene()
+				surf.CommitScene(txn)
+			}
+
+			now := time.Millisecond
+			commit(1, 200, [4]float32{0.1, 0.1, 0.1, 1}, true)
+			_, _ = surf.StepFrame(0, now)
+			if got := surf.WorkScene().LayerOps[ancOpIdx].Bounds; got != (geom.RectF{X: 60, Y: 20, W: 200, H: 40}) {
+				t.Fatalf("initial projected ancestor bounds = %+v, want {60,20,200,40}", got)
+			}
+
+			// Start shrink 200 -> 80.
+			commit(2, 80, [4]float32{0.1, 0.1, 0.1, 1}, true)
+			now += 8 * time.Millisecond
+			_, _ = surf.StepFrame(8*time.Millisecond, now)
+			prevApplied := surf.WorkScene().LayerOps[ancOpIdx].Bounds
+			if math.Abs(prevApplied.X-60) > 1e-3 || prevApplied.W <= 150 {
+				t.Fatalf("expected mid-shrink projected ancestor at X=60 W>150, got %+v", prevApplied)
+			}
+
+			// Trigger mid-shrink CommitScene (either full rebuild OR retained-segment patch).
+			commit(3, 80, [4]float32{0.9, 0.2, 0.2, 1}, fullRebuild)
+			now += 8 * time.Millisecond
+			// Step animation and inspect DirtyGrid BEFORE Commit() via bank/surface.
+			if !fullRebuild {
+				// On retained patch, verify old prevApplied right edge is damaged during StepFrame.
+				_, _ = surf.StepFrame(8*time.Millisecond, now)
+				sl := surf.dirty.slots[surf.dirty.ringCursor]
+				if !sl.full {
+					coveredOldRight := false
+					for i := 0; i < sl.count; i++ {
+						dr := sl.rects[i]
+						if dr.X <= prevApplied.X+1e-2 && dr.X+dr.W >= prevApplied.X+prevApplied.W-1e-2 {
+							coveredOldRight = true
+							break
+						}
+					}
+					if !coveredOldRight {
+						t.Fatalf("retained mid-shrink commit skipped damaging old appliedBounds %+v; dirty slot=%+v", prevApplied, sl.rects[:sl.count])
+					}
+				}
+			} else {
+				_, _ = surf.StepFrame(8*time.Millisecond, now)
+			}
+			midAfterCommit := surf.WorkScene().LayerOps[ancOpIdx].Bounds
+			if math.Abs(midAfterCommit.X-60) > 1e-3 || midAfterCommit.W <= 120 {
+				t.Fatalf("post-commit ancestor corrupted (expected projected X=60 W>120), got %+v", midAfterCommit)
+			}
+
+			// Step until settled -> MUST settle to exact projected {60, 20, 80, 40} (NOT unprojected {10, 20, 80, 40}!).
+			for range 200 {
+				now += 8 * time.Millisecond
+				_, _ = surf.StepFrame(8*time.Millisecond, now)
+				if surf.ChannelBank().ActiveAnimLeaseCount() == 0 {
+					break
+				}
+			}
+			want := geom.RectF{X: 60, Y: 20, W: 80, H: 40}
+			if got := surf.WorkScene().LayerOps[ancOpIdx].Bounds; got != want {
+				t.Fatalf("settled LayerGeo ancestor after %s = %+v, want %+v", mode, got, want)
+			}
+			if len(surf.ChannelBank().animAncestorBases) != 0 {
+				t.Fatalf("expected 0 animAncestorBases after settle, got %d", len(surf.ChannelBank().animAncestorBases))
+			}
+		})
+	}
+}

@@ -77,9 +77,12 @@ type ChannelBank struct {
 	animMutItems    []uint32
 	animMutParams   []uint32
 	animMutLayers   []uint32
-	directMutItems  []uint32
-	directMutParams []uint32
-	animLayerBase   map[uint64]animLayerBaseEntry
+	directMutItems       []uint32
+	directMutParams      []uint32
+	animLayerBase        map[uint64]animLayerBaseEntry
+	animAncestorBases    []animAncestorLayerBase
+	animAncestorSnap     uint64
+	animAncestorStoreVer uint64
 
 	settledChannels []ChannelID
 
@@ -933,6 +936,10 @@ func projectItemDamage(work *scene.GPUScene, grid *DirtyGrid, damage geom.RectF,
 // changed channels, transient hover leases, and 2D L1 FLIP transitions, emitting minimal
 // PatchRecs and marking world-projected bounds on DirtyGrid.
 func (b *ChannelBank) applyMetaToScene(meta *SceneMeta, work *scene.GPUScene, grid *DirtyGrid, resetPatches bool) (mutated int, damage geom.RectF) {
+	return b.applyMetaToSceneWithResources(meta, work, grid, resetPatches, cacheResourceEpochs{}, false)
+}
+
+func (b *ChannelBank) applyMetaToSceneWithResources(meta *SceneMeta, work *scene.GPUScene, grid *DirtyGrid, resetPatches bool, resEpochs cacheResourceEpochs, forceSyncCache bool) (mutated int, damage geom.RectF) {
 	if meta == nil || work == nil {
 		return 0, geom.RectF{}
 	}
@@ -981,8 +988,12 @@ func (b *ChannelBank) applyMetaToScene(meta *SceneMeta, work *scene.GPUScene, gr
 	m4, d4 := b.applyInteractiveLeases(meta, work, grid)
 	mutated = mutated + m1 + mGeo + m2 + m3 + m4
 	damage = unionRectF(unionRectF(unionRectF(unionRectF(unionRectF(damage, d1), dGeo), d2), d3), d4)
-	if forceAll || mutated > 0 {
-		syncCachedLayers(meta, work)
+	if forceAll || mutated > 0 || forceSyncCache {
+		cm, cd := syncCachedLayersWithResources(meta, work, resEpochs, grid)
+		if forceSyncCache && cm > 0 {
+			mutated += cm
+			damage = unionRectF(damage, cd)
+		}
 	}
 
 	for _, slot := range b.changed {
@@ -1494,6 +1505,12 @@ func (b *ChannelBank) expandEnclosingLayerBounds(work *scene.GPUScene, itemSlot 
 	depth := 0
 	expand := func(opIdx int) {
 		op := &work.LayerOps[opIdx]
+		if anc := b.findAnimAncestorBaseLocked(uint32(opIdx)); anc != nil && (!anc.restored || anc.reprojected) && op.Kind == anc.kind && op.SpanIdx == anc.spanIdx {
+			anc.baseBounds = unionRectF(anc.baseBounds, worldRect)
+			if anc.hasSpan {
+				anc.baseSpanBounds = unionRectF(anc.baseSpanBounds, worldRect)
+			}
+		}
 		expanded := unionRectF(op.Bounds, worldRect)
 		if expanded != op.Bounds {
 			outDamage = markSceneDamage(grid, markSceneDamage(grid, outDamage, op.Bounds), expanded)
@@ -1540,13 +1557,26 @@ func (b *ChannelBank) reprojectLayerGeos(meta *SceneMeta, work *scene.GPUScene, 
 			continue
 		}
 		if pr, ok := scene.ProjectRectH(work.Transforms[lg.XFIdx], lg.Local); ok {
-			if op := &work.LayerOps[lg.OpIdx]; op.Bounds != pr {
-				damage = markSceneDamage(grid, markSceneDamage(grid, damage, op.Bounds), pr)
-				op.Bounds = pr
-				if int(op.SpanIdx) < len(work.Spans) {
-					work.Spans[op.SpanIdx].Bounds = pr
+			if op := &work.LayerOps[lg.OpIdx]; op != nil {
+				if anc := b.findAnimAncestorBaseLocked(lg.OpIdx); anc != nil && op.Kind == anc.kind && op.SpanIdx == anc.spanIdx {
+					anc.baseBounds = pr
+					anc.hasSpan = int(op.SpanIdx) < len(work.Spans)
+					if anc.hasSpan {
+						anc.baseSpanBounds = pr
+					} else {
+						anc.baseSpanBounds = geom.RectF{}
+					}
+					anc.reprojected = true
+					continue
 				}
-				mutated++
+				if op.Bounds != pr {
+					damage = markSceneDamage(grid, markSceneDamage(grid, damage, op.Bounds), pr)
+					op.Bounds = pr
+					if int(op.SpanIdx) < len(work.Spans) {
+						work.Spans[op.SpanIdx].Bounds = pr
+					}
+					mutated++
+				}
 			}
 		}
 	}

@@ -360,3 +360,163 @@ func TestPushClipRectFractionalScaleAxisAndMerging(t *testing.T) {
 		t.Fatalf("pixel-aligned child clip = %+v, want ParentIdx=-1 Flags=%#x", sc2.Clips[childClip], wantFlags)
 	}
 }
+
+func TestEncoderRotatedAndPerspective4CornerUnproject(t *testing.T) {
+	rot2D := func(rad float64) scene.Transform2D {
+		c, s := float32(math.Cos(rad)), float32(math.Sin(rad))
+		return scene.Transform2D{c, s, -s, c, 0, 0}
+	}
+	assertEncloses := func(t *testing.T, label string, got geom.RectF, wantMinX, wantMinY, wantMaxX, wantMaxY float64) {
+		t.Helper()
+		const eps = 1e-2
+		if math.IsNaN(got.X) || math.IsNaN(got.Y) || math.IsNaN(got.W) || math.IsNaN(got.H) ||
+			math.IsInf(got.X, 0) || math.IsInf(got.Y, 0) || math.IsInf(got.W, 0) || math.IsInf(got.H, 0) {
+			t.Fatalf("%s produced non-finite bounds: %+v", label, got)
+		}
+		if got.W <= 0 || got.H <= 0 {
+			t.Fatalf("%s collapsed bounds: %+v", label, got)
+		}
+		if got.X > wantMinX+eps || got.Y > wantMinY+eps || got.X+got.W < wantMaxX-eps || got.Y+got.H < wantMaxY-eps {
+			t.Fatalf("%s bounds = %+v, want enclosure of [%v,%v]..[%v,%v]", label, got, wantMinX, wantMinY, wantMaxX, wantMaxY)
+		}
+	}
+
+	// 1. ±45° counterexample in expandActiveSpanBounds AND PopLayer (explicit world Bounds):
+	// previously 2-corner diagonal unprojection collapsed relR.H == 0 (+45°) or relR.W == 0 (-45°).
+	for _, tc := range []struct {
+		name string
+		rad  float64
+	}{
+		{"plus45", math.Pi / 4},
+		{"minus45", -math.Pi / 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const a = 50.0
+			wantHalf := math.Sqrt2 * a
+
+			// (a) expandActiveSpanBounds: outer layer at ±45°, child item at identity world [-a,a]^2.
+			var exportOpIdx int32
+			_, metaA := testBuildScene(1, 400, 400, 1, [4]float32{0, 0, 0, 1}, true, func(enc *Encoder) {
+				enc.PushTransform2D(rot2D(tc.rad), false)
+				enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpExport, ExportOnly: true})
+				// Child resets to identity so item world AABB is [-a,a]^2 while outer localBaseXF is ±45°.
+				enc.PushTransform2D(scene.IdentityTransform(), false)
+				enc.FillRect(geom.RectF{X: -a, Y: -a, W: 2 * a, H: 2 * a}, [4]float32{}, [4]float32{1, 1, 1, 1}, 0, scene.KindRect, scene.BucketUnified)
+				enc.PopTransform()
+				enc.PopLayer()
+				exportOpIdx = enc.LastLayerOpIdx()
+				enc.PopTransform()
+			})
+			found := false
+			for _, lg := range metaA.LayerGeos {
+				if int32(lg.OpIdx) == exportOpIdx {
+					found = true
+					assertEncloses(t, "expandActiveSpanBounds "+tc.name, lg.Local, -wantHalf, -wantHalf, wantHalf, wantHalf)
+				}
+			}
+			if !found {
+				t.Fatalf("expandActiveSpanBounds %s dropped LayerGeo (collapsed localBounds)", tc.name)
+			}
+
+			// (b) PopLayer fallback (unprojectWorldRect): inner layer carries explicit world Bounds [-a,a]^2.
+			var outerOpIdx int32
+			_, metaB := testBuildScene(2, 400, 400, 1, [4]float32{0, 0, 0, 1}, true, func(enc *Encoder) {
+				outerXF := enc.PushTransform2D(rot2D(tc.rad), false)
+				enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpPush, Opacity: 0.8})
+				outerOpIdx = enc.LastLayerOpIdx()
+				enc.AddLayerGeo(uint32(outerOpIdx), outerXF, geom.RectF{X: -1, Y: -1, W: 2, H: 2})
+				enc.PushTransform2D(scene.IdentityTransform(), false)
+				enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpPush, Opacity: 0.5, Bounds: geom.RectF{X: -a, Y: -a, W: 2 * a, H: 2 * a}})
+				enc.PopLayer()
+				enc.PopTransform()
+				enc.PopLayer()
+				enc.PopTransform()
+			})
+			found = false
+			for _, lg := range metaB.LayerGeos {
+				if int32(lg.OpIdx) == outerOpIdx {
+					found = true
+					assertEncloses(t, "PopLayer "+tc.name, lg.Local, -wantHalf, -wantHalf, wantHalf, wantHalf)
+				}
+			}
+			if !found {
+				t.Fatalf("PopLayer %s missing outer LayerGeo", tc.name)
+			}
+		})
+	}
+
+	// 2. Same-rotation nested translation must map tightly without 2x double-AABB bloat.
+	t.Run("no_double_aabb_bloat_45deg", func(t *testing.T) {
+		var exportOpIdx int32
+		_, meta := testBuildScene(3, 600, 600, 1, [4]float32{0, 0, 0, 1}, true, func(enc *Encoder) {
+			enc.PushTransform2D(rot2D(math.Pi/4), false)
+			enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpExport, ExportOnly: true})
+			enc.PushLocalTransform2D(scene.Transform2D{1, 0, 0, 1, 20, 10}, false)
+			enc.FillRect(geom.RectF{X: 0, Y: 0, W: 100, H: 40}, [4]float32{}, [4]float32{1, 1, 1, 1}, 0, scene.KindRect, scene.BucketUnified)
+			enc.PopTransform()
+			enc.PopLayer()
+			exportOpIdx = enc.LastLayerOpIdx()
+			enc.PopTransform()
+		})
+		found := false
+		for _, lg := range meta.LayerGeos {
+			if int32(lg.OpIdx) == exportOpIdx {
+				found = true
+				if math.Abs(lg.Local.X-20) > 0.1 || math.Abs(lg.Local.Y-10) > 0.1 ||
+					math.Abs(lg.Local.W-100) > 0.1 || math.Abs(lg.Local.H-40) > 0.1 {
+					t.Fatalf("expected tight local bounds [20,10,100,40], got %+v", lg.Local)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("missing LayerGeo for rotated export layer")
+		}
+	})
+
+	// 3. 3D perspective layer with nested child transform + behind-near-plane bailout safety.
+	t.Run("perspective_and_near_plane_bailout", func(t *testing.T) {
+		var exportOpIdx int32
+		persp := scene.MulMat4(scene.Translate3DMat4(200, 200, 0),
+			scene.MulMat4(scene.PerspectiveMat4(800), scene.RotateYMat4(float32(math.Pi/6))))
+		_, meta := testBuildScene(4, 600, 600, 1, [4]float32{0, 0, 0, 1}, true, func(enc *Encoder) {
+			enc.PushLocalTransformMat4(persp, false)
+			enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpExport, ExportOnly: true})
+			enc.PushLocalTransform2D(scene.Transform2D{1, 0, 0, 1, 15, 25}, false)
+			enc.FillRect(geom.RectF{X: 0, Y: 0, W: 80, H: 50}, [4]float32{}, [4]float32{1, 1, 1, 1}, 0, scene.KindRect, scene.BucketUnified)
+			enc.PopTransform()
+			enc.PopLayer()
+			exportOpIdx = enc.LastLayerOpIdx()
+			enc.PopTransform()
+		})
+		found := false
+		for _, lg := range meta.LayerGeos {
+			if int32(lg.OpIdx) == exportOpIdx {
+				found = true
+				assertEncloses(t, "perspective", lg.Local, 15, 25, 95, 75)
+			}
+		}
+		if !found {
+			t.Fatal("missing LayerGeo for perspective export layer")
+		}
+
+		// Singular/uninvertible base transform must bail cleanly without NaN/Inf.
+		singular := scene.TransformGPU{}
+		if _, ok := unprojectWorldRect(singular, geom.RectF{X: 0, Y: 0, W: 50, H: 50}); ok {
+			t.Fatal("expected singular transform unprojectWorldRect to bail out")
+		}
+		if _, ok := mapLocalRectBetweenXFs(scene.TransformGPUFrom2D(scene.IdentityTransform(), 1, false), singular, geom.RectF{X: 0, Y: 0, W: 50, H: 50}); ok {
+			t.Fatal("expected singular dstXF mapLocalRectBetweenXFs to bail out")
+		}
+	})
+
+	// 4. Zero heap allocations for 4-corner unproject helpers.
+	base45 := scene.TransformGPUFrom2D(rot2D(math.Pi/4), 1, false)
+	childXF := scene.TransformGPUFrom2D(rot2D(math.Pi/6), 1, false)
+	r := geom.RectF{X: -50, Y: -50, W: 100, H: 100}
+	if allocs := testing.AllocsPerRun(200, func() {
+		_, _ = unprojectWorldRect(base45, r)
+		_, _ = mapLocalRectBetweenXFs(childXF, base45, r)
+	}); allocs != 0 {
+		t.Fatalf("expected 0 allocs in unproject helpers, got %v", allocs)
+	}
+}

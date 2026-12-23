@@ -64,6 +64,24 @@ type animLayerBaseEntry struct {
 	bounds geom.RectF
 }
 
+// animAncestorLayerBase tracks an enclosing ancestor LayerOp temporarily expanded
+// by shrinking AnimFlagSize descendants so its committed base Bounds can be
+// recomputed each frame and restored cleanly upon settle without permanent bloat.
+type animAncestorLayerBase struct {
+	opIdx          uint32
+	spanIdx        uint32
+	kind           scene.LayerOpKind
+	baseBounds     geom.RectF
+	baseSpanBounds geom.RectF
+	hasSpan        bool
+	appliedBounds  geom.RectF
+	wantBounds     geom.RectF
+	wantSpanBounds geom.RectF
+	touched        bool
+	restored       bool
+	reprojected    bool
+}
+
 // propLease is a pointer-free transient SpringState/TransitionState for one actively
 // animating property of one AnimNode. Freed immediately on settle (0 idle leases).
 type propLease struct {
@@ -670,7 +688,13 @@ func (b *ChannelBank) applyAnimPropsLocked(meta *SceneMeta, work *scene.GPUScene
 	b.animMutItems = b.animMutItems[:0]
 	b.animMutParams = b.animMutParams[:0]
 	b.animMutLayers = b.animMutLayers[:0]
+	if len(b.animAncestorBases) > 0 {
+		b.prepareAnimAncestorLayersLocked(meta, work)
+	}
 	if len(b.animLeases) == 0 || meta == nil || len(meta.AnimNodes) == 0 {
+		if len(b.animAncestorBases) > 0 {
+			return b.finalizeAnimAncestorLayersLocked(meta, work, grid, 0, geom.RectF{})
+		}
 		return 0, geom.RectF{}
 	}
 
@@ -697,7 +721,7 @@ func (b *ChannelBank) applyAnimPropsLocked(meta *SceneMeta, work *scene.GPUScene
 		bg, fg, border := an.Bg, an.Fg, an.Border
 		opacity, radius := an.Opacity, an.Radius
 		var dw, dh float32
-		hasBg, hasFg, hasBorder, hasOpacity, hasRadius, hasSize := false, false, false, false, false, false
+		hasBg, hasFg, hasBorder, hasOpacity, hasRadius, hasSize, sizeActive := false, false, false, false, false, false, false
 
 		for i := range b.animLeases {
 			pl := &b.animLeases[i]
@@ -709,8 +733,14 @@ func (b *ChannelBank) applyAnimPropsLocked(meta *SceneMeta, work *scene.GPUScene
 			switch pl.prop {
 			case animPropSizeW:
 				dw, hasSize = v, true
+				if pl.active() {
+					sizeActive = true
+				}
 			case animPropSizeH:
 				dh, hasSize = v, true
+				if pl.active() {
+					sizeActive = true
+				}
 			case animPropBg:
 				bg, hasBg = scene.OklabPremulLerp(pl.fromColor, pl.toColor, min(max(v, 0), 1)), true
 			case animPropFg:
@@ -899,6 +929,9 @@ func (b *ChannelBank) applyAnimPropsLocked(meta *SceneMeta, work *scene.GPUScene
 					mutated++
 				}
 			}
+			if len(work.LayerOps) > 0 && len(work.Spans) > 0 && (sizeActive || dw > 0 || dh > 0) {
+				b.expandAnimAncestorLayersLocked(work, an, sameBgBorder, sizeActive)
+			}
 		}
 
 		if bgMutated {
@@ -958,6 +991,256 @@ func (b *ChannelBank) applyAnimPropsLocked(meta *SceneMeta, work *scene.GPUScene
 			}
 		}
 	}
+	if len(b.animAncestorBases) > 0 {
+		mutated, damage = b.finalizeAnimAncestorLayersLocked(meta, work, grid, mutated, damage)
+	}
+	return mutated, damage
+}
+
+// RestoreAnimAncestorLayers restores any ancestor LayerOps temporarily expanded
+// by AnimFlagSize animations back to their committed base bounds before SceneStore
+// retains or re-materializes work, preserving appliedBounds for next-frame damage.
+func (b *ChannelBank) RestoreAnimAncestorLayers(work *scene.GPUScene) {
+	if b == nil || work == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i := range b.animAncestorBases {
+		e := &b.animAncestorBases[i]
+		if e.restored {
+			continue
+		}
+		if int(e.opIdx) < len(work.LayerOps) {
+			op := &work.LayerOps[e.opIdx]
+			if op.Kind == e.kind && op.SpanIdx == e.spanIdx {
+				op.Bounds = e.baseBounds
+				if e.hasSpan && int(op.SpanIdx) < len(work.Spans) {
+					work.Spans[op.SpanIdx].Bounds = e.baseSpanBounds
+				}
+			}
+		}
+		e.restored = true
+	}
+}
+
+func (b *ChannelBank) findAnimAncestorBaseLocked(opIdx uint32) *animAncestorLayerBase {
+	for i := range b.animAncestorBases {
+		if b.animAncestorBases[i].opIdx == opIdx {
+			return &b.animAncestorBases[i]
+		}
+	}
+	return nil
+}
+
+func (b *ChannelBank) prepareAnimAncestorLayersLocked(meta *SceneMeta, work *scene.GPUScene) {
+	sameScene := meta != nil && meta.SnapGen == b.animAncestorSnap && work.StoreVersion == b.animAncestorStoreVer
+	kept := b.animAncestorBases[:0]
+	for i := range b.animAncestorBases {
+		e := b.animAncestorBases[i]
+		if int(e.opIdx) >= len(work.LayerOps) {
+			continue
+		}
+		op := &work.LayerOps[e.opIdx]
+		if op.Kind != e.kind || op.SpanIdx != e.spanIdx {
+			continue
+		}
+		if e.reprojected {
+			e.reprojected = false
+			e.restored = false
+		} else if e.restored {
+			e.baseBounds = op.Bounds
+			e.hasSpan = int(op.SpanIdx) < len(work.Spans)
+			if e.hasSpan {
+				e.baseSpanBounds = work.Spans[op.SpanIdx].Bounds
+			} else {
+				e.baseSpanBounds = geom.RectF{}
+			}
+			e.restored = false
+		} else if !sameScene && op.Bounds != e.appliedBounds {
+			continue
+		}
+		e.wantBounds = e.baseBounds
+		e.wantSpanBounds = e.baseSpanBounds
+		e.touched = false
+		kept = append(kept, e)
+	}
+	b.animAncestorBases = kept
+}
+
+func (b *ChannelBank) expandAnimAncestorLayersLocked(work *scene.GPUScene, an *AnimNode, sameBgBorder, sizeActive bool) {
+	projectLocal := func(xfIdx uint16, r geom.RectF) geom.RectF {
+		if r.W <= 0 || r.H <= 0 {
+			return geom.RectF{}
+		}
+		if int(xfIdx) < len(work.Transforms) {
+			if pr, ok := scene.ProjectRectH(work.Transforms[xfIdx], r); ok {
+				return pr
+			}
+		}
+		return r
+	}
+	var worldRect geom.RectF
+	if an.HasBgItem && int(an.BgItemSlot) < len(work.Bounds) {
+		xf := animItemXF(work, an.BgItemSlot, an.ParentXF)
+		worldRect = unionRectF(worldRect, projectLocal(xf, cullBoundsRect(&work.Bounds[an.BgItemSlot])))
+	}
+	if an.HasBorderItem && !sameBgBorder && int(an.BorderItemSlot) < len(work.Bounds) {
+		xf := animItemXF(work, an.BorderItemSlot, an.ParentXF)
+		worldRect = unionRectF(worldRect, projectLocal(xf, cullBoundsRect(&work.Bounds[an.BorderItemSlot])))
+	}
+	if an.HasClip && an.ClipSlot >= 0 && int(an.ClipSlot) < len(work.Clips) {
+		cl := &work.Clips[an.ClipSlot]
+		cr := geom.RectF{X: float64(cl.Rect[0]), Y: float64(cl.Rect[1]), W: float64(cl.Rect[2]), H: float64(cl.Rect[3])}
+		worldRect = unionRectF(worldRect, projectLocal(uint16(cl.XFIdx), cr))
+	}
+	if an.HasLayerOp && int(an.LayerOpSlot) < len(work.LayerOps) {
+		worldRect = unionRectF(worldRect, work.LayerOps[an.LayerOpSlot].Bounds)
+	}
+	if worldRect.W <= 0 || worldRect.H <= 0 {
+		return
+	}
+
+	ownLayerOp := int32(-1)
+	if an.HasLayerOp {
+		ownLayerOp = int32(an.LayerOpSlot)
+	}
+	var itemSlot uint32
+	hasItem := false
+	switch {
+	case an.HasBgItem:
+		itemSlot, hasItem = an.BgItemSlot, true
+	case an.HasBorderItem:
+		itemSlot, hasItem = an.BorderItemSlot, true
+	case an.FgItemCount > 0:
+		itemSlot, hasItem = an.FgItemStart, true
+	}
+	if !hasItem && ownLayerOp < 0 {
+		return
+	}
+
+	type openLayer struct {
+		opIdx     int
+		startItem uint32
+	}
+	var stack [32]openLayer
+	depth := 0
+	for opIdx := range work.LayerOps {
+		op := &work.LayerOps[opIdx]
+		switch op.Kind {
+		case scene.LayerOpPush, scene.LayerOpEffect, scene.LayerOpMaskBegin:
+			if int(op.SpanIdx) < len(work.Spans) && depth < len(stack) {
+				stack[depth] = openLayer{opIdx: opIdx, startItem: work.Spans[op.SpanIdx].FirstItem}
+				depth++
+			}
+		case scene.LayerOpPop, scene.LayerOpMaskEnd:
+			if depth > 0 {
+				depth--
+				top := stack[depth]
+				if int32(top.opIdx) == ownLayerOp {
+					continue
+				}
+				endItem := uint32(len(work.Items))
+				if int(op.SpanIdx) < len(work.Spans) {
+					endItem = work.Spans[op.SpanIdx].FirstItem
+				}
+				contained := (hasItem && itemSlot >= top.startItem && itemSlot < endItem) ||
+					(!hasItem && ownLayerOp >= 0 && top.opIdx < int(ownLayerOp) && opIdx > int(ownLayerOp))
+				if contained {
+					b.touchAnimAncestorLayerLocked(work, uint32(top.opIdx), worldRect, sizeActive)
+				}
+			}
+		}
+	}
+	for i := 0; i < depth; i++ {
+		top := stack[i]
+		if int32(top.opIdx) == ownLayerOp {
+			continue
+		}
+		contained := (hasItem && itemSlot >= top.startItem) ||
+			(!hasItem && ownLayerOp >= 0 && top.opIdx < int(ownLayerOp))
+		if contained {
+			b.touchAnimAncestorLayerLocked(work, uint32(top.opIdx), worldRect, sizeActive)
+		}
+	}
+}
+
+func (b *ChannelBank) touchAnimAncestorLayerLocked(work *scene.GPUScene, opIdx uint32, worldRect geom.RectF, sizeActive bool) {
+	if int(opIdx) >= len(work.LayerOps) || worldRect.W <= 0 || worldRect.H <= 0 {
+		return
+	}
+	if anc := b.findAnimAncestorBaseLocked(opIdx); anc != nil {
+		anc.wantBounds = unionRectF(anc.wantBounds, worldRect)
+		if anc.hasSpan {
+			anc.wantSpanBounds = unionRectF(anc.wantSpanBounds, worldRect)
+		}
+		if sizeActive || anc.wantBounds != anc.baseBounds {
+			anc.touched = true
+		}
+		return
+	}
+	op := &work.LayerOps[opIdx]
+	expanded := unionRectF(op.Bounds, worldRect)
+	if expanded == op.Bounds {
+		return
+	}
+	hasSpan := int(op.SpanIdx) < len(work.Spans)
+	var baseSpan, wantSpan geom.RectF
+	if hasSpan {
+		baseSpan = work.Spans[op.SpanIdx].Bounds
+		wantSpan = unionRectF(baseSpan, worldRect)
+	}
+	b.animAncestorBases = append(b.animAncestorBases, animAncestorLayerBase{
+		opIdx:          opIdx,
+		spanIdx:        op.SpanIdx,
+		kind:           op.Kind,
+		baseBounds:     op.Bounds,
+		baseSpanBounds: baseSpan,
+		hasSpan:        hasSpan,
+		appliedBounds:  op.Bounds,
+		wantBounds:     expanded,
+		wantSpanBounds: wantSpan,
+		touched:        sizeActive || expanded != op.Bounds,
+	})
+}
+
+func (b *ChannelBank) finalizeAnimAncestorLayersLocked(meta *SceneMeta, work *scene.GPUScene, grid *DirtyGrid, mutated int, damage geom.RectF) (int, geom.RectF) {
+	kept := b.animAncestorBases[:0]
+	for i := range b.animAncestorBases {
+		e := b.animAncestorBases[i]
+		if int(e.opIdx) >= len(work.LayerOps) {
+			continue
+		}
+		op := &work.LayerOps[e.opIdx]
+		if op.Kind != e.kind || op.SpanIdx != e.spanIdx {
+			continue
+		}
+		targetBounds := e.baseBounds
+		targetSpanBounds := e.baseSpanBounds
+		if e.touched {
+			targetBounds = e.wantBounds
+			targetSpanBounds = e.wantSpanBounds
+		}
+		if op.Bounds != targetBounds || e.appliedBounds != targetBounds {
+			damage = markSceneDamage(grid, markSceneDamage(grid, damage, e.appliedBounds), targetBounds)
+			op.Bounds = targetBounds
+			mutated++
+		}
+		if e.hasSpan && int(op.SpanIdx) < len(work.Spans) {
+			if work.Spans[op.SpanIdx].Bounds != targetSpanBounds {
+				work.Spans[op.SpanIdx].Bounds = targetSpanBounds
+			}
+		}
+		e.appliedBounds = targetBounds
+		if e.touched {
+			kept = append(kept, e)
+		}
+	}
+	b.animAncestorBases = kept
+	if meta != nil {
+		b.animAncestorSnap = meta.SnapGen
+	}
+	b.animAncestorStoreVer = work.StoreVersion
 	return mutated, damage
 }
 

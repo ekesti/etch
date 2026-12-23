@@ -39,6 +39,7 @@ func (s *Surface) mergeResources(src gpu.Resources) {
 		return
 	}
 	s.resMu.Lock()
+	prev := s.res
 	keepNonNil(&s.res.MaskAtlas, src.MaskAtlas)
 	keepNonNil(&s.res.ShapeAtlas, src.ShapeAtlas)
 	keepNonNil(&s.res.ColorAtlas, src.ColorAtlas)
@@ -48,7 +49,11 @@ func (s *Surface) mergeResources(src gpu.Resources) {
 	if src.AtlasLocker != nil {
 		s.res.AtlasLocker = src.AtlasLocker
 	}
+	changed := s.res.Images != prev.Images || s.res.Textures != prev.Textures || s.res.Materials != prev.Materials
 	s.resMu.Unlock()
+	if changed {
+		s.resourceEpoch.Add(1)
+	}
 }
 func (s *Surface) ResolvedResources() gpu.Resources {
 	if s == nil {
@@ -84,6 +89,7 @@ func (s *Surface) SetResources(r gpu.Resources) {
 		return
 	}
 	s.resMu.Lock()
+	prev := s.res
 	if r.Images == nil {
 		r.Images = s.res.Images
 	}
@@ -94,7 +100,11 @@ func (s *Surface) SetResources(r gpu.Resources) {
 		r.Materials = s.res.Materials
 	}
 	s.res = r
+	changed := r.Images != prev.Images || r.Textures != prev.Textures || r.Materials != prev.Materials
 	s.resMu.Unlock()
+	if changed {
+		s.resourceEpoch.Add(1)
+	}
 }
 
 // PopupMenuAt presents an opaque driver popup menu (constructed by sys/menu)

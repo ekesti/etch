@@ -4,8 +4,36 @@ import (
 	"math"
 
 	"ekesti.dev/etch/gfx/geom"
+	"ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/gfx/scene"
 )
+
+type cacheResourceEpochs struct {
+	imagesWrite    uint64
+	imagesEvict    uint64
+	texturesWrite  uint64
+	texturesEvict  uint64
+	materialsWrite uint64
+	materialsEvict uint64
+	invalid        uint64
+}
+
+func snapshotCacheResourceEpochs(res gpu.Resources, invalidEpoch uint64) cacheResourceEpochs {
+	ep := cacheResourceEpochs{invalid: invalidEpoch}
+	if res.Images != nil {
+		ep.imagesWrite = res.Images.WriteEpoch()
+		ep.imagesEvict = res.Images.EvictEpoch()
+	}
+	if res.Textures != nil {
+		ep.texturesWrite = res.Textures.WriteEpoch()
+		ep.texturesEvict = res.Textures.EvictEpoch()
+	}
+	if res.Materials != nil {
+		ep.materialsWrite = res.Materials.WriteEpoch()
+		ep.materialsEvict = res.Materials.EvictEpoch()
+	}
+	return ep
+}
 
 const (
 	cacheFNVOffset64 uint64 = 14695981039346656037
@@ -39,8 +67,12 @@ func cacheHashQ(h uint64, v float32) uint64 {
 // CacheKey. It returns immediately in O(len(LayerOps)) with zero allocations when
 // no cached layers are present.
 func syncCachedLayers(meta *SceneMeta, work *scene.GPUScene) {
+	_, _ = syncCachedLayersWithResources(meta, work, cacheResourceEpochs{}, nil)
+}
+
+func syncCachedLayersWithResources(meta *SceneMeta, work *scene.GPUScene, resEpochs cacheResourceEpochs, grid *DirtyGrid) (changed int, damage geom.RectF) {
 	if work == nil || len(work.LayerOps) == 0 {
-		return
+		return 0, geom.RectF{}
 	}
 	hasCached := false
 	for i := range work.LayerOps {
@@ -50,7 +82,7 @@ func syncCachedLayers(meta *SceneMeta, work *scene.GPUScene) {
 		}
 	}
 	if !hasCached {
-		return
+		return 0, geom.RectF{}
 	}
 
 	type openPush struct {
@@ -94,9 +126,17 @@ func syncCachedLayers(meta *SceneMeta, work *scene.GPUScene) {
 			if endItem < top.startItem {
 				endItem = top.startItem
 			}
-			syncOneCachedLayer(meta, work, top.opIdx, opIdx, top.startItem, endItem)
+			prevGen, prevFlags := pushOp.CacheGen, pushOp.CacheFlags
+			syncOneCachedLayer(meta, work, top.opIdx, opIdx, top.startItem, endItem, resEpochs)
+			if prevGen != 0 && (pushOp.CacheGen != prevGen || pushOp.CacheFlags != prevFlags) {
+				changed++
+				if pushOp.Bounds.W > 0 && pushOp.Bounds.H > 0 {
+					damage = markSceneDamage(grid, damage, pushOp.Bounds)
+				}
+			}
 		}
 	}
+	return changed, damage
 }
 
 func findLayerGeoXF(meta *SceneMeta, opIdx uint32) uint16 {
@@ -111,7 +151,7 @@ func findLayerGeoXF(meta *SceneMeta, opIdx uint32) uint16 {
 	return 0
 }
 
-func syncOneCachedLayer(meta *SceneMeta, work *scene.GPUScene, pushIdx, popIdx int, startItem, endItem uint32) {
+func syncOneCachedLayer(meta *SceneMeta, work *scene.GPUScene, pushIdx, popIdx int, startItem, endItem uint32, resEpochs cacheResourceEpochs) {
 	pushOp := &work.LayerOps[pushIdx]
 	pushOp.CacheFlags &^= scene.LayerCacheBypass
 
@@ -171,6 +211,9 @@ func syncOneCachedLayer(meta *SceneMeta, work *scene.GPUScene, pushIdx, popIdx i
 	// Mix all items inside [startItem, endItem) in coordinates normalized relative
 	// to the cached layer's outer bounds & scale so pure translation, opacity fades,
 	// and (for CacheScaled) smooth scaling produce an identical content fingerprint.
+	usesImages := false
+	usesTextures := false
+	usesMaterials := false
 	for slot := startItem; slot < endItem && int(slot) < len(work.Items); slot++ {
 		it := work.Items[slot]
 		kind, pid, aux := scene.UnpackItemKind(it.Kind)
@@ -241,7 +284,15 @@ func syncOneCachedLayer(meta *SceneMeta, work *scene.GPUScene, pushIdx, popIdx i
 				h = cacheHashU32(h, uint32(g.MetricIdx)|(uint32(g.Flags)<<16))
 			}
 		}
+		if kind == scene.KindImage {
+			if flags&scene.FlagExternalTex != 0 {
+				usesTextures = true
+			} else {
+				usesImages = true
+			}
+		}
 		if kind == scene.KindCustom {
+			usesMaterials = true
 			matID, bindID := scene.ResolveCustomItem(work, slot)
 			h = cacheHashU32(h, uint32(matID))
 			if int(bindID) > 0 && int(bindID) < len(work.CustomBindings) {
@@ -254,24 +305,41 @@ func syncOneCachedLayer(meta *SceneMeta, work *scene.GPUScene, pushIdx, popIdx i
 				h = cacheHashF32(h, cb.BackdropBlur)
 				for k := range 4 {
 					h = cacheHashU32(h, uint32(cb.Tex[k]))
+					if cb.Tex[k] != 0 {
+						usesTextures = true
+					}
 				}
 			}
-			// Custom shader uniforms occupy up to 3 consecutive ParamEntry slots starting at pid.
-			if pid > 0 {
-				for k := range 3 {
-					idx := int(pid) + k
-					if idx < len(work.Params) {
-						p := work.Params[idx]
-						for c := range 4 {
-							h = cacheHashF32(h, p.Color[c])
-						}
-					}
+			// Custom shader uniforms u1/u2 occupy work.Params[pid].{Color,Scalars}.
+			if pid > 0 && int(pid) < len(work.Params) {
+				p := work.Params[pid]
+				for c := range 4 {
+					h = cacheHashF32(h, p.Color[c])
+				}
+				for c := range 4 {
+					h = cacheHashF32(h, p.Scalars[c])
 				}
 			}
 		}
 		if it.ClipIdx >= 0 {
 			h = mixRelativeClipChain(h, work, it.ClipIdx, pushOp.Bounds, ox, oy, invOSX, invOSY)
 		}
+	}
+
+	if usesImages {
+		h = cacheHashU64(h, resEpochs.imagesWrite)
+		h = cacheHashU64(h, resEpochs.imagesEvict)
+	}
+	if usesTextures {
+		h = cacheHashU64(h, resEpochs.texturesWrite)
+		h = cacheHashU64(h, resEpochs.texturesEvict)
+	}
+	if usesMaterials {
+		h = cacheHashU64(h, resEpochs.materialsWrite)
+		h = cacheHashU64(h, resEpochs.materialsEvict)
+	}
+	if usesImages || usesTextures || usesMaterials {
+		h = cacheHashU64(h, resEpochs.invalid)
 	}
 
 	if h == 0 {

@@ -12,15 +12,16 @@ import (
 )
 
 type encoderSpanFrame struct {
-	spanIdx        int32
-	prevSpan       uint32
-	hasBounds      bool
-	bounds         geom.RectF
-	hasLocalBounds bool
-	localBounds    geom.RectF
-	localBaseXF    uint16
-	opKind         scene.LayerOpKind
-	exportOp       scene.LayerOp
+	spanIdx          int32
+	prevSpan         uint32
+	hasBounds        bool
+	bounds           geom.RectF
+	hasLocalBounds   bool
+	localBoundsExact bool
+	localBounds      geom.RectF
+	localBaseXF      uint16
+	opKind           scene.LayerOpKind
+	exportOp         scene.LayerOp
 }
 
 type clipMetaEntry struct {
@@ -577,7 +578,17 @@ func (e *Encoder) PushLayer(op scene.LayerOp) uint32 {
 		seg.LayerOps = append(seg.LayerOps, op)
 	}
 	seg.Spans = append(seg.Spans, scene.SpanDesc{FirstItem: nItems, LayerOpIdx: opIdx, DepthBiasPassA: true, Bounds: op.Bounds})
-	e.spanStack = append(e.spanStack, encoderSpanFrame{spanIdx: int32(spanIdx), prevSpan: e.curSpan, hasBounds: op.Bounds.W > 0 && op.Bounds.H > 0, bounds: op.Bounds, localBaseXF: e.curTransform, opKind: op.Kind, exportOp: op})
+	hasInitBounds := op.Bounds.W > 0 && op.Bounds.H > 0
+	e.spanStack = append(e.spanStack, encoderSpanFrame{
+		spanIdx:          int32(spanIdx),
+		prevSpan:         e.curSpan,
+		hasBounds:        hasInitBounds,
+		bounds:           op.Bounds,
+		localBoundsExact: !hasInitBounds,
+		localBaseXF:      e.curTransform,
+		opKind:           op.Kind,
+		exportOp:         op,
+	})
 	e.curSpan = spanIdx
 	return spanIdx
 }
@@ -663,21 +674,32 @@ func (e *Encoder) PopLayer() {
 			} else {
 				parent.localBounds = unionRectF(parent.localBounds, top.localBounds)
 			}
+			if !top.localBoundsExact {
+				parent.localBoundsExact = false
+			}
 		} else if top.hasBounds && top.bounds.W > 0 && top.bounds.H > 0 {
+			mapped := false
 			if baseXF, ok := e.TransformAt(parent.localBaseXF); ok {
-				if lrx0, lry0, ok0 := scene.UnprojectPoint(baseXF, float32(top.bounds.X), float32(top.bounds.Y)); ok0 {
-					if lrx1, lry1, ok1 := scene.UnprojectPoint(baseXF, float32(top.bounds.X+top.bounds.W), float32(top.bounds.Y+top.bounds.H)); ok1 {
-						x0, y0 := float64(min(lrx0, lrx1)), float64(min(lry0, lry1))
-						x1, y1 := float64(max(lrx0, lrx1)), float64(max(lry0, lry1))
-						relR := geom.RectF{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
-						if !parent.hasLocalBounds {
-							parent.localBounds = relR
-							parent.hasLocalBounds = true
-						} else {
-							parent.localBounds = unionRectF(parent.localBounds, relR)
-						}
+				var relR geom.RectF
+				if top.localBoundsExact && top.hasLocalBounds && top.localBounds.W > 0 && top.localBounds.H > 0 {
+					if topXF, okT := e.TransformAt(top.localBaseXF); okT {
+						relR, mapped = mapLocalRectBetweenXFs(topXF, baseXF, top.localBounds)
 					}
 				}
+				if !mapped {
+					relR, mapped = unprojectWorldRect(baseXF, top.bounds)
+				}
+				if mapped {
+					if !parent.hasLocalBounds {
+						parent.localBounds = relR
+						parent.hasLocalBounds = true
+					} else {
+						parent.localBounds = unionRectF(parent.localBounds, relR)
+					}
+				}
+			}
+			if !mapped {
+				parent.localBoundsExact = false
 			}
 		}
 	}
@@ -1062,12 +1084,15 @@ func (e *Encoder) expandActiveSpanBounds(localBounds [4]float32) {
 		} else {
 			frame.localBounds = unionRectF(frame.localBounds, lb)
 		}
-	} else if baseXF, okB := e.TransformAt(frame.localBaseXF); okB {
-		if lrx0, lry0, ok0 := scene.UnprojectPoint(baseXF, float32(r.X), float32(r.Y)); ok0 {
-			if lrx1, lry1, ok1 := scene.UnprojectPoint(baseXF, float32(r.X+r.W), float32(r.Y+r.H)); ok1 {
-				x0, y0 := float64(min(lrx0, lrx1)), float64(min(lry0, lry1))
-				x1, y1 := float64(max(lrx0, lrx1)), float64(max(lry0, lry1))
-				relR := geom.RectF{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
+	} else {
+		mapped := false
+		if baseXF, okB := e.TransformAt(frame.localBaseXF); okB {
+			relR, okM := mapLocalRectBetweenXFs(xf, baseXF, lb)
+			if !okM {
+				relR, okM = unprojectWorldRect(baseXF, r)
+			}
+			if okM {
+				mapped = true
 				if !frame.hasLocalBounds {
 					frame.localBounds = relR
 					frame.hasLocalBounds = true
@@ -1076,12 +1101,118 @@ func (e *Encoder) expandActiveSpanBounds(localBounds [4]float32) {
 				}
 			}
 		}
+		if !mapped {
+			frame.localBoundsExact = false
+		}
 	}
 	if frame.spanIdx >= 0 {
 		if sp := e.spanPtr(uint32(frame.spanIdx)); sp != nil {
 			sp.Bounds = unionRectF(sp.Bounds, frame.bounds)
 		}
 	}
+}
+
+func isFiniteF32(v float32) bool {
+	f := float64(v)
+	return !math.IsNaN(f) && !math.IsInf(f, 0)
+}
+
+func unprojectWorldRect(baseXF scene.TransformGPU, r geom.RectF) (geom.RectF, bool) {
+	if r.W <= 0 || r.H <= 0 {
+		return geom.RectF{}, false
+	}
+	x0, y0 := float32(r.X), float32(r.Y)
+	x1, y1 := float32(r.X+r.W), float32(r.Y+r.H)
+	if baseXF.IsAxisAligned != 0 && baseXF.IsPersp == 0 {
+		lx0, ly0, ok0 := scene.UnprojectPoint(baseXF, x0, y0)
+		if !ok0 || !isFiniteF32(lx0) || !isFiniteF32(ly0) {
+			return geom.RectF{}, false
+		}
+		lx1, ly1, ok1 := scene.UnprojectPoint(baseXF, x1, y1)
+		if !ok1 || !isFiniteF32(lx1) || !isFiniteF32(ly1) {
+			return geom.RectF{}, false
+		}
+		minX, maxX := min(lx0, lx1), max(lx0, lx1)
+		minY, maxY := min(ly0, ly1), max(ly0, ly1)
+		return geom.RectF{X: float64(minX), Y: float64(minY), W: float64(maxX - minX), H: float64(maxY - minY)}, maxX > minX && maxY > minY
+	}
+	corners := [4][2]float32{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}
+	var minX, minY, maxX, maxY float32
+	for i, c := range corners {
+		lx, ly, ok := scene.UnprojectPoint(baseXF, c[0], c[1])
+		if !ok || !isFiniteF32(lx) || !isFiniteF32(ly) {
+			return geom.RectF{}, false
+		}
+		if i == 0 {
+			minX, maxX, minY, maxY = lx, lx, ly, ly
+		} else {
+			if lx < minX {
+				minX = lx
+			}
+			if lx > maxX {
+				maxX = lx
+			}
+			if ly < minY {
+				minY = ly
+			}
+			if ly > maxY {
+				maxY = ly
+			}
+		}
+	}
+	return geom.RectF{X: float64(minX), Y: float64(minY), W: float64(maxX - minX), H: float64(maxY - minY)}, maxX > minX && maxY > minY
+}
+
+func mapLocalRectBetweenXFs(srcXF, dstXF scene.TransformGPU, lb geom.RectF) (geom.RectF, bool) {
+	if lb.W <= 0 || lb.H <= 0 {
+		return geom.RectF{}, false
+	}
+	x0, y0 := float32(lb.X), float32(lb.Y)
+	x1, y1 := float32(lb.X+lb.W), float32(lb.Y+lb.H)
+	if srcXF.IsAxisAligned != 0 && srcXF.IsPersp == 0 && dstXF.IsAxisAligned != 0 && dstXF.IsPersp == 0 {
+		wx0, wy0, _, ok0 := scene.ProjectPointH(srcXF, x0, y0)
+		wx1, wy1, _, ok1 := scene.ProjectPointH(srcXF, x1, y1)
+		if !ok0 || !ok1 {
+			return geom.RectF{}, false
+		}
+		lx0, ly0, okU0 := scene.UnprojectPoint(dstXF, wx0, wy0)
+		lx1, ly1, okU1 := scene.UnprojectPoint(dstXF, wx1, wy1)
+		if !okU0 || !okU1 || !isFiniteF32(lx0) || !isFiniteF32(ly0) || !isFiniteF32(lx1) || !isFiniteF32(ly1) {
+			return geom.RectF{}, false
+		}
+		minX, maxX := min(lx0, lx1), max(lx0, lx1)
+		minY, maxY := min(ly0, ly1), max(ly0, ly1)
+		return geom.RectF{X: float64(minX), Y: float64(minY), W: float64(maxX - minX), H: float64(maxY - minY)}, maxX > minX && maxY > minY
+	}
+	corners := [4][2]float32{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}
+	var minX, minY, maxX, maxY float32
+	for i, c := range corners {
+		wx, wy, _, okP := scene.ProjectPointH(srcXF, c[0], c[1])
+		if !okP || !isFiniteF32(wx) || !isFiniteF32(wy) {
+			return geom.RectF{}, false
+		}
+		lx, ly, okU := scene.UnprojectPoint(dstXF, wx, wy)
+		if !okU || !isFiniteF32(lx) || !isFiniteF32(ly) {
+			return geom.RectF{}, false
+		}
+		if i == 0 {
+			minX, maxX, minY, maxY = lx, lx, ly, ly
+		} else {
+			if lx < minX {
+				minX = lx
+			}
+			if lx > maxX {
+				maxX = lx
+			}
+			if ly < minY {
+				minY = ly
+			}
+			if ly > maxY {
+				maxY = ly
+			}
+		}
+	}
+	return geom.RectF{X: float64(minX), Y: float64(minY), W: float64(maxX - minX), H: float64(maxY - minY)}, maxX > minX && maxY > minY
 }
 
 func unionRectF(a, b geom.RectF) geom.RectF {
