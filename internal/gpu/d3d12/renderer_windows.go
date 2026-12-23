@@ -83,7 +83,8 @@ type Renderer struct {
 	dstCopyTex         gpuTex
 	swapCopyTex        gpuTex
 	blurPingTex        gpuTex
-	customBackTex      gpuTex
+	customBackPool     []*gpuTex
+	frameCustomBackIdx int
 	readbackBuf        gpuBuf
 	perGroupPool       []*gpuTex
 	blurPool           []*gpuTex
@@ -229,9 +230,8 @@ func NewRenderer(dev *Device, host driver.RenderHost) (*Renderer, error) {
 
 func newRendererBase(dev *Device, offscreen, composed bool, pf uint32, w, h int, scale float32) (*Renderer, error) {
 	// Shader-visible CBV_SRV_UAV heap:
-	//   [0..383]      : 3 frame slots (3 * 123 = 369 descriptors: 22 SRVs + 5 UAVs + 96 TexTable SRVs each)
-	//   [384..16383]  : per-slot dynamic pass-local SRV/UAV tables (~5333/slot + overflow chunks on exhaustion)
-	const slotStaticEnd = 384
+	//   [0..slotStaticEnd-1]   : maxInFlight frame slots (heapOffCountPerSlot descriptors each)
+	//   [slotStaticEnd..16383] : per-slot dynamic pass-local SRV/UAV tables (+ overflow chunks on exhaustion)
 	srvPool, err := newDescPool(dev.dev, d3d12DescHeapTypeCBVSRVUAV, shaderVisDescHeapCap, true, 0, slotStaticEnd, maxInFlight)
 	if err != nil {
 		return nil, err
@@ -809,6 +809,7 @@ func (r *Renderer) Resize(width, height int, scale float32) error {
 	}
 	// DPI-only scale change with unchanged physical pixel dimensions: keep depth/swapchain intact.
 	if sameSize && scaleChanged {
+		r.abortFrame()
 		r.needFullFrame = true
 		r.offscreenRendered = false
 		return nil
@@ -922,8 +923,10 @@ func (r *Renderer) SetResidency(tier gpu.ResidencyTier) {
 		} else if wantDW, wantDH := bucketDepthDim(r.width), bucketDepthDim(r.height); r.depthTex.res != 0 && (r.depthTex.w > wantDW || r.depthTex.h > wantDH) {
 			_ = r.reallocDepthBuffer(wantDW, wantDH)
 		}
-		r.store.retireTex(r.scratchTex, r.dstCopyTex, r.swapCopyTex, r.blurPingTex, r.customBackTex)
-		r.scratchTex, r.dstCopyTex, r.swapCopyTex, r.blurPingTex, r.customBackTex = gpuTex{}, gpuTex{}, gpuTex{}, gpuTex{}, gpuTex{}
+		r.store.retireTex(r.scratchTex, r.dstCopyTex, r.swapCopyTex, r.blurPingTex)
+		r.scratchTex, r.dstCopyTex, r.swapCopyTex, r.blurPingTex = gpuTex{}, gpuTex{}, gpuTex{}, gpuTex{}
+		r.retireTexPool(&r.customBackPool)
+		r.frameCustomBackIdx = 0
 		r.retireTexPool(&r.blurPool)
 		r.retireTexPool(&r.perGroupPool)
 		if r.store != nil {
@@ -1027,8 +1030,10 @@ func (r *Renderer) ResetSession() {
 			}
 		}
 		clear(r.exportRTs)
-		r.store.retireTex(r.scratchTex, r.dstCopyTex, r.swapCopyTex, r.blurPingTex, r.customBackTex)
-		r.scratchTex, r.dstCopyTex, r.swapCopyTex, r.blurPingTex, r.customBackTex = gpuTex{}, gpuTex{}, gpuTex{}, gpuTex{}, gpuTex{}
+		r.store.retireTex(r.scratchTex, r.dstCopyTex, r.swapCopyTex, r.blurPingTex)
+		r.scratchTex, r.dstCopyTex, r.swapCopyTex, r.blurPingTex = gpuTex{}, gpuTex{}, gpuTex{}, gpuTex{}
+		r.retireTexPool(&r.customBackPool)
+		r.frameCustomBackIdx = 0
 		r.retireTexPool(&r.blurPool)
 		r.retireTexPool(&r.perGroupPool)
 		for k := range r.store.atlasPages {
@@ -1394,13 +1399,14 @@ func (r *Renderer) Destroy() {
 			releaseCOM(r.swapBufs[i].res)
 			r.swapBufs[i] = gpuTex{}
 		}
-		for _, tp := range [7]*gpuTex{&r.offscreenTex, &r.depthTex, &r.scratchTex, &r.dstCopyTex, &r.swapCopyTex, &r.blurPingTex, &r.customBackTex} {
+		for _, tp := range [6]*gpuTex{&r.offscreenTex, &r.depthTex, &r.scratchTex, &r.dstCopyTex, &r.swapCopyTex, &r.blurPingTex} {
 			if tp.sharedHandle != 0 {
 				procCloseHandle.Call(tp.sharedHandle)
 			}
 			releaseCOM(tp.res)
 			*tp = gpuTex{}
 		}
+		r.releaseTexPool(&r.customBackPool)
 		r.releaseTexPool(&r.blurPool)
 		r.releaseTexPool(&r.perGroupPool)
 		for _, ert := range r.exportRTs {

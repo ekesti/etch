@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"unsafe"
+	"weak"
 
 	"ekesti.dev/etch/internal/gfx/gpu"
 )
@@ -22,19 +23,83 @@ type customPSOKey struct {
 
 func (d *Device) destroyPipeline(p vkPipeline) { d.destroyHandles(d.dp.destroyPipeline, p) }
 
+func (d *Device) trackMaterialRegistry(reg *gpu.MaterialRegistry) {
+	if d == nil || reg == nil || d.closed.Load() {
+		return
+	}
+	regID := reg.RegistryID()
+	d.customPSOMu.Lock()
+	if wp, ok := d.matRegs[regID]; ok && wp.Value() == reg {
+		d.customPSOMu.Unlock()
+		return
+	}
+	d.matRegs[regID] = weak.Make(reg)
+	d.customPSOMu.Unlock()
+	reg.RegisterCloseHook(uintptr(unsafe.Pointer(d)), d.evictRegistryCustomPSOs)
+}
+
+func (d *Device) sweepEvictedCustomPSOs(reg *gpu.MaterialRegistry) {
+	if d == nil || reg == nil || d.closed.Load() {
+		return
+	}
+	regID := reg.RegistryID()
+	d.customPSOMu.Lock()
+	var retired []vkPipeline
+	for k, p := range d.customPSOs {
+		if k.regID == regID && !reg.Has(k.matID, uint32(k.matGen)) {
+			retired = append(retired, p)
+			delete(d.customPSOs, k)
+		}
+	}
+	d.customPSOMu.Unlock()
+	for _, p := range retired {
+		d.psoRetirer.Retire(p, d.destroyPipeline)
+	}
+}
+
+func (d *Device) evictRegistryCustomPSOs(regID uint64) {
+	if d == nil || regID == 0 {
+		return
+	}
+	d.customPSOMu.Lock()
+	delete(d.matRegs, regID)
+	var retired []vkPipeline
+	for k, p := range d.customPSOs {
+		if k.regID == regID {
+			retired = append(retired, p)
+			delete(d.customPSOs, k)
+		}
+	}
+	d.customPSOMu.Unlock()
+	for _, p := range retired {
+		d.psoRetirer.Retire(p, d.destroyPipeline)
+	}
+}
+
 func (d *Device) releaseCustomPSOs() {
 	if d == nil {
 		return
 	}
 	d.customPSOMu.Lock()
+	var regs []*gpu.MaterialRegistry
+	for _, wp := range d.matRegs {
+		if reg := wp.Value(); reg != nil {
+			regs = append(regs, reg)
+		}
+	}
+	clear(d.matRegs)
 	d.psoRetirer.Drain(true, d.destroyPipeline)
 	for _, p := range d.customPSOs {
 		d.destroyHandles(d.dp.destroyPipeline, p)
 	}
 	clear(d.customPSOs)
-	d.destroyHandles(d.dp.destroyShaderModule, d.vsCustomMod)
+	// Do NOT destroy d.vsCustomMod here: it is cached in d.shaders["custom.vert.spv"]
+	// and destroyed once in Device.closeInternal (VK-05).
 	d.vsCustomMod = 0
 	d.customPSOMu.Unlock()
+	for _, reg := range regs {
+		reg.UnregisterCloseHook(uintptr(unsafe.Pointer(d)))
+	}
 }
 
 func (d *Device) customPipeline(entry gpu.MaterialEntry, colorFmt uint32, useDepth bool, numAtts, activeSlot int) (vkPipeline, error) {

@@ -60,6 +60,7 @@ type MaterialRegistry struct {
 	nextID     uint16
 	slots      map[uint16]*matSlot
 	retired    []retiredMatEntry
+	closeHooks map[uintptr]func(uint64)
 	closed     bool
 }
 
@@ -318,6 +319,38 @@ func (r *MaterialRegistry) FlushRetired() {
 	}
 }
 
+// RegisterCloseHook registers fn to be invoked with this registry's RegistryID
+// when Close() is called (or immediately outside the registry lock if already
+// closed). Backends key hooks by their device pointer to release cached custom
+// PSOs without creating strong reference cycles.
+func (r *MaterialRegistry) RegisterCloseHook(key uintptr, fn func(uint64)) {
+	if r == nil || fn == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.closed {
+		id := r.registryID
+		r.mu.Unlock()
+		fn(id)
+		return
+	}
+	if r.closeHooks == nil {
+		r.closeHooks = make(map[uintptr]func(uint64), 4)
+	}
+	r.closeHooks[key] = fn
+	r.mu.Unlock()
+}
+
+// UnregisterCloseHook removes the close hook registered under key.
+func (r *MaterialRegistry) UnregisterCloseHook(key uintptr) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	delete(r.closeHooks, key)
+	r.mu.Unlock()
+}
+
 // Close deletes all active Material slots and invokes all pending OnRelease hooks.
 func (r *MaterialRegistry) Close() {
 	if r == nil {
@@ -325,6 +358,7 @@ func (r *MaterialRegistry) Close() {
 	}
 	r.mu.Lock()
 	r.closed = true
+	regID := r.registryID
 	var ready []func()
 	for id, sl := range r.slots {
 		if sl.desc.OnRelease != nil {
@@ -339,11 +373,24 @@ func (r *MaterialRegistry) Close() {
 	}
 	clear(r.retired)
 	r.retired = nil
+	var hooks []func(uint64)
+	if len(r.closeHooks) > 0 {
+		hooks = make([]func(uint64), 0, len(r.closeHooks))
+		for _, fn := range r.closeHooks {
+			if fn != nil {
+				hooks = append(hooks, fn)
+			}
+		}
+		r.closeHooks = nil
+	}
 	r.evictEpoch.Add(1)
 	r.mu.Unlock()
 
 	for _, fn := range ready {
 		fn()
+	}
+	for _, fn := range hooks {
+		fn(regID)
 	}
 }
 

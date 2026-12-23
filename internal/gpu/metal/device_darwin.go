@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"unsafe"
+	"weak"
 
 	"ekesti.dev/etch/internal/gfx/gpu"
 )
@@ -51,6 +52,7 @@ type (
 		psoSets                                               map[uint64]*corePSOs
 		funcs                                                 map[string]id
 		customPSOs                                            map[customPSOKey]customPSOEntry
+		matRegs                                               map[uint64]weak.Pointer[gpu.MaterialRegistry]
 		psoRetirer                                            gpu.PSORetirer[customPSOEntry]
 		prewarmOnce                                           sync.Once
 		prewarmWG                                             sync.WaitGroup
@@ -65,6 +67,8 @@ const (
 	corePSOClear1
 	corePSOBlitBGRA8
 	corePSOBlitFmt
+	corePSOBlitLinearBGRA8
+	corePSOBlitLinearFmt
 	corePSOScratchPop
 	corePSOScratchPopNoDepth
 	corePSOScratchPopNoFBF
@@ -181,6 +185,7 @@ func NewDevice() (*Device, error) {
 		d := &Device{
 			mtlDev: mtlDev, queue: queue, library: lib, libMode: mode,
 			psoSets: make(map[uint64]*corePSOs, 2), funcs: make(map[string]id, 24), customPSOs: make(map[customPSOKey]customPSOEntry, 8),
+			matRegs:                  make(map[uint64]weak.Pointer[gpu.MaterialRegistry], 4),
 			hasUnifiedMemory:         msg0(mtlDev, selHasUnifiedMemory)&0xff != 0,
 			supportsFramebufferFetch: msg1(mtlDev, selSupportsFamily, uintptr(mtlGPUFamilyApple1))&0xff != 0,
 			hasResidencySet:          clsMTLResidencySetDescriptor != 0 && msg1(mtlDev, selRespondsToSelector, uintptr(selNewResidencySetWithDescError))&0xff != 0,
@@ -350,6 +355,8 @@ func (d *Device) corePSO(s *corePSOs, kind corePSOKind) id {
 	}
 	if kind == corePSOBlitFmt && s.colorFmt == mtlPixelFormatBGRA8Unorm {
 		kind = corePSOBlitBGRA8
+	} else if kind == corePSOBlitLinearFmt && s.colorFmt == mtlPixelFormatBGRA8Unorm {
+		kind = corePSOBlitLinearBGRA8
 	}
 	slot := &s.lazy[kind]
 	if p := id(slot.Load()); p != 0 {
@@ -380,6 +387,10 @@ func (d *Device) corePSO(s *corePSOs, kind corePSOKind) id {
 		vs, fs, pf = "vs_layer_op", "fs_blit", mtlPixelFormatBGRA8Unorm
 	case corePSOBlitFmt:
 		vs, fs = "vs_layer_op", "fs_blit"
+	case corePSOBlitLinearBGRA8:
+		vs, fs, pf = "vs_layer_op", "fs_blit_linear", mtlPixelFormatBGRA8Unorm
+	case corePSOBlitLinearFmt:
+		vs, fs = "vs_layer_op", "fs_blit_linear"
 	case corePSOScratchPop:
 		vs, fs, depth = "vs_layer_op", "fs_layer_pop_scratch", true
 	case corePSOScratchPopNoDepth:
@@ -475,11 +486,21 @@ func (d *Device) Close() {
 	d.psoMu.Unlock()
 	d.prewarmWG.Wait()
 	d.customPSOMu.Lock()
+	var regs []*gpu.MaterialRegistry
+	for _, wp := range d.matRegs {
+		if reg := wp.Value(); reg != nil {
+			regs = append(regs, reg)
+		}
+	}
+	clear(d.matRegs)
 	for _, e := range d.customPSOs {
 		e.release()
 	}
 	clear(d.customPSOs)
 	d.customPSOMu.Unlock()
+	for _, reg := range regs {
+		reg.UnregisterCloseHook(uintptr(unsafe.Pointer(d)))
+	}
 	d.psoRetirer.Drain(true, releaseCustomPSO)
 	d.psoMu.Lock()
 	for _, s := range d.psoSets {
@@ -511,6 +532,59 @@ func releaseCustomPSO(e customPSOEntry) {
 		customPSOReleases.Add(1)
 	}
 }
+func (d *Device) trackMaterialRegistry(reg *gpu.MaterialRegistry) {
+	if d == nil || reg == nil || d.closed.Load() {
+		return
+	}
+	regID := reg.RegistryID()
+	d.customPSOMu.Lock()
+	if wp, ok := d.matRegs[regID]; ok && wp.Value() == reg {
+		d.customPSOMu.Unlock()
+		return
+	}
+	d.matRegs[regID] = weak.Make(reg)
+	d.customPSOMu.Unlock()
+	reg.RegisterCloseHook(uintptr(unsafe.Pointer(d)), d.evictRegistryCustomPSOs)
+}
+
+func (d *Device) sweepEvictedCustomPSOs(reg *gpu.MaterialRegistry) {
+	if d == nil || reg == nil || d.closed.Load() {
+		return
+	}
+	regID := reg.RegistryID()
+	d.customPSOMu.Lock()
+	var retired []customPSOEntry
+	for k, e := range d.customPSOs {
+		if k.regID == regID && !reg.Has(k.matID, k.matGen) {
+			retired = append(retired, e)
+			delete(d.customPSOs, k)
+		}
+	}
+	d.customPSOMu.Unlock()
+	for _, e := range retired {
+		d.psoRetirer.Retire(e, releaseCustomPSO)
+	}
+}
+
+func (d *Device) evictRegistryCustomPSOs(regID uint64) {
+	if d == nil || regID == 0 {
+		return
+	}
+	d.customPSOMu.Lock()
+	delete(d.matRegs, regID)
+	var retired []customPSOEntry
+	for k, e := range d.customPSOs {
+		if k.regID == regID {
+			retired = append(retired, e)
+			delete(d.customPSOs, k)
+		}
+	}
+	d.customPSOMu.Unlock()
+	for _, e := range retired {
+		d.psoRetirer.Retire(e, releaseCustomPSO)
+	}
+}
+
 func (d *Device) customPipeline(entry gpu.MaterialEntry, colorFmt uint64, numAtts, activeAtt int, useDepth bool) (id, error) {
 	if d == nil || d.closed.Load() || entry.ID == 0 {
 		return 0, fmt.Errorf("metal: invalid custom pipeline device/material")
@@ -540,6 +614,7 @@ func (d *Device) customPipeline(entry gpu.MaterialEntry, colorFmt uint64, numAtt
 		if err != nil {
 			return 0, err
 		}
+		d.fnCustomVS = vs
 	}
 	runtime.LockOSThread()
 	pool := poolPush()

@@ -105,6 +105,10 @@ func TestSceneABISizesAndOffsets(t *testing.T) {
 		t.Fatalf("unexpected heap offsets: srvCount=%d xformsRaw=%d clipsRaw=%d cullCountsUAV=%d indArgsUAV=%d texTableStart=%d count=%d",
 			heapFrameSRVCount, heapOffXformsRawSRV, heapOffClipsRawSRV, heapOffCullCountsUAV, heapOffIndArgsUAV, heapOffTexTableStart, heapOffCountPerSlot)
 	}
+	if slotStaticEnd != maxInFlight*heapOffCountPerSlot || slotStaticEnd >= shaderVisDescHeapCap {
+		t.Fatalf("unexpected slotStaticEnd=%d (maxInFlight=%d perSlot=%d cap=%d)",
+			slotStaticEnd, maxInFlight, heapOffCountPerSlot, shaderVisDescHeapCap)
+	}
 	if maxTrackedAtlasPages < 16 || atlasTexTableSlots != 3*maxTrackedAtlasPages || maxTexTableSlots != atlasTexTableSlots+maxBoundTextures {
 		t.Fatalf("unexpected atlas table capacity: pages=%d atlasSlots=%d total=%d", maxTrackedAtlasPages, atlasTexTableSlots, maxTexTableSlots)
 	}

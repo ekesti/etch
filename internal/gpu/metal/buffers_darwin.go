@@ -57,8 +57,7 @@ type (
 		CopyROI                           [4]float32
 		LayerBounds                       [4]float32
 		ProgDir                           [2]float32
-		SigmaScale                        float32
-		Pad0                              uint32
+		SigmaScaleXY                      [2]float32
 	}
 	frameSlot struct {
 		cmd, fence, computeFence, blitFence                                                                              id

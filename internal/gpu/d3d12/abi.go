@@ -60,6 +60,7 @@ const (
 
 	heapFrameUAVCount   = heapOffTexTableStart - heapOffCullCountsUAV
 	heapOffCountPerSlot = heapOffTexTableStart + maxTexTableSlots
+	slotStaticEnd       = maxInFlight * heapOffCountPerSlot
 )
 
 type frameUniformsGPU struct {
@@ -111,8 +112,7 @@ type blurParamsGPU struct {
 	CopyROI                           [4]float32
 	LayerBounds                       [4]float32
 	ProgDir                           [2]float32
-	SigmaScale                        float32
-	Pad1                              uint32
+	SigmaScaleXY                      [2]float32
 }
 
 // indirectCmdArgsGPU matches the ExecuteIndirect command signature:

@@ -54,6 +54,7 @@ type (
 		w, h           int
 		validW, validH int
 		fmt            uint64
+		usage          uint64
 		frameSeq       uint64
 	}
 	stagedUploadStore struct {

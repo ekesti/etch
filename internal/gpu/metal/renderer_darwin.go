@@ -51,7 +51,7 @@ type Renderer struct {
 	simpleRPD, simpleColorAtt, simpleColorTex, offscreenTex, depthTex, curCmd, curDrawable                                                                     id
 	resSet                                                                                                                                                     *residencySet
 	pixelFmt, mainColorLoad, mainDepthLoad, simpleLoad                                                                                                         uint64
-	width, height, seenNext, curSlot, curLayerDepth, nextTexIdx, nextMetaIdx, frameBlurIdx, noBackdropFrames, depthPrivateIdle, memPrivateIdle                 int
+	width, height, seenNext, curSlot, curLayerDepth, nextTexIdx, nextMetaIdx, frameBlurIdx, frameCustomBackIdx, noBackdropFrames, depthPrivateIdle, memPrivateIdle int
 	backdropCount, lastQueriedSurfID, lastQueriedAge                                                                                                           uint32
 	scale                                                                                                                                                      float32
 	lastCPUEncodeUS, lastGPUDurationUS                                                                                                                         float64
@@ -70,7 +70,8 @@ type Renderer struct {
 	memColorTex, memColorAtt, boundMemTex                                                                                                                      [4]id
 	offscreenIOSurf                                                                                                                                            uintptr
 	zeroBuf, readbackBuf                                                                                                                                       umaBuffer
-	scratchTex, dstCopyTex, customBackTex                                                                                                                      transientTex
+	scratchTex, dstCopyTex                                                                                                                                     transientTex
+	customBackPool                                                                                                                                             []transientTex
 	blurPingTex                                                                                                                                                transientTex
 	blurPool                                                                                                                                                   []transientTex
 	blurTargetSlot                                                                                                                                             []int32
@@ -82,6 +83,7 @@ type Renderer struct {
 	pendingExportIDs                                                                                                                                           []uint16
 	boundTexs                                                                                                                                                  [maxBoundTextures]id
 	boundTexRIDs                                                                                                                                               [maxBoundTextures]uint64
+	boundTexW, boundTexH                                                                                                                                       [maxBoundTextures]uint32
 	texMetasHost                                                                                                                                               [64]texMetaGPU
 	lastUni                                                                                                                                                    frameUniformsGPU
 	spansHost                                                                                                                                                  []spanDescGPU
@@ -93,7 +95,7 @@ type Renderer struct {
 	targetSlots                                                                                                                                                []uint8
 	waitEvents                                                                                                                                                 []waitEventRec
 	lastTexReg                                                                                                                                                 *gpu.TextureRegistry
-	texTimeline                                                                                                                                                uint64
+	texTimeline, lastMatRegID, lastMatEvictEpoch                                                                                                               uint64
 	slotRetireVals                                                                                                                                             [maxInFlight]uint64
 	slots                                                                                                                                                      [maxInFlight]frameSlot
 	fetcher                                                                                                                                                    drawableFetcher
@@ -317,8 +319,12 @@ func (r *Renderer) releaseBlurAndGroupTargets() {
 func (r *Renderer) releaseTransientTargets() {
 	r.resSet.releaseTex(r.scratchTex.tex)
 	r.resSet.releaseTex(r.dstCopyTex.tex)
-	r.resSet.releaseTex(r.customBackTex.tex)
-	r.scratchTex, r.dstCopyTex, r.customBackTex = transientTex{}, transientTex{}, transientTex{}
+	for i := range r.customBackPool {
+		r.resSet.releaseTex(r.customBackPool[i].tex)
+	}
+	r.customBackPool = r.customBackPool[:0]
+	r.frameCustomBackIdx = 0
+	r.scratchTex, r.dstCopyTex = transientTex{}, transientTex{}
 	r.readbackBuf.destroy(r.resSet)
 }
 func (r *Renderer) trimIdleTransients(seq uint64) {
@@ -330,6 +336,12 @@ func (r *Renderer) trimIdleTransients(seq uint64) {
 		if bt := &r.blurPool[i]; bt.tex != 0 && seq > bt.frameSeq && seq-bt.frameSeq >= idleFrames {
 			r.store.retireObj(bt.tex)
 			*bt = transientTex{}
+		}
+	}
+	for i := range r.customBackPool {
+		if cb := &r.customBackPool[i]; cb.tex != 0 && seq > cb.frameSeq && seq-cb.frameSeq >= idleFrames {
+			r.store.retireObj(cb.tex)
+			*cb = transientTex{}
 		}
 	}
 	if r.blurPingTex.tex != 0 && seq > r.blurPingTex.frameSeq && seq-r.blurPingTex.frameSeq >= idleFrames {
@@ -453,6 +465,7 @@ func (r *Renderer) ResetSession() {
 	}
 	r.waitAllInFlight()
 	r.detachTexTimeline()
+	r.lastMatRegID, r.lastMatEvictEpoch = 0, 0
 	r.needFullFrame, r.firstSent, r.offscreenRendered, r.seenNext, r.lastQueriedSurfID, r.lastQueriedAge = true, false, false, 0, 0, 0
 	r.seenDrawableIDs, r.seenDrawableSeq = [maxTrackedDrawables]uint32{}, [maxTrackedDrawables]uint64{}
 	r.sceneUpload.Reset()

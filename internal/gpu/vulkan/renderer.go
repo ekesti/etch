@@ -115,13 +115,15 @@ type (
 		atlasSync                                                                                                          gpu.AtlasSync
 		cpuCull                                                                                                            scene.CPUDrawListBuilder
 		drawList                                                                                                           scene.CPUDrawList
-		offscreenTex, depthTex, scratchTex, dstCopyTex, blurPingTex, customBackTex                                         vkTex
+		offscreenTex, depthTex, scratchTex, dstCopyTex, blurPingTex, selfCopyTex                                           vkTex
 		tbdrTex                                                                                                            [4]vkTex
 		targetSlots                                                                                                        []uint8
 		readbackBuf                                                                                                        vkBufferMem
-		perGroupPool, blurPool                                                                                             []*vkTex
+		perGroupPool, blurPool, customBackPool                                                                             []*vkTex
 		perGroupSlot, blurTargetSlot                                                                                       []int32
-		framePerGroupIdx, frameBlurIdx                                                                                     int
+		framePerGroupIdx, frameBlurIdx, frameCustomBackIdx                                                                 int
+		backdropTexs                                                                                                       [8]*vkTex
+		lastMatRegID, lastMatEvictEpoch                                                                                    uint64
 		exportRTs                                                                                                          map[uint16]*exportRT
 		cacheRTs                                                                                                           map[uint64]*cachedVkRT
 		cacheTargetHit                                                                                                     []bool
@@ -467,10 +469,13 @@ func (r *Renderer) Caps() gpu.Caps {
 	hasTBDR := d != nil && d.hasLazilyAllocated && d.hasLocalRead && (r.isOffscreen || r.swap.canInputAttachment)
 	var maxMemDepth uint8
 	if hasTBDR {
-		maxMemDepth = gpu.DefaultMaxMemorylessDepth
-		if mc := d.pdProps.Limits.MaxColorAttachments; mc > 1 && mc-1 < uint32(maxMemDepth) {
-			maxMemDepth = uint8(mc - 1)
+		mc := d.pdProps.Limits.MaxColorAttachments
+		for _, sp := range tbdrTierSpec {
+			if uint32(sp.numAtts) <= mc {
+				maxMemDepth = uint8(sp.extraAtts)
+			}
 		}
+		hasTBDR = maxMemDepth > 0
 	}
 	return gpu.Caps{
 		Backend: gpu.BackendVulkan, UnifiedMemory: d != nil && d.unifiedMemory, PartialDamage: true, BackdropBlur: true,
@@ -653,13 +658,13 @@ func (r *Renderer) Resize(width, height int, scale float32) error {
 
 func (r *Renderer) releaseTransients() uint64 {
 	var released uint64
-	for _, p := range [4]*vkTex{&r.scratchTex, &r.dstCopyTex, &r.blurPingTex, &r.customBackTex} {
+	for _, p := range [4]*vkTex{&r.scratchTex, &r.dstCopyTex, &r.blurPingTex, &r.selfCopyTex} {
 		if p.img != 0 {
 			released += p.byteSize
 			r.dev.destroyTexture(p)
 		}
 	}
-	for _, pool := range [2]*[]*vkTex{&r.blurPool, &r.perGroupPool} {
+	for _, pool := range [3]*[]*vkTex{&r.blurPool, &r.perGroupPool, &r.customBackPool} {
 		for _, t := range *pool {
 			if t != nil && t.img != 0 {
 				released += t.byteSize
@@ -668,6 +673,7 @@ func (r *Renderer) releaseTransients() uint64 {
 		}
 		*pool = (*pool)[:0]
 	}
+	r.frameCustomBackIdx = 0
 	for i := range r.dsSlots {
 		r.dsSlots[i].cachedTexValid = false
 	}
@@ -749,6 +755,7 @@ func (r *Renderer) ResetSession() {
 	}
 	r.detachTexTimeline()
 	r.needFullFrame, r.firstSent, r.offscreenRendered, r.exportDirty = true, false, false, false
+	r.lastMatRegID, r.lastMatEvictEpoch = 0, 0
 	r.pendingExportIDs = r.pendingExportIDs[:0]
 	clear(r.swap.lastFrames)
 	r.sceneUpload.Reset()
@@ -765,7 +772,7 @@ func (r *Renderer) ResetSession() {
 		}
 	}
 	r.atlasSync.Reset()
-	for _, p := range [5]*vkTex{&r.depthTex, &r.scratchTex, &r.dstCopyTex, &r.blurPingTex, &r.customBackTex} {
+	for _, p := range [5]*vkTex{&r.depthTex, &r.scratchTex, &r.dstCopyTex, &r.blurPingTex, &r.selfCopyTex} {
 		r.dev.destroyTexture(p)
 	}
 	for i := range r.tbdrTex {
@@ -774,6 +781,8 @@ func (r *Renderer) ResetSession() {
 	r.tbdrPrivate = false
 	r.destroyTexPool(&r.blurPool)
 	r.destroyTexPool(&r.perGroupPool)
+	r.destroyTexPool(&r.customBackPool)
+	r.frameCustomBackIdx = 0
 	for _, e := range r.exportRTs {
 		r.dev.destroyTexture(&e.tex)
 	}
@@ -828,7 +837,7 @@ func (r *Renderer) Destroy() {
 		r.swap.destroyAll(r.dev)
 		r.dev.destroyHandles(r.dev.dp.destroySemaphore, r.acqSems...)
 		r.acqSems = nil
-		for _, p := range [6]*vkTex{&r.offscreenTex, &r.depthTex, &r.scratchTex, &r.dstCopyTex, &r.blurPingTex, &r.customBackTex} {
+		for _, p := range [6]*vkTex{&r.offscreenTex, &r.depthTex, &r.scratchTex, &r.dstCopyTex, &r.blurPingTex, &r.selfCopyTex} {
 			r.dev.destroyTexture(p)
 		}
 		for i := range r.tbdrTex {
@@ -836,7 +845,8 @@ func (r *Renderer) Destroy() {
 		}
 		r.destroyTexPool(&r.perGroupPool)
 		r.destroyTexPool(&r.blurPool)
-		r.perGroupPool, r.blurPool = nil, nil
+		r.destroyTexPool(&r.customBackPool)
+		r.perGroupPool, r.blurPool, r.customBackPool = nil, nil, nil
 		for _, e := range r.exportRTs {
 			r.dev.destroyTexture(&e.tex)
 		}

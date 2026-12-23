@@ -80,10 +80,11 @@ type SceneUploadPlan struct {
 // SceneUploadTracker unifies the per-frame in-flight slot/epoch/version/patch-ring
 // upload state machine shared by Metal, Vulkan, and D3D12 (0 steady-state allocs).
 type SceneUploadTracker struct {
-	Pools       PoolSync
-	lastSnapGen uint64
-	snapEpoch   uint64
-	ring        [maxSceneUploadSlots]sceneUploadRingEntry
+	Pools        PoolSync
+	lastSnapGen  uint64
+	snapEpoch    uint64
+	lastStoreVer uint64
+	ring         [maxSceneUploadSlots]sceneUploadRingEntry
 
 	hashSeed              maphash.Seed
 	hashSeedInit          bool
@@ -109,6 +110,7 @@ func (t *SceneUploadTracker) Reset() {
 	t.Pools.Reset()
 	t.lastSnapGen = 0
 	t.snapEpoch = 0
+	t.lastStoreVer = 0
 	t.curveResetEpoch = 0
 	t.lastCurveVer = 0
 	t.lastCurveCompactEpoch = 0
@@ -146,9 +148,9 @@ func (t *SceneUploadTracker) ensureSeed() {
 	}
 }
 
-func (t *SceneUploadTracker) syncCurveContent(sc *scene.GPUScene) {
+func (t *SceneUploadTracker) syncCurveContent(sc *scene.GPUScene, forceVerify bool) {
 	n0, n1, n2, n3 := len(sc.CurveShapes), len(sc.CurveSegs), len(sc.CurveBands), len(sc.CurveIndices)
-	needCheck := t.curveResetEpoch == 0 || sc.FullPoolDirty || sc.CurveVersion != t.lastCurveVer ||
+	needCheck := forceVerify || t.curveResetEpoch == 0 || sc.FullPoolDirty || sc.CurveVersion != t.lastCurveVer ||
 		sc.CurveCompactEpoch != t.lastCurveCompactEpoch ||
 		n0 != t.lastCurveLens[0] || n1 != t.lastCurveLens[1] || n2 != t.lastCurveLens[2] || n3 != t.lastCurveLens[3]
 	if !needCheck {
@@ -222,12 +224,13 @@ func (t *SceneUploadTracker) syncCurveContent(sc *scene.GPUScene) {
 	t.lastCurveHashes = [4]uint64{h0, h1, h2, h3}
 }
 
-func (t *SceneUploadTracker) syncMetricContent(sc *scene.GPUScene) {
+func (t *SceneUploadTracker) syncMetricContent(sc *scene.GPUScene, forceVerify bool) {
 	n := len(sc.GlyphMetrics)
-	// Fast path: unchanged version, non-shrinking length, no FullPoolDirty.
-	// SceneStore appends GlyphMetrics without bumping MetricVersion, so pure growth
-	// with same MetricVersion only needs a prefix check when MetricVersion changes or FullPoolDirty is set.
-	if t.metricResetEpoch != 0 && !sc.FullPoolDirty && sc.MetricVersion == t.lastMetricVer && n >= t.lastMetricLen {
+	// Fast path: monotonic SceneStore frames (forceVerify == false) with unchanged
+	// MetricVersion, non-shrinking length, and no FullPoolDirty avoid re-hashing
+	// the immutable prefix. Direct 0-version GPUScene callers and SnapGen changes
+	// pass forceVerify=true so in-place mutations are always detected (GFX-07).
+	if !forceVerify && t.metricResetEpoch != 0 && !sc.FullPoolDirty && sc.MetricVersion == t.lastMetricVer && n >= t.lastMetricLen {
 		if n > t.lastMetricLen {
 			t.ensureSeed()
 			t.lastMetricLen = n
@@ -322,13 +325,27 @@ func (t *SceneUploadTracker) fillSecondaryPlan(plan *SceneUploadPlan, st *SceneS
 	}
 }
 
-// Plan records the current frame's scene delta into curSlot, records epoch-tracked
-// pool ranges into t.Pools, and computes the minimal upload plan for slot state st.
+func (t *SceneUploadTracker) hasContiguousRing(fromSeq, toSeq uint64, maxSpan uint64) bool {
+	if toSeq <= fromSeq || toSeq-fromSeq > maxSpan {
+		return false
+	}
+	for s := fromSeq + 1; s <= toSeq; s++ {
+		if t.ring[s%maxSceneUploadSlots].patchSeq != s {
+			return false
+		}
+	}
+	return true
+}
+
+// Plan records the current frame's scene delta into the sequence-indexed ring,
+// records epoch-tracked pool ranges into t.Pools, and computes the minimal
+// upload plan for slot state st.
 func (t *SceneUploadTracker) Plan(curSlot, numSlots int, st *SceneSlotState, sc *scene.GPUScene, seq uint64, fits SceneSlotFits) SceneUploadPlan {
+	_ = curSlot
 	if numSlots <= 0 || numSlots > maxSceneUploadSlots {
 		numSlots = maxSceneUploadSlots
 	}
-	cur := &t.ring[curSlot]
+	cur := &t.ring[seq%maxSceneUploadSlots]
 	cur.patchSlots = cur.patchSlots[:0]
 	for i := range sc.Patches {
 		cur.patchSlots = append(cur.patchSlots, sc.Patches[i].Slot)
@@ -342,19 +359,24 @@ func (t *SceneUploadTracker) Plan(curSlot, numSlots int, st *SceneSlotState, sc 
 	cur.glyphsLen = len(sc.Glyphs)
 	cur.fullDirty = sc.FullPoolDirty
 	t.Pools.Record(sc)
-	t.syncCurveContent(sc)
-	t.syncMetricContent(sc)
 
-	if sc.SnapGen != 0 && sc.SnapGen != t.lastSnapGen {
+	snapChanged := sc.SnapGen != 0 && sc.SnapGen != t.lastSnapGen
+	if snapChanged {
 		t.lastSnapGen = sc.SnapGen
 		t.snapEpoch++
 	}
+	storeReset := sc.StoreVersion == 0 || t.lastStoreVer == 0 || sc.StoreVersion < t.lastStoreVer
+	forceVerify := snapChanged || storeReset
+	t.syncCurveContent(sc, forceVerify)
+	t.syncMetricContent(sc, forceVerify)
+	t.lastStoreVer = sc.StoreVersion
+
 	curveCount := len(sc.CurveShapes) + len(sc.CurveSegs) + len(sc.CurveBands) + len(sc.CurveIndices)
+	ringContiguous := t.hasContiguousRing(st.frameSeq, seq, uint64(numSlots))
 	needFullForVer := sc.FullPoolDirty || fits.ForceFull
-	if !needFullForVer {
-		for k := range numSlots {
-			rk := &t.ring[k]
-			if rk.fullDirty && (rk.storeVer > st.storeVer || rk.patchSeq > st.frameSeq) {
+	if !needFullForVer && ringContiguous {
+		for s := st.frameSeq + 1; s <= seq; s++ {
+			if t.ring[s%maxSceneUploadSlots].fullDirty {
 				needFullForVer = true
 				break
 			}
@@ -362,19 +384,17 @@ func (t *SceneUploadTracker) Plan(curSlot, numSlots int, st *SceneSlotState, sc 
 	}
 	storeSynced := sc.StoreVersion != 0 &&
 		!needFullForVer &&
+		ringContiguous &&
 		st.storeVer != 0 &&
 		sc.StoreVersion >= st.storeVer &&
 		sc.StoreVersion-st.storeVer <= uint64(numSlots) &&
-		seq > st.frameSeq &&
-		seq-st.frameSeq <= uint64(numSlots) &&
 		fits.BaseOK
 	sameSnap := !storeSynced &&
 		sc.StoreVersion == 0 &&
 		sc.SnapGen != 0 &&
 		!needFullForVer &&
+		ringContiguous &&
 		st.epoch == t.snapEpoch &&
-		seq > st.frameSeq &&
-		seq-st.frameSeq <= uint64(numSlots) &&
 		fits.BaseOK && fits.BrushesOK && fits.CurvesOK && fits.MetricsOK &&
 		len(sc.Items) == st.items &&
 		len(sc.Bounds) == st.bounds &&
@@ -392,23 +412,21 @@ func (t *SceneUploadTracker) Plan(curSlot, numSlots int, st *SceneSlotState, sc 
 	if storeSynced {
 		t.itemRanges, t.boundRanges, t.glyphRanges, t.patchSlots = t.itemRanges[:0], t.boundRanges[:0], t.glyphRanges[:0], t.patchSlots[:0]
 		minItems, minBounds, minGlyphs := st.items, st.bounds, st.glyphs
-		for k := range numSlots {
-			rk := &t.ring[k]
-			if rk.storeVer > st.storeVer || rk.patchSeq > st.frameSeq {
-				if rk.itemsLen < minItems {
-					minItems = rk.itemsLen
-				}
-				if rk.boundsLen < minBounds {
-					minBounds = rk.boundsLen
-				}
-				if rk.glyphsLen < minGlyphs {
-					minGlyphs = rk.glyphsLen
-				}
+		for s := st.frameSeq + 1; s <= seq; s++ {
+			rk := &t.ring[s%maxSceneUploadSlots]
+			if rk.itemsLen < minItems {
+				minItems = rk.itemsLen
+			}
+			if rk.boundsLen < minBounds {
+				minBounds = rk.boundsLen
+			}
+			if rk.glyphsLen < minGlyphs {
+				minGlyphs = rk.glyphsLen
 			}
 		}
-		for k := range numSlots {
-			rk := &t.ring[k]
-			if rk.storeVer > st.storeVer || (rk.patchSeq > st.frameSeq && (len(rk.dirtyItems) > 0 || len(rk.dirtyGlyphs) > 0)) {
+		for s := st.frameSeq + 1; s <= seq; s++ {
+			rk := &t.ring[s%maxSceneUploadSlots]
+			if rk.storeVer > st.storeVer || len(rk.dirtyItems) > 0 || len(rk.dirtyGlyphs) > 0 {
 				for _, rg := range rk.dirtyItems {
 					t.itemRanges = append(t.itemRanges, rg)
 					t.boundRanges = append(t.boundRanges, rg)
@@ -417,9 +435,7 @@ func (t *SceneUploadTracker) Plan(curSlot, numSlots int, st *SceneSlotState, sc 
 					t.glyphRanges = append(t.glyphRanges, rg)
 				}
 			}
-			if rk.patchSeq > st.frameSeq {
-				t.patchSlots = append(t.patchSlots, rk.patchSlots...)
-			}
+			t.patchSlots = append(t.patchSlots, rk.patchSlots...)
 		}
 		if len(sc.Items) > minItems {
 			t.itemRanges = append(t.itemRanges, scene.PoolRange{Start: uint32(minItems), Count: uint32(len(sc.Items) - minItems)})
@@ -442,10 +458,8 @@ func (t *SceneUploadTracker) Plan(curSlot, numSlots int, st *SceneSlotState, sc 
 	}
 	if sameSnap {
 		t.patchSlots = t.patchSlots[:0]
-		for k := range numSlots {
-			if t.ring[k].patchSeq > st.frameSeq {
-				t.patchSlots = append(t.patchSlots, t.ring[k].patchSlots...)
-			}
+		for s := st.frameSeq + 1; s <= seq; s++ {
+			t.patchSlots = append(t.patchSlots, t.ring[s%maxSceneUploadSlots].patchSlots...)
 		}
 		return SceneUploadPlan{Mode: SceneUploadPatchOnly, PatchSlots: t.patchSlots}
 	}

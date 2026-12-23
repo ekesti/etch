@@ -173,8 +173,7 @@ struct BlurParams {
     float4 copyROI;
     float4 layerBounds;
     float2 progDir;
-    float  sigmaScale;
-    uint   pad1;
+    float2 sigmaScaleXY;
 };
 
 cbuffer RootCB : register(b0, space0) {
@@ -291,8 +290,7 @@ BlurParams get_blur_uni() {
     bp.copyROI       = g_cb[2];
     bp.layerBounds   = g_cb[3];
     bp.progDir       = g_cb[4].xy;
-    bp.sigmaScale    = g_cb[4].z;
-    bp.pad1          = asuint(g_cb[4].w);
+    bp.sigmaScaleXY  = g_cb[4].zw;
     return bp;
 }
 
@@ -938,7 +936,10 @@ void cs_roi_blur(uint3 gid3 : SV_DispatchThreadID, uint3 lid3 : SV_GroupThreadID
     }
     GroupMemoryBarrierWithGroupSync();
 
-    float sigScale = (bp.sigmaScale > 0.0) ? bp.sigmaScale : (1.0 / max(scaleXY.x, 1.0));
+    float2 sigScale = float2(
+        (bp.sigmaScaleXY.x > 0.0) ? bp.sigmaScaleXY.x : (1.0 / max(scaleXY.x, 1.0)),
+        (bp.sigmaScaleXY.y > 0.0) ? bp.sigmaScaleXY.y : (1.0 / max(scaleXY.y, 1.0))
+    );
     bool isProg = (bp.progDir.x != 0.0 || bp.progDir.y != 0.0);
     if (!isProg) {
         float fullSigma = max(bp.radiusPx * 0.5, 0.0);
@@ -948,30 +949,43 @@ void cs_roi_blur(uint3 gid3 : SV_DispatchThreadID, uint3 lid3 : SV_GroupThreadID
             }
             return;
         }
-        float sigma = fullSigma * sigScale;
-        float invTwoSig2 = 0.5 / max(sigma * sigma, 1e-4);
-        float weights[5];
-        weights[0] = 1.0;
-        float wsum = 1.0;
-        for (int k = 1; k <= 4; k++) {
-            float w = exp(-float(k * k) * invTwoSig2);
-            weights[k] = w;
-            wsum += 2.0 * w;
+        float sigmaH = fullSigma * sigScale.x;
+        float invTwoSig2H = 0.5 / max(sigmaH * sigmaH, 1e-4);
+        float weightsH[5];
+        weightsH[0] = 1.0;
+        float wsumH = 1.0;
+        for (int kh = 1; kh <= 4; kh++) {
+            float w = (sigmaH < 0.05) ? 0.0 : exp(-float(kh * kh) * invTwoSig2H);
+            weightsH[kh] = w;
+            wsumH += 2.0 * w;
         }
-        float invWSum = 1.0 / wsum;
-        for (int ki = 0; ki <= 4; ki++) weights[ki] *= invWSum;
+        float invWSumH = 1.0 / wsumH;
+        for (int khi = 0; khi <= 4; khi++) weightsH[khi] *= invWSumH;
+
+        float sigmaV = fullSigma * sigScale.y;
+        float invTwoSig2V = 0.5 / max(sigmaV * sigmaV, 1e-4);
+        float weightsV[5];
+        weightsV[0] = 1.0;
+        float wsumV = 1.0;
+        for (int kv0 = 1; kv0 <= 4; kv0++) {
+            float w = (sigmaV < 0.05) ? 0.0 : exp(-float(kv0 * kv0) * invTwoSig2V);
+            weightsV[kv0] = w;
+            wsumV += 2.0 * w;
+        }
+        float invWSumV = 1.0 / wsumV;
+        for (int kvi = 0; kvi <= 4; kvi++) weightsV[kvi] *= invWSumV;
 
         for (uint row = lid.y; row < uint(kShared); row += uint(kTile)) {
             int cx = int(lid.x) + kApron;
-            float4 acc = gs_tile[row][cx] * weights[0];
-            for (int k2 = 1; k2 <= 4; k2++) acc += (gs_tile[row][cx - k2] + gs_tile[row][cx + k2]) * weights[k2];
+            float4 acc = gs_tile[row][cx] * weightsH[0];
+            for (int k2 = 1; k2 <= 4; k2++) acc += (gs_tile[row][cx - k2] + gs_tile[row][cx + k2]) * weightsH[k2];
             gs_tileH[row][lid.x] = acc;
         }
         GroupMemoryBarrierWithGroupSync();
         if (int(gid.x) < bp.dstSizePx.x && int(gid.y) < bp.dstSizePx.y) {
             int cy = int(lid.y) + kApron;
-            float4 acc = gs_tileH[cy][lid.x] * weights[0];
-            for (int k3 = 1; k3 <= 4; k3++) acc += (gs_tileH[cy - k3][lid.x] + gs_tileH[cy + k3][lid.x]) * weights[k3];
+            float4 acc = gs_tileH[cy][lid.x] * weightsV[0];
+            for (int k3 = 1; k3 <= 4; k3++) acc += (gs_tileH[cy - k3][lid.x] + gs_tileH[cy + k3][lid.x]) * weightsV[k3];
             g_passUAV0[gid] = acc;
         }
         return;
@@ -985,12 +999,12 @@ void cs_roi_blur(uint3 gid3 : SV_DispatchThreadID, uint3 lid3 : SV_GroupThreadID
         if (fullSigma < 0.25) {
             gs_tileH[rowP][lid.x] = gs_tile[rowP][cx];
         } else {
-            float sigma = fullSigma * sigScale;
+            float sigma = fullSigma * sigScale.x;
             float invTwoSig2 = 0.5 / max(sigma * sigma, 1e-4);
             float4 acc = gs_tile[rowP][cx];
             float wsum = 1.0;
             for (int kp = 1; kp <= 4; kp++) {
-                float w = exp(-float(kp * kp) * invTwoSig2);
+                float w = (sigma < 0.05) ? 0.0 : exp(-float(kp * kp) * invTwoSig2);
                 acc += (gs_tile[rowP][cx - kp] + gs_tile[rowP][cx + kp]) * w;
                 wsum += 2.0 * w;
             }
@@ -1005,12 +1019,12 @@ void cs_roi_blur(uint3 gid3 : SV_DispatchThreadID, uint3 lid3 : SV_GroupThreadID
         if (fullSigma < 0.25) {
             g_passUAV0[gid] = gs_tileH[cy][lid.x];
         } else {
-            float sigma = fullSigma * sigScale;
+            float sigma = fullSigma * sigScale.y;
             float invTwoSig2 = 0.5 / max(sigma * sigma, 1e-4);
             float4 acc = gs_tileH[cy][lid.x];
             float wsum = 1.0;
             for (int kv = 1; kv <= 4; kv++) {
-                float w = exp(-float(kv * kv) * invTwoSig2);
+                float w = (sigma < 0.05) ? 0.0 : exp(-float(kv * kv) * invTwoSig2);
                 acc += (gs_tileH[cy - kv][lid.x] + gs_tileH[cy + kv][lid.x]) * w;
                 wsum += 2.0 * w;
             }
@@ -1408,10 +1422,24 @@ float4 ps_layer_scratch(LayerVSOut inp) : SV_Target {
 }
 
 float4 ps_blit(LayerVSOut inp) : SV_Target {
+    GroupOpUniforms g = get_group_uni();
     uint sw, sh;
     g_passTex0.GetDimensions(sw, sh);
-    int2 ac = clamp(int2(inp.atlasPx), int2(0, 0), int2(int(sw) - 1, int(sh) - 1));
+    int maxX = (g.scratchW > 0.0) ? (int(g.scratchW) - 1) : (int(sw) - 1);
+    int maxY = (g.scratchH > 0.0) ? (int(g.scratchH) - 1) : (int(sh) - 1);
+    int2 ac = clamp(int2(inp.atlasPx), int2(0, 0), max(int2(maxX, maxY), int2(0, 0)));
     return g_passTex0.Load(int3(ac, 0));
+}
+
+float4 ps_blit_linear(LayerVSOut inp) : SV_Target {
+    GroupOpUniforms g = get_group_uni();
+    uint sw, sh;
+    g_passTex0.GetDimensions(sw, sh);
+    float2 srcSz = max(float2(float(sw), float(sh)), float2(1.0, 1.0));
+    float2 valid = float2((g.scratchW > 0.0) ? g.scratchW : srcSz.x, (g.scratchH > 0.0) ? g.scratchH : srcSz.y);
+    float2 uvMin = float2(0.5, 0.5) / srcSz;
+    float2 uvMax = max((valid - float2(0.5, 0.5)) / srcSz, uvMin);
+    return g_passTex0.SampleLevel(kLinSampler, clamp(inp.atlasPx / srcSz, uvMin, uvMax), 0.0);
 }
 
 float4 vs_clear(uint vid : SV_VertexID) : SV_Position {

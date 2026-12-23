@@ -349,3 +349,75 @@ func TestPagedAtlasPageGenLockFree(t *testing.T) {
 	stop.Store(true)
 	wg.Wait()
 }
+
+func TestPagedAtlasResetTransientClearsPixelsAndLogsDirtyRect(t *testing.T) {
+	t.Parallel()
+	pa := NewPaged(Options{BPP: 4, InitialSize: 32, MaxPageSize: 32, MaxPages: 1})
+	p := pa.Page(0)
+
+	// Allocate and write a lasting slot (top) + transient slot (bottom).
+	ls, ok := pa.Alloc(4, 4, 1)
+	if !ok {
+		t.Fatal("Alloc lasting failed")
+	}
+	lastingPix := make([]byte, 4*4*4)
+	for i := range lastingPix {
+		lastingPix[i] = 0x55
+	}
+	pa.Put(ls, lastingPix, 4*4)
+
+	ts, ok := pa.AllocTransient(6, 5)
+	if !ok {
+		t.Fatal("AllocTransient failed")
+	}
+	transPix := make([]byte, 6*5*4)
+	for i := range transPix {
+		transPix[i] = 0xCC
+	}
+	pa.Put(ts, transPix, 6*4)
+
+	paVerBefore := pa.Version()
+	pVerBefore := p.Version()
+	pGen := p.Generation()
+
+	pa.ResetTransient()
+
+	if pa.Version() != paVerBefore+1 || p.Version() != pVerBefore+1 {
+		t.Fatalf("ResetTransient must bump versions: pa %d->%d page %d->%d", paVerBefore, pa.Version(), pVerBefore, p.Version())
+	}
+	// Transient zone pixels must be zeroed.
+	for y := int(ts.Y); y < p.H; y++ {
+		for x := 0; x < int(ts.X)+int(ts.W)+1 && x < p.W; x++ {
+			off := (y*p.W + x) * 4
+			if p.Pix[off] != 0 || p.Pix[off+1] != 0 || p.Pix[off+2] != 0 || p.Pix[off+3] != 0 {
+				t.Fatalf("stale transient pixel at (%d,%d): %v", x, y, p.Pix[off:off+4])
+			}
+		}
+	}
+	// Lasting slot pixels must remain untouched.
+	if got := p.Pix[(int(ls.Y)*p.W+int(ls.X))*4]; got != 0x55 {
+		t.Fatalf("lasting pixel corrupted: got %#x, want 0x55", got)
+	}
+	// Dirty rect log must cover the cleared transient strip for GPU upload.
+	rects, full := p.Changes(pGen, pVerBefore)
+	if full || len(rects) == 0 {
+		t.Fatalf("expected non-empty incremental dirty rect for ResetTransient, got rects=%v full=%v", rects, full)
+	}
+	wantSub := image.Rect(0, int(ts.Y), int(ts.X)+int(ts.W)+1, p.H)
+	covered := false
+	for _, r := range rects {
+		if wantSub.In(r) {
+			covered = true
+			break
+		}
+	}
+	if !covered {
+		t.Fatalf("dirty rects %v do not cover cleared transient strip %v", rects, wantSub)
+	}
+	// Second ResetTransient with no dirty transient writes must be a no-op.
+	paVerAfter := pa.Version()
+	pa.ResetTransient()
+	if pa.Version() != paVerAfter {
+		t.Fatalf("idle ResetTransient bumped version %d->%d", paVerAfter, pa.Version())
+	}
+}

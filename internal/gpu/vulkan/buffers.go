@@ -11,10 +11,11 @@ import (
 )
 
 const (
-	maxInFlight, maxTrackedAtlasPages, maxAtlasPagesPerKind, maxBoundTextures = 3, 64, 16, 48
-	atlasTexSlotCount                                                         = 3 * maxAtlasPagesPerKind
-	maxTexSlots                                                               = atlasTexSlotCount + maxBoundTextures
-	defaultStagingBytes, maxIdleStagingBytes                                  = 256 << 10, 256 << 10
+	maxInFlight, maxAtlasPagesPerKind, maxBoundTextures = 3, 16, 48
+	maxTrackedAtlasPages                                = maxAtlasPagesPerKind
+	atlasTexSlotCount                                   = 3 * maxAtlasPagesPerKind
+	maxTexSlots                                         = atlasTexSlotCount + maxBoundTextures
+	defaultStagingBytes, maxIdleStagingBytes            = 256 << 10, 256 << 10
 )
 
 type (
@@ -51,8 +52,7 @@ type (
 		CopyROI                           [4]float32
 		LayerBounds                       [4]float32
 		ProgDir                           [2]float32
-		SigmaScale                        float32
-		Pad1                              uint32
+		SigmaScaleXY                      [2]float32
 	}
 	extRetireRec struct {
 		id  uint16

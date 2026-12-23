@@ -304,10 +304,17 @@ func (pa *PagedAtlas) MaxPageDims() (maxW, maxH int) {
 	return maxW, maxH
 }
 
-// ResetTransient frees transient shelves across all active pages in O(pages).
+// ResetTransient frees transient shelves across all active pages in O(pages),
+// clearing any dirty transient strip pixels and logging them for GPU upload.
 func (pa *PagedAtlas) ResetTransient() {
+	cleared := false
 	for _, p := range pa.pages {
-		p.resetTransient()
+		if p.resetTransient() {
+			cleared = true
+		}
+	}
+	if cleared {
+		pa.version++
 	}
 }
 

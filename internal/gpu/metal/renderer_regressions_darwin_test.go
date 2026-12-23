@@ -764,3 +764,153 @@ func TestMetalAtlasClearNewAndGenBump(t *testing.T) {
 		})
 	}
 }
+
+// Verifies METAL-12 Pt 1 + GFX-13: MaterialRegistry.Delete (EvictEpoch) and
+// MaterialRegistry.Close (RegisterCloseHook) sweep cached custom PSOs cleanly.
+func TestMetalCustomPSOSweepOnDeleteAndRegistryClose(t *testing.T) {
+	const W, H = 64, 64
+	dev, err := NewDevice()
+	if err != nil {
+		t.Fatalf("NewDevice: %v", err)
+	}
+	defer dev.Close()
+	r, err := newOffscreenMode(dev, W, H, 1, false)
+	if err != nil {
+		t.Fatalf("newOffscreenMode: %v", err)
+	}
+	defer r.Destroy()
+
+	const solidMSL = `#include <metal_stdlib>
+using namespace metal;
+struct _CustomIn { float2 uv [[user(loc0)]]; };
+fragment float4 _etch_custom_fs(_CustomIn in [[stage_in]]) { return float4(0.8, 0.2, 0.1, 1.0); }`
+
+	mats := gpu.NewMaterialRegistry()
+	m1, ok := mats.Register(gpu.MaterialDesc{Name: "m1", EntryPoint: "_etch_custom_fs", MSLSource: solidMSL})
+	if !ok {
+		t.Fatal("Register m1 failed")
+	}
+	m2, ok := mats.Register(gpu.MaterialDesc{Name: "m2", EntryPoint: "_etch_custom_fs", MSLSource: solidMSL})
+	if !ok {
+		t.Fatal("Register m2 failed")
+	}
+	res := gpu.Resources{Materials: mats}
+
+	renderMat := func(h gpu.MaterialHandle) {
+		sc := testScene(W, H, 1)
+		sc.SceneFlags = scene.SceneFlagHasCustom
+		sc.Items = []scene.Item{{
+			Geom: [4]float32{4, 4, 32, 32}, Color0: [4]float32{1, 1, 1, 1},
+			Kind: scene.PackItemKind(scene.KindCustom, 0, 0), ClipIdx: scene.ClipNone,
+		}}
+		addTestBounds(sc)
+		sc.Bounds[0].PSOBucket = scene.PackCustomRef(gpu.MaterialID(h), 0)
+		if _, err := r.Render(sc, compileTestPlan(r, sc, scene.CullCPU, false), res); err != nil {
+			t.Fatalf("Render: %v", err)
+		}
+		if err := r.Present(); err != nil {
+			t.Fatalf("Present: %v", err)
+		}
+	}
+	renderMat(m1)
+	renderMat(m2)
+
+	dev.customPSOMu.Lock()
+	nCached := len(dev.customPSOs)
+	dev.customPSOMu.Unlock()
+	if nCached != 2 {
+		t.Fatalf("expected 2 cached custom PSOs, got %d", nCached)
+	}
+
+	// Delete m1 -> next Render must sweep m1's PSO via EvictEpoch while keeping m2.
+	relBefore := customPSOReleases.Load()
+	mats.DeleteHandle(m1)
+	renderMat(m2)
+	dev.customPSOMu.Lock()
+	nAfterDel := len(dev.customPSOs)
+	dev.customPSOMu.Unlock()
+	if nAfterDel != 1 || customPSOReleases.Load() <= relBefore {
+		t.Fatalf("DeleteHandle sweep failed: cached=%d (want 1), releases=%d->%d", nAfterDel, relBefore, customPSOReleases.Load())
+	}
+
+	// Close registry -> RegisterCloseHook must immediately evict m2 even without another Render!
+	relBeforeClose := customPSOReleases.Load()
+	mats.Close()
+	dev.customPSOMu.Lock()
+	nAfterClose := len(dev.customPSOs)
+	dev.customPSOMu.Unlock()
+	if nAfterClose != 0 || customPSOReleases.Load() <= relBeforeClose {
+		t.Fatalf("MaterialRegistry.Close hook eviction failed: cached=%d (want 0), releases=%d->%d", nAfterClose, relBeforeClose, customPSOReleases.Load())
+	}
+}
+
+// Verifies METAL-05/08/11 + MT-07: multiple custom backdrop captures of different
+// sizes in one frame (plus off-edge negative origin & multi-pass blur) use exact
+// per-slot customBackPool textures and preserve [0,1] frag.uv ABI.
+func TestMetalCustomBackdropPoolMultiSizesAndOffEdge(t *testing.T) {
+	const W, H = 128, 96
+	r, err := NewOffscreenRenderer(W, H, 1)
+	if err != nil {
+		t.Fatalf("NewOffscreenRenderer: %v", err)
+	}
+	defer r.Destroy()
+
+	mats := gpu.NewMaterialRegistry()
+	defer mats.Close()
+	swapRB, ok := mats.Register(gpu.MaterialDesc{
+		Name:          "pool_swap_rb",
+		EntryPoint:    "_etch_custom_fs",
+		ReadsBackdrop: true,
+		MSLSource: `#include <metal_stdlib>
+using namespace metal;
+struct _CustomIn { float2 uv [[user(loc0)]]; };
+fragment float4 _etch_custom_fs(_CustomIn in [[stage_in]], texture2d<float> t0 [[texture(0)]], sampler s [[sampler(0)]]) {
+	float4 b = t0.sample(s, in.uv);
+	return float4(b.b, b.g, b.r, 1.0);
+}`,
+	})
+	if !ok {
+		t.Fatal("Register swapRB failed")
+	}
+
+	sc := testScene(W, H, 1)
+	sc.SceneFlags = scene.SceneFlagHasCustom
+	sc.CustomBindings = []scene.CustomTexBinding{
+		{},
+		{MatID: gpu.MaterialID(swapRB), Flags: scene.CustomBindBackdrop, BackdropBlur: 0},
+		{MatID: gpu.MaterialID(swapRB), Flags: scene.CustomBindBackdrop, BackdropBlur: 12},
+	}
+	sc.Items = []scene.Item{
+		// Left half blue, right half green.
+		{Geom: [4]float32{0, 0, 64, H}, Color0: [4]float32{0.05, 0.1, 0.95, 1}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone, XFFlags: scene.PackXFFlags(0, scene.FlagOpaqueRect)},
+		{Geom: [4]float32{64, 0, 64, H}, Color0: [4]float32{0.05, 0.95, 0.1, 1}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone, XFFlags: scene.PackXFFlags(0, scene.FlagOpaqueRect)},
+		// Custom 1: larger rect straddling left edge (negative X!) -> swaps blue to red.
+		{Geom: [4]float32{-8, 8, 56, 40}, Color0: [4]float32{1, 1, 1, 1}, Kind: scene.PackItemKind(scene.KindCustom, 0, 0), ClipIdx: scene.ClipNone},
+		// Custom 2: smaller rect inside right half with large blur=12 -> swaps green to green (R<30, G>220, B<30).
+		{Geom: [4]float32{76, 56, 24, 20}, Color0: [4]float32{1, 1, 1, 1}, Kind: scene.PackItemKind(scene.KindCustom, 0, 0), ClipIdx: scene.ClipNone},
+	}
+	addTestBounds(sc)
+	sc.Bounds[2].PSOBucket = scene.PackCustomRef(gpu.MaterialID(swapRB), 1)
+	sc.Bounds[3].PSOBucket = scene.PackCustomRef(gpu.MaterialID(swapRB), 2)
+
+	res := gpu.Resources{Materials: mats}
+	if _, err := r.Render(sc, compileTestPlan(r, sc, scene.CullCPU, false), res); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if err := r.Present(); err != nil {
+		t.Fatalf("Present: %v", err)
+	}
+	if len(r.customBackPool) < 2 {
+		t.Fatalf("expected >= 2 customBackPool slots, got %d", len(r.customBackPool))
+	}
+	buf := make([]byte, W*H*4)
+	r.Readback(buf)
+	// Inside Custom 1 (x=24, y=28): blue background swapped to red.
+	if p := pxAt(buf, W, 24, 28); p[0] < 220 || p[2] > 30 {
+		t.Fatalf("custom1 off-edge pixel (24,28) = %v, want red", p)
+	}
+	// Inside Custom 2 (x=88, y=66): green background blurred & swapped -> still green.
+	if p := pxAt(buf, W, 88, 66); p[1] < 210 || p[0] > 40 || p[2] > 40 {
+		t.Fatalf("custom2 blurred pixel (88,66) = %v, want green", p)
+	}
+}

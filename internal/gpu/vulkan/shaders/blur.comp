@@ -12,8 +12,7 @@ layout(push_constant) uniform BlurPC {
     vec4  copyROI;
     vec4  layerBounds;
     vec2  progDir;
-    float sigmaScale;
-    uint  pad1;
+    vec2  sigmaScaleXY;
 } bp;
 
 layout(set = 0, binding = 0) uniform texture2D srcTex;
@@ -57,7 +56,10 @@ void main() {
     }
     barrier();
 
-    float sigScale = (bp.sigmaScale > 0.0) ? bp.sigmaScale : (1.0 / max(scaleXY.x, 1.0));
+    vec2 sigScale = vec2(
+        (bp.sigmaScaleXY.x > 0.0) ? bp.sigmaScaleXY.x : (1.0 / max(scaleXY.x, 1.0)),
+        (bp.sigmaScaleXY.y > 0.0) ? bp.sigmaScaleXY.y : (1.0 / max(scaleXY.y, 1.0))
+    );
     bool isProg = (bp.progDir.x != 0.0 || bp.progDir.y != 0.0);
     if (!isProg) {
         float fullSigma = max(bp.radiusPx * 0.5, 0.0);
@@ -67,30 +69,43 @@ void main() {
             }
             return;
         }
-        float sigma = fullSigma * sigScale;
-        float invTwoSig2 = 0.5 / max(sigma * sigma, 1e-4);
-        float weights[5];
-        weights[0] = 1.0;
-        float wsum = 1.0;
+        float sigmaH = fullSigma * sigScale.x;
+        float invTwoSig2H = 0.5 / max(sigmaH * sigmaH, 1e-4);
+        float weightsH[5];
+        weightsH[0] = 1.0;
+        float wsumH = 1.0;
         for (int k = 1; k <= 4; k++) {
-            float w = exp(-float(k * k) * invTwoSig2);
-            weights[k] = w;
-            wsum += 2.0 * w;
+            float w = (sigmaH < 0.05) ? 0.0 : exp(-float(k * k) * invTwoSig2H);
+            weightsH[k] = w;
+            wsumH += 2.0 * w;
         }
-        float invWSum = 1.0 / wsum;
-        for (int k = 0; k <= 4; k++) weights[k] *= invWSum;
+        float invWSumH = 1.0 / wsumH;
+        for (int k = 0; k <= 4; k++) weightsH[k] *= invWSumH;
+
+        float sigmaV = fullSigma * sigScale.y;
+        float invTwoSig2V = 0.5 / max(sigmaV * sigmaV, 1e-4);
+        float weightsV[5];
+        weightsV[0] = 1.0;
+        float wsumV = 1.0;
+        for (int k = 1; k <= 4; k++) {
+            float w = (sigmaV < 0.05) ? 0.0 : exp(-float(k * k) * invTwoSig2V);
+            weightsV[k] = w;
+            wsumV += 2.0 * w;
+        }
+        float invWSumV = 1.0 / wsumV;
+        for (int k = 0; k <= 4; k++) weightsV[k] *= invWSumV;
 
         for (uint row = lid.y; row < uint(kShared); row += uint(kTile)) {
             int cx = int(lid.x) + kApron;
-            vec4 acc = tile[row][cx] * weights[0];
-            for (int k = 1; k <= 4; k++) acc += (tile[row][cx - k] + tile[row][cx + k]) * weights[k];
+            vec4 acc = tile[row][cx] * weightsH[0];
+            for (int k = 1; k <= 4; k++) acc += (tile[row][cx - k] + tile[row][cx + k]) * weightsH[k];
             tileH[row][lid.x] = acc;
         }
         barrier();
         if (int(gid.x) < bp.dstSizePx.x && int(gid.y) < bp.dstSizePx.y) {
             int cy = int(lid.y) + kApron;
-            vec4 acc = tileH[cy][lid.x] * weights[0];
-            for (int k = 1; k <= 4; k++) acc += (tileH[cy - k][lid.x] + tileH[cy + k][lid.x]) * weights[k];
+            vec4 acc = tileH[cy][lid.x] * weightsV[0];
+            for (int k = 1; k <= 4; k++) acc += (tileH[cy - k][lid.x] + tileH[cy + k][lid.x]) * weightsV[k];
             imageStore(dstTex, ivec2(gid), acc);
         }
         return;
@@ -104,12 +119,12 @@ void main() {
         if (fullSigma < 0.25) {
             tileH[row][lid.x] = tile[row][cx];
         } else {
-            float sig = fullSigma * sigScale;
+            float sig = fullSigma * sigScale.x;
             float invTwoSig2 = 0.5 / max(sig * sig, 1e-4);
             vec4 acc = tile[row][cx];
             float wsum = 1.0;
             for (int k = 1; k <= 4; k++) {
-                float w = exp(-float(k * k) * invTwoSig2);
+                float w = (sig < 0.05) ? 0.0 : exp(-float(k * k) * invTwoSig2);
                 acc += (tile[row][cx - k] + tile[row][cx + k]) * w;
                 wsum += 2.0 * w;
             }
@@ -125,12 +140,12 @@ void main() {
         if (fullSigma < 0.25) {
             imageStore(dstTex, ivec2(gid), tileH[cy][lid.x]);
         } else {
-            float sig = fullSigma * sigScale;
+            float sig = fullSigma * sigScale.y;
             float invTwoSig2 = 0.5 / max(sig * sig, 1e-4);
             vec4 acc = tileH[cy][lid.x];
             float wsum = 1.0;
             for (int k = 1; k <= 4; k++) {
-                float w = exp(-float(k * k) * invTwoSig2);
+                float w = (sig < 0.05) ? 0.0 : exp(-float(k * k) * invTwoSig2);
                 acc += (tileH[cy - k][lid.x] + tileH[cy + k][lid.x]) * w;
                 wsum += 2.0 * w;
             }

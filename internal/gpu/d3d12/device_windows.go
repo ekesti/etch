@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"unsafe"
+	"weak"
 
 	"ekesti.dev/etch/internal/gfx/gpu"
 )
@@ -30,7 +31,7 @@ type customPSOKey struct {
 }
 
 type corePSOSet struct {
-	earlyZ, unified, unifiedNoDepth, clear, layerNormal, layerScratch, blitBGRA8 uintptr
+	earlyZ, unified, unifiedNoDepth, clear, layerNormal, layerScratch, blitBGRA8, blitFmt, blitLinearFmt uintptr
 }
 
 // Device owns the shared ID3D12Device, direct ID3D12CommandQueue, IDXGIFactory4,
@@ -47,6 +48,7 @@ type Device struct {
 	closeMu            sync.RWMutex
 	psoSets            map[uint32]*corePSOSet
 	customPSOs         map[customPSOKey]uintptr
+	matRegs            map[uint64]weak.Pointer[gpu.MaterialRegistry]
 	psoRetirer         gpu.PSORetirer[uintptr]
 
 	uploadMu       sync.Mutex
@@ -155,6 +157,7 @@ func NewDevice() (*Device, error) {
 		dxil:       make(map[string][]byte, 16),
 		psoSets:    make(map[uint32]*corePSOSet, 2),
 		customPSOs: make(map[customPSOKey]uintptr, 8),
+		matRegs:    make(map[uint64]weak.Pointer[gpu.MaterialRegistry], 4),
 	}
 	d.refs.Store(1)
 	d.queryCapabilities()
@@ -346,12 +349,12 @@ func (d *Device) initRootSigAndShaders() error {
 		return hrErr("CreateCommandSignature", hr)
 	}
 
-	specs := [14]struct{ name, prof string }{
+	specs := [15]struct{ name, prof string }{
 		{"cs_cull", "cs_5_1"}, {"cs_cull_spans", "cs_5_1"},
 		{"cs_cull_scatter", "cs_5_1"}, {"cs_roi_blur", "cs_5_1"},
 		{"vs_earlyz", "vs_5_1"}, {"ps_earlyz", "ps_5_1"},
 		{"vs_unified", "vs_5_1"}, {"ps_unified", "ps_5_1"},
-		{"vs_layer", "vs_5_1"}, {"ps_layer_scratch", "ps_5_1"}, {"ps_blit", "ps_5_1"},
+		{"vs_layer", "vs_5_1"}, {"ps_layer_scratch", "ps_5_1"}, {"ps_blit", "ps_5_1"}, {"ps_blit_linear", "ps_5_1"},
 		{"vs_clear", "vs_5_1"}, {"ps_clear", "ps_5_1"},
 		{"vs_custom", "vs_5_1"},
 	}
@@ -458,7 +461,7 @@ func (d *Device) ensurePSOSet(colorFmt uint32) (*corePSOSet, error) {
 		return s, nil
 	}
 	s := &corePSOSet{}
-	specs := [7]struct {
+	specs := [9]struct {
 		dst                            *uintptr
 		vs, ps                         string
 		fmt                            uint32
@@ -471,6 +474,8 @@ func (d *Device) ensurePSOSet(colorFmt uint32) (*corePSOSet, error) {
 		{&s.layerNormal, "vs_layer", "ps_layer_scratch", colorFmt, true, false, false},
 		{&s.layerScratch, "vs_layer", "ps_layer_scratch", colorFmt, false, false, false},
 		{&s.blitBGRA8, "vs_layer", "ps_blit", dxgiFormatB8G8R8A8Unorm, false, false, false},
+		{&s.blitFmt, "vs_layer", "ps_blit", colorFmt, false, false, false},
+		{&s.blitLinearFmt, "vs_layer", "ps_blit_linear", colorFmt, false, false, false},
 	}
 	var err error
 	for _, sp := range specs {
@@ -487,7 +492,7 @@ func releasePSOSet(s *corePSOSet) {
 	if s == nil {
 		return
 	}
-	for _, p := range [7]uintptr{s.earlyZ, s.unified, s.unifiedNoDepth, s.clear, s.layerNormal, s.layerScratch, s.blitBGRA8} {
+	for _, p := range [9]uintptr{s.earlyZ, s.unified, s.unifiedNoDepth, s.clear, s.layerNormal, s.layerScratch, s.blitBGRA8, s.blitFmt, s.blitLinearFmt} {
 		releaseCOM(p)
 	}
 }
@@ -520,6 +525,40 @@ func isDXBCBytecode(b []byte) bool {
 	return hasFXC
 }
 
+func (d *Device) trackMaterialRegistry(reg *gpu.MaterialRegistry) {
+	if d == nil || reg == nil || d.closed.Load() {
+		return
+	}
+	regID := reg.RegistryID()
+	d.customPSOMu.Lock()
+	if wp, ok := d.matRegs[regID]; ok && wp.Value() == reg {
+		d.customPSOMu.Unlock()
+		return
+	}
+	d.matRegs[regID] = weak.Make(reg)
+	d.customPSOMu.Unlock()
+	reg.RegisterCloseHook(uintptr(unsafe.Pointer(d)), d.evictRegistryCustomPSOs)
+}
+
+func (d *Device) evictRegistryCustomPSOs(regID uint64) {
+	if d == nil || regID == 0 {
+		return
+	}
+	d.customPSOMu.Lock()
+	delete(d.matRegs, regID)
+	var retired []uintptr
+	for k, old := range d.customPSOs {
+		if k.regID == regID {
+			retired = append(retired, old)
+			delete(d.customPSOs, k)
+		}
+	}
+	d.customPSOMu.Unlock()
+	for _, old := range retired {
+		d.psoRetirer.Retire(old, releaseCOM)
+	}
+}
+
 // sweepEvictedCustomPSOs retires cached custom PSOs belonging strictly to reg
 // whose material slots were deleted or advanced to a new generation (D3D12-12).
 func (d *Device) sweepEvictedCustomPSOs(reg *gpu.MaterialRegistry) {
@@ -528,13 +567,17 @@ func (d *Device) sweepEvictedCustomPSOs(reg *gpu.MaterialRegistry) {
 	}
 	regID := reg.RegistryID()
 	d.customPSOMu.Lock()
+	var retired []uintptr
 	for k, old := range d.customPSOs {
 		if k.regID == regID && !reg.Has(k.matID, k.matGen) {
+			retired = append(retired, old)
 			delete(d.customPSOs, k)
-			d.psoRetirer.Retire(old, releaseCOM)
 		}
 	}
 	d.customPSOMu.Unlock()
+	for _, old := range retired {
+		d.psoRetirer.Retire(old, releaseCOM)
+	}
 }
 
 func (d *Device) customPipeline(entry gpu.MaterialEntry, colorFmt uint32, useDepth bool) (uintptr, error) {
@@ -876,12 +919,22 @@ func (d *Device) closeInternal(detach bool) {
 	d.idleFence = 0
 	d.idleMu.Unlock()
 	d.customPSOMu.Lock()
+	var regs []*gpu.MaterialRegistry
+	for _, wp := range d.matRegs {
+		if reg := wp.Value(); reg != nil {
+			regs = append(regs, reg)
+		}
+	}
+	clear(d.matRegs)
 	d.psoRetirer.Drain(true, releaseCOM)
 	for _, p := range d.customPSOs {
 		releaseCOM(p)
 	}
 	clear(d.customPSOs)
 	d.customPSOMu.Unlock()
+	for _, reg := range regs {
+		reg.UnregisterCloseHook(uintptr(unsafe.Pointer(d)))
+	}
 	d.psoMu.Lock()
 	for _, s := range d.psoSets {
 		releasePSOSet(s)

@@ -35,7 +35,7 @@ func TestDevicePrewarmPopulatesAllPSOsAndClosesCleanly(t *testing.T) {
 		}
 	}
 	for kind := range corePSOCount {
-		if kind == corePSOBlitFmt {
+		if kind == corePSOBlitFmt || kind == corePSOBlitLinearFmt {
 			continue
 		}
 		if psos.lazy[kind].Load() == 0 {

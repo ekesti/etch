@@ -527,7 +527,7 @@ func TestIsDXBCBytecodeValidation(t *testing.T) {
 
 func TestComputeROIBlurPlanMetalParity(t *testing.T) {
 	// Progressive blur with radPx <= 24 must cap maxDS at 2 (not 8).
-	ds, dstW, dstH, numPasses, radPx, sigScale := computeROIBlurPlan(200, 100, 20, 1, [2]float32{1, 0})
+	ds, dstW, dstH, numPasses, radPx, sigScaleXY := computeROIBlurPlan(200, 100, 20, 1, [2]float32{1, 0})
 	if ds != 2 || dstW != 100 || dstH != 50 {
 		t.Fatalf("prog rad=20: ds=%d dst=%dx%d, want ds=2 dst=100x50", ds, dstW, dstH)
 	}
@@ -535,8 +535,13 @@ func TestComputeROIBlurPlanMetalParity(t *testing.T) {
 		t.Fatalf("prog rad=20: numPasses=%d, want 5", numPasses)
 	}
 	wantScale := float32(1.0 / (2.0 * math.Sqrt(5.0)))
-	if math.Abs(float64(sigScale-wantScale)) > 1e-5 || radPx != 20 {
-		t.Fatalf("prog rad=20: sigScale=%v want %v (radPx=%v)", sigScale, wantScale, radPx)
+	if math.Abs(float64(sigScaleXY[0]-wantScale)) > 1e-5 || math.Abs(float64(sigScaleXY[1]-wantScale)) > 1e-5 || radPx != 20 {
+		t.Fatalf("prog rad=20: sigScaleXY=%v want [%v %v] (radPx=%v)", sigScaleXY, wantScale, wantScale, radPx)
+	}
+	// Anisotropic thin strip: 256x20 @ rad=64 -> ds=8 -> dst=32x3 -> actualDSX=8, actualDSY=20/3.
+	_, aw, ah, aPasses, _, aScaleXY := computeROIBlurPlan(256, 20, 64, 1, [2]float32{0, 0})
+	if aw != 32 || ah != 3 || aScaleXY[1] <= aScaleXY[0] {
+		t.Fatalf("anisotropic 256x20 rad=64: dst=%dx%d passes=%d scaleXY=%v", aw, ah, aPasses, aScaleXY)
 	}
 	// Progressive blur with 24 < radPx <= 48 caps maxDS at 4.
 	ds4, _, _, _, _, _ := computeROIBlurPlan(200, 100, 40, 1, [2]float32{0, 1})

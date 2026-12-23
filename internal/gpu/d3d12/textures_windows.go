@@ -26,6 +26,7 @@ type gpuTex struct {
 	frameSeq          uint64
 	lastUsedSeq       uint64
 	fmt               uint32
+	flags             uint32
 	curState          uint32
 	curLayout         uint32
 	dirtyTransfer     bool
@@ -247,7 +248,7 @@ func createTex2D(dev uintptr, srvPool, rtvPool *descPool, pf uint32, w, h int, f
 		log.Printf("d3d12: CreateCommittedResource(tex2d %dx%d fmt=%d flags=%#x state=%#x shared=%v) failed: HRESULT %#08x", w, h, pf, flags, initState, shared, uint32(hr))
 		return gpuTex{}
 	}
-	t := gpuTex{res: res, uid: nextTexUID.Add(1), w: w, h: h, fmt: pf, curState: initState, curLayout: initLayout}
+	t := gpuTex{res: res, uid: nextTexUID.Add(1), w: w, h: h, fmt: pf, flags: flags, curState: initState, curLayout: initLayout}
 	if shared {
 		var sh uintptr
 		const genericAll = 0x10000000
@@ -316,7 +317,11 @@ func createTexRTV(dev, res uintptr, pf uint32, cpuHandle uintptr) {
 func (s *stagedUploadStore) ensureFallbackTex(dst *gpuTex, pf uint32, val byte) gpuTex {
 	if dst.res == 0 {
 		s.fallbackPx = [4]byte{val, val, val, val}
-		*dst = s.uploadNewTex2D(pf, 1, 1, s.fallbackPx[:], 4, 1, d3d12DefaultCompMap4)
+		rowBytes := 4
+		if pf == dxgiFormatR8Unorm {
+			rowBytes = 1
+		}
+		*dst = s.uploadNewTex2D(pf, 1, 1, s.fallbackPx[:], 4, rowBytes, d3d12DefaultCompMap4)
 	}
 	return *dst
 }

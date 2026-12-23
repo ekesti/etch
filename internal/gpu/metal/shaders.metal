@@ -137,8 +137,7 @@ struct BlurParams {
     float4 copyROI;
     float4 layerBounds;
     float2 progDir;
-    float  sigmaScale;
-    uint   pad0;
+    float2 sigmaScaleXY;
 };
 static_assert(sizeof(BlurParams) == 80, "BlurParams 80B");
 
@@ -775,7 +774,10 @@ kernel void cs_roi_blur_fused(texture2d<half, access::sample> srcTex [[texture(0
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    float sigScale = (bp.sigmaScale > 0.0f) ? bp.sigmaScale : (1.0f / max(scaleXY.x, 1.0f));
+    float2 sigScale = float2(
+        (bp.sigmaScaleXY.x > 0.0f) ? bp.sigmaScaleXY.x : (1.0f / max(scaleXY.x, 1.0f)),
+        (bp.sigmaScaleXY.y > 0.0f) ? bp.sigmaScaleXY.y : (1.0f / max(scaleXY.y, 1.0f))
+    );
     bool isProg = (bp.progDir.x != 0.0f || bp.progDir.y != 0.0f);
     if (!isProg) {
         float fullSigma = max(bp.radiusPx * 0.5f, 0.0f);
@@ -785,28 +787,39 @@ kernel void cs_roi_blur_fused(texture2d<half, access::sample> srcTex [[texture(0
             }
             return;
         }
-        float sigma = fullSigma * sigScale;
-        float invTwoSig2 = 0.5f / max(sigma * sigma, 1e-4f);
-        float weights[5], wsum = 1.0f;
-        weights[0] = 1.0f;
+        float sigmaH = fullSigma * sigScale.x;
+        float invTwoSig2H = 0.5f / max(sigmaH * sigmaH, 1e-4f);
+        float weightsH[5], wsumH = 1.0f;
+        weightsH[0] = 1.0f;
         for (int k = 1; k <= 4; k++) {
-            float w = exp(-float(k * k) * invTwoSig2);
-            weights[k] = w; wsum += 2.0f * w;
+            float w = (sigmaH < 0.05f) ? 0.0f : exp(-float(k * k) * invTwoSig2H);
+            weightsH[k] = w; wsumH += 2.0f * w;
         }
-        float invWSum = 1.0f / wsum;
-        for (int k = 0; k <= 4; k++) weights[k] *= invWSum;
+        float invWSumH = 1.0f / wsumH;
+        for (int k = 0; k <= 4; k++) weightsH[k] *= invWSumH;
+
+        float sigmaV = fullSigma * sigScale.y;
+        float invTwoSig2V = 0.5f / max(sigmaV * sigmaV, 1e-4f);
+        float weightsV[5], wsumV = 1.0f;
+        weightsV[0] = 1.0f;
+        for (int k = 1; k <= 4; k++) {
+            float w = (sigmaV < 0.05f) ? 0.0f : exp(-float(k * k) * invTwoSig2V);
+            weightsV[k] = w; wsumV += 2.0f * w;
+        }
+        float invWSumV = 1.0f / wsumV;
+        for (int k = 0; k <= 4; k++) weightsV[k] *= invWSumV;
 
         for (uint row = lid.y; row < uint(kShared); row += uint(kTile)) {
             int cx = int(lid.x) + kApron;
-            float4 acc = float4(tile[row][cx]) * weights[0];
-            for (int k = 1; k <= 4; k++) acc += (float4(tile[row][cx - k]) + float4(tile[row][cx + k])) * weights[k];
+            float4 acc = float4(tile[row][cx]) * weightsH[0];
+            for (int k = 1; k <= 4; k++) acc += (float4(tile[row][cx - k]) + float4(tile[row][cx + k])) * weightsH[k];
             tileH[row][lid.x] = half4(acc);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (int(gid.x) < bp.dstSizePx.x && int(gid.y) < bp.dstSizePx.y) {
             int cy = int(lid.y) + kApron;
-            float4 acc = float4(tileH[cy][lid.x]) * weights[0];
-            for (int k = 1; k <= 4; k++) acc += (float4(tileH[cy - k][lid.x]) + float4(tileH[cy + k][lid.x])) * weights[k];
+            float4 acc = float4(tileH[cy][lid.x]) * weightsV[0];
+            for (int k = 1; k <= 4; k++) acc += (float4(tileH[cy - k][lid.x]) + float4(tileH[cy + k][lid.x])) * weightsV[k];
             dstTex.write(half4(acc), gid);
         }
         return;
@@ -827,12 +840,12 @@ kernel void cs_roi_blur_fused(texture2d<half, access::sample> srcTex [[texture(0
         if (fullSigma < 0.25f) {
             tileH[row][lid.x] = tile[row][cx];
         } else {
-            float sigma = fullSigma * sigScale;
+            float sigma = fullSigma * sigScale.x;
             float invTwoSig2 = 0.5f / max(sigma * sigma, 1e-4f);
             float4 acc = float4(tile[row][cx]);
             float wsum = 1.0f;
             for (int k = 1; k <= 4; k++) {
-                float w = exp(-float(k * k) * invTwoSig2);
+                float w = (sigma < 0.05f) ? 0.0f : exp(-float(k * k) * invTwoSig2);
                 acc += (float4(tile[row][cx - k]) + float4(tile[row][cx + k])) * w;
                 wsum += 2.0f * w;
             }
@@ -850,12 +863,12 @@ kernel void cs_roi_blur_fused(texture2d<half, access::sample> srcTex [[texture(0
         if (fullSigma < 0.25f) {
             dstTex.write(tileH[cy][lid.x], gid);
         } else {
-            float sigma = fullSigma * sigScale;
+            float sigma = fullSigma * sigScale.y;
             float invTwoSig2 = 0.5f / max(sigma * sigma, 1e-4f);
             float4 acc = float4(tileH[cy][lid.x]);
             float wsum = 1.0f;
             for (int k = 1; k <= 4; k++) {
-                float w = exp(-float(k * k) * invTwoSig2);
+                float w = (sigma < 0.05f) ? 0.0f : exp(-float(k * k) * invTwoSig2);
                 acc += (float4(tileH[cy - k][lid.x]) + float4(tileH[cy + k][lid.x])) * w;
                 wsum += 2.0f * w;
             }
@@ -1284,9 +1297,21 @@ fragment TBDRColorOut fs_layer_pop_scratch_tbdr(LayerVSOut in [[stage_in]], cons
     return { slots[0], slots[1], slots[2], slots[3], slots[4] };
 }
 
-fragment half4 fs_blit(LayerVSOut in [[stage_in]], texture2d<half, access::read> srcTex [[texture(0)]]) {
-    uint2 ac = uint2(clamp(int2(in.atlasPx), int2(0), int2(srcTex.get_width() - 1, srcTex.get_height() - 1)));
+fragment half4 fs_blit(LayerVSOut in [[stage_in]], constant GroupOpUniforms& g [[buffer(15)]],
+                       texture2d<half, access::read> srcTex [[texture(0)]]) {
+    int2 maxC = int2((g.scratchW > 0.0f) ? int(g.scratchW) - 1 : int(srcTex.get_width()) - 1,
+                     (g.scratchH > 0.0f) ? int(g.scratchH) - 1 : int(srcTex.get_height()) - 1);
+    uint2 ac = uint2(clamp(int2(in.atlasPx), int2(0), max(maxC, int2(0))));
     return srcTex.read(ac);
+}
+
+fragment half4 fs_blit_linear(LayerVSOut in [[stage_in]], constant GroupOpUniforms& g [[buffer(15)]],
+                              texture2d<half, access::sample> srcTex [[texture(0)]]) {
+    float2 sz = max(float2(srcTex.get_width(), srcTex.get_height()), 1.0f);
+    float2 valid = float2((g.scratchW > 0.0f) ? g.scratchW : sz.x, (g.scratchH > 0.0f) ? g.scratchH : sz.y);
+    float2 mn = float2(0.5f) / sz;
+    float2 mx = max((valid - 0.5f) / sz, mn);
+    return srcTex.sample(kLinSampler, clamp(in.atlasPx / sz, mn, mx));
 }
 
 vertex float4 vs_clear(uint vid [[vertex_id]], constant ClearUniforms& cu [[buffer(15)]]) {

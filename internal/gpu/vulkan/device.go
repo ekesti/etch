@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"unsafe"
+	"weak"
 
 	"ekesti.dev/etch/internal/gfx/gpu"
 )
@@ -44,7 +45,7 @@ type (
 		dp                                                                   deviceProcs
 		queue                                                                vkQueue
 		createdQueues                                                        map[uint32]vkQueue
-		queueMu, psoMu, customPSOMu                                          sync.Mutex
+		queueMu, psoMu, customPSOMu, shaderMu                                sync.Mutex
 		hasWaylandWSI, hasXlibWSI, hasMetalWSI, hasSwapchain                 bool
 		hasIncrementalPresent, hasSurfaceMaint1, hasSwapchainMaint1          bool
 		cacheLoaded                                                          bool
@@ -65,6 +66,7 @@ type (
 		shaders                                                              map[string]vkShaderModule
 		imgPool                                                              vkImageMemPool
 		customPSOs                                                           map[customPSOKey]vkPipeline
+		matRegs                                                              map[uint64]weak.Pointer[gpu.MaterialRegistry]
 		psoRetirer                                                           gpu.PSORetirer[vkPipeline]
 		vsCustomMod                                                          vkShaderModule
 		closed, lost                                                         atomic.Bool
@@ -115,7 +117,7 @@ func NewDeviceWithOptions(opts DeviceOptions) (*Device, error) {
 	if err := loadVulkanLoader(); err != nil {
 		return nil, err
 	}
-	d := &Device{validationOn: opts.Validation, shaders: make(map[string]vkShaderModule, 16), psoSets: make(map[uint32]*corePSOs, 2), customPSOs: make(map[customPSOKey]vkPipeline, 8)}
+	d := &Device{validationOn: opts.Validation, shaders: make(map[string]vkShaderModule, 16), psoSets: make(map[uint32]*corePSOs, 2), customPSOs: make(map[customPSOKey]vkPipeline, 8), matRegs: make(map[uint64]weak.Pointer[gpu.MaterialRegistry], 4)}
 	for _, fn := range []func() error{func() error { return d.initInstance(opts) }, d.pickPhysicalDevice, d.createLogicalDevice, d.initPipelineResources} {
 		if err := fn(); err != nil {
 			d.closeInternal(false)
@@ -665,6 +667,8 @@ func (d *Device) ensureBlurPSO() (vkPipeline, error) {
 }
 
 func (d *Device) loadShaderModule(name string) (vkShaderModule, error) {
+	d.shaderMu.Lock()
+	defer d.shaderMu.Unlock()
 	if mod := d.shaders[name]; mod != 0 {
 		return mod, nil
 	}
@@ -811,23 +815,34 @@ func (d *Device) ensureTBDRTier(s *corePSOs, colorFmt uint32, tier int) (*tbdrTi
 	if err != nil {
 		return nil, err
 	}
+	var tmp tbdrTierPSOs
+	cleanupTmp := func() {
+		for i := range 5 {
+			d.destroyHandles(d.dp.destroyPipeline, tmp.earlyZ[i], tmp.unified[i], tmp.push[i], tmp.pop[i])
+		}
+	}
 	for slot := range spec.numAtts {
-		if t.earlyZ[slot], err = d.buildGraphicsPSOEx(ezVS, ezFS, "main", "main", d.plScene, colorFmt, vkFormatD32Sfloat, false, false, true, true, spec.numAtts, slot, "tbdr_earlyz"); err != nil {
+		if tmp.earlyZ[slot], err = d.buildGraphicsPSOEx(ezVS, ezFS, "main", "main", d.plScene, colorFmt, vkFormatD32Sfloat, false, false, true, true, spec.numAtts, slot, "tbdr_earlyz"); err != nil {
+			cleanupTmp()
 			return nil, err
 		}
-		if t.unified[slot], err = d.buildGraphicsPSOEx(uniVS, uniFS, "main", "main", d.plScene, colorFmt, vkFormatD32Sfloat, true, false, true, false, spec.numAtts, slot, "tbdr_unified"); err != nil {
+		if tmp.unified[slot], err = d.buildGraphicsPSOEx(uniVS, uniFS, "main", "main", d.plScene, colorFmt, vkFormatD32Sfloat, true, false, true, false, spec.numAtts, slot, "tbdr_unified"); err != nil {
+			cleanupTmp()
 			return nil, err
 		}
 		if slot > 0 {
-			if t.push[slot], err = d.buildGraphicsPSOEx(layVS, pushFS, "main", "main", d.plLayerTBDR, colorFmt, vkFormatD32Sfloat, false, false, false, false, spec.numAtts, slot, "tbdr_push"); err != nil {
+			if tmp.push[slot], err = d.buildGraphicsPSOEx(layVS, pushFS, "main", "main", d.plLayerTBDR, colorFmt, vkFormatD32Sfloat, false, false, false, false, spec.numAtts, slot, "tbdr_push"); err != nil {
+				cleanupTmp()
 				return nil, err
 			}
 		}
-		if t.pop[slot], err = d.buildGraphicsPSOEx(layVS, popFS, "main", "main", d.plLayerTBDR, colorFmt, vkFormatD32Sfloat, false, false, false, false, spec.numAtts, slot, "tbdr_pop"); err != nil {
+		if tmp.pop[slot], err = d.buildGraphicsPSOEx(layVS, popFS, "main", "main", d.plLayerTBDR, colorFmt, vkFormatD32Sfloat, false, false, false, false, spec.numAtts, slot, "tbdr_pop"); err != nil {
+			cleanupTmp()
 			return nil, err
 		}
 	}
-	t.ready = true
+	tmp.ready = true
+	*t = tmp
 	path, data := d.snapshotPipelineCache()
 	go writePipelineCacheFile(path, data)
 	return t, nil
@@ -1003,10 +1018,12 @@ func (d *Device) closeInternal(detach bool) {
 	clear(d.psoSets)
 	d.psoMu.Unlock()
 	d.destroyHandles(d.dp.destroyPipeline, d.psoCull, d.psoCullSpans, d.psoCullScatter, d.psoROIBlur)
+	d.shaderMu.Lock()
 	for _, m := range d.shaders {
 		d.destroyHandles(d.dp.destroyShaderModule, m)
 	}
 	clear(d.shaders)
+	d.shaderMu.Unlock()
 	cachePath, cacheData := d.snapshotPipelineCache()
 	d.destroyHandles(d.dp.destroyPipelineCache, d.pipelineCache)
 	d.destroyHandles(d.dp.destroyPipelineLayout, d.plScene, d.plCustom, d.plLayer, d.plLayerTBDR, d.plBlur)

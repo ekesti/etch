@@ -9,7 +9,9 @@ import (
 	"testing"
 	"unsafe"
 
+	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/internal/gfx/gpu"
+	"ekesti.dev/etch/internal/gfx/scene"
 )
 
 func TestSelectQueueFamiliesAndPresentFallback(t *testing.T) {
@@ -326,5 +328,104 @@ func TestVulkanSetResidencyHiddenReclaimsAndAtomicReady(t *testing.T) {
 	r.SetResidency(gpu.ResidencyActive)
 	if r.residencyTier() != gpu.ResidencyActive {
 		t.Fatalf("residencyTier() = %v, want ResidencyActive", r.residencyTier())
+	}
+}
+
+// Verifies VK-05 + GFX-13: Device.Close does not double-destroy vsCustomMod, and
+// MaterialRegistry.Delete/Close sweep cached Vulkan custom pipelines cleanly.
+func TestVulkanCustomPSOSweepAndNoDoubleDestroy(t *testing.T) {
+	dev, err := NewDevice()
+	if err != nil {
+		t.Skipf("Vulkan device unavailable: %v", err)
+	}
+	defer dev.Close()
+	r, err := newRenderer(dev, nil, true, 64, 64, 1)
+	if err != nil {
+		t.Fatalf("newRenderer: %v", err)
+	}
+	defer r.Destroy()
+
+	mats := gpu.NewMaterialRegistry()
+	m1, ok := mats.Register(gpu.MaterialDesc{Name: "vk_m1", EntryPoint: "_etch_custom_fs", SPIRV: testSolidSPIRV})
+	if !ok {
+		t.Fatal("Register m1 failed")
+	}
+	m2, ok := mats.Register(gpu.MaterialDesc{Name: "vk_m2", EntryPoint: "_etch_custom_fs", SPIRV: testSolidSPIRV})
+	if !ok {
+		t.Fatal("Register m2 failed")
+	}
+	res := gpu.Resources{Materials: mats}
+
+	renderMat := func(h gpu.MaterialHandle) {
+		sc := &scene.GPUScene{
+			LayoutWidth: 64, LayoutHeight: 64, Scale: 1,
+			SceneFlags: scene.SceneFlagHasCustom,
+			Transforms: []scene.TransformGPU{scene.TransformGPUFrom2D(scene.IdentityTransform(), 1, false)},
+			Items: []scene.Item{{
+				Geom: [4]float32{4, 4, 32, 32}, Color0: [4]float32{1, 1, 1, 1},
+				Kind: scene.PackItemKind(scene.KindCustom, 0, 0), ClipIdx: scene.ClipNone,
+			}},
+			Bounds: []scene.CullBounds{{LX0: 4, LY0: 4, LX1: 36, LY1: 36, PSOBucket: scene.PackCustomRef(gpu.MaterialID(h), 0)}},
+			Spans:  []scene.SpanDesc{{FirstItem: 0, ItemCount: 1, LayerOpIdx: -1}},
+		}
+		var comp gpu.RDGCompiler
+		var plan gpu.RDGPlan
+		comp.Compile(sc, r.Caps(), scene.CullCPU, geom.RectF{W: 64, H: 64}, &plan)
+		if _, err := r.Render(sc, &plan, res); err != nil {
+			t.Fatalf("Render: %v", err)
+		}
+		if err := r.Present(); err != nil {
+			t.Fatalf("Present: %v", err)
+		}
+	}
+	renderMat(m1)
+	renderMat(m2)
+
+	dev.customPSOMu.Lock()
+	nCached := len(dev.customPSOs)
+	dev.customPSOMu.Unlock()
+	if nCached != 2 {
+		t.Fatalf("expected 2 cached Vulkan custom PSOs, got %d", nCached)
+	}
+	mats.DeleteHandle(m1)
+	renderMat(m2)
+	dev.customPSOMu.Lock()
+	nAfterDel := len(dev.customPSOs)
+	dev.customPSOMu.Unlock()
+	if nAfterDel != 1 {
+		t.Fatalf("expected 1 cached Vulkan custom PSO after DeleteHandle, got %d", nAfterDel)
+	}
+	mats.Close()
+	dev.customPSOMu.Lock()
+	nAfterClose := len(dev.customPSOs)
+	dev.customPSOMu.Unlock()
+	if nAfterClose != 0 {
+		t.Fatalf("expected 0 cached Vulkan custom PSOs after MaterialRegistry.Close, got %d", nAfterClose)
+	}
+}
+
+// Verifies VK-12 Pt 1: MaxMemorylessDepth caps at 2 when maxColorAttachments == 4.
+func TestVulkanTBDRMaxColorAttachmentsCap(t *testing.T) {
+	r := &Renderer{
+		isOffscreen: true,
+		dev: &Device{
+			hasLazilyAllocated: true,
+			hasLocalRead:       true,
+		},
+	}
+	r.dev.pdProps.Limits.MaxColorAttachments = 4
+	caps := r.Caps()
+	if !caps.HasLazilyAllocated || caps.MaxMemorylessDepth != 2 {
+		t.Fatalf("mc=4: got HasLazilyAllocated=%v MaxMemorylessDepth=%d, want true and 2", caps.HasLazilyAllocated, caps.MaxMemorylessDepth)
+	}
+	r.dev.pdProps.Limits.MaxColorAttachments = 5
+	caps5 := r.Caps()
+	if !caps5.HasLazilyAllocated || caps5.MaxMemorylessDepth != 4 {
+		t.Fatalf("mc=5: got HasLazilyAllocated=%v MaxMemorylessDepth=%d, want true and 4", caps5.HasLazilyAllocated, caps5.MaxMemorylessDepth)
+	}
+	r.dev.pdProps.Limits.MaxColorAttachments = 1
+	caps1 := r.Caps()
+	if caps1.HasLazilyAllocated || caps1.MaxMemorylessDepth != 0 {
+		t.Fatalf("mc=1: got HasLazilyAllocated=%v MaxMemorylessDepth=%d, want false and 0", caps1.HasLazilyAllocated, caps1.MaxMemorylessDepth)
 	}
 }

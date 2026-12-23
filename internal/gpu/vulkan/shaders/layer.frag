@@ -16,7 +16,8 @@ layout(location = 2) in vec2 v_dstPx;
 layout(location = 0) out vec4 o_color;
 
 void main() {
-    vec4 grp = sample_rect_clamped(u_srcTex, u_sampLinear, g.atlasRect, v_atlasPx);
+    vec4 clampRect = (g.scratchW > 0.0 && g.scratchH > 0.0) ? vec4(0.0, 0.0, g.scratchW, g.scratchH) : g.atlasRect;
+    vec4 grp = sample_rect_clamped(u_srcTex, u_sampLinear, clampRect, v_atlasPx);
     float mc = (g.maskMode != 0u) ? eval_mask_cov(sample_rect_clamped(u_maskTex, u_sampLinear, g.maskRect, v_maskPx), g.maskMode) : 1.0;
     vec4 src = apply_color_filter(grp * g.alpha * mc, g.colorFilter);
     if (g.blendMode == 0u) {

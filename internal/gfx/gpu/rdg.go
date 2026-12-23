@@ -228,6 +228,8 @@ type RDGCompiler struct {
 	opPaired             []bool
 	opHasMask            []bool
 	opElided             []bool
+	opHasCustom          []bool
+	spanHasCustom        []bool
 	atlasX, atlasY, rowH uint32
 }
 
@@ -288,7 +290,53 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 		c.opElided = c.opElided[:nOps]
 		clear(c.opElided)
 	}
+	if cap(c.opHasCustom) < nOps {
+		c.opHasCustom = make([]bool, nOps)
+	} else {
+		c.opHasCustom = c.opHasCustom[:nOps]
+		clear(c.opHasCustom)
+	}
+	numSpans := uint32(len(sc.Spans))
+	scanCustom := dst.Mode == RDGLowerTBDRMemoryless && nOps > 0 && numSpans > 0 &&
+		(sc.SceneFlags&scene.SceneFlagHasCustom != 0 || sc.SnapGen == 0 || len(sc.CustomBindings) > 0)
+	if scanCustom {
+		if cap(c.spanHasCustom) < int(numSpans) {
+			c.spanHasCustom = make([]bool, numSpans)
+		} else {
+			c.spanHasCustom = c.spanHasCustom[:numSpans]
+			clear(c.spanHasCustom)
+		}
+		anyCustom := false
+		for sIdx, sp := range sc.Spans {
+			end := min(int(sp.FirstItem+sp.ItemCount), len(sc.Items))
+			for it := int(sp.FirstItem); it < end; it++ {
+				if kind, _, _ := scene.UnpackItemKind(sc.Items[it].Kind); kind == scene.KindCustom {
+					c.spanHasCustom[sIdx] = true
+					anyCustom = true
+					break
+				}
+			}
+		}
+		scanCustom = anyCustom
+	}
+	scanSpan := uint32(0)
 	for i, op := range sc.LayerOps {
+		if scanCustom {
+			if ts := min(op.SpanIdx, numSpans); ts > scanSpan {
+				if len(c.pairStack) > 0 {
+					top := c.pairStack[len(c.pairStack)-1]
+					if !c.opHasCustom[top] {
+						for s := scanSpan; s < ts; s++ {
+							if c.spanHasCustom[s] {
+								c.opHasCustom[top] = true
+								break
+							}
+						}
+					}
+				}
+				scanSpan = ts
+			}
+		}
 		switch op.Kind {
 		case scene.LayerOpPush, scene.LayerOpMaskBegin, scene.LayerOpEffect:
 			if op.Kind == scene.LayerOpEffect && op.Flags&scene.LayerOpFlagStandalone != 0 {
@@ -304,6 +352,11 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 				if sc.LayerOps[pushIdx].Kind == scene.LayerOpMaskBegin {
 					c.pairStack = c.pairStack[:n-1]
 					c.opPaired[pushIdx] = true
+					// Propagate KindCustom upward from mask to enclosing LayerOpPush (MT-04):
+					// a non-memoryless mask target must not leave its parent layer memoryless.
+					if c.opHasCustom[pushIdx] && len(c.pairStack) > 0 {
+						c.opHasCustom[c.pairStack[len(c.pairStack)-1]] = true
+					}
 				}
 			}
 		case scene.LayerOpPop:
@@ -317,7 +370,26 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 						c.opElided[pushIdx] = true
 						c.opElided[i] = true
 					}
+					// Propagate KindCustom upward to enclosing layers (covers both elided
+					// no-op pushes and nested offscreen custom sub-layers on TBDR).
+					if c.opHasCustom[pushIdx] && len(c.pairStack) > 0 {
+						c.opHasCustom[c.pairStack[len(c.pairStack)-1]] = true
+					}
 				}
+			}
+		case scene.LayerOpExport:
+			if scanCustom && op.ExportOnly && op.SpanIdx < numSpans {
+				spCnt := op.SpanCount
+				if spCnt == 0 {
+					spCnt = 1
+				}
+				if op.SpanIdx+spCnt > numSpans {
+					spCnt = numSpans - op.SpanIdx
+				}
+				if i+1 < len(sc.LayerOps) && sc.LayerOps[i+1].SpanIdx > op.SpanIdx && op.SpanIdx+spCnt > sc.LayerOps[i+1].SpanIdx {
+					spCnt = sc.LayerOps[i+1].SpanIdx - op.SpanIdx
+				}
+				scanSpan = max(scanSpan, op.SpanIdx+spCnt)
 			}
 		}
 	}
@@ -326,7 +398,7 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 	if cullMode == scene.CullGPU {
 		dst.Passes = append(dst.Passes, RDGPass{Kind: RDGPassGPUCull, LayerOpIdx: -1, TargetIdx: -1, SecondaryTargetIdx: -1, DstTargetIdx: -1})
 	}
-	curSpan, numSpans := uint32(0), uint32(len(sc.Spans))
+	curSpan := uint32(0)
 	for opIdx, op := range sc.LayerOps {
 		if c.opElided[opIdx] {
 			continue
@@ -390,7 +462,7 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 			// Memoryless TBDR attachments only live inside the main framebuffer render pass:
 			// a child layer inside any non-memoryless offscreen RT (cached, blurred, or overflow)
 			// must render offscreen and composite into its parent RT rather than mainFB.
-			memless := parentMemless && cacheKey == 0 && dst.Mode == RDGLowerTBDRMemoryless && len(c.stack)+1 <= int(caps.MaxMemorylessDepth) && op.EffectPad == 0 && !hasBlur
+			memless := parentMemless && cacheKey == 0 && dst.Mode == RDGLowerTBDRMemoryless && len(c.stack)+1 <= int(caps.MaxMemorylessDepth) && op.EffectPad == 0 && !hasBlur && !c.opHasCustom[opIdx]
 			parentTgt := int32(-1)
 			var parentROI geom.RectF
 			if n := len(c.stack); n > 0 {

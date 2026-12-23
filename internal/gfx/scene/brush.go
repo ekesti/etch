@@ -67,21 +67,28 @@ type stopSpan struct {
 	cap    uint16
 }
 
+type stopCompactRef struct {
+	id     BrushID
+	offset uint32
+	count  uint16
+}
+
 // BrushTable holds flat GPU-uploadable gradient/fill descriptors and multi-stop
 // ramps indexed by BrushID. BrushID 0 is reserved as an unset sentinel slot.
 type BrushTable struct {
-	entries    []BrushGPU
-	stopSpans  []stopSpan
-	stops      []GradientStopGPU
-	stopsDirty bool
-	deadStops  int
-	alive      []bool
-	free       []BrushID
-	dirtyBits  []uint64
-	dirtyIDs   []BrushID
-	dirtyFlags []bool
-	rangesBuf  []ParamRange
-	version    uint64
+	entries     []BrushGPU
+	stopSpans   []stopSpan
+	stops       []GradientStopGPU
+	compactRefs []stopCompactRef
+	stopsDirty  bool
+	deadStops   int
+	alive       []bool
+	free        []BrushID
+	dirtyBits   []uint64
+	dirtyIDs    []BrushID
+	dirtyFlags  []bool
+	rangesBuf   []ParamRange
+	version     uint64
 }
 
 // NewBrushTable creates a BrushTable with reserved sentinel slot 0.
@@ -182,6 +189,17 @@ func (t *BrushTable) SetMultiStop(id BrushID, b BrushGPU, stops []GradientStopGP
 		off = curSpan.offset
 		t.stopSpans[id].count = uint16(n)
 	} else {
+		if len(t.stops)+n > 65535 {
+			liveOther := 0
+			for j := BrushID(1); int(j) < len(t.entries); j++ {
+				if j != id && t.alive[j] {
+					liveOther += int(t.stopSpans[j].count)
+				}
+			}
+			if liveOther+n > 65535 {
+				return false
+			}
+		}
 		t.deadStops += int(curSpan.cap)
 		t.stopSpans[id] = stopSpan{}
 		if len(t.stops)+n > 65535 || (t.deadStops > len(t.stops)/2 && len(t.stops) > 64) {
@@ -230,7 +248,7 @@ func (t *BrushTable) releaseStopSpan(id BrushID) {
 }
 
 func (t *BrushTable) compactStops() {
-	w := 0
+	refs := t.compactRefs[:0]
 	for id := BrushID(1); int(id) < len(t.entries); id++ {
 		if !t.alive[id] {
 			continue
@@ -239,14 +257,22 @@ func (t *BrushTable) compactStops() {
 		if sp.count == 0 {
 			continue
 		}
-		if int(sp.offset) != w {
-			copy(t.stops[w:w+int(sp.count)], t.stops[sp.offset:sp.offset+uint32(sp.count)])
-			t.entries[id].Flags = PackMultiStopBrushFlags(t.entries[id].Flags, uint16(w), uint8(sp.count))
-			t.markDirty(id)
-		}
-		t.stopSpans[id] = stopSpan{offset: uint32(w), count: sp.count, cap: sp.count}
-		w += int(sp.count)
+		refs = append(refs, stopCompactRef{id: id, offset: sp.offset, count: sp.count})
 	}
+	slices.SortFunc(refs, func(a, b stopCompactRef) int {
+		return cmp.Compare(a.offset, b.offset)
+	})
+	w := 0
+	for _, r := range refs {
+		if int(r.offset) != w {
+			copy(t.stops[w:w+int(r.count)], t.stops[r.offset:r.offset+uint32(r.count)])
+			t.entries[r.id].Flags = PackMultiStopBrushFlags(t.entries[r.id].Flags, uint16(w), uint8(r.count))
+			t.markDirty(r.id)
+		}
+		t.stopSpans[r.id] = stopSpan{offset: uint32(w), count: r.count, cap: r.count}
+		w += int(r.count)
+	}
+	t.compactRefs = refs[:0]
 	t.stops = t.stops[:w]
 	t.deadStops = 0
 	t.stopsDirty = true

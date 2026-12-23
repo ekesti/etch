@@ -306,3 +306,59 @@ func TestSceneUploadTrackerCurveCompactEpochFastPath(t *testing.T) {
 		}
 	}
 }
+
+func TestSceneUploadTrackerZeroVersionMutationAndRingGaps(t *testing.T) {
+	const numSlots = 3
+	var tr SceneUploadTracker
+	var slots [numSlots]SceneSlotState
+	allFit := SceneSlotFits{BaseOK: true, BrushesOK: true, CurvesOK: true, CurvesTailOK: true, MetricsOK: true, MetricsPrevOK: true}
+
+	// 1. Direct GPUScene caller with StoreVersion=0, MetricVersion=0, CurveVersion=0:
+	// in-place mutations MUST be detected and force full uploads (GFX-07).
+	sc := &scene.GPUScene{
+		SnapGen:      1,
+		Items:        make([]scene.Item, 4),
+		Bounds:       make([]scene.CullBounds, 4),
+		GlyphMetrics: []scene.GlyphMetric{{W: 8, H: 12}},
+		CurveShapes:  []scene.CurveShapeGPU{{SegStart: 0}},
+		CurveSegs:    []scene.CurveSegGPU{{P0: [2]float32{1, 2}}},
+		CurveBands:   []scene.CurveBandGPU{{Start: 0, Count: 1}},
+		CurveIndices: []uint32{0},
+	}
+	seq := uint64(0)
+	step := func(slotIdx int, s uint64) SceneUploadPlan {
+		p := tr.Plan(slotIdx, numSlots, &slots[slotIdx], sc, s, allFit)
+		tr.Commit(&slots[slotIdx], sc, s, p.Mode)
+		return p
+	}
+	for s := range numSlots {
+		seq++
+		step(s, seq)
+	}
+	// Mutate GlyphMetrics and CurveSegs in place without bumping any version field.
+	sc.GlyphMetrics[0].W = 16
+	sc.CurveSegs[0].P0 = [2]float32{42, 99}
+	seq++
+	p := step(0, seq)
+	if p.Mode != SceneUploadFull || !p.MetricsFull || !p.CurvesFull {
+		t.Fatalf("0-version in-place mutation must trigger Full + MetricsFull + CurvesFull, got %+v", p)
+	}
+
+	// 2. Non-contiguous seq gap must fall back to SceneUploadFull (never skip lost ring entries).
+	tr.Reset()
+	slots = [numSlots]SceneSlotState{}
+	sc2 := &scene.GPUScene{
+		StoreVersion: 1,
+		Items:        make([]scene.Item, 8),
+		Bounds:       make([]scene.CullBounds, 8),
+	}
+	p1 := tr.Plan(0, numSlots, &slots[0], sc2, 1, allFit)
+	tr.Commit(&slots[0], sc2, 1, p1.Mode)
+	// Skip seq=2 completely and jump straight to seq=3 (diff 2 <= numSlots, but ring[2] missing).
+	sc2.StoreVersion = 2
+	sc2.DirtyItemRanges = []scene.PoolRange{{Start: 1, Count: 1}}
+	pGap := tr.Plan(0, numSlots, &slots[0], sc2, 3, allFit)
+	if pGap.Mode != SceneUploadFull {
+		t.Fatalf("non-contiguous seq gap (1 -> 3) must fall back to SceneUploadFull, got %+v", pGap)
+	}
+}

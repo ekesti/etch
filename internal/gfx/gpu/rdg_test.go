@@ -911,3 +911,75 @@ func TestMarkPartialDirtySkippedTargets(t *testing.T) {
 		t.Fatalf("MarkPartialDirtySkippedTargets allocs = %v, want 0", allocs)
 	}
 }
+
+func TestRDGTBDRDisablesMemlessForCustomAndMaskPropagation(t *testing.T) {
+	tbdrCaps := Caps{Backend: BackendMetal, UnifiedMemory: true, MaxMemorylessDepth: DefaultMaxMemorylessDepth}
+	vp := geom.RectF{W: 400, H: 300}
+
+	// 1. Custom item inside LayerOpMaskBegin must disable memless on BOTH the mask
+	// AND its enclosing LayerOpPush (MT-04), while a clean sibling layer stays memless.
+	sc := &scene.GPUScene{
+		Scale: 1, LayoutWidth: 400, LayoutHeight: 300,
+		SceneFlags: scene.SceneFlagHasCustom,
+		Items: []scene.Item{
+			{Kind: scene.PackItemKind(scene.KindRect, 0, 0)},
+			{Kind: scene.PackItemKind(scene.KindCustom, 0, 0)},
+			{Kind: scene.PackItemKind(scene.KindRect, 0, 0)},
+		},
+		Spans: []scene.SpanDesc{
+			{FirstItem: 0, ItemCount: 1}, // inside outer LayerOpPush 0
+			{FirstItem: 1, ItemCount: 1}, // inside LayerOpMaskBegin 1 (KindCustom!)
+			{FirstItem: 2, ItemCount: 1}, // inside sibling LayerOpPush 4 (no custom)
+		},
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 0.8, Bounds: geom.RectF{X: 10, Y: 10, W: 100, H: 100}},
+			{Kind: scene.LayerOpMaskBegin, SpanIdx: 1, Mask: scene.MaskAlpha, Bounds: geom.RectF{X: 10, Y: 10, W: 100, H: 100}},
+			{Kind: scene.LayerOpMaskEnd, SpanIdx: 2},
+			{Kind: scene.LayerOpPop, SpanIdx: 2},
+			{Kind: scene.LayerOpPush, SpanIdx: 2, Opacity: 0.7, Bounds: geom.RectF{X: 150, Y: 10, W: 100, H: 100}},
+			{Kind: scene.LayerOpPop, SpanIdx: 3},
+		},
+	}
+	var c RDGCompiler
+	var plan RDGPlan
+	c.Compile(sc, tbdrCaps, scene.CullCPU, vp, &plan)
+	if len(plan.Targets) != 3 {
+		t.Fatalf("len(Targets) = %d, want 3", len(plan.Targets))
+	}
+	if plan.Targets[0].Memoryless {
+		t.Fatal("enclosing LayerOpPush target[0] must NOT be Memoryless when child mask has KindCustom (MT-04)")
+	}
+	if plan.Targets[1].Memoryless {
+		t.Fatal("LayerOpMaskBegin target[1] containing KindCustom must NOT be Memoryless")
+	}
+	if !plan.Targets[2].Memoryless {
+		t.Fatal("clean sibling LayerOpPush target[2] without KindCustom should remain Memoryless")
+	}
+
+	// 2. Elided no-op LayerOpPush containing KindCustom inside an outer LayerOpPush must
+	// still propagate opHasCustom upward to disable memless on the enclosing layer.
+	sc2 := &scene.GPUScene{
+		Scale: 1, LayoutWidth: 400, LayoutHeight: 300,
+		SceneFlags: scene.SceneFlagHasCustom,
+		Items:      []scene.Item{{Kind: scene.PackItemKind(scene.KindCustom, 0, 0)}},
+		Spans:      []scene.SpanDesc{{FirstItem: 0, ItemCount: 1}},
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 0.6, Bounds: geom.RectF{X: 0, Y: 0, W: 100, H: 100}},
+			{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 1.0, Blend: scene.BlendNormal, Bounds: geom.RectF{X: 0, Y: 0, W: 100, H: 100}},
+			{Kind: scene.LayerOpPop, SpanIdx: 1},
+			{Kind: scene.LayerOpPop, SpanIdx: 1},
+		},
+	}
+	c.Compile(sc2, tbdrCaps, scene.CullCPU, vp, &plan)
+	if len(plan.Targets) != 1 || plan.Targets[0].Memoryless {
+		t.Fatalf("outer layer containing elided no-op custom push must spill off memless: %+v", plan.Targets)
+	}
+
+	// 3. Warm Compile with KindCustom stays 0-alloc.
+	allocs := testing.AllocsPerRun(50, func() {
+		c.Compile(sc, tbdrCaps, scene.CullCPU, vp, &plan)
+	})
+	if allocs != 0 {
+		t.Fatalf("warm TBDR custom RDGCompiler.Compile allocated %.1f times/run (want 0)", allocs)
+	}
+}

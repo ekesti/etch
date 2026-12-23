@@ -46,11 +46,13 @@ type Page struct {
 	lastUsed  atomic.Uint64
 	usedArea  int
 
-	log       []atlasChange
-	shelves   []shelf
-	transient []shelf
-	bottom    int
-	top       int
+	log                []atlasChange
+	shelves            []shelf
+	transient          []shelf
+	bottom             int
+	top                int
+	transientDirtyY    int
+	transientDirtyMaxX int
 }
 
 func newPage(id PageID, bpp, w, h int, gen uint64) *Page {
@@ -73,6 +75,8 @@ func (p *Page) init(bpp, w, h int, gen uint64) {
 	p.transient = p.transient[:0]
 	p.bottom = 0
 	p.top = h
+	p.transientDirtyY = h
+	p.transientDirtyMaxX = 0
 	p.log = p.log[:0]
 	need := w * h * bpp
 	if cap(p.Pix) >= need && cap(p.Pix) <= need*2 {
@@ -194,12 +198,34 @@ func (p *Page) alloc(shelves *[]shelf, up bool, w, h int) (x, y int, ok bool) {
 	return x, y, true
 }
 
-func (p *Page) resetTransient() {
+func (p *Page) resetTransient() bool {
 	if p == nil || !p.active {
-		return
+		return false
 	}
 	p.transient = p.transient[:0]
 	p.top = p.H
+	if p.Pix == nil || p.transientDirtyY >= p.H || p.transientDirtyMaxX <= 0 {
+		p.transientDirtyY = p.H
+		p.transientDirtyMaxX = 0
+		return false
+	}
+	y0 := max(p.transientDirtyY, 0)
+	maxX := min(p.transientDirtyMaxX, p.W)
+	bpp := p.BPP
+	rowBytes := maxX * bpp
+	for rowY := y0; rowY < p.H; rowY++ {
+		off := rowY * p.W * bpp
+		clear(p.Pix[off : off+rowBytes])
+	}
+	r := image.Rect(0, y0, maxX, p.H)
+	p.transientDirtyY = p.H
+	p.transientDirtyMaxX = 0
+	p.version++
+	p.log = append(p.log, atlasChange{p.version, r})
+	if len(p.log) > atlasLog {
+		p.compactLog()
+	}
+	return true
 }
 
 func (p *Page) canFitPadded(pw, ph int) bool {
@@ -234,6 +260,14 @@ func (p *Page) put(x, y, w, h int, src []byte, stride int) {
 	if y+h < p.H {
 		i := ((y+h)*p.W + x) * bpp
 		clear(p.Pix[i:][:r.Dx()*bpp])
+	}
+	if p.top < p.H && y >= p.top {
+		if y < p.transientDirtyY {
+			p.transientDirtyY = y
+		}
+		if rx > p.transientDirtyMaxX {
+			p.transientDirtyMaxX = rx
+		}
 	}
 	p.version++
 	p.log = append(p.log, atlasChange{p.version, r})
@@ -271,6 +305,8 @@ func (p *Page) reset(nextGen uint64) {
 	p.transient = p.transient[:0]
 	p.bottom = 0
 	p.top = p.H
+	p.transientDirtyY = p.H
+	p.transientDirtyMaxX = 0
 	p.usedArea = 0
 	p.lastUsed.Store(0)
 	p.gen = nextGen
@@ -286,6 +322,7 @@ func (p *Page) release(nextGen uint64) {
 	p.shelves = nil
 	p.transient = nil
 	p.bottom, p.top = 0, 0
+	p.transientDirtyY, p.transientDirtyMaxX = 0, 0
 	p.usedArea = 0
 	p.lastUsed.Store(0)
 	p.gen = nextGen
