@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -364,7 +365,7 @@ func filterPrefix(entries []string, prefix string) []string {
 
 func findSub(parent *cobra.Command, name string) *cobra.Command {
 	for _, c := range parent.Commands() {
-		if c.Name() == name {
+		if c.Name() == name || slices.Contains(c.Aliases, name) {
 			return c
 		}
 	}

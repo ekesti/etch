@@ -64,7 +64,7 @@ func newCtlCmd() *cobra.Command {
 				fwd := forwardCtlPersistentFlags(c)
 				fwd = append(fwd, sc)
 				fwd = append(fwd, args...)
-				return runSubprocessExit(ctlcmd.Run(fwd))
+				return runSubprocessExit(ctlcmd.RunIO(fwd, c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr()))
 			},
 		})
 	}
@@ -95,33 +95,50 @@ func newCtlSpecCmd(spec ctl.CommandSpec) *cobra.Command {
 	}
 
 	subCmd := &cobra.Command{
-		Use:     use,
-		Aliases: spec.Aliases,
-		GroupID: spec.Group,
-		Short:   spec.Summary,
-		Long:    longBuf.String(),
-		Args:    cobra.ArbitraryArgs,
-		FParseErrWhitelist: cobra.FParseErrWhitelist{
-			UnknownFlags: true,
-		},
+		Use:               use,
+		Aliases:           spec.Aliases,
+		GroupID:           spec.Group,
+		Short:             spec.Summary,
+		Long:              longBuf.String(),
+		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: completeCtlVerbArgs(spec),
 		RunE: func(c *cobra.Command, args []string) error {
 			fwd := forwardCtlPersistentFlags(c)
-			fwd = append(fwd, forwardChangedFlags(c, spec.Flags...)...)
 			fwd = append(fwd, spec.Name)
 			fwd = append(fwd, args...)
-			return runSubprocessExit(ctlcmd.Run(fwd))
+			fwd = append(fwd, forwardChangedFlags(c, ctlSpecForwardFlags(spec.Flags)...)...)
+			return runSubprocessExit(ctlcmd.RunIO(fwd, c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr()))
 		},
 	}
 
 	bindCtlSpecFlags(subCmd, spec.Flags)
-	if spec.Name == ctl.CmdInput {
-		// Stop pflag parsing at the first positional subcommand (click/scroll/drag/type/key/log)
-		// so negative deltas (e.g. `scroll 400 420 0 -30`) and selector flags (--node/--test-id/--text/--at)
-		// pass verbatim to ctlcmd without requiring `--`.
+	switch spec.Name {
+	case ctl.CmdInput, ctl.CmdRule, ctl.CmdPixel, "pick", "windows":
+		// Stop pflag parsing at the first positional argument so sub-verb flags
+		// (e.g. `rule add --on ... --wait 3s`, `input click --test-id ...`) and
+		// negative numeric deltas/coordinates (`input scroll 400 420 0 -30`,
+		// `pixel 10 -20`) pass verbatim to ctlcmd without disabling Cobra's
+		// own flag parsing for persistent flags and `__complete`.
 		subCmd.Flags().SetInterspersed(false)
 	}
 	return subCmd
+}
+
+var ctlSpecFlagAliases = map[string][]string{
+	"flat":    {"no-interactive"},
+	"do":      {"step"},
+	"spec":    {"json-spec"},
+	"node":    {"node-id", "node_id"},
+	"crop-px": {"crop_px"},
+}
+
+func ctlSpecForwardFlags(names []string) []string {
+	out := make([]string, 0, len(names)+6)
+	for _, name := range names {
+		out = append(out, name)
+		out = append(out, ctlSpecFlagAliases[name]...)
+	}
+	return out
 }
 
 func bindCtlSpecFlags(cmd *cobra.Command, names []string) {
@@ -140,13 +157,115 @@ func bindCtlSpecFlags(cmd *cobra.Command, names []string) {
 	}
 	if slices.Contains(names, "flat") {
 		f.Bool("flat", false, "print tree without hierarchy indentation")
+		f.Bool("no-interactive", false, "alias for --flat")
+		_ = f.MarkHidden("no-interactive")
 	}
 	if slices.Contains(names, "out") {
 		f.StringP("out", "o", "", "output file path")
 		_ = cmd.RegisterFlagCompletionFunc("out", extCompletions("png", "json"))
 	}
+	if slices.Contains(names, "since") {
+		f.String("since", "", "return records after this sequence/second watermark")
+	}
 	if slices.Contains(names, "limit") {
 		f.Int("limit", 20, "max items returned by list commands")
+	}
+	if slices.Contains(names, "gc") {
+		f.Bool("gc", false, "run runtime.GC() before snapshotting memory")
+	}
+	if slices.Contains(names, "node") {
+		f.Uint64("node", 0, "capture bounds of a specific UI node ID")
+		f.Uint64("node-id", 0, "alias for --node")
+		f.Uint64("node_id", 0, "alias for --node")
+		_ = f.MarkHidden("node-id")
+		_ = f.MarkHidden("node_id")
+	}
+	if slices.Contains(names, "pad") {
+		f.Float32("pad", 0, "padding in DIPs around captured node bounds")
+	}
+	if slices.Contains(names, "crop") {
+		f.String("crop", "", "crop rectangle in DIPs (x,y,w,h)")
+	}
+	if slices.Contains(names, "crop-px") {
+		f.String("crop-px", "", "crop rectangle in physical pixels (x,y,w,h)")
+		f.String("crop_px", "", "alias for --crop-px")
+		_ = f.MarkHidden("crop_px")
+	}
+	if slices.Contains(names, "backend") {
+		f.String("backend", "", "renderer backend override (auto, metal, vulkan, software)")
+		_ = cmd.RegisterFlagCompletionFunc("backend", fixedCompletions("auto", "metal", "vulkan", "software"))
+	}
+	if slices.Contains(names, "scale") {
+		f.Float32("scale", 0, "render scale factor override")
+	}
+	if slices.Contains(names, "inline") {
+		f.Bool("inline", false, "return PNG bytes base64-encoded inline in JSON response")
+	}
+	if slices.Contains(names, "file") {
+		f.StringP("file", "f", "", "read JSON spec from file")
+		_ = cmd.RegisterFlagCompletionFunc("file", extCompletions("json"))
+	}
+	if slices.Contains(names, "spec") {
+		f.String("spec", "", "inline JSON spec payload")
+		f.String("json-spec", "", "alias for --spec")
+		_ = f.MarkHidden("json-spec")
+	}
+	if slices.Contains(names, "continue-on-error") {
+		f.Bool("continue-on-error", false, "continue executing remaining steps after an error")
+	}
+	if slices.Contains(names, "var") {
+		f.StringArray("var", nil, "template variable assignment (key=value, repeatable)")
+	}
+	if slices.Contains(names, "do") {
+		f.StringArray("do", nil, "command step to execute (repeatable)")
+		f.StringArray("step", nil, "alias for --do")
+		_ = f.MarkHidden("step")
+	}
+	if slices.Contains(names, "on") {
+		f.String("on", "", "trigger predicate expression (e.g. frame.jank)")
+	}
+	if slices.Contains(names, "event") {
+		f.String("event", "", "explicit rule event kind (frame, input, scope, poll)")
+		_ = cmd.RegisterFlagCompletionFunc("event", fixedCompletions("frame", "input", "scope", "poll"))
+	}
+	if slices.Contains(names, "poll-cmd") {
+		f.String("poll-cmd", "", "command to run on each poll interval")
+	}
+	if slices.Contains(names, "poll") {
+		f.String("poll", "", "poll interval duration (e.g. 250ms)")
+	}
+	if slices.Contains(names, "id") {
+		f.String("id", "", "explicit rule identifier")
+	}
+	if slices.Contains(names, "name") {
+		f.String("name", "", "human-readable rule name")
+	}
+	if slices.Contains(names, "post-frames") {
+		f.Int("post-frames", 0, "frames to wait after match before firing actions")
+	}
+	if slices.Contains(names, "debounce") {
+		f.Int("debounce", 0, "consecutive matching frames required before firing")
+	}
+	if slices.Contains(names, "cooldown") {
+		f.String("cooldown", "", "minimum duration between rule fires (e.g. 5s)")
+	}
+	if slices.Contains(names, "cooldown-frames") {
+		f.Int("cooldown-frames", 0, "minimum frames between rule fires")
+	}
+	if slices.Contains(names, "once") {
+		f.Bool("once", false, "auto-disable rule after firing once (max_fires=1)")
+	}
+	if slices.Contains(names, "max-fires") {
+		f.Int("max-fires", 0, "auto-disable rule after N fires (0 = unlimited)")
+	}
+	if slices.Contains(names, "include-cold") {
+		f.Bool("include-cold", false, "allow rule to match cold-resume frames")
+	}
+	if slices.Contains(names, "disabled") {
+		f.Bool("disabled", false, "register rule initially disabled")
+	}
+	if slices.Contains(names, "wait") {
+		f.String("wait", "", "block until the newly added rule fires (optional timeout, e.g. 5s)")
 	}
 }
 
@@ -159,7 +278,7 @@ func newCtlSessionsCmd() *cobra.Command {
 		RunE: func(c *cobra.Command, args []string) error {
 			fwd := forwardCtlPersistentFlags(c)
 			fwd = append(fwd, "sessions")
-			return runSubprocessExit(ctlcmd.Run(fwd))
+			return runSubprocessExit(ctlcmd.RunIO(fwd, c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr()))
 		},
 	}
 }
@@ -174,7 +293,7 @@ func newCtlRawCmd() *cobra.Command {
 			fwd := forwardCtlPersistentFlags(c)
 			fwd = append(fwd, "raw")
 			fwd = append(fwd, args...)
-			return runSubprocessExit(ctlcmd.Run(fwd))
+			return runSubprocessExit(ctlcmd.RunIO(fwd, c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr()))
 		},
 	}
 	// Stop flag parsing at the first positional <command> so flags belonging

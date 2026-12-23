@@ -3,9 +3,14 @@ package main
 import (
 	"fmt"
 	"io"
+	"math"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
+	"ekesti.dev/etch/internal/rt/probe/ctl"
 )
 
 type exitError struct {
@@ -108,56 +113,199 @@ func hasNoColorArg(args []string) bool {
 // (e.g. -platform, -version, -skip-notarize) alongside POSIX double-dash flags
 // whenever the flag name exactly matches a registered long flag on the resolved
 // command or its persistent ancestors.
+//
+// It also protects leading negative finite numeric coordinates on ctl
+// subcommands (e.g. `etch ctl pixel -10 20`) from being parsed as unknown
+// shorthand flags by inserting `--` before them.
 func normalizeSingleDashLongFlags(root *cobra.Command, args []string) []string {
 	if len(args) == 0 {
 		return args
 	}
-	// Resolve the active subcommand chain to inspect its registered flags.
+	if args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd {
+		return args
+	}
+
+	lookupLongFlag := func(cmd *cobra.Command, name string) *pflag.Flag {
+		if name == "" {
+			return nil
+		}
+		if f := cmd.Flags().Lookup(name); f != nil {
+			return f
+		}
+		if f := cmd.PersistentFlags().Lookup(name); f != nil {
+			return f
+		}
+		for p := cmd.Parent(); p != nil; p = p.Parent() {
+			if f := p.PersistentFlags().Lookup(name); f != nil {
+				return f
+			}
+		}
+		return nil
+	}
+	lookupShortFlag := func(cmd *cobra.Command, short string) *pflag.Flag {
+		if len(short) != 1 {
+			return nil
+		}
+		if f := cmd.Flags().ShorthandLookup(short); f != nil {
+			return f
+		}
+		if f := cmd.PersistentFlags().ShorthandLookup(short); f != nil {
+			return f
+		}
+		for p := cmd.Parent(); p != nil; p = p.Parent() {
+			if f := p.PersistentFlags().ShorthandLookup(short); f != nil {
+				return f
+			}
+		}
+		return nil
+	}
+	lookupFlag := func(cmd *cobra.Command, raw string) *pflag.Flag {
+		if strings.HasPrefix(raw, "--") {
+			name, _, _ := strings.Cut(raw[2:], "=")
+			return lookupLongFlag(cmd, name)
+		}
+		if strings.HasPrefix(raw, "-") && len(raw) > 1 {
+			name, _, _ := strings.Cut(raw[1:], "=")
+			if len(name) == 1 {
+				return lookupShortFlag(cmd, name)
+			}
+			return lookupLongFlag(cmd, name)
+		}
+		return nil
+	}
+	flagTakesArg := func(f *pflag.Flag) bool {
+		return f != nil && f.Value != nil && f.Value.Type() != "bool" && f.NoOptDefVal == ""
+	}
+
+	// Pass 1: resolve the active subcommand chain while skipping values of
+	// non-boolean flags so e.g. `etch ctl --addr /tmp/x tree -depth 3` resolves `tree`.
 	cur := root
-	for _, a := range args {
+	subEnd := 0
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		if a == "--" {
 			break
 		}
-		if strings.HasPrefix(a, "-") {
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			if !strings.Contains(a, "=") {
+				if f := lookupFlag(cur, a); flagTakesArg(f) {
+					i++
+				}
+			}
 			continue
 		}
 		if sub := findSub(cur, a); sub != nil {
 			cur = sub
+			subEnd = i + 1
+			if cur.DisableFlagParsing {
+				break
+			}
 			continue
 		}
 		break
 	}
+
 	hasLongFlag := func(name string) bool {
 		if name == "help" || (cur == root && name == "version") {
 			return true
 		}
-		if cur.Flags().Lookup(name) != nil || cur.PersistentFlags().Lookup(name) != nil {
-			return true
-		}
-		for p := cur.Parent(); p != nil; p = p.Parent() {
-			if p.PersistentFlags().Lookup(name) != nil {
-				return true
-			}
-		}
-		return false
+		return lookupLongFlag(cur, name) != nil
 	}
 
-	out := make([]string, len(args))
-	copy(out, args)
-	for i, a := range out {
+	nonInterspersed := isNonInterspersedCtlCmd(cur)
+	isCtlSub := cur.Parent() != nil && cur.Parent().Name() == "ctl" && cur.Name() != "raw" && !cur.DisableFlagParsing
+
+	out := make([]string, 0, len(args)+1)
+	seenPos := false
+	insertedDash := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		if a == "--" {
+			out = append(out, args[i:]...)
 			break
 		}
-		if !strings.HasPrefix(a, "-") || strings.HasPrefix(a, "--") || len(a) <= 2 {
+		if i < subEnd {
+			if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 2 {
+				rest := a[1:]
+				name, _, hasEq := strings.Cut(rest, "=")
+				if len(name) > 1 && hasLongFlag(name) {
+					a = "--" + rest
+				}
+				out = append(out, a)
+				if !hasEq {
+					if f := lookupFlag(cur, a); flagTakesArg(f) && i+1 < len(args) {
+						i++
+						out = append(out, args[i])
+					}
+				}
+				continue
+			}
+			out = append(out, a)
+			if strings.HasPrefix(a, "-") && len(a) > 1 && !strings.Contains(a, "=") {
+				if f := lookupFlag(cur, a); flagTakesArg(f) && i+1 < len(args) {
+					i++
+					out = append(out, args[i])
+				}
+			}
 			continue
 		}
-		rest := a[1:]
-		name, _, _ := strings.Cut(rest, "=")
-		if len(name) > 1 && hasLongFlag(name) {
-			out[i] = "--" + rest
+
+		if cur.DisableFlagParsing || (nonInterspersed && seenPos) {
+			out = append(out, args[i:]...)
+			break
 		}
+
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			if isCtlSub && !insertedDash && !seenPos && isNegativeFiniteNumber(a) {
+				out = append(out, "--")
+				out = append(out, args[i:]...)
+				insertedDash = true
+				break
+			}
+			if !strings.HasPrefix(a, "--") && len(a) > 2 {
+				rest := a[1:]
+				name, _, _ := strings.Cut(rest, "=")
+				if len(name) > 1 && hasLongFlag(name) {
+					a = "--" + rest
+				}
+			}
+			out = append(out, a)
+			if !strings.Contains(a, "=") {
+				if f := lookupFlag(cur, a); flagTakesArg(f) && i+1 < len(args) {
+					i++
+					out = append(out, args[i])
+				}
+			}
+			continue
+		}
+
+		seenPos = true
+		out = append(out, a)
 	}
 	return out
+}
+
+func isNonInterspersedCtlCmd(cmd *cobra.Command) bool {
+	if cmd == nil || cmd.Parent() == nil || cmd.Parent().Name() != "ctl" {
+		return false
+	}
+	switch cmd.Name() {
+	case "raw", ctl.CmdInput, ctl.CmdRule, ctl.CmdPixel, "pick", "windows":
+		return true
+	default:
+		return false
+	}
+}
+
+func isNegativeFiniteNumber(s string) bool {
+	if len(s) < 2 || s[0] != '-' {
+		return false
+	}
+	if (s[1] < '0' || s[1] > '9') && s[1] != '.' {
+		return false
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	return err == nil && !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
 func forwardChangedFlags(cmd *cobra.Command, names ...string) []string {

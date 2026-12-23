@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/rt/probe"
@@ -38,6 +40,11 @@ func Run(args []string) int {
 	return runWithIO(args, os.Stdout, os.Stderr)
 }
 
+// RunIO executes the `etch trace` subcommand using caller-provided output streams.
+func RunIO(args []string, stdout, stderr io.Writer) int {
+	return runWithIO(args, stdout, stderr)
+}
+
 func runWithIO(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		printTraceUsage(stdout)
@@ -60,9 +67,9 @@ func printTraceUsage(w io.Writer) {
 	fmt.Fprint(w, `Usage: etch trace <command> [flags] <input.json>
 
 Commands:
-  export <in.json> [-o <out.perfetto.json>]
+  export <in.json> [-o|--out <out.perfetto.json>]
       Convert recorded TraceEvent JSON to Chrome/Perfetto Trace Event JSON.
-  gen-test <in.json> [-o <out_test.go>] [-pkg <pkg>] [-name <TestName>]
+  gen-test <in.json> [-o|--out <out_test.go>] [-pkg <pkg>] [-name <helperName>]
       Generate a Go ui/uitest replay test file from recorded TraceEvent JSON.
 `)
 }
@@ -180,6 +187,7 @@ func GenerateUITest(events []probe.TraceEvent, pkgName, funcName string) ([]byte
 	if funcName == "" {
 		funcName = "replayTrace"
 	}
+	funcName = sanitizeHelperFuncName(funcName)
 
 	var body strings.Builder
 	body.WriteString("\tt.Helper()\n")
@@ -189,12 +197,12 @@ func GenerateUITest(events []probe.TraceEvent, pkgName, funcName string) ([]byte
 	usesInput := false
 	for i := 0; i < len(events); i++ {
 		te := events[i]
-		// Merge adjacent primary PointerDown + PointerUp at matching coordinates into ClickAt.
-		if te.Event.Kind == input.PointerDown && te.Event.Button == 0 && te.Event.Clicks <= 1 && i+1 < len(events) {
+		// Merge adjacent unmodified primary PointerDown + PointerUp at matching coordinates into ClickAt.
+		if te.Event.Kind == input.PointerDown && te.Event.Button == 0 && te.Event.Clicks <= 1 && te.Event.Mods == 0 && i+1 < len(events) {
 			next := events[i+1]
 			if next.Event.Kind == input.PointerUp && next.Event.Button == 0 &&
 				next.Event.X == te.Event.X && next.Event.Y == te.Event.Y &&
-				next.Event.Mods == te.Event.Mods {
+				next.Event.Mods == 0 {
 				fmt.Fprintf(&body, "\tif dt := %d - prevOffsetNS; dt > 0 { tv.Advance(time.Duration(dt) * time.Nanosecond) }\n", te.OffsetNS)
 				fmt.Fprintf(&body, "\tprevOffsetNS = %d\n", next.OffsetNS)
 				fmt.Fprintf(&body, "\ttv.ClickAt(%s, %s)\n", fmtFloat(te.Event.X), fmtFloat(te.Event.Y))
@@ -222,10 +230,11 @@ func GenerateUITest(events []probe.TraceEvent, pkgName, funcName string) ([]byte
 				continue
 			}
 		}
-		usesInput = true
-		ev := te.Event
-		fmt.Fprintf(&body, "\ttv.SendEvent(input.SurfaceEvent{Kind: input.SurfaceEventKind(%d), X: %s, Y: %s, DX: %s, DY: %s, Button: %d, Clicks: %d, Key: input.Key(%d), Mods: input.Modifiers(%d), Text: %s})\n",
-			ev.Kind, fmtFloat(ev.X), fmtFloat(ev.Y), fmtFloat(ev.DX), fmtFloat(ev.DY), ev.Button, ev.Clicks, ev.Key, ev.Mods, strconv.Quote(ev.Text))
+		evLit, evUsesInput := formatUITestEventLiteral(te.Event)
+		if evUsesInput {
+			usesInput = true
+		}
+		fmt.Fprintf(&body, "\ttv.SendEvent(%s)\n", evLit)
 	}
 	body.WriteString("\ttv.StepFrame(16 * time.Millisecond)\n")
 	body.WriteString("}\n")
@@ -240,11 +249,7 @@ func GenerateUITest(events []probe.TraceEvent, pkgName, funcName string) ([]byte
 	}
 	b.WriteString("\t\"ekesti.dev/etch/ui/uitest\"\n")
 	b.WriteString(")\n\n")
-	paramType := "testing.TB"
-	if strings.HasPrefix(funcName, "Test") {
-		paramType = "*testing.T"
-	}
-	fmt.Fprintf(&b, "func %s(t %s, tv *uitest.TestView) {\n", funcName, paramType)
+	fmt.Fprintf(&b, "func %s(t testing.TB, tv *uitest.TestRoot) {\n", funcName)
 	b.WriteString(body.String())
 
 	formatted, err := format.Source([]byte(b.String()))
@@ -252,6 +257,212 @@ func GenerateUITest(events []probe.TraceEvent, pkgName, funcName string) ([]byte
 		return nil, fmt.Errorf("format generated test: %w", err)
 	}
 	return formatted, nil
+}
+
+// sanitizeHelperFuncName ensures the generated 2-arg replay helper name does
+// not collide with Go's Test*/Benchmark*/Fuzz*/Example* signatures checked by
+// `go vet` (which require a single *testing.T/*testing.B/*testing.F parameter).
+func sanitizeHelperFuncName(name string) string {
+	for _, pfx := range []string{"Test", "Benchmark", "Fuzz", "Example"} {
+		if strings.HasPrefix(name, pfx) {
+			rest := name[len(pfx):]
+			if rest == "" {
+				return "replay" + name
+			}
+			r, _ := utf8.DecodeRuneInString(rest)
+			if !unicode.IsLower(r) {
+				return "replay" + name
+			}
+		}
+	}
+	return name
+}
+
+func formatUITestEventLiteral(ev input.SurfaceEvent) (string, bool) {
+	usesInput := false
+	fields := []string{"Kind: " + uitestEventKindExpr(ev.Kind)}
+	if ev.X != 0 {
+		fields = append(fields, "X: "+fmtFloat(ev.X))
+	}
+	if ev.Y != 0 {
+		fields = append(fields, "Y: "+fmtFloat(ev.Y))
+	}
+	if ev.Button != 0 {
+		fields = append(fields, fmt.Sprintf("Button: %d", ev.Button))
+	}
+	if ev.Buttons != 0 {
+		fields = append(fields, fmt.Sprintf("Buttons: %d", ev.Buttons))
+	}
+	if ev.Clicks != 0 {
+		fields = append(fields, fmt.Sprintf("Clicks: %d", ev.Clicks))
+	}
+	if ev.DX != 0 {
+		fields = append(fields, "DX: "+fmtFloat(ev.DX))
+	}
+	if ev.DY != 0 {
+		fields = append(fields, "DY: "+fmtFloat(ev.DY))
+	}
+	if ev.Precise {
+		fields = append(fields, "Precise: true")
+	}
+	if ev.Momentum {
+		fields = append(fields, "Momentum: true")
+	}
+	if ev.Swipe {
+		fields = append(fields, "Swipe: true")
+	}
+	if ev.ScrollPhase != 0 {
+		usesInput = true
+		fields = append(fields, fmt.Sprintf("ScrollPhase: input.ScrollPhase(%d)", ev.ScrollPhase))
+	}
+	if ev.Scale != 0 {
+		fields = append(fields, "Scale: "+fmtFloat(ev.Scale))
+	}
+	if ev.Rotation != 0 {
+		fields = append(fields, "Rotation: "+fmtFloat(ev.Rotation))
+	}
+	if ev.Pointer != 0 {
+		usesInput = true
+		fields = append(fields, fmt.Sprintf("Pointer: input.PointerKind(%d)", ev.Pointer))
+	}
+	if ev.Pressure != 0 {
+		fields = append(fields, "Pressure: "+fmtFloat(ev.Pressure))
+	}
+	if ev.Width != 0 {
+		fields = append(fields, "Width: "+fmtFloat(ev.Width))
+	}
+	if ev.Height != 0 {
+		fields = append(fields, "Height: "+fmtFloat(ev.Height))
+	}
+	if ev.Key != 0 {
+		usesInput = true
+		fields = append(fields, fmt.Sprintf("Key: input.Key(%d)", ev.Key))
+	}
+	if ev.PhysicalKey != 0 {
+		usesInput = true
+		fields = append(fields, fmt.Sprintf("PhysicalKey: input.Key(%d)", ev.PhysicalKey))
+	}
+	if ev.Code != 0 {
+		usesInput = true
+		fields = append(fields, fmt.Sprintf("Code: input.KeyCode(%d)", ev.Code))
+	}
+	if ev.Mods != 0 {
+		usesInput = true
+		fields = append(fields, fmt.Sprintf("Mods: input.Modifiers(%d)", ev.Mods))
+	}
+	if ev.Repeat {
+		fields = append(fields, "Repeat: true")
+	}
+	if ev.Text != "" {
+		fields = append(fields, "Text: "+strconv.Quote(ev.Text))
+	}
+	if ev.Caret != 0 {
+		fields = append(fields, fmt.Sprintf("Caret: %d", ev.Caret))
+	}
+	if ev.Replace {
+		fields = append(fields, "Replace: true")
+	}
+	if ev.From != 0 {
+		fields = append(fields, fmt.Sprintf("From: %d", ev.From))
+	}
+	if ev.To != 0 {
+		fields = append(fields, fmt.Sprintf("To: %d", ev.To))
+	}
+	if ev.Canceled {
+		fields = append(fields, "Canceled: true")
+	}
+	return "uitest.Event{" + strings.Join(fields, ", ") + "}", usesInput
+}
+
+func uitestEventKindExpr(k input.SurfaceEventKind) string {
+	switch k {
+	case input.SurfaceFrame:
+		return "uitest.SurfaceFrame"
+	case input.SurfaceResize:
+		return "uitest.SurfaceResize"
+	case input.PointerMove:
+		return "uitest.PointerMove"
+	case input.PointerDown:
+		return "uitest.PointerDown"
+	case input.PointerUp:
+		return "uitest.PointerUp"
+	case input.PointerCancel:
+		return "uitest.PointerCancel"
+	case input.PointerLeave:
+		return "uitest.PointerLeave"
+	case input.PointerScroll:
+		return "uitest.PointerScroll"
+	case input.PointerZoom:
+		return "uitest.PointerZoom"
+	case input.KeyPressed:
+		return "uitest.KeyPressed"
+	case input.KeyReleased:
+		return "uitest.KeyReleased"
+	case input.ModifiersChanged:
+		return "uitest.ModifiersChanged"
+	case input.RawKeyPressed:
+		return "uitest.RawKeyPressed"
+	case input.RawKeyReleased:
+		return "uitest.RawKeyReleased"
+	case input.TextInput:
+		return "uitest.TextInput"
+	case input.TextComposition:
+		return "uitest.TextComposition"
+	case input.SurfaceFocus:
+		return "uitest.SurfaceFocus"
+	case input.SurfaceBlur:
+		return "uitest.SurfaceBlur"
+	case input.SurfaceCommand:
+		return "uitest.SurfaceCommand"
+	case input.SurfaceCommandEnabled:
+		return "uitest.SurfaceCommandEnabled"
+	case input.FileDragOver:
+		return "uitest.FileDragOver"
+	case input.FileDragLeave:
+		return "uitest.FileDragLeave"
+	case input.FileDrop:
+		return "uitest.FileDrop"
+	case input.AccessibilityOn:
+		return "uitest.AccessibilityOn"
+	case input.AccessibilityOff:
+		return "uitest.AccessibilityOff"
+	case input.AccessAction:
+		return "uitest.AccessAction"
+	case input.SurfaceShown:
+		return "uitest.SurfaceShown"
+	case input.SurfaceHidden:
+		return "uitest.SurfaceHidden"
+	case input.DataDragOver:
+		return "uitest.DataDragOver"
+	case input.DataDragLeave:
+		return "uitest.DataDragLeave"
+	case input.DataDrop:
+		return "uitest.DataDrop"
+	case input.SurfaceRenew:
+		return "uitest.SurfaceRenew"
+	case input.ViewPress:
+		return "uitest.ViewPress"
+	case input.ViewTabOut:
+		return "uitest.ViewTabOut"
+	case input.SurfaceLowMemory:
+		return "uitest.SurfaceLowMemory"
+	case input.ViewKey:
+		return "uitest.ViewKey"
+	case input.TouchDown:
+		return "uitest.TouchDown"
+	case input.TouchMove:
+		return "uitest.TouchMove"
+	case input.TouchUp:
+		return "uitest.TouchUp"
+	case input.TouchCancel:
+		return "uitest.TouchCancel"
+	case input.DragRegionAt:
+		return "uitest.DragRegionAt"
+	case input.PointerLookUp:
+		return "uitest.PointerLookUp"
+	default:
+		return fmt.Sprintf("uitest.EventKind(%d)", k)
+	}
 }
 
 func fmtFloat(v float64) string {
@@ -282,13 +493,15 @@ func surfaceEventKindName(k input.SurfaceEventKind) string {
 func runExport(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trace export", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	outPath := fs.String("o", "", "output Perfetto JSON file path (default stdout)")
+	var outPath string
+	fs.StringVar(&outPath, "o", "", "output Perfetto JSON file path (default stdout)")
+	fs.StringVar(&outPath, "out", "", "output Perfetto JSON file path (default stdout)")
 	inPath, err := parseFlagAndPositional(fs, args)
 	if err != nil || inPath == "" {
 		if err != nil {
 			fmt.Fprintf(stderr, "etch trace export: %v\n", err)
 		} else {
-			fmt.Fprintln(stderr, "usage: etch trace export <in.json> [-o <out.perfetto.json>]")
+			fmt.Fprintln(stderr, "usage: etch trace export <in.json> [-o|--out <out.perfetto.json>]")
 		}
 		return 2
 	}
@@ -307,12 +520,12 @@ func runExport(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "etch trace export: %v\n", err)
 		return 1
 	}
-	if *outPath != "" {
-		if err := os.MkdirAll(filepath.Dir(*outPath), 0o755); err != nil {
+	if outPath != "" {
+		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 			fmt.Fprintf(stderr, "etch trace export: %v\n", err)
 			return 1
 		}
-		if err := os.WriteFile(*outPath, append(encoded, '\n'), 0o644); err != nil {
+		if err := os.WriteFile(outPath, append(encoded, '\n'), 0o644); err != nil {
 			fmt.Fprintf(stderr, "etch trace export: %v\n", err)
 			return 1
 		}
@@ -325,7 +538,9 @@ func runExport(args []string, stdout, stderr io.Writer) int {
 func runGenTest(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trace gen-test", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	outPath := fs.String("o", "", "output Go test file path (default stdout)")
+	var outPath string
+	fs.StringVar(&outPath, "o", "", "output Go test file path (default stdout)")
+	fs.StringVar(&outPath, "out", "", "output Go test file path (default stdout)")
 	pkg := fs.String("pkg", "app_test", "package name for generated test")
 	name := fs.String("name", "replayTrace", "test helper function name")
 	inPath, err := parseFlagAndPositional(fs, args)
@@ -333,7 +548,7 @@ func runGenTest(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			fmt.Fprintf(stderr, "etch trace gen-test: %v\n", err)
 		} else {
-			fmt.Fprintln(stderr, "usage: etch trace gen-test <in.json> [-o <out_test.go>] [-pkg <pkg>] [-name <TestName>]")
+			fmt.Fprintln(stderr, "usage: etch trace gen-test <in.json> [-o|--out <out_test.go>] [-pkg <pkg>] [-name <helperName>]")
 		}
 		return 2
 	}
@@ -352,12 +567,12 @@ func runGenTest(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "etch trace gen-test: %v\n", err)
 		return 1
 	}
-	if *outPath != "" {
-		if err := os.MkdirAll(filepath.Dir(*outPath), 0o755); err != nil {
+	if outPath != "" {
+		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 			fmt.Fprintf(stderr, "etch trace gen-test: %v\n", err)
 			return 1
 		}
-		if err := os.WriteFile(*outPath, code, 0o644); err != nil {
+		if err := os.WriteFile(outPath, code, 0o644); err != nil {
 			fmt.Fprintf(stderr, "etch trace gen-test: %v\n", err)
 			return 1
 		}

@@ -23,6 +23,8 @@ type ctlCLIOpts struct {
 	addr        string
 	jsonOut     bool
 	noColor     bool
+	since       string
+	sinceSet    bool
 	limit       int
 	limitSet    bool
 	maxDepth    int
@@ -117,6 +119,13 @@ func parseCtlArgs(args []string) (ctlCLIOpts, []string, error) {
 			}
 			opts.timeout = time.Duration(ms) * time.Millisecond
 			opts.timeoutSet = true
+		case "since":
+			v, err := nextVal()
+			if err != nil {
+				return opts, nil, err
+			}
+			opts.since = v
+			opts.sinceSet = true
 		case "limit":
 			v, err := nextVal()
 			if err != nil {
@@ -162,6 +171,11 @@ func parseCtlArgs(args []string) (ctlCLIOpts, []string, error) {
 
 func Run(args []string) int {
 	return runWithIO(args, os.Stdin, os.Stdout, os.Stderr)
+}
+
+// RunIO executes `etch ctl` using caller-provided standard I/O streams.
+func RunIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return runWithIO(args, stdin, stdout, stderr)
 }
 
 func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -242,7 +256,11 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	cl, err := ctl.Dial(addr)
+	var dialTimeout time.Duration
+	if opts.timeoutSet {
+		dialTimeout = opts.timeout
+	}
+	cl, err := ctl.DialTimeout(addr, dialTimeout)
 	if err != nil {
 		fmt.Fprintf(stderr, "etch ctl: dial %s: %v\n", addr, err)
 		return 1
@@ -527,28 +545,51 @@ func buildCtlCommand(sub string, rest []string, opts ctlCLIOpts) (string, error)
 			if len(rest) > 3 {
 				return "", errors.New("usage: etch ctl jank bundle [limit]")
 			}
+			var sincePart string
+			if opts.sinceSet {
+				if _, err := strconv.ParseUint(opts.since, 10, 64); err != nil {
+					return "", fmt.Errorf("invalid --since %q (usage: etch ctl jank bundle [--since seq] [--limit n])", opts.since)
+				}
+				sincePart = " --since " + opts.since
+			}
 			if len(rest) == 3 {
 				n, err := strconv.Atoi(rest[2])
 				if err != nil || n < 0 {
 					return "", fmt.Errorf("invalid limit %q (usage: etch ctl jank bundle [limit])", rest[2])
 				}
-				return fmt.Sprintf("%s bundle --limit %d", ctl.CmdJank, n), nil
+				return fmt.Sprintf("%s bundle%s --limit %d", ctl.CmdJank, sincePart, n), nil
 			}
 			if opts.limitSet {
-				return fmt.Sprintf("%s bundle --limit %d", ctl.CmdJank, opts.limit), nil
+				return fmt.Sprintf("%s bundle%s --limit %d", ctl.CmdJank, sincePart, opts.limit), nil
 			}
-			return ctl.CmdJank + " bundle", nil
+			return ctl.CmdJank + " bundle" + sincePart, nil
 		}
 		return buildSeqLimitCommand(ctl.CmdJank, rest, opts)
 	case "frames", "scopes", "spans":
 		return buildSeqLimitCommand(sub, rest, opts)
 	case "buckets":
+		var sinceVal string
+		if opts.sinceSet {
+			if _, err := strconv.ParseInt(opts.since, 10, 64); err != nil {
+				return "", fmt.Errorf("invalid --since %q (usage: etch ctl buckets [sinceSec] [--limit n])", opts.since)
+			}
+			sinceVal = opts.since
+		}
 		if len(rest) > 2 {
 			return "", errors.New("usage: etch ctl buckets [sinceSec]")
 		}
-		cmd := "buckets"
 		if len(rest) == 2 {
-			cmd += " " + rest[1]
+			if sinceVal != "" {
+				return "", errors.New("usage: etch ctl buckets [sinceSec] (cannot pass both positional sinceSec and --since)")
+			}
+			if _, err := strconv.ParseInt(rest[1], 10, 64); err != nil {
+				return "", fmt.Errorf("invalid sinceSec %q (usage: etch ctl buckets [sinceSec])", rest[1])
+			}
+			sinceVal = rest[1]
+		}
+		cmd := "buckets"
+		if sinceVal != "" {
+			cmd += " " + sinceVal
 		}
 		if opts.limitSet {
 			cmd += fmt.Sprintf(" --limit %d", opts.limit)
@@ -682,6 +723,21 @@ func buildCtlCommand(sub string, rest []string, opts ctlCLIOpts) (string, error)
 		if len(rest) == 1 {
 			return ctl.CmdProbe + " status", nil
 		}
+		isInputs := strings.EqualFold(rest[1], "inputs")
+		isCaptureDump := len(rest) >= 3 && strings.EqualFold(rest[1], "capture") && strings.EqualFold(rest[2], "dump")
+		if isInputs || isCaptureDump {
+			cmd := strings.Join(rest, " ")
+			if opts.sinceSet {
+				if _, err := strconv.ParseUint(opts.since, 10, 64); err != nil {
+					return "", fmt.Errorf("invalid --since %q", opts.since)
+				}
+				cmd += " --since " + opts.since
+			}
+			if opts.limitSet {
+				cmd += fmt.Sprintf(" --limit %d", opts.limit)
+			}
+			return cmd, nil
+		}
 		return strings.Join(rest, " "), nil
 	case ctl.CmdCallsites:
 		if len(rest) == 1 {
@@ -746,15 +802,28 @@ func joinTailArgs(tail []string) string {
 }
 
 func buildSeqLimitCommand(name string, rest []string, opts ctlCLIOpts) (string, error) {
+	var sinceVal string
+	if opts.sinceSet {
+		if _, err := strconv.ParseUint(opts.since, 10, 64); err != nil {
+			return "", fmt.Errorf("invalid --since %q (usage: etch ctl %s [--since seq] [--limit n])", opts.since, name)
+		}
+		sinceVal = opts.since
+	}
 	if len(rest) > 2 {
 		return "", fmt.Errorf("usage: etch ctl %s [sinceSeq]", name)
 	}
-	cmd := name
 	if len(rest) == 2 {
+		if sinceVal != "" {
+			return "", fmt.Errorf("usage: etch ctl %s [sinceSeq] (cannot pass both positional sinceSeq and --since)", name)
+		}
 		if _, err := strconv.ParseUint(rest[1], 10, 64); err != nil {
 			return "", fmt.Errorf("invalid sinceSeq %q (usage: etch ctl %s [sinceSeq])", rest[1], name)
 		}
-		cmd += " " + rest[1]
+		sinceVal = rest[1]
+	}
+	cmd := name
+	if sinceVal != "" {
+		cmd += " " + sinceVal
 	}
 	if opts.limitSet {
 		cmd += fmt.Sprintf(" --limit %d", opts.limit)
@@ -840,7 +909,11 @@ func runCtlStream(cl *ctl.Client, args []string, jsonOut bool, st term.Styler, s
 	for {
 		resp, rerr := cl.ReadNext()
 		if rerr != nil {
-			return 0
+			if errors.Is(rerr, io.EOF) {
+				return 0
+			}
+			fmt.Fprintf(stderr, "etch ctl: stream: %v\n", rerr)
+			return 1
 		}
 		if !resp.OK {
 			fmt.Fprintf(stderr, "etch ctl: %s\n", resp.Error)
@@ -923,6 +996,7 @@ func runCtlSessions(args []string, jsonOut bool, st term.Styler, stdout, stderr 
 
 func runCtlDiag(cl *ctl.Client, jsonOut bool, st term.Styler, opts ctlFormatOpts, stdout io.Writer) int {
 	var bundle ctlDiagBundle
+	succeeded := 0
 	query := func(key, cmdLine string, dst *jsontext.Value) {
 		resp, err := cl.Command(cmdLine)
 		if err != nil {
@@ -940,16 +1014,25 @@ func runCtlDiag(cl *ctl.Client, jsonOut bool, st term.Styler, opts ctlFormatOpts
 			return
 		}
 		*dst = resp.Data
+		succeeded++
 	}
 
 	query("status", "status", &bundle.Status)
 	query("env", "env get", &bundle.Env)
+	query("l1", ctl.CmdL1, &bundle.L1)
 	query("audit", ctl.CmdAudit+" all", &bundle.Audit)
 	query("jank_bundle", ctl.CmdJank+" bundle --limit 5", &bundle.JankBundle)
 
 	if jsonOut {
 		b, _ := json.Marshal(bundle, json.Deterministic(true))
-		fmt.Fprintln(stdout, marshalJSONLine(ctl.Response{OK: true, Data: b}))
+		resp := ctl.Response{OK: succeeded > 0, Data: b}
+		if succeeded == 0 {
+			resp.Error = "diag: all sections failed"
+		}
+		fmt.Fprintln(stdout, marshalJSONLine(resp))
+		if succeeded == 0 {
+			return 1
+		}
 		return 0
 	}
 
@@ -959,6 +1042,9 @@ func runCtlDiag(cl *ctl.Client, jsonOut bool, st term.Styler, opts ctlFormatOpts
 	}
 	if len(bundle.Env) > 0 {
 		sections = append(sections, formatCtlResponse("env", bundle.Env, st, opts))
+	}
+	if len(bundle.L1) > 0 {
+		sections = append(sections, formatCtlResponse(ctl.CmdL1, bundle.L1, st, opts))
 	}
 	if len(bundle.Audit) > 0 {
 		sections = append(sections, formatCtlResponse(ctl.CmdAudit, bundle.Audit, st, opts))
@@ -976,9 +1062,12 @@ func runCtlDiag(cl *ctl.Client, jsonOut bool, st term.Styler, opts ctlFormatOpts
 	}
 	if len(sections) == 0 {
 		fmt.Fprintln(stdout, st.Dim("(no diagnostic sections returned)"))
-		return 0
+		return 1
 	}
 	fmt.Fprintln(stdout, strings.Join(sections, "\n\n"))
+	if succeeded == 0 {
+		return 1
+	}
 	return 0
 }
 

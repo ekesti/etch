@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"time"
@@ -138,7 +139,7 @@ func (c *Client) ReadNext() (Response, error) {
 		if err := c.rd.Err(); err != nil {
 			return Response{}, err
 		}
-		return Response{}, fmt.Errorf("ctl: connection closed")
+		return Response{}, fmt.Errorf("ctl: connection closed: %w", io.EOF)
 	}
 	var resp Response
 	if err := json.Unmarshal(c.rd.Bytes(), &resp); err != nil {

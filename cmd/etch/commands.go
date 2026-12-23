@@ -76,7 +76,7 @@ func newTraceCmd() *cobra.Command {
 		RunE:                       requireSubcommandRunE,
 		Example: strings.TrimSpace(`
   $ etch trace export trace.json -o trace.perfetto.json
-  $ etch trace gen-test trace.json -o replay_test.go -name TestReplayFlow
+  $ etch trace gen-test trace.json -o replay_test.go --name replayFlow
 `),
 	}
 	exportCmd := &cobra.Command{
@@ -86,7 +86,7 @@ func newTraceCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			fwd := append([]string{"export"}, forwardChangedFlags(cmd, "out")...)
 			fwd = append(fwd, args...)
-			return runSubprocessExit(tracecmd.Run(fwd))
+			return runSubprocessExit(tracecmd.RunIO(fwd, cmd.OutOrStdout(), cmd.ErrOrStderr()))
 		},
 	}
 	exportCmd.Flags().StringP("out", "o", "", "output Perfetto JSON file path")
@@ -98,12 +98,12 @@ func newTraceCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			fwd := append([]string{"gen-test"}, forwardChangedFlags(cmd, "out", "pkg", "name")...)
 			fwd = append(fwd, args...)
-			return runSubprocessExit(tracecmd.Run(fwd))
+			return runSubprocessExit(tracecmd.RunIO(fwd, cmd.OutOrStdout(), cmd.ErrOrStderr()))
 		},
 	}
 	genCmd.Flags().StringP("out", "o", "", "output Go test file path")
 	genCmd.Flags().String("pkg", "", "Go package name for generated test")
-	genCmd.Flags().String("name", "", "generated Go test function name")
+	genCmd.Flags().String("name", "", "generated Go replay helper function name")
 
 	parent.AddCommand(exportCmd, genCmd)
 	return parent

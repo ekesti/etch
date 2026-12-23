@@ -3,12 +3,17 @@ package ctlcmd
 import (
 	"bytes"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
 	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
 
 	"ekesti.dev/etch/cmd/etch/internal/term"
+	"ekesti.dev/etch/internal/rt/probe"
+	"ekesti.dev/etch/internal/rt/probe/ctl"
 )
 
 func TestParseCtlArgsPostSubcommand(t *testing.T) {
@@ -263,5 +268,123 @@ func TestCtlSummaryCadenceAndAliasNormalization(t *testing.T) {
 	out := FormatSummaryHuman(raw, term.NewStyler(io.Discard, true))
 	if !strings.Contains(out, "cadence:") || !strings.Contains(out, "fps=110.2") || !strings.Contains(out, "missed_vsync=10/100") {
 		t.Fatalf("expected cadence summary line in formatted output, got:\n%s", out)
+	}
+}
+
+func TestCtlStreamCleanEOFVsCorruptErrorAndDiagL1(t *testing.T) {
+	t.Parallel()
+
+	// 1. Clean stream EOF wraps io.EOF in ReadNext and exits 0 in runCtlStream.
+	ln1, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln1.Close()
+	go func() {
+		conn, aerr := ln1.Accept()
+		if aerr != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 256)
+		_, _ = conn.Read(buf)
+		_, _ = conn.Write([]byte(`{"ok":true,"data":{"epoch":1,"last_seq":2,"summary":{"TotalFrames":5}}}` + "\n"))
+		// Close cleanly right after sending 1 tick -> clean EOF.
+	}()
+	cl1, err := ctl.DialTimeout(ln1.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl1.Close()
+
+	var stdout, stderr bytes.Buffer
+	code := runCtlStream(cl1, []string{"50"}, true, term.Styler{Enabled: false}, &stdout, &stderr)
+	if code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), `"last_seq":2`) {
+		t.Fatalf("clean stream EOF: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+
+	// Verify ReadNext directly wraps io.EOF on clean close.
+	lnEOF, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lnEOF.Close()
+	go func() {
+		if c, aerr := lnEOF.Accept(); aerr == nil {
+			_ = c.Close()
+		}
+	}()
+	clEOF, err := ctl.DialTimeout(lnEOF.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clEOF.Close()
+	if _, rerr := clEOF.ReadNext(); !errors.Is(rerr, io.EOF) {
+		t.Fatalf("ReadNext clean close err = %v, want errors.Is(err, io.EOF)", rerr)
+	}
+
+	// 2. Malformed stream payload must return non-zero exit code 1 (not silent 0).
+	ln2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln2.Close()
+	go func() {
+		conn, aerr := ln2.Accept()
+		if aerr != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 256)
+		_, _ = conn.Read(buf)
+		_, _ = conn.Write([]byte("{not-valid-json\n"))
+	}()
+	cl2, err := ctl.DialTimeout(ln2.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl2.Close()
+	stdout.Reset()
+	stderr.Reset()
+	if code := runCtlStream(cl2, []string{"50"}, true, term.Styler{Enabled: false}, &stdout, &stderr); code != 1 || stderr.Len() == 0 {
+		t.Fatalf("malformed stream should exit 1 with stderr, got code=%d stderr=%q", code, stderr.String())
+	}
+
+	// 3. `diag` queries L1 and exits 1 when all sections fail.
+	rec := probe.NewRecorderMask(probe.MaskAll)
+	srv, err := ctl.ListenWithOptions("127.0.0.1:0", rec, ctl.ServerOptions{DisableGlobals: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	stdout.Reset()
+	stderr.Reset()
+	code = runWithIO([]string{"--addr", srv.Addr(), "--json", "diag"}, strings.NewReader(""), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("diag on live server exited %d: stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+	}
+	var diagResp struct {
+		OK   bool          `json:"ok"`
+		Data ctlDiagBundle `json:"data"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &diagResp); err != nil || !diagResp.OK || len(diagResp.Data.L1) == 0 {
+		t.Fatalf("expected diag JSON to include l1 section: err=%v out=%s", err, stdout.String())
+	}
+
+	// Empty server with no rec and no diag handlers -> all sections fail -> exit 1 & ok:false.
+	emptySrv, err := ctl.ListenWithOptions("127.0.0.1:0", nil, ctl.ServerOptions{DisableGlobals: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer emptySrv.Close()
+	stdout.Reset()
+	stderr.Reset()
+	code = runWithIO([]string{"--addr", emptySrv.Addr(), "--json", "diag"}, strings.NewReader(""), &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("expected diag exit 1 when all sections fail, got %d (out=%q)", code, stdout.String())
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &diagResp); err != nil || diagResp.OK {
+		t.Fatalf("expected ok:false when all diag sections fail: err=%v out=%s", err, stdout.String())
 	}
 }
