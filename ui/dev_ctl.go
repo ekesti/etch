@@ -220,7 +220,14 @@ func (v *Root) detachDev() {
 	d.ctlAttached.Store(false)
 	d.overrides = nil
 	d.hasOverrides.Store(false)
+	clear(d.scopeRebuildsMap)
+	clear(d.scopeTriggers)
+	clear(d.drivenStreaks)
 	d.mu.Unlock()
+	d.scopeMetaMu.Lock()
+	clear(d.scopeMeta)
+	d.scopeMetaMu.Unlock()
+	d.hasScopeData.Store(false)
 	for _, fn := range unsubs {
 		if fn != nil {
 			fn()
@@ -277,13 +284,14 @@ func (dv DevRoot) focusState() ctl.FocusStateResult {
 	if v.surf != nil && v.surf.Router() != nil {
 		routerFocused = v.surf.Router().Focused()
 	}
+	fid := v.focusedID()
 	out := ctl.FocusStateResult{
-		FocusedNodeID: uint64(v.focusedNode),
+		FocusedNodeID: uint64(fid),
 		RouterFocused: routerFocused,
 		IMEActive:     v.imeActive,
 	}
-	if v.focusedNode != 0 && v.nodeAlive(v.focusedNode) {
-		info := v.buildDevNodeInfo(v.focusedNode)
+	if fid != 0 {
+		info := v.buildDevNodeInfo(fid)
 		out.TestID = info.TestID
 		out.Label = info.Label
 		out.Kind = info.Kind
@@ -292,7 +300,7 @@ func (dv DevRoot) focusState() ctl.FocusStateResult {
 		sb := toCtlRect(info.ScreenBounds)
 		out.Bounds = &r
 		out.ScreenBounds = &sb
-		if ti, ok := v.textInputs[v.focusedNode]; ok && ti.Client != nil {
+		if ti, ok := v.textInputs[fid]; ok && ti.Client != nil {
 			out.TextEditing = true
 		}
 	}

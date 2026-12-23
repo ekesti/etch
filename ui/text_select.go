@@ -26,7 +26,7 @@ type selectableState struct {
 }
 
 func (h Node) Selectable(opts ...SelectableOpts) Node {
-	if h.id == 0 || h.c == nil || h.c.v == nil {
+	if !h.ok() {
 		return h
 	}
 	v := h.c.v

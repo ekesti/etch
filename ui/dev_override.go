@@ -10,9 +10,22 @@ import (
 	"ekesti.dev/etch/internal/rt/probe/ctl"
 )
 
+const (
+	ovOrigW uint8 = 1 << iota
+	ovOrigH
+	ovOrigPad
+	ovOrigGap
+	ovOrigBg
+	ovOrigOp
+	ovOrigRadius
+	ovOrigHidden
+)
+
 type devNodeOverride struct {
+	node       liveNode
 	patch      ctl.NodeOverridePatch
-	origSaved  bool
+	origMask   uint8
+	rebuilt    bool
 	origW      Size
 	origH      Size
 	origPad    Edge
@@ -26,91 +39,194 @@ type devNodeOverride struct {
 	origHidden bool
 }
 
-func (v *Root) applyOverrideToNode(id NodeID, ov *devNodeOverride) {
-	if !v.nodeAlive(id) || ov == nil {
+func (v *Root) refreshOverriddenOrigs(id NodeID, ov *devNodeOverride) {
+	if ov == nil || !v.isLive(ov.node) {
 		return
 	}
 	st, vis, hdr := v.sty(id), v.vis(id), v.hdr(id)
-	if !ov.origSaved {
-		ov.origW, ov.origH = st.W, st.H
-		ov.origPad = st.Pad
-		ov.origGapRow, ov.origGapCol = st.GapRow, st.GapCol
-		ov.origHasBg, ov.origBg = vis.HasBg, vis.BgRGBA
-		ov.origHasOp, ov.origOp = vis.HasOpacity, vis.Opacity
-		ov.origRadii = vis.Radii
-		ov.origHidden = hdr.Flags&nodeFlagHidden != 0
-		ov.origSaved = true
-	}
 	p := ov.patch
 	if p.W != nil {
-		st.W = Px(max(*p.W, 0))
-	} else {
-		st.W = ov.origW
+		ov.origW = st.W
+		ov.origMask |= ovOrigW
 	}
 	if p.H != nil {
-		st.H = Px(max(*p.H, 0))
-	} else {
-		st.H = ov.origH
+		ov.origH = st.H
+		ov.origMask |= ovOrigH
 	}
 	if p.Pad != nil {
-		st.Pad = Edge{Top: (*p.Pad)[0], Right: (*p.Pad)[1], Bottom: (*p.Pad)[2], Left: (*p.Pad)[3]}
-	} else {
-		st.Pad = ov.origPad
+		ov.origPad = st.Pad
+		ov.origMask |= ovOrigPad
 	}
 	if p.Gap != nil {
-		st.GapRow = *p.Gap
-		st.GapCol = *p.Gap
-	} else {
-		st.GapRow = ov.origGapRow
-		st.GapCol = ov.origGapCol
+		ov.origGapRow, ov.origGapCol = st.GapRow, st.GapCol
+		ov.origMask |= ovOrigGap
 	}
 	if p.Bg != nil {
+		ov.origHasBg, ov.origBg = vis.HasBg, vis.BgRGBA
+		ov.origMask |= ovOrigBg
+	}
+	if p.Opacity != nil {
+		ov.origHasOp, ov.origOp = vis.HasOpacity, vis.Opacity
+		ov.origMask |= ovOrigOp
+	}
+	if p.Radius != nil {
+		ov.origRadii = vis.Radii
+		ov.origMask |= ovOrigRadius
+	}
+	if p.Hidden != nil {
+		ov.origHidden = hdr.Flags&nodeFlagHidden != 0
+		ov.origMask |= ovOrigHidden
+	}
+	ov.rebuilt = false
+}
+
+func (v *Root) applyOverrideToNode(id NodeID, ov *devNodeOverride) {
+	if ov == nil || !v.isLive(ov.node) {
+		return
+	}
+	st, vis, hdr := v.sty(id), v.vis(id), v.hdr(id)
+	p := ov.patch
+	if p.W != nil {
+		if ov.origMask&ovOrigW == 0 {
+			ov.origW = st.W
+			ov.origMask |= ovOrigW
+		}
+		st.W = Px(max(*p.W, 0))
+	}
+	if p.H != nil {
+		if ov.origMask&ovOrigH == 0 {
+			ov.origH = st.H
+			ov.origMask |= ovOrigH
+		}
+		st.H = Px(max(*p.H, 0))
+	}
+	if p.Pad != nil {
+		if ov.origMask&ovOrigPad == 0 {
+			ov.origPad = st.Pad
+			ov.origMask |= ovOrigPad
+		}
+		st.Pad = Edge{Top: (*p.Pad)[0], Right: (*p.Pad)[1], Bottom: (*p.Pad)[2], Left: (*p.Pad)[3]}
+	}
+	if p.Gap != nil {
+		if ov.origMask&ovOrigGap == 0 {
+			ov.origGapRow, ov.origGapCol = st.GapRow, st.GapCol
+			ov.origMask |= ovOrigGap
+		}
+		st.GapRow = *p.Gap
+		st.GapCol = *p.Gap
+	}
+	if p.Bg != nil {
+		if ov.origMask&ovOrigBg == 0 {
+			ov.origHasBg, ov.origBg = vis.HasBg, vis.BgRGBA
+			ov.origMask |= ovOrigBg
+		}
 		if col, ok := ParseHex(*p.Bg); ok {
 			vis.BgRGBA = col.Premul()
 			vis.HasBg = true
 		}
-	} else {
-		vis.HasBg = ov.origHasBg
-		vis.BgRGBA = ov.origBg
 	}
 	if p.Opacity != nil {
+		if ov.origMask&ovOrigOp == 0 {
+			ov.origHasOp, ov.origOp = vis.HasOpacity, vis.Opacity
+			ov.origMask |= ovOrigOp
+		}
 		vis.Opacity = clamp01(*p.Opacity)
 		vis.HasOpacity = true
-	} else {
-		vis.HasOpacity = ov.origHasOp
-		vis.Opacity = ov.origOp
 	}
 	if p.Radius != nil {
+		if ov.origMask&ovOrigRadius == 0 {
+			ov.origRadii = vis.Radii
+			ov.origMask |= ovOrigRadius
+		}
 		r := max(*p.Radius, 0)
 		vis.Radii = [4]float32{r, r, r, r}
-	} else {
-		vis.Radii = ov.origRadii
 	}
 	if p.Hidden != nil {
+		if ov.origMask&ovOrigHidden == 0 {
+			ov.origHidden = hdr.Flags&nodeFlagHidden != 0
+			ov.origMask |= ovOrigHidden
+		}
 		if *p.Hidden {
 			hdr.Flags |= nodeFlagHidden
 		} else {
 			hdr.Flags &^= nodeFlagHidden
 		}
-	} else if ov.origHidden {
-		hdr.Flags |= nodeFlagHidden
-	} else {
-		hdr.Flags &^= nodeFlagHidden
 	}
+}
+
+func (v *Root) restoreOverrideToNode(id NodeID, ov *devNodeOverride) {
+	if ov == nil || !v.isLive(ov.node) || ov.rebuilt {
+		return
+	}
+	st, vis, hdr := v.sty(id), v.vis(id), v.hdr(id)
+	if ov.origMask&ovOrigW != 0 {
+		st.W = ov.origW
+	}
+	if ov.origMask&ovOrigH != 0 {
+		st.H = ov.origH
+	}
+	if ov.origMask&ovOrigPad != 0 {
+		st.Pad = ov.origPad
+	}
+	if ov.origMask&ovOrigGap != 0 {
+		st.GapRow, st.GapCol = ov.origGapRow, ov.origGapCol
+	}
+	if ov.origMask&ovOrigBg != 0 {
+		vis.HasBg, vis.BgRGBA = ov.origHasBg, ov.origBg
+	}
+	if ov.origMask&ovOrigOp != 0 {
+		vis.HasOpacity, vis.Opacity = ov.origHasOp, ov.origOp
+	}
+	if ov.origMask&ovOrigRadius != 0 {
+		vis.Radii = ov.origRadii
+	}
+	if ov.origMask&ovOrigHidden != 0 {
+		if ov.origHidden {
+			hdr.Flags |= nodeFlagHidden
+		} else {
+			hdr.Flags &^= nodeFlagHidden
+		}
+	}
+}
+
+func (v *Root) deleteNodeOverride(id NodeID) {
+	if v == nil || v.dev == nil || !v.dev.hasOverrides.Load() {
+		return
+	}
+	v.dev.mu.Lock()
+	delete(v.dev.overrides, id)
+	v.dev.hasOverrides.Store(len(v.dev.overrides) > 0)
+	v.dev.mu.Unlock()
+}
+
+func (v *Root) markNodeOverrideRebuilt(id NodeID) {
+	if v == nil || v.dev == nil || !v.dev.hasOverrides.Load() {
+		return
+	}
+	v.dev.mu.Lock()
+	if ov := v.dev.overrides[id]; ov != nil && ov.node == v.liveHandle(id) {
+		ov.rebuilt = true
+	}
+	v.dev.mu.Unlock()
 }
 
 func (v *Root) applyDevOverridesBeforeLayout() {
 	if v == nil || v.dev == nil || !v.dev.hasOverrides.Load() {
 		return
 	}
+	v.dev.mu.Lock()
 	for id, ov := range v.dev.overrides {
-		if v.nodeAlive(id) {
+		if ov != nil && v.isLive(ov.node) {
+			if ov.rebuilt {
+				v.refreshOverriddenOrigs(id, ov)
+			}
 			v.applyOverrideToNode(id, ov)
 		} else {
 			delete(v.dev.overrides, id)
 		}
 	}
 	v.dev.hasOverrides.Store(len(v.dev.overrides) > 0)
+	v.dev.mu.Unlock()
 }
 
 // SetNodeOverride applies a non-destructive transient layout/visual override onto nodeID.
@@ -127,15 +243,20 @@ func (dv DevRoot) setNodeOverride(id NodeID, patch ctl.NodeOverridePatch) error 
 	if v.dev == nil {
 		v.attachDev()
 	}
+	target := v.liveHandle(id)
+	patch.NodeID = uint64(id)
+	v.dev.mu.Lock()
 	if v.dev.overrides == nil {
 		v.dev.overrides = make(map[NodeID]*devNodeOverride, 8)
 	}
-	patch.NodeID = uint64(id)
 	ov := v.dev.overrides[id]
-	if ov == nil {
-		ov = &devNodeOverride{patch: patch}
+	if ov == nil || ov.node != target {
+		ov = &devNodeOverride{node: target, patch: patch}
 		v.dev.overrides[id] = ov
 	} else {
+		if ov.rebuilt {
+			v.refreshOverriddenOrigs(id, ov)
+		}
 		if patch.Bg != nil {
 			ov.patch.Bg = patch.Bg
 		}
@@ -161,8 +282,10 @@ func (dv DevRoot) setNodeOverride(id NodeID, patch ctl.NodeOverridePatch) error 
 			ov.patch.Hidden = patch.Hidden
 		}
 	}
-	v.dev.hasOverrides.Store(true)
 	v.applyOverrideToNode(id, ov)
+	v.dev.hasOverrides.Store(true)
+	v.dev.mu.Unlock()
+
 	v.markNodeDirty(id, nodeDirtyLayout|nodeDirtySubtreeEmit)
 	v.rebuildFrame()
 	return nil
@@ -171,18 +294,24 @@ func (dv DevRoot) setNodeOverride(id NodeID, patch ctl.NodeOverridePatch) error 
 // ClearNodeOverride reverts any transient override on nodeID.
 func (dv DevRoot) ClearNodeOverride(id NodeID) {
 	v := dv.v
-	if v == nil || v.dev == nil || v.dev.overrides == nil {
+	if v == nil || v.dev == nil || !v.dev.hasOverrides.Load() {
 		return
 	}
+	v.dev.mu.Lock()
 	ov := v.dev.overrides[id]
 	if ov == nil {
+		v.dev.mu.Unlock()
 		return
 	}
-	ov.patch = ctl.NodeOverridePatch{NodeID: uint64(id)}
-	v.applyOverrideToNode(id, ov)
+	live := v.isLive(ov.node)
+	if live {
+		v.restoreOverrideToNode(id, ov)
+	}
 	delete(v.dev.overrides, id)
 	v.dev.hasOverrides.Store(len(v.dev.overrides) > 0)
-	if v.nodeAlive(id) {
+	v.dev.mu.Unlock()
+
+	if live {
 		v.markNodeDirty(id, nodeDirtyLayout|nodeDirtySubtreeEmit)
 	}
 	v.rebuildFrame()
@@ -191,29 +320,43 @@ func (dv DevRoot) ClearNodeOverride(id NodeID) {
 // ClearAllOverrides reverts all transient node overrides on View.
 func (dv DevRoot) ClearAllOverrides() {
 	v := dv.v
-	if v == nil || v.dev == nil || len(v.dev.overrides) == 0 {
+	if v == nil || v.dev == nil || !v.dev.hasOverrides.Load() {
+		return
+	}
+	var dirtyBuf [8]NodeID
+	dirty := dirtyBuf[:0]
+	v.dev.mu.Lock()
+	if len(v.dev.overrides) == 0 {
+		v.dev.hasOverrides.Store(false)
+		v.dev.mu.Unlock()
 		return
 	}
 	for id, ov := range v.dev.overrides {
-		ov.patch = ctl.NodeOverridePatch{NodeID: uint64(id)}
-		v.applyOverrideToNode(id, ov)
-		if v.nodeAlive(id) {
-			v.markNodeDirty(id, nodeDirtyLayout|nodeDirtySubtreeEmit)
+		if ov != nil && v.isLive(ov.node) {
+			v.restoreOverrideToNode(id, ov)
+			dirty = append(dirty, id)
 		}
 	}
 	clear(v.dev.overrides)
 	v.dev.hasOverrides.Store(false)
+	v.dev.mu.Unlock()
+
+	for _, id := range dirty {
+		v.markNodeDirty(id, nodeDirtyLayout|nodeDirtySubtreeEmit)
+	}
 	v.rebuildFrame()
 }
 
 func (dv DevRoot) overridesResult(filterID uint64) ctl.NodeOverrideResult {
 	res := ctl.NodeOverrideResult{Active: []ctl.NodeOverridePatch{}}
-	if dv.v != nil && dv.v.dev != nil {
+	if dv.v != nil && dv.v.dev != nil && dv.v.dev.hasOverrides.Load() {
+		dv.v.dev.mu.Lock()
 		for _, ov := range dv.v.dev.overrides {
-			if filterID == 0 || ov.patch.NodeID == filterID {
+			if ov != nil && dv.v.isLive(ov.node) && (filterID == 0 || ov.patch.NodeID == filterID) {
 				res.Active = append(res.Active, ov.patch)
 			}
 		}
+		dv.v.dev.mu.Unlock()
 	}
 	return res
 }

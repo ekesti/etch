@@ -138,23 +138,23 @@ func assertFocusOrderMatchesRef(t *testing.T, v *Root, step string) {
 		if !v.handleTabNavigation(false) {
 			t.Fatalf("%s: handleTabNavigation(false) returned false for non-empty order", step)
 		}
-		if v.focusedNode != wantOrder[0] {
-			t.Fatalf("%s: handleTabNavigation(false) from Blur focused %d, want %d", step, v.focusedNode, wantOrder[0])
+		if v.focusedID() != wantOrder[0] {
+			t.Fatalf("%s: handleTabNavigation(false) from Blur focused %d, want %d", step, v.focusedID(), wantOrder[0])
 		}
 		if len(wantOrder) > 1 {
 			if !v.handleTabNavigation(false) {
 				t.Fatalf("%s: second handleTabNavigation(false) returned false", step)
 			}
-			if v.focusedNode != wantOrder[1] {
-				t.Fatalf("%s: second handleTabNavigation(false) focused %d, want %d", step, v.focusedNode, wantOrder[1])
+			if v.focusedID() != wantOrder[1] {
+				t.Fatalf("%s: second handleTabNavigation(false) focused %d, want %d", step, v.focusedID(), wantOrder[1])
 			}
 		}
 		v.Blur()
 		if !v.handleTabNavigation(true) {
 			t.Fatalf("%s: handleTabNavigation(true) from Blur returned false", step)
 		}
-		if v.focusedNode != wantOrder[len(wantOrder)-1] {
-			t.Fatalf("%s: handleTabNavigation(true) from Blur focused %d, want %d", step, v.focusedNode, wantOrder[len(wantOrder)-1])
+		if v.focusedID() != wantOrder[len(wantOrder)-1] {
+			t.Fatalf("%s: handleTabNavigation(true) from Blur focused %d, want %d", step, v.focusedID(), wantOrder[len(wantOrder)-1])
 		}
 	}
 

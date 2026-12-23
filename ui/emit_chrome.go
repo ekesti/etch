@@ -311,6 +311,30 @@ func (v *Root) emitBoxSurface(id NodeID, hdr *nodeHeader, vis *visualFacet, rect
 	return bgItem, borderItem
 }
 
+// pushProjectedLayer projects localBounds through enc's active transform (when non-identity),
+// pushes op with the projected screen-space Bounds, and registers AddLayerGeo so L1 scroll
+// and transform ticks reproject the LayerOp cleanly.
+func pushProjectedLayer(enc *rt.Encoder, op scene.LayerOp, localBounds geom.RectF) {
+	if enc == nil {
+		return
+	}
+	curXF := enc.CurrentTransform()
+	if localBounds.W > 0 && localBounds.H > 0 {
+		op.Bounds = localBounds
+		if curXF != 0 {
+			if xf, ok := enc.TransformAt(curXF); ok {
+				if pr, okP := scene.ProjectRectH(xf, localBounds); okP {
+					op.Bounds = pr
+				}
+			}
+		}
+	}
+	enc.PushLayer(op)
+	if opIdx := enc.LastLayerOpIdx(); opIdx >= 0 && curXF != 0 && localBounds.W > 0 && localBounds.H > 0 {
+		enc.AddLayerGeo(uint32(opIdx), curXF, localBounds)
+	}
+}
+
 func (v *Root) emitBorderStroke(
 	id NodeID,
 	rect geom.RectF,
@@ -326,8 +350,8 @@ func (v *Root) emitBorderStroke(
 			return rt.ItemHandle{}
 		}
 		if border.Brush.Active() {
-			v.enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpPush, Opacity: 1, Bounds: sr})
-			v.enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpMaskBegin, Mask: scene.MaskAlpha, Opacity: 1, Bounds: sr})
+			pushProjectedLayer(v.enc, scene.LayerOp{Kind: scene.LayerOpPush, Opacity: 1}, sr)
+			pushProjectedLayer(v.enc, scene.LayerOp{Kind: scene.LayerOpMaskBegin, Mask: scene.MaskAlpha, Opacity: 1}, sr)
 			mItem := v.enc.FillRectBorderFlags(sr, sRad, [4]float32{}, w, [4]float32{1, 1, 1, 1}, 0, scene.KindRect, cornerFlags|borderFlags, scene.BucketUnified)
 			v.enc.PopLayer()
 			v.emitBrushRectOpacity(sr, sRad, border.Brush, 1, cornerFlags)

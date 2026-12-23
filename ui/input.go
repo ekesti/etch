@@ -97,7 +97,7 @@ type Input struct {
 }
 
 type viewInputAux struct {
-	captured         NodeID
+	captured         liveNode
 	layoutHoverChain []NodeID
 	zoomHitsBuf      []hit.Region
 }
@@ -111,12 +111,12 @@ func (v *Root) inputAux(create bool) *viewInputAux {
 
 func (v *Root) setCapturedNode(id NodeID) {
 	if aux := v.inputAux(id != 0); aux != nil {
-		aux.captured = id
+		aux.captured = v.liveHandle(id)
 	}
 }
 func (v *Root) capturedNodeID() NodeID {
-	if aux := v.inputAux(false); aux != nil && v.nodeAlive(aux.captured) {
-		return aux.captured
+	if aux := v.inputAux(false); aux != nil {
+		return v.liveID(aux.captured)
 	}
 	return 0
 }

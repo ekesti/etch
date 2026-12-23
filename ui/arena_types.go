@@ -12,6 +12,15 @@ import (
 // NodeID identifies a retained slot inside View's dense 5-table arena (0 is invalid).
 type NodeID uint32
 
+// liveNode pairs a retained NodeID with its allocation generation so stale
+// handles cannot alias a same-build LIFO recycled node slot.
+type liveNode struct {
+	id  NodeID
+	gen uint32
+}
+
+func (n liveNode) valid() bool { return n.id != 0 }
+
 // scopeID identifies an incremental rebuild boundary inside View (0 is invalid; 1 is root).
 type scopeID uint32
 
@@ -342,7 +351,7 @@ type scopeSubSlot struct {
 }
 
 type focusSubEntry struct {
-	node   NodeID
+	node   liveNode
 	within bool
 	global bool
 	used   bool
@@ -364,6 +373,7 @@ type scopeSlot struct {
 	scaleScopeIdx   int32 // 1-based index into Root.scaleScopes (0 = absent)
 	readsEnvMask    uint32
 	depth           uint16
+	gen             uint32
 	node            NodeID
 	parent          scopeID
 	key             NodeKey

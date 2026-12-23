@@ -1,5 +1,29 @@
 package ui
 
+import "ekesti.dev/etch/internal/rt"
+
+func (v *Root) clearAuxNodeState(id NodeID) {
+	delSparse(v.outsidePress, id)
+	delSparse(v.lastInteractive, id)
+	delSparse(v.onLayoutMemos, id)
+	v.deleteNodeOverride(id)
+	if v.dev != nil {
+		v.deleteNodeCallsite(id)
+	}
+}
+
+func (v *Root) releaseChannelFull(ch rt.ChannelID) {
+	if v == nil || !ch.Valid() {
+		return
+	}
+	v.clearSettleScope(ch)
+	v.clearSettleCallback(ch)
+	v.unregisterDrivenChan(ch)
+	if v.surf != nil {
+		v.surf.ReleaseChannel(ch)
+	}
+}
+
 func (v *Root) freeSubtree(id NodeID) {
 	if id == 0 || int(id) >= v.nodeLen() || !v.hdr(id).isAlive() {
 		return
@@ -51,9 +75,7 @@ func (v *Root) freeSubtreeRec(id NodeID) {
 	*v.box(id) = layoutBox{}
 	*v.vis(id) = visualFacet{}
 	*v.cache(id) = measureCacheSlot{}
-	if v.dev != nil {
-		v.deleteNodeCallsite(id)
-	}
+	v.clearAuxNodeState(id)
 	v.freeNodes = append(v.freeNodes, id)
 	v.liveNodes--
 	v.hoverChainDirty = true
@@ -152,6 +174,7 @@ func (v *Root) clearSparseBits(id NodeID, mask uint32) {
 	}
 	if mask&sparseOnLayout != 0 {
 		delSparse(v.onLayouts, id)
+		delSparse(v.onLayoutMemos, id)
 	}
 	if mask&sparseHoverChannel != 0 {
 		delSparse(v.hoverChannels, id)
@@ -236,14 +259,8 @@ func (v *Root) freeScope(scID scopeID) {
 		v.unregisterDrivenScope(scID)
 	}
 	for i := range ss.motions {
-		ch := ss.motions[i].ch
-		if ch.Valid() {
-			v.clearSettleScope(ch)
-			v.clearSettleCallback(ch)
-			v.unregisterDrivenChan(ch)
-			if v.surf != nil {
-				v.surf.ReleaseChannel(ch)
-			}
+		if ch := ss.motions[i].ch; ch.Valid() {
+			v.releaseChannelFull(ch)
 		}
 	}
 	if ss.forBox != nil && ss.parent != 0 && int(ss.parent) < len(v.scopes) {
@@ -259,7 +276,12 @@ func (v *Root) freeScope(scID scopeID) {
 	removeScopeFromList(v.scopes, &v.envScopes, func(s *scopeSlot) *int32 { return &s.envScopeIdx }, scID)
 	removeScopeFromList(v.scopes, &v.viewportScopes, func(s *scopeSlot) *int32 { return &s.vpScopeIdx }, scID)
 	removeScopeFromList(v.scopes, &v.scaleScopes, func(s *scopeSlot) *int32 { return &s.scaleScopeIdx }, scID)
-	*ss = scopeSlot{}
+	v.devClearScope(scID)
+	nextGen := ss.gen + 1
+	if nextGen == 0 {
+		nextGen = 1
+	}
+	*ss = scopeSlot{gen: nextGen}
 	if scID != 1 {
 		v.freeScopes = append(v.freeScopes, scID)
 	}

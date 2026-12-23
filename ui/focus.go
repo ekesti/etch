@@ -16,8 +16,7 @@ type FocusNode struct {
 }
 
 type focusTrapEntry struct {
-	trapID, restoreID        NodeID
-	restoreGen               uint32
+	trap, restore            liveNode
 	restoreKey               NodeKey
 	restoreVis, restoreFocus bool
 }
@@ -63,6 +62,7 @@ func (v *Root) isLogicalDescendantOrEqual(child, ancestor NodeID) bool {
 type pendingFocusRefSub struct {
 	ref    *Ref
 	scope  scopeID
+	bound  liveNode
 	within bool
 }
 
@@ -86,17 +86,20 @@ func (v *Root) recordRefFocusRead(c *Ctx, r *Ref, id NodeID, within bool) {
 	if v == nil || c == nil || !v.inScopeBuild || c.curScope == 0 || int(c.curScope) >= len(v.scopes) {
 		return
 	}
+	var bound liveNode
 	if id != 0 {
 		v.subscribeScopeFocusNode(c.curScope, id, within)
-		return
+		bound = v.liveHandle(id)
 	}
 	if r != nil {
-		for _, p := range c.pendingFocusRefs {
+		for i := range c.pendingFocusRefs {
+			p := &c.pendingFocusRefs[i]
 			if p.ref == r && p.scope == c.curScope && p.within == within {
+				p.bound = bound
 				return
 			}
 		}
-		c.pendingFocusRefs = append(c.pendingFocusRefs, pendingFocusRefSub{ref: r, scope: c.curScope, within: within})
+		c.pendingFocusRefs = append(c.pendingFocusRefs, pendingFocusRefSub{ref: r, scope: c.curScope, bound: bound, within: within})
 	}
 }
 
@@ -104,10 +107,11 @@ func (v *Root) resolvePendingRefFocusSubs(c *Ctx, r *Ref, id NodeID) {
 	if v == nil || c == nil || r == nil || id == 0 || len(c.pendingFocusRefs) == 0 {
 		return
 	}
+	cur := v.liveHandle(id)
 	out := c.pendingFocusRefs[:0]
 	for _, p := range c.pendingFocusRefs {
 		if p.ref == r {
-			if int(p.scope) < len(v.scopes) && v.scopes[p.scope].alive {
+			if p.bound != cur && int(p.scope) < len(v.scopes) && v.scopes[p.scope].alive {
 				v.subscribeScopeFocusNode(p.scope, id, p.within)
 			}
 		} else {
@@ -120,16 +124,7 @@ func (v *Root) resolvePendingRefFocusSubs(c *Ctx, r *Ref, id NodeID) {
 	c.pendingFocusRefs = out
 }
 
-func (v *Root) subscribeScopeFocusNode(sc scopeID, id NodeID, within bool) {
-	ss := &v.scopes[sc]
-	for i := range ss.focusSubs {
-		e := &ss.focusSubs[i]
-		if !e.global && e.node == id && e.within == within {
-			e.used = true
-			return
-		}
-	}
-	ss.focusSubs = append(ss.focusSubs, focusSubEntry{node: id, within: within, used: true})
+func (v *Root) insertFocusReader(sc scopeID, id NodeID, within bool) {
 	if within {
 		if v.focusWithinReaders == nil {
 			v.focusWithinReaders = make(map[NodeID][]scopeID, 8)
@@ -141,6 +136,28 @@ func (v *Root) subscribeScopeFocusNode(sc scopeID, id NodeID, within bool) {
 		}
 		v.focusReaders[id] = appendScopeIDUnique(v.focusReaders[id], sc)
 	}
+}
+
+func (v *Root) subscribeScopeFocusNode(sc scopeID, id NodeID, within bool) {
+	cur := v.liveHandle(id)
+	if !cur.valid() {
+		return
+	}
+	ss := &v.scopes[sc]
+	for i := range ss.focusSubs {
+		e := &ss.focusSubs[i]
+		if !e.global && e.node.id == cur.id && e.within == within {
+			e.used = true
+			if e.node.gen == cur.gen {
+				return
+			}
+			e.node.gen = cur.gen
+			v.insertFocusReader(sc, cur.id, within)
+			return
+		}
+	}
+	ss.focusSubs = append(ss.focusSubs, focusSubEntry{node: cur, within: within, used: true})
+	v.insertFocusReader(sc, cur.id, within)
 }
 
 func (v *Root) recordGlobalFocusRead() {
@@ -164,6 +181,9 @@ func (v *Root) detachFocusSub(sc scopeID, e focusSubEntry) {
 		v.globalFocusReaders = removeScopeID(v.globalFocusReaders, sc)
 		return
 	}
+	if !v.isLive(e.node) {
+		return
+	}
 	var m map[NodeID][]scopeID
 	if e.within {
 		m = v.focusWithinReaders
@@ -173,12 +193,12 @@ func (v *Root) detachFocusSub(sc scopeID, e focusSubEntry) {
 	if m == nil {
 		return
 	}
-	if list, ok := m[e.node]; ok {
+	if list, ok := m[e.node.id]; ok {
 		list = removeScopeID(list, sc)
 		if len(list) == 0 {
-			delete(m, e.node)
+			delete(m, e.node.id)
 		} else {
-			m[e.node] = list
+			m[e.node.id] = list
 		}
 	}
 }
@@ -197,7 +217,7 @@ func (v *Root) detachAllScopeFocusSubs(sc scopeID) {
 func (v *Root) markFocusReadersDirty(list []scopeID) bool {
 	marked := false
 	for _, sc := range list {
-		if sc != 0 && int(sc) < len(v.scopes) && v.scopes[sc].alive {
+		if sc != 0 && int(sc) < len(v.scopes) && v.scopes[sc].alive && !v.scopes[sc].unmounting {
 			v.markScopeDirtyFlag(sc)
 			marked = true
 		}
@@ -271,14 +291,24 @@ func (v *Root) cleanupNodeFocusReaders(id NodeID) {
 	if v == nil || id == 0 {
 		return
 	}
-	if v.focusedNode == id {
+	if v.focused == v.liveHandle(id) {
 		v.notifyFocusTransition(id, 0)
 	}
+	marked := false
 	if len(v.focusReaders) > 0 {
+		if list := v.focusReaders[id]; len(list) > 0 && v.markFocusReadersDirty(list) {
+			marked = true
+		}
 		delete(v.focusReaders, id)
 	}
 	if len(v.focusWithinReaders) > 0 {
+		if list := v.focusWithinReaders[id]; len(list) > 0 && v.markFocusReadersDirty(list) {
+			marked = true
+		}
 		delete(v.focusWithinReaders, id)
+	}
+	if marked && !v.detached.Load() {
+		v.markBuildDirty()
 	}
 }
 
@@ -325,7 +355,7 @@ func (v *Root) nodeTabIndex(id NodeID) int {
 
 func (v *Root) nodeShowsFocus(id NodeID) bool {
 	_, hasTI := v.textInputs[id]
-	return id != 0 && v.focusedNode == id && (v.focusVisible || hasTI)
+	return id != 0 && v.focused == v.liveHandle(id) && (v.focusVisible || hasTI)
 }
 
 func (v *Root) resolveNodeKey(key NodeKey) NodeID {
@@ -358,15 +388,17 @@ func (v *Root) Blur() {
 }
 func (v *Root) FocusedKey() (NodeKey, bool) {
 	v.recordGlobalFocusRead()
-	return nodeKeySafe(v, v.focusedNode), v != nil && v.isNodeFocusable(v.focusedNode)
+	fid := v.focusedID()
+	return nodeKeySafe(v, fid), fid != 0 && v.isNodeFocusable(fid)
 }
 func (c *Ctx) FocusTakesText() bool { return c != nil && c.v.FocusTakesText() }
 func (v *Root) FocusTakesText() bool {
 	v.recordGlobalFocusRead()
-	if v == nil || v.focusedNode == 0 || !v.isNodeFocusable(v.focusedNode) {
+	fid := v.focusedID()
+	if fid == 0 || !v.isNodeFocusable(fid) {
 		return false
 	}
-	opts, ok := v.textInputs[v.focusedNode]
+	opts, ok := v.textInputs[fid]
 	return ok && (opts.Client != nil || opts.NoInputMethod)
 }
 
@@ -393,40 +425,46 @@ func (v *Root) setFocusedNode(next NodeID, opts FocusOpts, visible bool) bool {
 	if next != 0 && !v.isNodeFocusable(next) {
 		return false
 	}
-	prev, prevVis := v.focusedNode, v.focusVisible
-	if prev == next && (next == 0 || prevVis == visible) {
+	prev, prevVis := v.focused, v.focusVisible
+	nextLive := v.liveHandle(next)
+	if prev == nextLive && (next == 0 || prevVis == visible) {
 		if next != 0 && !opts.PreventScroll {
 			v.execScrollIntoViewID(next, ScrollIntoOpts{Margin: EdgeAll(8)})
 		}
 		return false
 	}
-	v.focusedNode, v.focusVisible = next, next != 0 && visible
-	v.notifyFocusTransition(prev, next)
-	if v.surf != nil {
-		var gen uint32
-		if next != 0 {
-			gen = v.hdr(next).Gen
-		}
-		v.surf.SetFocusState(uint64(next), gen, v.focusVisible)
+	prevAlive := v.isLive(prev)
+	v.focused, v.focusVisible = nextLive, next != 0 && visible
+	var prevNotifyID NodeID
+	if prevAlive {
+		prevNotifyID = prev.id
 	}
-	if in := v.nodeInteractIf(prev); in != nil && prev != next {
-		for _, fn := range [2]func(){in.focusNode.OnBlur, in.onBlur} {
-			if fn != nil {
-				fn()
-				if v.focusedNode != next {
-					return true
+	v.notifyFocusTransition(prevNotifyID, next)
+	if v.surf != nil {
+		v.surf.SetFocusState(uint64(nextLive.id), nextLive.gen, v.focusVisible)
+	}
+	if prevAlive && prev != nextLive {
+		if in := v.nodeInteractIf(prev.id); in != nil {
+			for _, fn := range [2]func(){in.focusNode.OnBlur, in.onBlur} {
+				if fn != nil {
+					fn()
+					if v.focused != nextLive {
+						return true
+					}
 				}
 			}
 		}
 	}
-	if in := v.nodeInteractIf(next); in != nil {
-		for _, fn := range [2]func(bool){in.focusNode.OnFocus, in.onFocus} {
-			if fn != nil && v.focusedNode == next {
-				fn(v.focusVisible)
+	if next != 0 && v.focused == nextLive {
+		if in := v.nodeInteractIf(next); in != nil {
+			for _, fn := range [2]func(bool){in.focusNode.OnFocus, in.onFocus} {
+				if fn != nil && v.focused == nextLive {
+					fn(v.focusVisible)
+				}
 			}
 		}
 	}
-	if v.focusedNode == next && next != 0 && !opts.PreventScroll {
+	if v.focused == nextLive && next != 0 && !opts.PreventScroll {
 		v.execScrollIntoViewID(next, ScrollIntoOpts{Margin: EdgeAll(8)})
 	}
 	v.syncShortcutCapture()
@@ -449,7 +487,7 @@ func (v *Root) handlePointerDownFocus(target NodeID) bool {
 			break
 		}
 	}
-	return v.focusedNode != 0 && v.setFocusedNode(0, FocusOpts{Quiet: true, PreventScroll: true}, false)
+	return v.focused.valid() && v.setFocusedNode(0, FocusOpts{Quiet: true, PreventScroll: true}, false)
 }
 
 func (v *Root) isTrapNode(id NodeID) (trap, restore bool) {
@@ -469,6 +507,13 @@ func (v *Root) isTrapNode(id NodeID) (trap, restore bool) {
 	return false, false
 }
 
+func (v *Root) isTrapLive(n liveNode) (trap, restore bool) {
+	if !v.isLive(n) {
+		return false, false
+	}
+	return v.isTrapNode(n.id)
+}
+
 func (v *Root) syncTrapStack(allowRestore bool) {
 	if !v.hasFocusTraps && len(v.trapStack) == 0 {
 		return
@@ -476,7 +521,7 @@ func (v *Root) syncTrapStack(allowRestore bool) {
 	var restoreBuf [4]focusTrapEntry
 	restores, kept := restoreBuf[:0], v.trapStack[:0]
 	for _, ent := range v.trapStack {
-		if ok, restore := v.isTrapNode(ent.trapID); ok {
+		if ok, restore := v.isTrapLive(ent.trap); ok {
 			ent.restoreFocus = restore
 			kept = append(kept, ent)
 		} else if allowRestore && ent.restoreFocus {
@@ -486,11 +531,11 @@ func (v *Root) syncTrapStack(allowRestore bool) {
 	v.trapStack = kept
 	for i := len(restores) - 1; i >= 0; i-- {
 		ent := restores[i]
-		if v.focusedNode != 0 && v.nodeAlive(v.focusedNode) && !v.isDescendantOrEqual(v.focusedNode, ent.trapID) {
+		if v.isLive(v.focused) && (!v.isLive(ent.trap) || !v.isDescendantOrEqual(v.focused.id, ent.trap.id)) {
 			continue
 		}
-		target := ent.restoreID
-		if target != 0 && (!v.nodeAlive(target) || v.hdr(target).Gen != ent.restoreGen || !v.isNodeFocusable(target)) {
+		target := v.liveID(ent.restore)
+		if target != 0 && !v.isNodeFocusable(target) {
 			target = 0
 		}
 		if target == 0 && ent.restoreKey != 0 {
@@ -511,14 +556,23 @@ func (v *Root) syncTrapStack(allowRestore bool) {
 			continue
 		}
 		outTraps = append(outTraps, id)
-		if j := slices.IndexFunc(v.trapStack, func(e focusTrapEntry) bool { return e.trapID == id }); j >= 0 {
+		trapHandle := v.liveHandle(id)
+		if j := slices.IndexFunc(v.trapStack, func(e focusTrapEntry) bool { return e.trap == trapHandle }); j >= 0 {
 			v.trapStack[j].restoreFocus = restore
 		} else {
-			var rGen uint32
-			if v.nodeAlive(v.focusedNode) {
-				rGen = v.hdr(v.focusedNode).Gen
+			var restoreNode liveNode
+			var restoreKey NodeKey
+			if v.isLive(v.focused) {
+				restoreNode = v.focused
+				restoreKey = v.hdr(v.focused.id).Key
 			}
-			v.trapStack = append(v.trapStack, focusTrapEntry{id, v.focusedNode, rGen, nodeKeySafe(v, v.focusedNode), v.focusVisible, restore})
+			v.trapStack = append(v.trapStack, focusTrapEntry{
+				trap:         trapHandle,
+				restore:      restoreNode,
+				restoreKey:   restoreKey,
+				restoreVis:   v.focusVisible,
+				restoreFocus: restore,
+			})
 		}
 	}
 	v.focusTrapNodes = outTraps
@@ -529,8 +583,8 @@ func (v *Root) activeTrapRoot() NodeID {
 	v.syncTrapStack(false)
 	var trapRoot NodeID
 	for i := len(v.trapStack) - 1; i >= 0; i-- {
-		if ok, _ := v.isTrapNode(v.trapStack[i].trapID); ok {
-			trapRoot = v.trapStack[i].trapID
+		if ok, _ := v.isTrapLive(v.trapStack[i].trap); ok {
+			trapRoot = v.trapStack[i].trap.id
 			break
 		}
 	}
@@ -545,7 +599,7 @@ func (v *Root) activeTrapRoot() NodeID {
 
 func (v *Root) handleTabNavigation(reverse bool) bool {
 	trapRoot := v.activeTrapRoot()
-	nextID := v.focus.nextFocusNode(v, trapRoot, v.focusedNode, reverse)
+	nextID := v.focus.nextFocusNode(v, trapRoot, v.focusedID(), reverse)
 	if nextID == 0 {
 		return false
 	}
@@ -554,7 +608,7 @@ func (v *Root) handleTabNavigation(reverse bool) bool {
 
 func (v *Root) reconcileFocusState() {
 	v.syncTrapStack(true)
-	if v.focusedNode != 0 && !v.isNodeFocusable(v.focusedNode) {
+	if v.focused.valid() && (!v.isLive(v.focused) || !v.isNodeFocusable(v.focused.id)) {
 		v.setFocusedNode(0, FocusOpts{Quiet: true, PreventScroll: true}, false)
 		return
 	}
@@ -568,7 +622,7 @@ func (v *Root) isShortcutCaptureActive() bool {
 	hasCap := func(in *interactNodeState) bool {
 		return in != nil && in.hasFocusNode && in.focusNode.CaptureShortcuts
 	}
-	for cur := v.focusedNode; cur != 0 && v.nodeAlive(cur); cur = v.hdr(cur).Parent {
+	for cur := v.focusedID(); cur != 0 && v.nodeAlive(cur); cur = v.hdr(cur).Parent {
 		if v.hdr(cur).Flags&nodeFlagHidden == 0 && hasCap(v.nodeInteractIf(cur)) {
 			return true
 		}
@@ -633,6 +687,7 @@ type focusScope struct {
 	count0, countPos int32
 	parent           scopeID
 	parentSegIdx     uint32
+	gen              uint32
 	dirty, built     bool
 }
 type focusWalkFrame struct {
@@ -660,10 +715,33 @@ func (f *focusOrderIndex) reset() {
 	for i := range f.scopes {
 		sc := &f.scopes[i]
 		sc.segs, sc.blocks, sc.traps = sc.segs[:0], sc.blocks[:0], sc.traps[:0]
-		sc.count0, sc.countPos, sc.parent, sc.parentSegIdx, sc.dirty, sc.built = 0, 0, 0, 0, false, false
+		sc.count0, sc.countPos, sc.parent, sc.parentSegIdx, sc.gen, sc.dirty, sc.built = 0, 0, 0, 0, 0, false, false
 	}
 	f.dirtyScopes, f.walkStack, f.posCheckScratch, f.posCache = f.dirtyScopes[:0], f.walkStack[:0], f.posCheckScratch[:0], f.posCache[:0]
 	f.rootNode, f.posEpoch, f.cachedTrapRoot, f.lastPosIdx, f.initialized = 0, f.posEpoch+1, 0, -1, false
+}
+
+func (f *focusOrderIndex) clearScopeSlot(scID scopeID) {
+	if scID == 0 || int(scID) >= len(f.scopes) {
+		return
+	}
+	sc := &f.scopes[scID]
+	for _, seg := range sc.segs {
+		if seg.childScope != 0 && int(seg.childScope) < len(f.scopes) && f.scopes[seg.childScope].parent == scID {
+			f.scopes[seg.childScope].parent = 0
+			f.scopes[seg.childScope].parentSegIdx = 0
+		}
+	}
+	if sc.countPos > 0 {
+		f.posEpoch++
+	}
+	sc.segs = sc.segs[:0]
+	sc.blocks = sc.blocks[:0]
+	sc.traps = sc.traps[:0]
+	sc.count0, sc.countPos = 0, 0
+	sc.parent, sc.parentSegIdx = 0, 0
+	sc.gen = 0
+	sc.dirty, sc.built = false, false
 }
 func (f *focusOrderIndex) ensureScope(scID scopeID) {
 	if int(scID) >= len(f.scopes) {
@@ -717,16 +795,18 @@ func (v *Root) focusUnmountNode(id NodeID) {
 	}
 	hdr := v.hdr(id)
 	if hdr.OwnedScope != 0 && int(hdr.OwnedScope) < len(f.scopes) {
-		sc := &f.scopes[hdr.OwnedScope]
-		sc.dirty = false
-		if sc.parent != 0 {
-			f.markScopeDirty(sc.parent)
+		oldParent := f.scopes[hdr.OwnedScope].parent
+		f.clearScopeSlot(hdr.OwnedScope)
+		if oldParent != 0 && int(oldParent) < len(v.scopes) && v.scopes[oldParent].alive && !v.scopes[oldParent].unmounting {
+			f.markScopeDirty(oldParent)
 		}
 	}
 	if hdr.Scope != 0 {
-		f.markScopeDirty(hdr.Scope)
-	} else {
-		f.markScopeDirty(v.focusScopeForNode(hdr.Parent))
+		if int(hdr.Scope) < len(v.scopes) && v.scopes[hdr.Scope].alive && !v.scopes[hdr.Scope].unmounting {
+			f.markScopeDirty(hdr.Scope)
+		}
+	} else if pSc := v.focusScopeForNode(hdr.Parent); pSc != 0 && !v.scopes[pSc].unmounting {
+		f.markScopeDirty(pSc)
 	}
 }
 
@@ -791,8 +871,9 @@ func (f *focusOrderIndex) rebuildScope(v *Root, scID scopeID) {
 		appendScopePosSegs(sc, &f.posCheckScratch)
 	}
 	for _, seg := range sc.segs {
-		if seg.childScope != 0 && int(seg.childScope) < len(f.scopes) {
+		if seg.childScope != 0 && int(seg.childScope) < len(f.scopes) && f.scopes[seg.childScope].parent == scID {
 			f.scopes[seg.childScope].parent = 0
+			f.scopes[seg.childScope].parentSegIdx = 0
 		}
 	}
 	sc.segs = sc.segs[:0]
@@ -830,7 +911,7 @@ func (f *focusOrderIndex) rebuildScope(v *Root, scID scopeID) {
 					cs := &f.scopes[chSc]
 					cs.parent = scID
 					cs.parentSegIdx = idx
-					if !cs.built {
+					if !cs.built || cs.gen != v.scopes[chSc].gen {
 						f.markScopeDirty(chSc)
 					}
 					continue
@@ -878,13 +959,19 @@ func (f *focusOrderIndex) rebuildScope(v *Root, scID scopeID) {
 		sc.blocks[b] = focusBlock{count0: b0, countPos: bPos, posMask: mask}
 		tot0, totPos = tot0+b0, totPos+bPos
 	}
-	sc.count0, sc.countPos, sc.built, sc.dirty = tot0, totPos, true, false
+	sc.count0, sc.countPos, sc.gen, sc.built, sc.dirty = tot0, totPos, ss.gen, true, false
 	if oldPos != totPos || (totPos > 0 && !sameScopePosSegs(sc, f.posCheckScratch)) {
 		f.posEpoch++
 	}
 	if d0, dPos := tot0-old0, totPos-oldPos; d0 != 0 || dPos != 0 {
 		for cur, p, segIdx := scID, sc.parent, sc.parentSegIdx; p != 0; {
+			if int(p) >= len(f.scopes) || int(p) >= len(v.scopes) || !v.scopes[p].alive {
+				break
+			}
 			ps := &f.scopes[p]
+			if !ps.built || ps.dirty || int(segIdx) >= len(ps.segs) || ps.segs[segIdx].childScope != cur || int(segIdx>>focusBlockShift) >= len(ps.blocks) {
+				break
+			}
 			blk := &ps.blocks[segIdx>>focusBlockShift]
 			blk.count0, blk.countPos = blk.count0+d0, blk.countPos+dPos
 			bit := uint64(1) << uint(segIdx&(focusBlockSize-1))
@@ -1087,7 +1174,7 @@ func (f *focusOrderIndex) nextFocusNode(v *Root, trapRoot, focused NodeID, rever
 	var trapSc scopeID
 	var trapStart, trapEnd uint32
 	if owned := v.hdr(trapRoot).OwnedScope; owned != 0 {
-		if int(owned) >= len(f.scopes) || !f.scopes[owned].built {
+		if int(owned) >= len(f.scopes) || !f.scopes[owned].built || f.scopes[owned].gen != v.scopes[owned].gen {
 			return 0
 		}
 		trapSc, trapStart, trapEnd = owned, 0, uint32(len(f.scopes[owned].segs))

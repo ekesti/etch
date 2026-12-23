@@ -63,12 +63,11 @@ func (s *ScrollState) ensureChannels(v *Root, withProgress bool) {
 }
 
 func (s *ScrollState) releaseLocked() {
-	if s.v != nil && s.v.surf != nil {
+	if s.v != nil {
 		for _, arr := range [3][2]rt.ChannelID{s.ch, s.normCh, s.progCh} {
 			for _, ch := range arr {
 				if ch.Valid() {
-					s.v.unregisterDrivenChan(ch)
-					s.v.surf.ReleaseChannel(ch)
+					s.v.releaseChannelFull(ch)
 				}
 			}
 		}

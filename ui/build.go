@@ -43,10 +43,15 @@ func (v *Root) buildDirty() {
 		for len(v.scopes) <= 1 {
 			v.scopes = append(v.scopes, scopeSlot{})
 		}
+		rootGen := v.scopes[1].gen + 1
+		if rootGen == 0 {
+			rootGen = 1
+		}
 		v.scopes[1] = scopeSlot{
 			alive: true,
 			dirty: true,
 			depth: 0,
+			gen:   rootGen,
 			node:  v.rootNode,
 			fn:    v.rootFn,
 			key:   v.hdr(v.rootNode).Key,
@@ -255,14 +260,8 @@ func (v *Root) runScopeBuild(c *Ctx, scID scopeID, force bool) {
 			if ss.motions[i].used {
 				out = append(out, ss.motions[i])
 			} else {
-				ch := ss.motions[i].ch
-				if ch.Valid() {
-					v.clearSettleScope(ch)
-					v.unregisterDrivenChan(ch)
-					v.clearSettleCallback(ch)
-					if v.surf != nil {
-						v.surf.ReleaseChannel(ch)
-					}
+				if ch := ss.motions[i].ch; ch.Valid() {
+					v.releaseChannelFull(ch)
 				}
 			}
 		}

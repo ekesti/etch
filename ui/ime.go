@@ -17,14 +17,14 @@ type TextInputOpts struct {
 type viewTextInputClient struct {
 	input.TextInputClient
 	v         *Root
-	id        NodeID
+	node      liveNode
 	translate bool
 }
 
 func (c *viewTextInputClient) ReplaceText(r *input.TextRange, text string) {
 	if c.v != nil && !c.v.detached.Load() {
-		target := c.id
-		if target == 0 || !c.v.nodeAlive(target) {
+		target := c.v.liveID(c.node)
+		if target == 0 {
 			target = c.v.defaultKeyTarget()
 		}
 		ev := osinput.SurfaceEvent{Kind: osinput.TextInput, Text: text}
@@ -48,9 +48,11 @@ func (c *viewTextInputClient) UnmarkText() {
 	c.v.SyncTextInput()
 }
 func (c *viewTextInputClient) worldOff() (float64, float64) {
-	if c.translate && c.v != nil && c.id != 0 {
-		wx, wy := c.v.nodeWorldOrigin(c.id)
-		return float64(wx), float64(wy)
+	if c.translate && c.v != nil {
+		if id := c.v.liveID(c.node); id != 0 {
+			wx, wy := c.v.nodeWorldOrigin(id)
+			return float64(wx), float64(wy)
+		}
 	}
 	return 0, 0
 }
@@ -59,9 +61,13 @@ func (c *viewTextInputClient) BoundsForRange(r input.TextRange) (geom.RectF, inp
 	if !ok {
 		return rect, actual, false
 	}
-	if c.translate && c.v != nil && c.id != 0 {
+	if c.translate && c.v != nil {
+		id := c.v.liveID(c.node)
+		if id == 0 {
+			return geom.RectF{}, input.TextRange{}, false
+		}
 		if c.v.surf != nil {
-			if pr, okP := c.v.surf.ProjectNodeRect(uint64(c.id), c.v.hdr(c.id).Gen, rect); okP {
+			if pr, okP := c.v.surf.ProjectNodeRect(uint64(id), c.node.gen, rect); okP {
 				return pr, actual, true
 			}
 		}
@@ -72,9 +78,13 @@ func (c *viewTextInputClient) BoundsForRange(r input.TextRange) (geom.RectF, inp
 }
 func (c *viewTextInputClient) IndexForPoint(x, y float64) (int, bool) {
 	lx, ly := x, y
-	if c.translate && c.v != nil && c.id != 0 {
+	if c.translate && c.v != nil {
+		id := c.v.liveID(c.node)
+		if id == 0 {
+			return 0, false
+		}
 		if c.v.surf != nil {
-			if wx, wy, okW := c.v.surf.WorldToLocalNode(uint64(c.id), x, y); okW {
+			if wx, wy, okW := c.v.surf.WorldToLocalNode(uint64(id), x, y); okW {
 				lx, ly = wx, wy
 				return c.TextInputClient.IndexForPoint(lx, ly)
 			}
@@ -111,7 +121,7 @@ func (v *Root) clearTextInputState() {
 	if !v.imeActive && (!v.hasLastTextInput || !v.lastTextInput.Active) {
 		return
 	}
-	v.imeActive, v.imeNode = false, 0
+	v.imeActive, v.imeNode, v.imeClient = false, liveNode{}, nil
 	v.imeComp.Reset()
 	v.pushSurfaceTextInput(input.TextInputState{Active: false})
 }
@@ -124,17 +134,18 @@ func (v *Root) syncTextInput() {
 		v.clearTextInputState()
 		return
 	}
-	id := v.focusedNode
+	id := v.focusedID()
 	opts, ok := v.textInputs[id]
 	if id == 0 || !v.isNodeFocusable(id) || !ok || (opts.Client == nil && !opts.NoInputMethod) {
 		v.clearTextInputState()
 		return
 	}
-	if v.imeNode != id {
+	node := v.focused
+	if v.imeNode != node {
 		v.imeComp.Reset()
 	}
 	if opts.Client == nil {
-		v.imeActive, v.imeNode, v.imeClient = true, id, nil
+		v.imeActive, v.imeNode, v.imeClient = true, node, nil
 		v.pushSurfaceTextInput(input.TextInputState{Active: true, Purpose: opts.Purpose, NoInputMethod: true})
 		return
 	}
@@ -147,26 +158,27 @@ func (v *Root) syncTextInput() {
 		caretRect = caretFallback
 	}
 	if !opts.CaretInWindow {
-		if pr, okP := v.surf.ProjectNodeRect(uint64(id), v.hdr(id).Gen, caretRect); okP {
+		if pr, okP := v.surf.ProjectNodeRect(uint64(id), node.gen, caretRect); okP {
 			caretRect = pr
 		} else {
 			wx, wy := v.nodeWorldOrigin(id)
 			caretRect.X, caretRect.Y = caretRect.X+float64(wx), caretRect.Y+float64(wy)
 		}
 	}
-	v.imeActive, v.imeNode = true, id
+	v.imeActive, v.imeNode = true, node
 	wantTranslate := !opts.CaretInWindow
-	if v.imeClient == nil || v.imeClient.id != id || v.imeClient.TextInputClient != client || v.imeClient.translate != wantTranslate {
-		v.imeClient = &viewTextInputClient{TextInputClient: client, v: v, id: id, translate: wantTranslate}
+	if v.imeClient == nil || v.imeClient.node != node || v.imeClient.TextInputClient != client || v.imeClient.translate != wantTranslate {
+		v.imeClient = &viewTextInputClient{TextInputClient: client, v: v, node: node, translate: wantTranslate}
 	}
 	v.pushSurfaceTextInput(input.TextInputState{Active: true, Purpose: opts.Purpose, Caret: caretRect, Text: tc.Text, Start: tc.Start, End: tc.End, Client: v.imeClient, NoInputMethod: opts.NoInputMethod})
 }
 
 func (v *Root) focusedTextClient() (input.TextInputClient, bool) {
-	if v.focusedNode == 0 || !v.isNodeFocusable(v.focusedNode) {
+	id := v.focusedID()
+	if id == 0 || !v.isNodeFocusable(id) {
 		return nil, false
 	}
-	opts, ok := v.textInputs[v.focusedNode]
+	opts, ok := v.textInputs[id]
 	return opts.Client, ok && opts.Client != nil
 }
 

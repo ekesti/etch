@@ -96,7 +96,7 @@ func (h Node) TextStyle(s TextStyle) Node {
 }
 
 func (h Node) updateTextStyle(fn func(*TextStyle)) Node {
-	if h.id != 0 && h.c != nil && h.c.v != nil && fn != nil && h.c.v.hdr(h.id).Kind == nodeText {
+	if h.ok() && fn != nil && h.c.v.hdr(h.id).Kind == nodeText {
 		if tx := h.c.v.nodeText(h.id); tx != nil {
 			s := tx.style
 			fn(&s)

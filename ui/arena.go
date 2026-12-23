@@ -72,6 +72,35 @@ func (v *Root) nodeAlive(id NodeID) bool {
 	return v != nil && id != 0 && int(id) < v.headers.n && v.hdr(id).isAlive()
 }
 
+func (v *Root) liveHandle(id NodeID) liveNode {
+	if !v.nodeAlive(id) {
+		return liveNode{}
+	}
+	return liveNode{id: id, gen: v.hdr(id).Gen}
+}
+
+func (v *Root) isLive(n liveNode) bool {
+	return v != nil && n.id != 0 && int(n.id) < v.headers.n && v.hdr(n.id).isAlive() && v.hdr(n.id).Gen == n.gen
+}
+
+func (v *Root) liveID(n liveNode) NodeID {
+	if !v.isLive(n) {
+		return 0
+	}
+	return n.id
+}
+
+func (v *Root) focusedID() NodeID {
+	if v == nil || !v.isLive(v.focused) {
+		return 0
+	}
+	return v.focused.id
+}
+
+func (v *Root) scopeAliveGen(sc scopeID, gen uint32) bool {
+	return v != nil && sc != 0 && int(sc) < len(v.scopes) && v.scopes[sc].alive && v.scopes[sc].gen == gen
+}
+
 func (v *Root) markScopeDirtyFlag(scID scopeID) {
 	if int(scID) >= len(v.scopes) || !v.scopes[scID].alive {
 		return
@@ -237,7 +266,14 @@ func (v *Root) allocScope() scopeID {
 		id = scopeID(len(v.scopes))
 		v.scopes = append(v.scopes, scopeSlot{})
 	}
-	v.scopes[id] = scopeSlot{alive: true, dirty: true}
+	gen := v.scopes[id].gen + 1
+	if gen == 0 {
+		gen = 1
+	}
+	v.scopes[id] = scopeSlot{alive: true, dirty: true, gen: gen}
+	if v.focus.initialized && int(id) < len(v.focus.scopes) {
+		v.focus.clearScopeSlot(id)
+	}
 	v.liveScopes++
 	return id
 }

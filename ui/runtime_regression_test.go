@@ -75,8 +75,8 @@ func TestFocusTrapReentrantSyncAndRecycledRestoreID(t *testing.T) {
 	outerTrapID := v.hdr(outerID).Parent
 	trigID := v.resolveNodeKey(trigKey)
 	v.trapStack = append(v.trapStack,
-		focusTrapEntry{trapID: outerTrapID, restoreID: trigID, restoreGen: v.hdr(trigID).Gen, restoreKey: trigKey, restoreVis: true, restoreFocus: true},
-		focusTrapEntry{trapID: outerID, restoreID: outerTrapID, restoreGen: v.hdr(outerTrapID).Gen, restoreVis: true, restoreFocus: true},
+		focusTrapEntry{trap: v.liveHandle(outerTrapID), restore: v.liveHandle(trigID), restoreKey: trigKey, restoreVis: true, restoreFocus: true},
+		focusTrapEntry{trap: v.liveHandle(outerID), restore: v.liveHandle(outerTrapID), restoreVis: true, restoreFocus: true},
 	)
 
 	// Close BOTH traps simultaneously: previously popped inner, called setFocusedNode -> re-entrant
@@ -133,7 +133,7 @@ func TestFocusTrapReentrantSyncAndRecycledRestoreID(t *testing.T) {
 	showTrap2.Set(false)
 	v2.rebuildFrame()
 	v2.reconcileFocusState()
-	if recycledID == origID && v2.hdr(recycledID).Gen != origGen && v2.focusedNode == recycledID {
+	if recycledID == origID && v2.hdr(recycledID).Gen != origGen && v2.focusedID() == recycledID {
 		t.Fatalf("recycled node %d (gen %d != %d) hijacked restored focus", recycledID, v2.hdr(recycledID).Gen, origGen)
 	}
 }

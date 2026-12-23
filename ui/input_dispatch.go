@@ -267,7 +267,7 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 		v.dispatchOutsidePress(target, ev)
 		v.pressedChain = v.pressedChain[:0]
 		for cur := target; ev.Button == 0 && cur != 0 && v.nodeAlive(cur); cur = v.hdr(cur).Parent {
-			v.pressedChain = append(v.pressedChain, cur)
+			v.pressedChain = append(v.pressedChain, v.liveHandle(cur))
 		}
 		handled, prevented := v.dispatchInputPath(target, ev, false)
 		if ev.Button == 0 && !prevented {
@@ -289,7 +289,7 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 	case input.PointerCancel, input.SurfaceBlur:
 		var downTarget NodeID
 		if len(v.pressedChain) > 0 {
-			downTarget = v.pressedChain[0]
+			downTarget = v.liveID(v.pressedChain[0])
 		}
 		v.pressedChain = v.pressedChain[:0]
 		capTarget := v.capturedNodeID()
@@ -315,9 +315,9 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 		return input.OutcomeHandled
 	case input.SurfaceFocus:
 		v.windowFocused = true
-		if v.focusedNode != 0 && v.isNodeFocusable(v.focusedNode) {
+		if fid := v.focusedID(); fid != 0 && v.isNodeFocusable(fid) {
 			if v.surf != nil {
-				v.surf.SetFocusState(uint64(v.focusedNode), v.hdr(v.focusedNode).Gen, v.focusVisible)
+				v.surf.SetFocusState(uint64(fid), v.focused.gen, v.focusVisible)
 			}
 			v.syncTextInput()
 		} else if v.surf != nil {
@@ -464,7 +464,7 @@ func (v *Root) handlePointerUpEvent(ev input.SurfaceEvent, lh hit.RouterResult, 
 	var downTarget NodeID
 	if ev.Button == 0 {
 		if len(v.pressedChain) > 0 {
-			downTarget = v.pressedChain[0]
+			downTarget = v.liveID(v.pressedChain[0])
 		}
 		v.pressedChain = v.pressedChain[:0]
 		if v.activeDrag.state.Active {
@@ -513,7 +513,8 @@ func (v *Root) handlePointerUpEvent(ev input.SurfaceEvent, lh hit.RouterResult, 
 }
 
 func (v *Root) syncTextInputIfFocused() {
-	if v.imeActive || (v.focusedNode != 0 && v.hdr(v.focusedNode).Flags&nodeFlagTextInput != 0) {
+	fid := v.focusedID()
+	if v.imeActive || (fid != 0 && v.hdr(fid).Flags&nodeFlagTextInput != 0) {
 		v.syncTextInput()
 	}
 }
@@ -575,11 +576,12 @@ func (v *Root) dispatchWindowShortcut(ev input.SurfaceEvent) bool {
 		if takesText && !s.opts.AllowInTextInput {
 			continue
 		}
-		if s.node != 0 {
-			if !v.nodeAlive(s.node) || !v.isNodeVisibleInTree(s.node) || v.isNodeDisabled(s.node) {
+		if s.node.valid() {
+			nid := v.liveID(s.node)
+			if nid == 0 || !v.isNodeVisibleInTree(nid) || v.isNodeDisabled(nid) {
 				continue
 			}
-			if topModal != nil && !s.opts.ModalExempt && !v.isDescendantOrEqual(s.node, topModal.node) && !v.isInModalExemptPortal(s.node) {
+			if topModal != nil && !s.opts.ModalExempt && !v.isDescendantOrEqual(nid, topModal.node) && !v.isInModalExemptPortal(nid) {
 				continue
 			}
 		} else if topModal != nil && !s.opts.ModalExempt {
@@ -645,8 +647,8 @@ func (v *Root) defaultKeyTarget() NodeID {
 	allowed := func(id NodeID) bool {
 		return v.nodeAlive(id) && v.isNodeVisibleInTree(id) && (topModal == nil || v.isDescendantOrEqual(id, topModal.node) || v.isInModalExemptPortal(id))
 	}
-	if allowed(v.focusedNode) {
-		return v.focusedNode
+	if fid := v.focusedID(); allowed(fid) {
+		return fid
 	}
 	if v.surf != nil && v.surf.Router() != nil {
 		if fid := v.resolveLiveNode(v.surf.Router().Focused(), 0); allowed(fid) {

@@ -69,18 +69,18 @@ type DragState struct {
 
 type pendingDragReq struct {
 	armed          bool
-	sourceID       NodeID
+	source         liveNode
 	startX, startY float64
 	downEv         input.SurfaceEvent
 }
 
 type activeDragSession struct {
-	seq                   uint64
-	state                 DragState
-	sourceID, hoverTarget NodeID
-	formats               []transfer.Format
-	onEnd                 func(transfer.Result)
-	preview               func(*Ctx)
+	seq           uint64
+	state         DragState
+	source, hover liveNode
+	formats       []transfer.Format
+	onEnd         func(transfer.Result)
+	preview       func(*Ctx)
 }
 
 func (c *Ctx) ActiveDrag() (DragState, bool) {
@@ -127,7 +127,7 @@ func (v *Root) armPendingDrag(hitID NodeID, ev input.SurfaceEvent) {
 	v.pendingDrag = pendingDragReq{}
 	for cur := hitID; ev.Button == 0 && cur != 0 && v.nodeAlive(cur); cur = v.hdr(cur).Parent {
 		if ds, ok := v.dragSources[cur]; ok && ds.OnDragStart != nil {
-			v.pendingDrag = pendingDragReq{true, cur, ev.X, ev.Y, ev}
+			v.pendingDrag = pendingDragReq{true, v.liveHandle(cur), ev.X, ev.Y, ev}
 			return
 		}
 		in := v.nodeInteractIf(cur)
@@ -145,9 +145,9 @@ func (v *Root) maybeStartDragOnMove(ev input.SurfaceEvent, dropHits []rt.DropHit
 	if !v.pendingDrag.armed || v.activeDrag.state.Active {
 		return false
 	}
-	srcID := v.pendingDrag.sourceID
+	srcID := v.liveID(v.pendingDrag.source)
 	ds, ok := v.dragSources[srcID]
-	if !v.nodeAlive(srcID) || !ok || ds.OnDragStart == nil {
+	if srcID == 0 || !ok || ds.OnDragStart == nil {
 		v.clearPendingDrag()
 		return false
 	}
@@ -168,7 +168,7 @@ func (v *Root) maybeStartDragOnMove(ev input.SurfaceEvent, dropHits []rt.DropHit
 	payload.Operations = cmp.Or(payload.Operations, transfer.Copy)
 	v.dragSeq++
 	seq := v.dragSeq
-	v.activeDrag = activeDragSession{seq: seq, sourceID: srcID, formats: payload.Data.Formats(), onEnd: ds.OnDragEnd, preview: ds.Preview, state: DragState{true, nodeKeySafe(v, srcID), float32(ev.X), float32(ev.Y), payload, 0}}
+	v.activeDrag = activeDragSession{seq: seq, source: v.liveHandle(srcID), formats: payload.Data.Formats(), onEnd: ds.OnDragEnd, preview: ds.Preview, state: DragState{true, nodeKeySafe(v, srcID), float32(ev.X), float32(ev.Y), payload, 0}}
 	v.setCapturedNode(srcID)
 	if payload.Native {
 		previewPix, previewW, previewH := dragPreviewBGRA(payload.Preview)
@@ -254,22 +254,27 @@ func (v *Root) findMatchingDropTarget(wx, wy float32, formats []transfer.Format,
 	return 0, 0, 0
 }
 
-func (v *Root) callDragLeave(id NodeID) {
-	if dt, ok := v.dropTargets[id]; id != 0 && ok && dt.OnDragLeave != nil {
+func (v *Root) callDragLeave(target liveNode) {
+	id := v.liveID(target)
+	if id == 0 {
+		return
+	}
+	if dt, ok := v.dropTargets[id]; ok && dt.OnDragLeave != nil {
 		dt.OnDragLeave()
 	}
 }
 
-func (v *Root) negotiateDrop(hoverNode *NodeID, next NodeID, de *DragEvent, isDrop bool) (transfer.Operation, bool) {
-	if next == 0 {
+func (v *Root) negotiateDrop(hoverNode *liveNode, next NodeID, de *DragEvent, isDrop bool) (transfer.Operation, bool) {
+	nextLive := v.liveHandle(next)
+	if !nextLive.valid() {
 		v.callDragLeave(*hoverNode)
-		*hoverNode = 0
+		*hoverNode = liveNode{}
 		return transfer.None, false
 	}
 	dt := v.dropTargets[next]
-	if !isDrop && *hoverNode != next {
+	if !isDrop && *hoverNode != nextLive {
 		v.callDragLeave(*hoverNode)
-		*hoverNode = next
+		*hoverNode = nextLive
 		if dt.OnDragEnter != nil {
 			dt.OnDragEnter(de)
 		}
@@ -281,9 +286,9 @@ func (v *Root) negotiateDrop(hoverNode *NodeID, next NodeID, de *DragEvent, isDr
 	if !isDrop {
 		return eff, eff != transfer.None
 	}
-	*hoverNode = 0
+	*hoverNode = liveNode{}
 	if de.Effect = eff; (dt.OnDragOver != nil && eff == transfer.None) || (dt.OnDrop != nil && !dt.OnDrop(de)) {
-		v.callDragLeave(next)
+		v.callDragLeave(nextLive)
 		return transfer.None, false
 	}
 	if de.Effect == transfer.None {
@@ -301,17 +306,18 @@ func (v *Root) stepInternalDrag(ev input.SurfaceEvent, isDrop bool, dropHits []r
 	if next == 0 {
 		lx, ly = 0, 0
 	}
+	nextLive := v.liveHandle(next)
 	de := DragEvent{lx, ly, wx, wy, p.Data, p.Local, v.activeDrag.formats, nil, p.Operations.Allowed(), 0}
-	if !isDrop || wx != v.activeDrag.state.WindowX || wy != v.activeDrag.state.WindowY || next != v.activeDrag.hoverTarget {
+	if !isDrop || wx != v.activeDrag.state.WindowX || wy != v.activeDrag.state.WindowY || nextLive != v.activeDrag.hover {
 		v.activeDrag.state.WindowX, v.activeDrag.state.WindowY = wx, wy
 		if v.activeDrag.preview != nil && v.surf != nil && v.dragChX.Valid() {
 			v.surf.SetChannel(v.dragChX, wx-float32(p.HotX))
 			v.surf.SetChannel(v.dragChY, wy-float32(p.HotY))
 		}
-		v.activeDrag.state.Effect, _ = v.negotiateDrop(&v.activeDrag.hoverTarget, next, &de, false)
+		v.activeDrag.state.Effect, _ = v.negotiateDrop(&v.activeDrag.hover, next, &de, false)
 	}
 	if isDrop {
-		eff, _ := v.negotiateDrop(&v.activeDrag.hoverTarget, v.activeDrag.hoverTarget, &de, true)
+		eff, _ := v.negotiateDrop(&v.activeDrag.hover, v.liveID(v.activeDrag.hover), &de, true)
 		v.endActiveDrag(transfer.Result{Operation: eff}, false)
 	} else if v.surf != nil && v.dragInAutoScrollZone() {
 		v.surf.RequestPacedFrame()
@@ -441,7 +447,7 @@ func (v *Root) endActiveDrag(res transfer.Result, cancelNative bool) {
 		})
 	}
 	if res.Canceled {
-		v.callDragLeave(v.activeDrag.hoverTarget)
+		v.callDragLeave(v.activeDrag.hover)
 	}
 	onEnd, hadPreview := v.activeDrag.onEnd, v.activeDrag.preview != nil
 	v.activeDrag = activeDragSession{}
@@ -454,7 +460,7 @@ func (v *Root) endActiveDrag(res transfer.Result, cancelNative bool) {
 
 func (v *Root) handleExternalDragEvent(ev input.SurfaceEvent, dropHits []rt.DropHit) input.EventOutcome {
 	if ev.Kind == input.DataDragLeave || ev.Kind == input.FileDragLeave {
-		if v.osDropTarget != 0 {
+		if v.osDropTarget.valid() {
 			_, _ = v.negotiateDrop(&v.osDropTarget, 0, nil, false)
 			return input.OutcomeHandled
 		}

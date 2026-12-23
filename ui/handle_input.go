@@ -243,7 +243,7 @@ type shortcutEntry struct {
 	key    input.Key
 	mods   input.Modifiers
 	fn     func()
-	node   NodeID
+	node   liveNode
 	opts   ShortcutOpts
 	active bool
 }
@@ -272,7 +272,7 @@ func OnWindowShortcut(c *Ctx, key input.Key, mods input.Modifiers, fn func(), op
 		e.active = true
 		c.v.shortcuts = append(c.v.shortcuts, e)
 	})
-	ent.key, ent.mods, ent.fn, ent.node, ent.opts = key, mods, fn, c.curParent, o
+	ent.key, ent.mods, ent.fn, ent.node, ent.opts = key, mods, fn, c.v.liveHandle(c.curParent), o
 }
 func (h Node) HitSlop(e Edge) Node {
 	if h.ok() {

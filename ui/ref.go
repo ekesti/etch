@@ -53,7 +53,7 @@ func (r *Ref) nodeID() NodeID {
 // draw requests, and layout bounds queries. Binding the same Ref to multiple live
 // nodes in one build pass emits a duplicate_ref warning in dev/uitest builds.
 func (h Node) Ref(r *Ref) Node {
-	if h.id == 0 || r == nil || h.c == nil || h.c.v == nil {
+	if !h.ok() || r == nil {
 		return h
 	}
 	v := h.c.v
@@ -150,7 +150,7 @@ func (r *Ref) blurInline() {
 		return
 	}
 	v := r.v.Load()
-	if v.focusedNode == id {
+	if v.focusedID() == id {
 		v.Blur()
 	}
 }
@@ -170,7 +170,7 @@ func (r *Ref) IsFocused(c *Ctx) bool {
 		return false
 	}
 	v := r.v.Load()
-	return v.focusedNode == id && v.isNodeFocusable(id)
+	return v.focusedID() == id && v.isNodeFocusable(id)
 }
 
 // IsFocusVisible reports whether the node bound to r should display keyboard focus rings.
@@ -198,10 +198,11 @@ func (r *Ref) FocusWithin(c *Ctx) bool {
 		return false
 	}
 	v := r.v.Load()
-	if v.focusedNode == 0 || !v.isNodeFocusable(v.focusedNode) {
+	fid := v.focusedID()
+	if fid == 0 || !v.isNodeFocusable(fid) {
 		return false
 	}
-	return v.isLogicalDescendantOrEqual(v.focusedNode, id)
+	return v.isLogicalDescendantOrEqual(fid, id)
 }
 
 // ScrollIntoView reveals the node bound to r through ancestor Scroll containers.

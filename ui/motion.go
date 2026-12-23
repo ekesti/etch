@@ -131,7 +131,14 @@ func (c *Ctx) acquireMotionSlot(kind rt.ChannelKind, initial float32) (*motionSl
 	ss.motionCursor = idx + 1
 	sl := &ss.motions[idx]
 	sl.used = true
-	if !sl.ch.Valid() {
+	if sl.ch.Valid() && sl.kind != kind {
+		v.releaseChannelFull(sl.ch)
+		*sl = motionSlot{key: sl.key, kind: kind, curVal: initial, used: true}
+		if v.surf != nil {
+			sl.ch = v.surf.CreateChannel(kind, initial)
+		}
+		isNew = true
+	} else if !sl.ch.Valid() {
 		if v.surf != nil {
 			sl.ch = v.surf.CreateChannel(kind, initial)
 		}

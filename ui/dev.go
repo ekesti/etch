@@ -88,6 +88,7 @@ type viewDevState struct {
 	ctlAttached      atomic.Bool
 	callsitesEnabled atomic.Bool
 	hasCallsites     atomic.Bool
+	hasScopeData     atomic.Bool
 	forceFullRebuild atomic.Bool
 	callsites        map[NodeID]string
 	scopeTriggers    map[scopeID]string
@@ -317,7 +318,9 @@ func (v *Root) buildDevNodeInfo(id NodeID) DevNodeInfo {
 			callsite = v.dev.callsites[id]
 		}
 		if v.dev.overrides != nil {
-			ovActive = v.dev.overrides[id] != nil
+			if ov := v.dev.overrides[id]; ov != nil && ov.node == v.liveHandle(id) {
+				ovActive = true
+			}
 		}
 		v.dev.mu.Unlock()
 		if h.OwnedScope != 0 {
@@ -353,7 +356,7 @@ func (v *Root) buildDevNodeInfo(id NodeID) DevNodeInfo {
 		Portal:         h.Flags&nodeFlagPortal != 0,
 		ScopeID:        uint32(scopeIDVal),
 		SegmentID:      segID,
-		Focused:        v.focusedNode == id,
+		Focused:        v.focusedID() == id,
 		Hovered:        hovered,
 		Pressed:        pressed,
 		Disabled:       v.isNodeDisabled(id),

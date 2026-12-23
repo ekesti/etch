@@ -58,7 +58,7 @@ func (v *Root) setDrawCallback(id NodeID, over bool, fn func(*Canvas, geom.RectF
 
 // Draw attaches a custom GPU drawing callback rendered before h's children.
 func (h Node) Draw(fn func(*Canvas, geom.RectF)) Node {
-	if h.id == 0 || h.c == nil || h.c.v == nil {
+	if !h.ok() {
 		return h
 	}
 	h.c.v.setDrawCallback(h.id, false, fn)
@@ -67,7 +67,7 @@ func (h Node) Draw(fn func(*Canvas, geom.RectF)) Node {
 
 // DrawOver attaches a custom GPU overlay callback rendered after h's children (within h's clip/layer).
 func (h Node) DrawOver(fn func(*Canvas, geom.RectF)) Node {
-	if h.id == 0 || h.c == nil || h.c.v == nil {
+	if !h.ok() {
 		return h
 	}
 	h.c.v.setDrawCallback(h.id, true, fn)

@@ -100,10 +100,10 @@ func TestWindowBlurRefocusRestoresL1FocusWithoutUnpairedOnFocus(t *testing.T) {
 	}
 	wantID := uint64(focusRef.nodeID())
 
-	// Blur window: L2 preserves focusedNode without firing OnBlur, and L1 clears focus-visible ring.
+	// Blur window: L2 preserves focused without firing OnBlur, and L1 clears focus-visible ring.
 	v.dispatchEvent(osinput.SurfaceEvent{Kind: osinput.SurfaceBlur})
-	if v.WindowFocused() || v.focusedNode != focusRef.nodeID() || blurCalls != 0 {
-		t.Fatalf("after blur: WindowFocused=%v focusedNode=%d blurCalls=%d", v.WindowFocused(), v.focusedNode, blurCalls)
+	if v.WindowFocused() || v.focusedID() != focusRef.nodeID() || blurCalls != 0 {
+		t.Fatalf("after blur: WindowFocused=%v focused=%d blurCalls=%d", v.WindowFocused(), v.focusedID(), blurCalls)
 	}
 	// Simulate L1 focus cleared (e.g. router without NoAutoFocusClear or commit while blurred) and verify refocus restores L1 focus.
 	v.surf.SetFocusState(0, 0, false)

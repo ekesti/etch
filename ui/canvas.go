@@ -22,13 +22,21 @@ type TextColorSpan struct {
 	Color Color
 }
 
+type canvasLayerFrame struct {
+	opIdx      int32
+	baseXF     uint16
+	itemStart  int
+	extraLocal geom.RectF
+}
+
 // Canvas is the retained scene-graph drawing context passed to Handle.Draw and Handle.DrawOver callbacks.
 type Canvas struct {
-	v     *Root
-	enc   *rt.Encoder
-	now   time.Duration
-	curOp float32
-	opStk []float32
+	v        *Root
+	enc      *rt.Encoder
+	now      time.Duration
+	curOp    float32
+	opStk    []float32
+	layerStk []canvasLayerFrame
 }
 
 func (v *Root) prepareCanvas() *Canvas {
@@ -41,6 +49,7 @@ func (v *Root) prepareCanvas() *Canvas {
 	c.now = v.Now()
 	c.curOp = 1
 	c.opStk = c.opStk[:0]
+	c.layerStk = c.layerStk[:0]
 	return c
 }
 
@@ -119,13 +128,113 @@ func (c *Canvas) PopOpacity() {
 	}
 }
 
+func rectUnionF(a, b geom.RectF) geom.RectF {
+	if a.W <= 0 || a.H <= 0 {
+		return b
+	}
+	if b.W <= 0 || b.H <= 0 {
+		return a
+	}
+	x0 := min(a.X, b.X)
+	y0 := min(a.Y, b.Y)
+	x1 := max(a.X+a.W, b.X+b.W)
+	y1 := max(a.Y+a.H, b.Y+b.H)
+	return geom.RectF{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
+}
+
+func mapRectBetweenXFs(enc *rt.Encoder, srcXF, dstXF uint16, r geom.RectF) (geom.RectF, bool) {
+	if r.W <= 0 || r.H <= 0 {
+		return geom.RectF{}, false
+	}
+	if srcXF == dstXF {
+		return r, true
+	}
+	sr := r
+	if srcXF != 0 {
+		xf, ok := enc.TransformAt(srcXF)
+		if !ok {
+			return geom.RectF{}, false
+		}
+		var okP bool
+		sr, okP = scene.ProjectRectH(xf, r)
+		if !okP {
+			return geom.RectF{}, false
+		}
+	}
+	if dstXF == 0 {
+		return sr, true
+	}
+	baseXF, ok := enc.TransformAt(dstXF)
+	if !ok {
+		return geom.RectF{}, false
+	}
+	corners := [4][2]float32{
+		{float32(sr.X), float32(sr.Y)},
+		{float32(sr.X + sr.W), float32(sr.Y)},
+		{float32(sr.X), float32(sr.Y + sr.H)},
+		{float32(sr.X + sr.W), float32(sr.Y + sr.H)},
+	}
+	var minX, minY, maxX, maxY float32
+	for i, pt := range corners {
+		lx, ly, okU := scene.UnprojectPoint(baseXF, pt[0], pt[1])
+		if !okU {
+			return geom.RectF{}, false
+		}
+		if i == 0 {
+			minX, minY, maxX, maxY = lx, ly, lx, ly
+		} else {
+			minX, minY = min(minX, lx), min(minY, ly)
+			maxX, maxY = max(maxX, lx), max(maxY, ly)
+		}
+	}
+	return geom.RectF{X: float64(minX), Y: float64(minY), W: float64(maxX - minX), H: float64(maxY - minY)}, true
+}
+
+func itemLocalBoundsForLayer(it *scene.Item) geom.RectF {
+	if it == nil {
+		return geom.RectF{}
+	}
+	kind, _, _ := scene.UnpackItemKind(it.Kind)
+	if kind == scene.KindGlyphRun {
+		// KindGlyphRun packs [ax, ay, float32(glyphStart), float32(chunkLen)] in Geom
+		// rather than a width/height rect; text bounds are recorded via recordLayerExtra.
+		return geom.RectF{}
+	}
+	r := geom.RectF{X: float64(it.Geom[0]), Y: float64(it.Geom[1]), W: float64(it.Geom[2]), H: float64(it.Geom[3])}
+	if kind == scene.KindShadow {
+		pad := math.Ceil(float64(max(it.Param[1], 0) + max(it.Param[0], 0)*2.5))
+		r.X -= pad
+		r.Y -= pad
+		r.W += pad * 2
+		r.H += pad * 2
+	}
+	return r
+}
+
+func (c *Canvas) recordLayerExtra(srcXF uint16, local geom.RectF) {
+	if c == nil || c.enc == nil || len(c.layerStk) == 0 || local.W <= 0 || local.H <= 0 {
+		return
+	}
+	top := &c.layerStk[len(c.layerStk)-1]
+	if mapped, ok := mapRectBetweenXFs(c.enc, srcXF, top.baseXF, local); ok {
+		top.extraLocal = rectUnionF(top.extraLocal, mapped)
+	}
+}
+
 // PushLayer pushes an isolated compositing layer with the given opacity and blend mode.
 func (c *Canvas) PushLayer(opacity float32, blend BlendMode) {
 	if c != nil && c.enc != nil {
+		baseXF := c.enc.CurrentTransform()
+		itemStart := c.enc.ItemCount()
 		c.enc.PushLayer(scene.LayerOp{
 			Kind:    scene.LayerOpPush,
 			Opacity: clamp01(opacity),
 			Blend:   scene.BlendMode(blend),
+		})
+		c.layerStk = append(c.layerStk, canvasLayerFrame{
+			opIdx:     c.enc.LastLayerOpIdx(),
+			baseXF:    baseXF,
+			itemStart: itemStart,
 		})
 	}
 }
@@ -133,6 +242,27 @@ func (c *Canvas) PushLayer(opacity float32, blend BlendMode) {
 // PopLayer pops the most recent compositing layer pushed by PushLayer.
 func (c *Canvas) PopLayer() {
 	if c != nil && c.enc != nil {
+		if n := len(c.layerStk); n > 0 {
+			fr := c.layerStk[n-1]
+			c.layerStk = c.layerStk[:n-1]
+			if fr.opIdx >= 0 && fr.baseXF != 0 {
+				lb := fr.extraLocal
+				for slot, end := fr.itemStart, c.enc.ItemCount(); slot < end; slot++ {
+					it := c.enc.ItemAt(uint32(slot))
+					if it == nil {
+						continue
+					}
+					itXF, _ := scene.UnpackXFFlags(it.XFFlags)
+					if mapped, ok := mapRectBetweenXFs(c.enc, itXF, fr.baseXF, itemLocalBoundsForLayer(it)); ok {
+						lb = rectUnionF(lb, mapped)
+					}
+				}
+				if lb.W > 0 && lb.H > 0 {
+					c.enc.AddLayerGeo(uint32(fr.opIdx), fr.baseXF, lb)
+					c.recordLayerExtra(fr.baseXF, lb)
+				}
+			}
+		}
 		c.enc.PopLayer()
 	}
 }
@@ -143,14 +273,16 @@ func (c *Canvas) PunchHole(dst geom.RectF, radii [4]float32) {
 	if c == nil || c.enc == nil || dst.W <= 0 || dst.H <= 0 {
 		return
 	}
-	c.enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpPush, Blend: scene.BlendDstIn, Opacity: 1, Bounds: dst})
+	curXF := c.enc.CurrentTransform()
+	pushProjectedLayer(c.enc, scene.LayerOp{Kind: scene.LayerOpPush, Blend: scene.BlendDstIn, Opacity: 1}, dst)
 	if radii != ([4]float32{}) {
-		c.enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpMaskBegin, Mask: scene.MaskInvertedAlpha, Opacity: 1, Bounds: dst})
+		pushProjectedLayer(c.enc, scene.LayerOp{Kind: scene.LayerOpMaskBegin, Mask: scene.MaskInvertedAlpha, Opacity: 1}, dst)
 		c.enc.FillRect(dst, radii, [4]float32{1, 1, 1, 1}, 0, scene.KindRect, scene.BucketUnified)
 		c.enc.PopLayer()
 		c.enc.FillRect(dst, [4]float32{}, [4]float32{1, 1, 1, 1}, 0, scene.KindRect, scene.BucketUnified)
 	}
 	c.enc.PopLayer()
+	c.recordLayerExtra(curXF, dst)
 }
 
 // DrawShader renders a custom shader (either an AOT-compiled gpu.ShaderAsset
@@ -309,8 +441,8 @@ func (c *Canvas) emitCurveBrush(p svg.Path, rule svg.FillRule, br Brush) {
 	if shapeID, bbox, fl, ok := c.internCurve(p, rule); ok && c.enc != nil {
 		g4 := [4]float32{bbox[0], bbox[1], bbox[2] - bbox[0], bbox[3] - bbox[1]}
 		bounds := geom.RectF{X: float64(g4[0]), Y: float64(g4[1]), W: float64(g4[2]), H: float64(g4[3])}
-		c.enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpPush, Opacity: 1, Bounds: bounds})
-		c.enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpMaskBegin, Mask: scene.MaskAlpha, Opacity: 1, Bounds: bounds})
+		pushProjectedLayer(c.enc, scene.LayerOp{Kind: scene.LayerOpPush, Opacity: 1}, bounds)
+		pushProjectedLayer(c.enc, scene.LayerOp{Kind: scene.LayerOpMaskBegin, Mask: scene.MaskAlpha, Opacity: 1}, bounds)
 		_ = c.enc.EmitItem(scene.KindCurve, 0, 1, scene.PackXFFlags(c.enc.CurrentTransform(), fl), g4, [4]float32{1, 1, 1, 1}, [4]float32{math.Float32frombits(uint32(shapeID))}, 0, bbox, scene.BucketUnified)
 		c.v.svgEmitCount++
 		c.enc.PopLayer()
@@ -331,13 +463,21 @@ func (c *Canvas) DrawSVG(doc *svg.Doc, dst geom.RectF, opts ...svg.DrawOptions) 
 	}
 	c.enc.SetCurveTable(c.curveTable())
 	c.v.svgEmitCount += rt.EmitSVG(c.enc, doc, dst, c.curOp, o, func(x, y float32, layout *text.Layout, col [4]float32) {
+		beforeItems := c.enc.ItemCount()
 		c.v.emitShapedTextLayout(layout, x, y, col, false, geom.RectF{}, false)
+		if len(c.layerStk) > 0 && c.enc.ItemCount() > beforeItems && layout != nil && layout.Width > 0 && layout.Height > 0 {
+			c.recordLayerExtra(c.enc.CurrentTransform(), geom.RectF{X: float64(x), Y: float64(y), W: float64(layout.Width), H: float64(layout.Height)})
+		}
 	})
 }
 func (c *Canvas) DrawText(x, y float32, layout *text.Layout, col Color) {
 	if c != nil && c.v != nil && c.enc != nil && layout != nil && c.curOp > 0 {
 		if p := c.premulColor(col); p[3] > 0 {
+			beforeItems := c.enc.ItemCount()
 			c.v.emitShapedTextLayout(layout, x, y, p, false, geom.RectF{}, false)
+			if len(c.layerStk) > 0 && c.enc.ItemCount() > beforeItems && layout.Width > 0 && layout.Height > 0 {
+				c.recordLayerExtra(c.enc.CurrentTransform(), geom.RectF{X: float64(x), Y: float64(y), W: float64(layout.Width), H: float64(layout.Height)})
+			}
 		}
 	}
 }
@@ -351,6 +491,7 @@ func (c *Canvas) DrawTextColored(x, y float32, layout *text.Layout, defaultCol C
 	if c == nil || c.v == nil || c.enc == nil || c.v.textSys == nil || layout == nil || len(layout.Lines) == 0 || c.curOp <= 0 {
 		return
 	}
+	beforeItems := c.enc.ItemCount()
 	_, rasterScale, vectorMode := c.v.resolveGlyphRenderMode(layout.Params.Style.Size, false)
 	buf := c.v.glyphInputScratch[:0]
 	c.v.glyphCurveCmds = c.v.glyphCurveCmds[:0]
@@ -409,6 +550,9 @@ func (c *Canvas) DrawTextColored(x, y float32, layout *text.Layout, defaultCol C
 		c.enc.EmitGlyphRun(buf, x, y, runCol, 0, scene.BucketUnified)
 	}
 	c.v.flushGlyphCurveCmds(runCol)
+	if len(c.layerStk) > 0 && c.enc.ItemCount() > beforeItems && layout.Width > 0 && layout.Height > 0 {
+		c.recordLayerExtra(c.enc.CurrentTransform(), geom.RectF{X: float64(x), Y: float64(y), W: float64(layout.Width), H: float64(layout.Height)})
+	}
 }
 
 func colorForRuneClusterBinary(cluster int, defaultCol Color, spans []TextColorSpan) Color {

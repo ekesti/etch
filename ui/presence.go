@@ -120,11 +120,7 @@ func (m *presenceMem) Dispose() {
 		return
 	}
 	if m.ch.Valid() {
-		m.v.clearSettleScope(m.ch)
-		m.v.unregisterDrivenChan(m.ch)
-		if m.v.surf != nil {
-			m.v.surf.ReleaseChannel(m.ch)
-		}
+		m.v.releaseChannelFull(m.ch)
 		m.ch = 0
 	}
 	m.mounted, m.exiting, m.settled = false, false, false
@@ -243,7 +239,7 @@ func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceSta
 	}
 
 	mem := Use[presenceMem](c)
-	dirty := visible || mem.mounted || mem.settled || (spec.KeepMounted && !mem.keepMountedRendered)
+	dirty := visible || mem.mounted || mem.settled || (spec.KeepMounted != mem.keepMountedRendered)
 	return scopeWithNodeKey(c, 0, dirty, func(c *Ctx) {
 		v := c.v
 		scopeNode := c.curParent
@@ -271,9 +267,7 @@ func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceSta
 			mem.settled = false
 			mem.gen++
 			if mem.ch.Valid() {
-				v.clearSettleScope(mem.ch)
-				v.unregisterDrivenChan(mem.ch)
-				v.surf.ReleaseChannel(mem.ch)
+				v.releaseChannelFull(mem.ch)
 				mem.ch = 0
 				mem.curVal = 0
 			}
@@ -346,6 +340,8 @@ func Presence(c *Ctx, visible bool, spec PresenceSpec, fn func(*Ctx, PresenceSta
 				if hasFrom {
 					applyPresenceFrom(c, scopeNode, spec.From, closedProg)
 				}
+			} else {
+				mem.keepMountedRendered = false
 			}
 			return
 		}

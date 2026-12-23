@@ -390,6 +390,12 @@ func (v *Root) popParent(c *Ctx) {
 		if rn.InteractIdx != 0 && v.interactSlot(rn.InteractIdx).isEmpty() {
 			v.freeInteract(rc.id)
 		}
+		if rc.hitFlags&hitFlagOutsidePress != 0 && rn.HitFlags&hitFlagOutsidePress == 0 {
+			delSparse(v.outsidePress, rc.id)
+		}
+		if rc.hadInteract && (rn.InteractIdx == 0 || !v.interactSlot(rn.InteractIdx).hasInteractive) {
+			delSparse(v.lastInteractive, rc.id)
+		}
 		if rn.SparseMask&sparseDraw != 0 {
 			if ds := v.draws[rc.id]; ds != nil && ds.fn == nil && ds.overFn == nil {
 				if ds.seg.segID != 0 && v.hasEmittedOnce {
@@ -624,6 +630,7 @@ func (v *Root) reconcileChild(parent NodeID, key NodeKey, kind nodeKind) (NodeID
 				v.resetInteractForReuse(id)
 			}
 			v.resetSparseForReuse(id, prevSparse)
+			v.markNodeOverrideRebuilt(id)
 			if v.dev != nil && v.dev.callsitesEnabled.Load() && !v.hasNodeCallsite(id) {
 				v.captureNodeCallsite(id)
 			}

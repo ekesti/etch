@@ -321,15 +321,16 @@ func (v *Root) emitSnapshot() {
 		txn.FullDamage = fullDamage
 		txn.FullReplace = !inPlaceOnly && (!v.hasEmittedOnce || atlasRepacked)
 		txn.HasFocusState = true
-		txn.FocusedNode = uint64(v.focusedNode)
-		if v.focusedNode != 0 && v.nodeAlive(v.focusedNode) {
-			txn.FocusedGen = v.hdr(v.focusedNode).Gen
+		fid := v.focusedID()
+		txn.FocusedNode = uint64(fid)
+		if fid != 0 {
+			txn.FocusedGen = v.focused.gen
 		}
 		txn.FocusVisible = v.focusVisible
 		if !inPlaceOnly {
 			txn.HasAccessFocus = accessOn
 			if accessOn {
-				txn.AccessFocus = uint64(v.focusedNode)
+				txn.AccessFocus = uint64(fid)
 			}
 			if len(v.deletedSegIDs) > 0 {
 				txn.Deletes = append(txn.Deletes, v.deletedSegIDs...)

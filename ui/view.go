@@ -90,7 +90,8 @@ type Root struct {
 	portalStackDirty, portalStackSynced                                                                                            bool
 	scopes                                                                                                                         []scopeSlot
 	freeScopes, asyncDirtyScopes, dirtyScopes, rebuiltScopes, scopeRunBuf, viewportScopes, scaleScopes, envScopes, nextFrameScopes []scopeID
-	freeNodes, onLayoutNodes, customChildScratch, onLayoutScratch, hoverChain, pressedChain                                        []NodeID
+	freeNodes, onLayoutNodes, customChildScratch, onLayoutScratch, hoverChain                                                      []NodeID
+	pressedChain                                                                                                                   []liveNode
 	shortcutCaptureNodes, focusTrapNodes, layoutHoverNodes, dropTargetNodes, dirtySegNodes                                         []NodeID
 	liveNodes, liveScopes, layoutScratchHint, shortcutCapCount, layoutHoverCount, pointerZoomCount, eventDepth, activeTaskCount    int
 	portalStackLastMapLen                                                                                                          int
@@ -116,7 +117,8 @@ type Root struct {
 	lastSentCurveLens                                                                                                              [4]int
 	childScopeCounter                                                                                                              uint64
 	layoutGen, portalSeq, svgEmitCount                                                                                             uint32
-	focusedNode, imeNode, osDropTarget, deferScrollNode                                                                            NodeID
+	focused, imeNode, osDropTarget                                                                                                 liveNode
+	deferScrollNode                                                                                                                NodeID
 	focus                                                                                                                          focusOrderIndex
 	focusReaders                                                                                                                   map[NodeID][]scopeID
 	focusWithinReaders                                                                                                             map[NodeID][]scopeID
@@ -733,7 +735,7 @@ func (v *Root) stepFrame(dt, now time.Duration) (bool, error) {
 		v.refreshLayoutHover(v.lastPointerX, v.lastPointerY)
 		if rendered || xfMutated {
 			v.notifyScrollOffsets()
-			if v.imeActive || (v.focusedNode != 0 && v.windowFocused) {
+			if v.imeActive || (v.focusedID() != 0 && v.windowFocused) {
 				v.syncTextInput()
 			}
 			if autoScrolled && v.activeDrag.state.Active {
@@ -886,12 +888,8 @@ func (v *Root) Detach() {
 		return
 	}
 	if v.surf != nil {
-		if v.dragChX.Valid() {
-			v.surf.ReleaseChannel(v.dragChX)
-		}
-		if v.dragChY.Valid() {
-			v.surf.ReleaseChannel(v.dragChY)
-		}
+		v.releaseChannelFull(v.dragChX)
+		v.releaseChannelFull(v.dragChY)
 		v.dragChX, v.dragChY = 0, 0
 		v.surf.SetEventSink(nil)
 		v.surf.SetViewportNeedSink(nil)

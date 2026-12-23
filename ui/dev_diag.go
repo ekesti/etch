@@ -218,6 +218,7 @@ func (v *Root) devRecordDrivenRebuild(sc scopeID, nodeCount int, buildDur time.D
 	st.lastFrame = frame
 	st.lastTime = now
 	v.dev.drivenStreaks[sc] = st
+	v.dev.hasScopeData.Store(true)
 	streak := st.streak
 	v.dev.mu.Unlock()
 
@@ -257,6 +258,7 @@ func (v *Root) devRecordScopeRebuild(sc scopeID, nodeCount int, buildDur time.Du
 			v.dev.scopeRebuildsMap = make(map[scopeID]uint64, 16)
 		}
 		v.dev.scopeRebuildsMap[sc]++
+		v.dev.hasScopeData.Store(true)
 
 		if sc == rootScope && nodeCount > frequentRootRebuildNodeMin && !hadInputOrResize {
 			frame := v.frameSeq
@@ -316,6 +318,7 @@ func (v *Root) devRecordScopeRebuild(sc scopeID, nodeCount int, buildDur time.Du
 			v.dev.scopeMeta = make(map[scopeID]ctl.ScopeMeta, 16)
 		}
 		v.dev.scopeMeta[sc] = meta
+		v.dev.hasScopeData.Store(true)
 		v.dev.scopeMetaMu.Unlock()
 	}
 	if attrOn {
@@ -343,7 +346,23 @@ func (v *Root) devSetScopeTrigger(sc scopeID, trigger string) {
 		v.dev.scopeTriggers = make(map[scopeID]string, 16)
 	}
 	v.dev.scopeTriggers[sc] = trigger
+	v.dev.hasScopeData.Store(true)
 	v.dev.mu.Unlock()
+}
+
+func (v *Root) devClearScope(sc scopeID) {
+	if v == nil || v.dev == nil || !v.dev.hasScopeData.Load() {
+		return
+	}
+	v.dev.mu.Lock()
+	delete(v.dev.scopeRebuildsMap, sc)
+	delete(v.dev.scopeTriggers, sc)
+	delete(v.dev.drivenStreaks, sc)
+	v.dev.mu.Unlock()
+
+	v.dev.scopeMetaMu.Lock()
+	delete(v.dev.scopeMeta, sc)
+	v.dev.scopeMetaMu.Unlock()
 }
 
 func (v *Root) hasNodeCallsite(id NodeID) bool {

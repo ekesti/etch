@@ -134,14 +134,8 @@ func (v *Root) releaseScrollNodeChannels(id NodeID) {
 	if sn == nil || sn.state != nil {
 		return
 	}
-	if v.surf != nil {
-		if sn.chX.Valid() {
-			v.surf.ReleaseChannel(sn.chX)
-		}
-		if sn.chY.Valid() {
-			v.surf.ReleaseChannel(sn.chY)
-		}
-	}
+	v.releaseChannelFull(sn.chX)
+	v.releaseChannelFull(sn.chY)
 	sn.chX, sn.chY = 0, 0
 }
 

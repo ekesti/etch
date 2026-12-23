@@ -7,7 +7,7 @@ import (
 // exportLayer marks this subtree as a persistent zero-copy GPU export target
 // readable by internal offscreen hosts via ExportPassReader.
 func (h Node) exportLayer(id uint16, exportOnly bool) Node {
-	if h.id == 0 || h.c == nil || h.c.v == nil || id == 0 {
+	if !h.ok() || id == 0 {
 		return h
 	}
 	vis := h.c.v.vis(h.id)
@@ -55,7 +55,7 @@ type Anim struct {
 // by a.Props (defaulting to AnimVisual when zero). Include AnimPos and/or AnimSize
 // in a.Props for 2D FLIP layout transitions.
 func (h Node) Animate(a Anim) Node {
-	if h.id == 0 || h.c == nil || h.c.v == nil {
+	if !h.ok() {
 		return h
 	}
 	v := h.c.v
@@ -126,7 +126,7 @@ func interactiveEqual(a, b Interactive) bool {
 // Interactive configures zero-idle-cost L1 transient interactive leasing
 // (Hover, Press, and FocusVisible states) on h.
 func (h Node) Interactive(spec Interactive) Node {
-	if h.id == 0 || h.c == nil || h.c.v == nil {
+	if !h.ok() {
 		return h
 	}
 	v := h.c.v
