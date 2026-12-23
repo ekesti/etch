@@ -94,7 +94,10 @@ type window struct {
 	// autoHideMenu keeps hmenu off the window except while revealed, when
 	// the keyboard is in the menu bar.
 	autoHideMenu, revealed bool
-	inMenu                 bool    // in a menu loop, of the bar or a popup
+	menuLoopDepth          int          // active WM_ENTERMENULOOP nesting depth on w
+	popupBarActive         bool         // popupMenuBar is borrowing w.hmenu submenus
+	pendingMenu            *driver.Menu // deferred installMenu while in a menu loop
+	hasPendingMenu         bool
 	menuKey                menuKey // the letter that opened popupMenuBar
 
 	active bool
@@ -693,12 +696,15 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 			return 0, true
 		}
 	case wmEnterMenuLoop:
-		w.inMenu = true
+		w.menuLoopDepth++
 		if w.surface != nil {
 			w.surface.liftKeys()
 		}
 	case wmExitMenuLoop:
-		w.inMenu = false
+		if w.menuLoopDepth > 0 {
+			w.menuLoopDepth--
+		}
+		w.flushPendingMenu()
 	case wmMenuChar:
 		if r, ok := w.menuChar(wp, lp); ok {
 			return r, true
@@ -1070,17 +1076,24 @@ func (w *window) frameBorder() int32 {
 	return 1
 }
 
+func (w *window) inMenuLoop() bool {
+	return w.menuLoopDepth > 0 || w.popupBarActive
+}
+
 func (w *window) destroy() {
 	if w.closed || w.destroying {
 		return
 	}
 	w.destroying = true
+	if w.inMenuLoop() {
+		procEndMenu.Call()
+	}
 	// Re-enable the owner first, or Windows activates another app.
 	if w.inSizeMove {
 		w.inSizeMove = false
 		procKillTimer.Call(w.hwnd, timerSizeMove)
 	}
-	if w.opts.Modal && w.parent != nil && !w.parent.closed {
+	if w.opts.Modal && w.parent != nil && !w.parent.closed && !w.parent.hasModal() {
 		procEnableWindow.Call(w.parent.hwnd, 1)
 		// And give it the activation while w has it, as EndDialog does:
 		// Windows otherwise activates the window under w, another app's
@@ -1097,11 +1110,17 @@ func (w *window) cleanup() {
 		return
 	}
 	w.closed = true
+	w.pendingMenu = nil
+	w.hasPendingMenu = false
+	for w.menuLoopDepth > 0 {
+		w.menuLoopDepth--
+		w.b.hookMenus(false)
+	}
 	if w.inSizeMove {
 		w.inSizeMove = false
 		procKillTimer.Call(w.hwnd, timerSizeMove)
 	}
-	if w.opts.Modal && w.parent != nil && !w.parent.closed {
+	if w.opts.Modal && w.parent != nil && !w.parent.closed && !w.parent.hasModal() {
 		procEnableWindow.Call(w.parent.hwnd, 1)
 	}
 	if w.caption != nil {
@@ -1388,10 +1407,40 @@ func (w *window) Focus() {
 }
 
 func (w *window) Blur() {
-	const gwHwndNext = 2
-	next, _, _ := procGetNextWindow.Call(w.hwnd, gwHwndNext)
-	if next != 0 {
-		procSetForegroundWindow.Call(next)
+	const (
+		gwHwndNext = 2
+		gwOwner    = 4
+		maxWalk    = 1024
+	)
+	appHwnd := w.b.appHwnd.Load()
+	cur := w.hwnd
+	for range maxWalk {
+		next, _, _ := procGetNextWindow.Call(cur, gwHwndNext)
+		if next == 0 || next == w.hwnd {
+			return
+		}
+		cur = next
+		if cur == appHwnd {
+			continue
+		}
+		if vis, _, _ := procIsWindowVisible.Call(cur); vis == 0 {
+			continue
+		}
+		if iconic, _, _ := procIsIconic.Call(cur); iconic != 0 {
+			continue
+		}
+		if enabled, _, _ := procIsWindowEnabled.Call(cur); enabled == 0 {
+			continue
+		}
+		if owner, _, _ := procGetNextWindow.Call(cur, gwOwner); owner == w.hwnd {
+			continue
+		}
+		ex := windowLong(cur, gwlExStyle)
+		if ex&(wsExNoActivate|wsExToolWindow) != 0 {
+			continue
+		}
+		procSetForegroundWindow.Call(cur)
+		return
 	}
 }
 
@@ -1513,7 +1562,7 @@ func (w *window) setFullScreen(v bool, byApp bool) {
 		}
 		w.fullByApp = false
 	}
-	if w.inMenu {
+	if w.inMenuLoop() {
 		procEndMenu.Call() // its menus come from a bar that comes or goes
 	}
 	w.reframing = true
@@ -1594,10 +1643,19 @@ func (w *window) Opacity() float64 { return w.opacity }
 // updateLayered makes the window layered while it is translucent or lets
 // the mouse through, all of it or but its input region.
 func (w *window) updateLayered() {
+	const (
+		rdwErase       = 0x0004
+		rdwAllChildren = 0x0080
+	)
+	wasLayered := windowLong(w.hwnd, gwlExStyle)&wsExLayered != 0
 	layered := w.opacity < 1 || w.ignoreMouse || w.inputRegion != nil
 	w.setExStyle(wsExLayered, layered)
 	if layered {
 		procSetLayeredWindowAttributes.Call(w.hwnd, 0, uintptr(byte(w.opacity*255+0.5)), lwaAlpha)
+	} else if wasLayered {
+		// MSDN requires RedrawWindow after clearing WS_EX_LAYERED so Windows
+		// repaints the window and its child windows without synchronous WM_PAINT.
+		procRedrawWindow.Call(w.hwnd, 0, 0, rdwErase|rdwInvalidate|rdwFrame|rdwAllChildren)
 	}
 }
 

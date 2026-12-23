@@ -224,8 +224,18 @@ func setItemInfo(menu uintptr, cmd uint16, label string, enabled, checked, radio
 	procSetMenuItemInfoW.Call(menu, uintptr(cmd), 0, uintptr(unsafe.Pointer(&mi)))
 }
 
-// installMenu shows m as the window's menu bar (nil removes it).
+// installMenu shows m as the window's menu bar (nil removes it). If a menu
+// loop is currently active on w (including popupMenuBar borrowing w.hmenu's
+// submenus), installation is deferred until the menu loop exits so live HMENU
+// handles and owner-draw menuLook entries are never destroyed mid-tracking.
 func (w *window) installMenu(m *driver.Menu) {
+	if w.inMenuLoop() {
+		w.pendingMenu = m
+		w.hasPendingMenu = true
+		return
+	}
+	w.pendingMenu = nil
+	w.hasPendingMenu = false
 	old := w.hmenu
 	w.b.menus.drop(w.owner)
 	w.menu, w.hmenu, w.owner, w.accels = m, 0, 0, map[accelKey][]uint16{}
@@ -237,6 +247,17 @@ func (w *window) installMenu(m *driver.Menu) {
 	if old != 0 {
 		procDestroyMenu.Call(old)
 	}
+}
+
+// flushPendingMenu applies any deferred installMenu once no menu loop is active.
+func (w *window) flushPendingMenu() {
+	if w.closed || w.inMenuLoop() || !w.hasPendingMenu {
+		return
+	}
+	m := w.pendingMenu
+	w.pendingMenu = nil
+	w.hasPendingMenu = false
+	w.installMenu(m)
 }
 
 func menuItemByID(m *driver.Menu, id int) *driver.MenuItem {
@@ -347,6 +368,7 @@ func (w *window) popupMenuBar(key uintptr) {
 	popup, _, _ := procCreatePopupMenu.Call()
 	owner := w.b.menus.newOwner()
 	defer w.b.menus.drop(owner)
+	w.popupBarActive = true
 	for i := range count {
 		buf := make([]uint16, 256)
 		procGetMenuStringW.Call(w.hmenu, uintptr(i), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), mfByPosition)
@@ -377,6 +399,8 @@ func (w *window) popupMenuBar(key uintptr) {
 		procRemoveMenu.Call(popup, uintptr(i), mfByPosition)
 	}
 	procDestroyMenu.Call(popup)
+	w.popupBarActive = false
+	w.flushPendingMenu()
 	if cmd != 0 && !w.closed {
 		w.b.menuCommand(cmd, w)
 	}
@@ -567,7 +591,7 @@ func (b *Backend) PopupMenu(m *driver.Menu, pw driver.Window, pos *driver.Point)
 		flags = tpmRightAlign | tpmLayoutRTL
 	}
 	cmd := b.trackPopup(menu, owner, pt, flags, nil)
-	if cmd != 0 {
+	if cmd != 0 && (w == nil || !w.closed) {
 		b.menuCommand(cmd, w)
 	}
 }

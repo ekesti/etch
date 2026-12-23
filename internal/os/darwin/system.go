@@ -227,11 +227,15 @@ func previewDataSource() id {
 		method("numberOfPreviewItemsInPreviewPanel:", func(self id, _ objc.SEL, panel id) int { return 1 }),
 		method("previewPanel:previewItemAtIndex:", func(self id, _ objc.SEL, panel id, index int) id {
 			previewURLMu.RLock()
-			defer previewURLMu.RUnlock()
-			return previewURL
+			u := previewURL
+			if u != 0 {
+				u = autorelease(retain(u))
+			}
+			previewURLMu.RUnlock()
+			return u
 		}),
 	})
-	previewSource = retain(send(send(cls, "alloc"), "init"))
+	previewSource = send(send(cls, "alloc"), "init")
 	return previewSource
 }
 

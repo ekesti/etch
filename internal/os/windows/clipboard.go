@@ -241,14 +241,23 @@ func (clipboard) Flush() error {
 		return driver.ErrClipboardChanged
 	}
 	object := dragObjects[s.object]
-	// Validate native conversions (notably PNG -> DIB) before native flush,
-	// so an encoding error cannot remove the source's delayed representations.
-	for _, provider := range object.providers {
-		if _, err := provider(); err != nil {
+	// Build and validate candidate native conversions from the materialized data
+	// once, caching the encoded bytes so OleFlushClipboard does not re-decode
+	// PNGs or re-encode DIB/HTML/UTF-16 formats a second time, and leaving the
+	// live object untouched if any conversion fails.
+	cand := &dragDataObject{clipboard: object.clipboard, concealed: object.concealed}
+	setTransferProviders(cand, d, "")
+	cached := make(map[uint16]func() ([]byte, error), len(cand.providers))
+	for f, provider := range cand.providers {
+		b, err := provider()
+		if err != nil {
 			return err
 		}
+		encoded := b
+		cached[f] = func() ([]byte, error) { return encoded, nil }
 	}
-	setTransferProviders(object, d, "")
+	object.formats = cand.formats
+	object.providers = cached
 	s.data = d
 	hr := oleClipboard(func() uintptr { hr, _, _ := procOleFlushClipboard.Call(); return hr })
 	if failed(hr) {

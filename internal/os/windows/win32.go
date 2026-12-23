@@ -111,6 +111,7 @@ var (
 	procMsgWaitForMultipleObjectsEx   = user32.NewProc("MsgWaitForMultipleObjectsEx")
 	procShowWindow                    = user32.NewProc("ShowWindow")
 	procIsWindowVisible               = user32.NewProc("IsWindowVisible")
+	procIsWindowEnabled               = user32.NewProc("IsWindowEnabled")
 	procIsIconic                      = user32.NewProc("IsIconic")
 	procIsZoomed                      = user32.NewProc("IsZoomed")
 	procSetWindowPos                  = user32.NewProc("SetWindowPos")
@@ -144,6 +145,8 @@ var (
 	procCreateIconFromResourceEx      = user32.NewProc("CreateIconFromResourceEx")
 	procDestroyIcon                   = user32.NewProc("DestroyIcon")
 	procReleaseCapture                = user32.NewProc("ReleaseCapture")
+	procGetCapture                    = user32.NewProc("GetCapture")
+	procPostThreadMessageW            = user32.NewProc("PostThreadMessageW")
 	procGetSystemMenu                 = user32.NewProc("GetSystemMenu")
 	procEnableMenuItem                = user32.NewProc("EnableMenuItem")
 	procCreateMenu                    = user32.NewProc("CreateMenu")
@@ -718,8 +721,15 @@ func dpiOf(hwnd uintptr) int {
 }
 
 // Conversions between DIPs (the unit of the public API) and pixels.
-func toPx(v, dpi int) int32      { return int32((v*dpi + 48) / 96) }
-func toDIP(v int32, dpi int) int { return (int(v)*96 + dpi/2) / dpi }
+// Uses scaled() (half-up floor division) so negative coordinates round
+// consistently instead of truncating toward zero.
+func toPx(v, dpi int) int32 { return int32(scaled(v, dpi, 96)) }
+func toDIP(v int32, dpi int) int {
+	if dpi <= 0 {
+		dpi = 96
+	}
+	return scaled(int(v), 96, dpi)
+}
 
 // commonControl resolves a function of the common controls library. It is
 // loaded by name, so that the activation context (see

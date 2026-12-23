@@ -113,11 +113,14 @@ func TestWIN06SetTextInputCancelsBeforeUpdatingState(t *testing.T) {
 	immAssociateContextEx = func(hwnd, himc, flags uintptr) {
 		assocFlags = append(assocFlags, flags)
 	}
+	reenterOnCancel := true
 	immNotifyIME = func(himc, action, index, value uintptr) {
 		notifyActions = append(notifyActions, index)
 		inputInNotify = append(inputInNotify, s.input)
-		// Simulate re-entrant SetTextInput triggered by a synchronous cancel callback.
-		if s.input.Client == clientA && len(notifyActions) == 1 {
+		// Simulate re-entrant SetTextInput triggered once by a synchronous
+		// cancel callback in subcase 1 (not in later subcases after reset).
+		if reenterOnCancel && s.input.Client == clientA {
+			reenterOnCancel = false
 			s.SetTextInput(driver.TextInputState{Active: false})
 		}
 	}
@@ -125,6 +128,9 @@ func TestWIN06SetTextInputCancelsBeforeUpdatingState(t *testing.T) {
 
 	// 1. Blur while clientA has an active composition: must CPS_CANCEL before s.input = t.
 	s.SetTextInput(driver.TextInputState{Active: false})
+	if reenterOnCancel {
+		t.Fatal("expected re-entrant SetTextInput to fire during subcase 1 CPS_CANCEL")
+	}
 	if len(notifyActions) != 1 || notifyActions[0] != cpsCancel {
 		t.Fatalf("blur notify actions = %v, want [%d (cpsCancel)]", notifyActions, cpsCancel)
 	}

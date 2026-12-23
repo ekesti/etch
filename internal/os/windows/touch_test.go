@@ -203,7 +203,7 @@ func TestFingerMessages(t *testing.T) {
 				if mm.lost {
 					took = s.touchCaptureLost(wp)
 				} else {
-					took = s.fingerMessage(mm.m, wp, mm.x, mm.y, 0.5, mm.t)
+					took = s.fingerMessage(mm.m, wp, mm.x, mm.y, 0.5, 0, 0, mm.t)
 				}
 				if took != c.taken[i] {
 					t.Errorf("message %d (%#x of %d): taken %v, want %v", i, mm.m, mm.id, took, c.taken[i])

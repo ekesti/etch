@@ -125,9 +125,10 @@ type window struct {
 	// auxiliary tells that SetVisibleOnAllWorkspaces made a window that
 	// cannot go full screen an auxiliary of full-screen Spaces, to undo.
 	auxiliary     bool
-	closed        bool
-	sheet         bool
-	trafficLights *driver.Point
+	closed              bool
+	sheet               bool
+	observingAppearance bool
+	trafficLights       *driver.Point
 	// surface shows the content Etch draws.
 	surface *surface
 	// embeddedViews are views under the surface (embed.go), and host the
@@ -284,6 +285,7 @@ func (w *window) create() {
 		// The window's appearance changes with the application's, or when
 		// it is given its own; either lays the title bar out again.
 		send(w.win, "addObserver:forKeyPath:options:context:", uintptr(w.delegate), uintptr(nsString("effectiveAppearance")), 0, 0)
+		w.observingAppearance = true
 	}
 	w.register()
 	if w.frameRadius > 0 { // registered: the theme frame finds the window's radius now
@@ -502,7 +504,8 @@ func (w *window) cleanup() {
 	w.closed = true
 	w.releaseChildren()
 	b := w.b
-	if w.trafficLights != nil {
+	if w.observingAppearance && w.win != 0 {
+		w.observingAppearance = false
 		send(w.win, "removeObserver:forKeyPath:", uintptr(w.delegate), uintptr(nsString("effectiveAppearance")))
 	}
 	if popover {

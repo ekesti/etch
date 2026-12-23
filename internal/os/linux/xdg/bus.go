@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,10 @@ const (
 	dbusDest       = "org.freedesktop.DBus"
 	dbusPath       = dbus.ObjectPath("/org/freedesktop/DBus")
 	dbusPropsIface = "org.freedesktop.DBus.Properties"
+
+	// Well-known session D-Bus service names probed by Backend.Capabilities.
+	SNIWatcherDest    = sniWatcherDest
+	SecretServiceDest = secretDest
 )
 
 type signalHandler func(*dbus.Signal)
@@ -183,8 +188,9 @@ type Bus struct {
 	appName  string
 	session  busEndpoint
 	system   busEndpoint
-	nextSub  uint64
-	closed   bool
+	nextSub      uint64
+	closed       bool
+	serviceAvail map[string]bool
 
 	// Test hooks for intercepting D-Bus dial without touching Bus.mu.
 	connectSessionFn func(ctx context.Context) (*dbus.Conn, error)
@@ -318,6 +324,54 @@ func (b *Bus) Session() (*dbus.Conn, error) { return b.connectContext(b.dialCont
 // caller ctx cancellation if the lazy dial/auth is blocked.
 func (b *Bus) SessionContext(ctx context.Context) (*dbus.Conn, error) {
 	return b.connectContext(ctx, &b.session, false)
+}
+
+// ServiceAvailable reports whether well-known session D-Bus service name is
+// currently owned or activatable on the session bus, caching confirmed replies
+// so repeated UI-thread Capabilities queries do not issue D-Bus roundtrips.
+func (b *Bus) ServiceAvailable(name string) bool {
+	if b == nil || name == "" {
+		return false
+	}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return false
+	}
+	if avail, ok := b.serviceAvail[name]; ok {
+		b.mu.Unlock()
+		return avail
+	}
+	b.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(b.dialContext(), 500*time.Millisecond)
+	defer cancel()
+
+	conn, err := b.SessionContext(ctx)
+	if err != nil {
+		return false
+	}
+	var ok bool
+	var hasOwner bool
+	if err := conn.BusObject().CallWithContext(ctx, dbusDest+".NameHasOwner", 0, name).Store(&hasOwner); err == nil && hasOwner {
+		ok = true
+	} else if ctx.Err() == nil {
+		var activatable []string
+		if err := conn.BusObject().CallWithContext(ctx, dbusDest+".ListActivatableNames", 0).Store(&activatable); err == nil {
+			ok = slices.Contains(activatable, name)
+		}
+	}
+	if ctx.Err() == nil {
+		b.mu.Lock()
+		if !b.closed {
+			if b.serviceAvail == nil {
+				b.serviceAvail = map[string]bool{}
+			}
+			b.serviceAvail[name] = ok
+		}
+		b.mu.Unlock()
+	}
+	return ok
 }
 
 // System returns a shared connection to the system D-Bus, connecting lazily.

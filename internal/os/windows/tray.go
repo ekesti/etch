@@ -69,8 +69,9 @@ type tray struct {
 	id    uint32
 	icon  uintptr
 	tip   string
-	menu  *driver.Menu
-	added bool
+	menu      *driver.Menu
+	added     bool
+	destroyed bool
 	// refused is whether the notification area refused the icon's last
 	// add, which the log told.
 	refused bool
@@ -140,6 +141,9 @@ var shellNotifyIcon = func(msg uintptr, d *notifyIconData) (uintptr, error) {
 }
 
 func (t *tray) add() {
+	if t.destroyed {
+		return
+	}
 	d := t.data(0)
 	r, err := shellNotifyIcon(nimAdd, &d)
 	if r == 0 {
@@ -155,7 +159,7 @@ func (t *tray) add() {
 }
 
 func (t *tray) update() {
-	if !t.added {
+	if t.destroyed || !t.added {
 		return // NewTray adds it as it is
 	}
 	d := t.data(0)
@@ -163,6 +167,9 @@ func (t *tray) update() {
 }
 
 func (t *tray) SetImage(data []byte, template bool) error {
+	if t.destroyed {
+		return nil
+	}
 	img := data
 	if template && t.dark && whitenTemplate != nil {
 		var err error
@@ -228,6 +235,9 @@ func (t *tray) Dark() bool {
 // icon already added is added again under its new number; a number
 // another icon has keeps the old one.
 func (t *tray) SetID(id string) {
+	if t.destroyed {
+		return
+	}
 	n := trayNumber(id)
 	if id == "" || n == t.id || t.b.trays[n] != nil {
 		return
@@ -253,17 +263,28 @@ func trayNumber(id string) uint32 {
 }
 
 func (t *tray) SetToolTip(tip string) {
+	if t.destroyed {
+		return
+	}
 	t.tip = tip
 	t.update()
 }
 
-func (t *tray) SetMenu(m *driver.Menu) { t.menu = m }
+func (t *tray) SetMenu(m *driver.Menu) {
+	if t.destroyed {
+		return
+	}
+	t.menu = m
+}
 
 // SetActivatable does nothing: the notification area reports its clicks
 // itself.
 func (t *tray) SetActivatable(bool) {}
 
 func (t *tray) PopUpMenu(m *driver.Menu) {
+	if t.destroyed {
+		return
+	}
 	if m == nil {
 		m = t.menu
 	}
@@ -372,6 +393,9 @@ func (t *tray) Bounds() driver.Rect {
 
 // rect returns where the icon is on the screen, in physical pixels.
 func (t *tray) rect() (rect, bool) {
+	if t.destroyed {
+		return rect{}, false
+	}
 	if !t.added && !t.temporary {
 		t.add() // it is somewhere once added
 	}
@@ -394,6 +418,16 @@ func (t *tray) rect() (rect, bool) {
 }
 
 func (t *tray) Destroy() {
+	if t.destroyed {
+		return
+	}
+	t.destroyed = true
+	t.menu = nil
+	if t.notification != "" {
+		delete(t.b.notifications, t.notification)
+		t.notification = ""
+		t.shownAt = time.Time{}
+	}
 	if t.added {
 		d := t.data(0)
 		procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&d)))
@@ -429,7 +463,7 @@ func (b *Backend) trayMessage(id uint32, event uint32) {
 		if t.h != nil {
 			t.h.RightClicked()
 		}
-		if t.menu != nil {
+		if !t.destroyed && t.menu != nil {
 			t.PopUpMenu(t.menu)
 		}
 	case ninBalloonUserClick:
@@ -528,31 +562,29 @@ func (b *Backend) showNotification(n *driver.Notification) error {
 		return fmt.Errorf("etch: cannot show the notification")
 	}
 	t.shownAt = time.Now()
-	if t.temporary {
-		// Windows 10 and later show the balloon as a toast, which tells the
-		// icon's callback ninBalloonTimeout when it leaves the screen. A
-		// toast that parks in the notification center, whence some are
-		// never dismissed, tells nothing, so the icon, which only the
-		// balloon wanted, is reclaimed on a timer instead.
-		time.AfterFunc(notificationLinger, func() {
-			b.post(b.reclaimNotifications)
-		})
-	}
+	// Windows 10 and later show the balloon as a toast, which tells the
+	// icon's callback ninBalloonTimeout when it leaves the screen. A
+	// toast that parks in the notification center, whence some are
+	// never dismissed, tells nothing; reclaim both temporary icons and
+	// persistent tray notification slots on a timer so slots cannot wedge.
+	time.AfterFunc(notificationLinger, func() {
+		b.post(b.reclaimNotifications)
+	})
 	return nil
 }
 
-// notificationLinger is how long a temporary icon stays after its toast
-// has gone out, which it does within the toast duration the user sets,
-// at most five minutes, before Windows tells the icon through
+// notificationLinger is how long a tray notification slot stays claimed after
+// its toast has gone out, which it does within the toast duration the user
+// sets, at most five minutes, before Windows tells the icon through
 // ninBalloonTimeout, if it ever does.
 const notificationLinger = 6 * time.Minute
 
-// reclaimNotifications destroys the temporary icons of notifications that
-// have long left the screen, whether the toast said so or not.
+// reclaimNotifications releases expired notification slots on persistent trays
+// and destroys expired temporary notification icons.
 func (b *Backend) reclaimNotifications() {
 	now := time.Now()
 	for _, t := range b.trays {
-		if t.temporary && !t.shownAt.IsZero() && now.Sub(t.shownAt) >= notificationLinger {
+		if t.notification != "" && !t.shownAt.IsZero() && now.Sub(t.shownAt) >= notificationLinger {
 			b.finishNotification(t)
 		}
 	}
@@ -573,6 +605,7 @@ func (b *Backend) RemoveAllNotifications() {
 func (b *Backend) finishNotification(t *tray) {
 	delete(b.notifications, t.notification)
 	t.notification = ""
+	t.shownAt = time.Time{}
 	if t.temporary {
 		t.Destroy()
 		return

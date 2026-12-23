@@ -100,6 +100,10 @@ func (h *windowHandler) Closed() {
 		return
 	}
 	w.closed = true
+	if w.stateTimer != nil {
+		w.stateTimer.Stop()
+		w.stateTimer = nil
+	}
 	w.cancelDataDrag()
 	w.detachContent()
 
@@ -127,6 +131,15 @@ func (h *windowHandler) Closed() {
 	windows.Unlock()
 	w.destroyed.Store(true)
 
+	if w.stateKey != "" {
+		windowStates.mu.Lock()
+		deferred := windowStates.deferSave
+		windowStates.mu.Unlock()
+		if deferred == 0 {
+			saveWindowStates()
+		}
+	}
+
 	// Children close with their parent, which reports the last window
 	// once they are all gone.
 	closingParents++
@@ -146,6 +159,9 @@ func (h *windowHandler) Closed() {
 var closingParents int
 
 func (h *windowHandler) Focused() {
+	if h.w.native == nil {
+		return
+	}
 	windows.Lock()
 	windows.focused = h.w
 	windows.Unlock()
@@ -162,6 +178,9 @@ func (h *windowHandler) Focused() {
 }
 
 func (h *windowHandler) Blurred() {
+	if h.w.native == nil {
+		return
+	}
 	windows.Lock()
 	if windows.focused == h.w {
 		windows.focused = nil
@@ -201,43 +220,67 @@ func (w *Window) refreshContentCorners() {
 }
 
 func (h *windowHandler) Resized() {
+	if h.w.native == nil {
+		return
+	}
 	h.w.stateChanged()
 	h.w.placeFlyouts()
 	h.w.syncSurfaceEnv()
 	fire(&h.w.onResize)
 }
 func (h *windowHandler) Moved() {
+	if h.w.native == nil {
+		return
+	}
 	h.w.stateChanged()
 	h.w.placeFlyouts()
 	h.w.syncSurfaceEnv()
 	fire(&h.w.onMove)
 }
 func (h *windowHandler) Minimized() {
+	if h.w.native == nil {
+		return
+	}
 	h.w.stateChanged()
 	h.w.syncSurfaceEnv()
 	fire(&h.w.onMinimize)
 }
 func (h *windowHandler) Restored() {
+	if h.w.native == nil {
+		return
+	}
 	h.w.stateChanged()
 	h.w.syncSurfaceEnv()
 	fire(&h.w.onRestore)
 }
 func (h *windowHandler) Maximized() {
+	if h.w.native == nil {
+		return
+	}
 	h.w.stateChanged()
 	h.w.refreshContentCorners()
 	fire(&h.w.onMaximize)
 }
 func (h *windowHandler) Unmaximized() {
+	if h.w.native == nil {
+		return
+	}
 	h.w.stateChanged()
 	h.w.refreshContentCorners()
 	fire(&h.w.onUnmaximize)
 }
 func (h *windowHandler) EnteredFullScreen() {
+	if h.w.native == nil {
+		return
+	}
 	h.w.stateChanged()
 	h.w.refreshContentCorners()
 	fire(&h.w.onEnterFullScreen)
 }
 func (h *windowHandler) LeftFullScreen() {
+	if h.w.native == nil {
+		return
+	}
 	h.w.stateChanged()
 	h.w.refreshContentCorners()
 	fire(&h.w.onLeaveFullScreen)

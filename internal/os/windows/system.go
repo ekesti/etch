@@ -487,7 +487,8 @@ func (shell) ShowItemInFolder(path string) error {
 	if path == "" {
 		return fmt.Errorf("etch: empty path")
 	}
-	return shellExecute("open", "explorer.exe", `/select,"`+path+`"`)
+	clean := filepath.Clean(filepath.FromSlash(path))
+	return shellExecute("open", "explorer.exe", `/select,"`+clean+`"`)
 }
 
 func (shell) Beep() { procMessageBeep.Call(0) }

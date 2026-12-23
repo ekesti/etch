@@ -24,6 +24,10 @@ func TestParse(t *testing.T) {
 		{"Ctrl+Num5", "linux", Accelerator{Ctrl, "Num5"}},
 		{"Super+Space", "linux", Accelerator{Super, "Space"}},
 		{"ctrl + shift + up", "linux", Accelerator{Ctrl | Shift, "Up"}},
+		{" CmdOrCtrl++ ", "darwin", Accelerator{Super, "+"}},
+		{"CmdOrCtrl + +", "darwin", Accelerator{Super, "+"}},
+		{"Ctrl + Shift + +", "linux", Accelerator{Ctrl | Shift, "+"}},
+		{" + ", "linux", Accelerator{0, "+"}},
 	}
 	for _, tt := range tests {
 		got, err := Parse(tt.in, tt.goos)
@@ -38,7 +42,7 @@ func TestParse(t *testing.T) {
 }
 
 func TestParseErrors(t *testing.T) {
-	for _, in := range []string{"", "Ctrl+", "Hyper+A", "Ctrl+F25", "Ctrl+Foo", "Ctrl+A+B"} {
+	for _, in := range []string{"", "Ctrl+", "Ctrl + ", "++", " + + ", "Ctrl+++", "Hyper+A", "Ctrl+F25", "Ctrl+Foo", "Ctrl+A+B"} {
 		if _, err := Parse(in, "linux"); err == nil {
 			t.Errorf("Parse(%q) succeeded, want error", in)
 		}

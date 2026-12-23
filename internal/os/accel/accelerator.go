@@ -126,13 +126,15 @@ func Parse(s, goos string) (Accelerator, error) {
 }
 
 // splitParts splits on "+" while allowing "+" itself as the key, as in
-// "CmdOrCtrl++".
+// "CmdOrCtrl++", "CmdOrCtrl + +", or " + ".
 func splitParts(s string) []string {
-	parts := strings.Split(s, "+")
-	if strings.HasSuffix(s, "++") {
+	t := strings.TrimSpace(s)
+	if t == "+" {
+		return []string{"+"}
+	}
+	parts := strings.Split(t, "+")
+	if len(parts) >= 3 && strings.TrimSpace(parts[len(parts)-1]) == "" && strings.TrimSpace(parts[len(parts)-2]) == "" {
 		parts = append(parts[:len(parts)-2], "+")
-	} else if s == "+" {
-		parts = []string{"+"}
 	}
 	return parts
 }

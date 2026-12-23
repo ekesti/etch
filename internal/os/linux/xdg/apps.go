@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	xdraw "golang.org/x/image/draw"
@@ -374,7 +375,46 @@ func stripDesktopFieldCodes(s string) string {
 	return out.String()
 }
 
+// unescapeDesktopString applies the XDG Desktop Entry Specification's
+// general string escape rules (\s, \n, \t, \r, \\) before Exec tokenization.
+func unescapeDesktopString(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			switch s[i+1] {
+			case 's':
+				b.WriteByte(' ')
+				i++
+				continue
+			case 'n':
+				b.WriteByte('\n')
+				i++
+				continue
+			case 't':
+				b.WriteByte('\t')
+				i++
+				continue
+			case 'r':
+				b.WriteByte('\r')
+				i++
+				continue
+			case '\\':
+				b.WriteByte('\\')
+				i++
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
 func parseDesktopExec(execLine string) []string {
+	execLine = unescapeDesktopString(execLine)
 	var args []string
 	var cur strings.Builder
 	inQuote := false
@@ -398,7 +438,11 @@ func parseDesktopExec(execLine string) []string {
 		}
 		switch {
 		case c == '\\':
-			escaped = true
+			if !inQuote || (i+1 < len(execLine) && strings.IndexByte("\"`$\\", execLine[i+1]) >= 0) {
+				escaped = true
+			} else {
+				cur.WriteByte(c)
+			}
 		case c == '"':
 			inQuote = !inQuote
 		case !inQuote && (c == ' ' || c == '\t'):
@@ -406,6 +450,9 @@ func parseDesktopExec(execLine string) []string {
 		default:
 			cur.WriteByte(c)
 		}
+	}
+	if escaped {
+		cur.WriteByte('\\')
 	}
 	flush()
 	return args
@@ -875,6 +922,12 @@ func guessMIMEType(path string) string {
 // FileIcon returns a PNG icon of size x size pixels for a file, folder, or
 // .desktop entry from XDG icon themes.
 func FileIcon(path string, size int) ([]byte, error) {
+	return FileIconWithTheme(path, "", size)
+}
+
+// FileIconWithTheme returns a PNG icon of size x size pixels for path,
+// preferring activeTheme (and its index.theme Inherits chain) before fallback themes.
+func FileIconWithTheme(path, activeTheme string, size int) ([]byte, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
@@ -891,7 +944,7 @@ func FileIcon(path string, size int) ([]byte, error) {
 		}
 	}
 	names = append(names, mimeIconNames(guessMIMEType(path))...)
-	if pngBytes, ok := lookupIconPNG(names, size); ok {
+	if pngBytes, ok := lookupIconPNGWithTheme(names, activeTheme, size); ok {
 		return pngBytes, nil
 	}
 	return nil, fmt.Errorf("etch: the icon theme has no icon for %q", path)
@@ -899,9 +952,15 @@ func FileIcon(path string, size int) ([]byte, error) {
 
 // TypeIcon returns a PNG icon of size x size pixels for files with extension ext.
 func TypeIcon(ext string, size int) ([]byte, error) {
+	return TypeIconWithTheme(ext, "", size)
+}
+
+// TypeIconWithTheme returns a PNG icon of size x size pixels for extension ext,
+// preferring activeTheme (and its index.theme Inherits chain) before fallback themes.
+func TypeIconWithTheme(ext, activeTheme string, size int) ([]byte, error) {
 	ext = strings.TrimPrefix(ext, ".")
 	mt := guessMIMEType("file." + ext)
-	if pngBytes, ok := lookupIconPNG(mimeIconNames(mt), size); ok {
+	if pngBytes, ok := lookupIconPNGWithTheme(mimeIconNames(mt), activeTheme, size); ok {
 		return pngBytes, nil
 	}
 	return nil, fmt.Errorf("etch: the icon theme has no icon for files of type %q", ext)
@@ -919,19 +978,22 @@ func mimeIconNames(mt string) []string {
 }
 
 var (
-	iconThemes     = [...]string{"hicolor", "Adwaita", "breeze", "Papirus"}
-	iconCategories = [...]string{"apps", "mimetypes", "places", "actions", "devices", "status"}
+	fallbackIconThemes = [...]string{"hicolor", "Adwaita", "breeze", "Papirus"}
+	iconCategories     = [...]string{"apps", "mimetypes", "places", "actions", "devices", "status"}
 )
 
 type iconCacheKey struct {
 	envKey string
+	theme  string
 	names  string
 	size   int
 }
 
 type iconCacheEntry struct {
-	stamp fileStamp
-	png   []byte
+	found    bool
+	cachedAt time.Time
+	stamp    fileStamp
+	png      []byte
 }
 
 var (
@@ -939,21 +1001,124 @@ var (
 	iconCache   = map[iconCacheKey]iconCacheEntry{}
 )
 
-const maxIconCacheEntries = 256
+const (
+	maxIconCacheEntries  = 256
+	iconNegativeCacheTTL = 30 * time.Second
+)
+
+// detectDesktopIconTheme reads the user's configured icon theme from KDE or
+// GTK config files when no portal theme string was provided.
+func detectDesktopIconTheme() string {
+	cfgHome := xdgDir("XDG_CONFIG_HOME", ".config")
+	if cfgHome == "" {
+		return ""
+	}
+	if data, err := os.ReadFile(filepath.Join(cfgHome, "kdeglobals")); err == nil {
+		var theme string
+		scanINI(data, func(section, key, val string) bool {
+			if section == "[Icons]" && key == "Theme" && strings.TrimSpace(val) != "" {
+				theme = strings.TrimSpace(val)
+				return false
+			}
+			return true
+		})
+		if theme != "" {
+			return theme
+		}
+	}
+	for _, rel := range [2]string{"gtk-4.0/settings.ini", "gtk-3.0/settings.ini"} {
+		if data, err := os.ReadFile(filepath.Join(cfgHome, rel)); err == nil {
+			var theme string
+			scanINI(data, func(section, key, val string) bool {
+				if section == "[Settings]" && key == "gtk-icon-theme-name" && strings.TrimSpace(val) != "" {
+					theme = strings.TrimSpace(val)
+					return false
+				}
+				return true
+			})
+			if theme != "" {
+				return theme
+			}
+		}
+	}
+	return ""
+}
+
+// resolveIconThemeChain expands activeTheme through index.theme Inherits=
+// (breadth-first, cycle-safe, bounded) followed by hicolor and common fallbacks.
+func resolveIconThemeChain(activeTheme string, iconDirs []string) []string {
+	var chain []string
+	seen := map[string]bool{}
+	var queue []string
+	enqueue := func(t string) {
+		t = strings.TrimSpace(t)
+		if t == "" || seen[t] {
+			return
+		}
+		seen[t] = true
+		queue = append(queue, t)
+	}
+	if activeTheme != "" {
+		enqueue(activeTheme)
+	}
+	const maxThemes = 16
+	for len(queue) > 0 && len(chain) < maxThemes {
+		cur := queue[0]
+		queue = queue[1:]
+		chain = append(chain, cur)
+		for _, root := range iconDirs {
+			data, err := os.ReadFile(filepath.Join(root, cur, "index.theme"))
+			if err != nil {
+				continue
+			}
+			scanINI(data, func(section, key, val string) bool {
+				if section == "[Icon Theme]" && key == "Inherits" {
+					for parent := range strings.SplitSeq(val, ",") {
+						enqueue(parent)
+					}
+					return false
+				}
+				return true
+			})
+			break
+		}
+	}
+	for _, fb := range fallbackIconThemes {
+		if !seen[fb] {
+			seen[fb] = true
+			chain = append(chain, fb)
+		}
+	}
+	return chain
+}
 
 func lookupIconPNG(names []string, size int) ([]byte, bool) {
+	return lookupIconPNGWithTheme(names, "", size)
+}
+
+func lookupIconPNGWithTheme(names []string, activeTheme string, size int) ([]byte, bool) {
 	if size <= 0 {
 		size = 32
 	}
+	activeTheme = strings.TrimSpace(activeTheme)
+	if activeTheme == "" {
+		activeTheme = detectDesktopIconTheme()
+	}
 	key := iconCacheKey{
 		envKey: dataDirsEnvKey(),
+		theme:  activeTheme,
 		names:  strings.Join(names, "\x00"),
 		size:   size,
 	}
+	now := time.Now()
 	iconCacheMu.Lock()
 	if hit, ok := iconCache[key]; ok {
 		iconCacheMu.Unlock()
-		if statStamp(hit.stamp.path) == hit.stamp {
+		if !hit.found {
+			if now.Sub(hit.cachedAt) < iconNegativeCacheTTL {
+				return nil, false
+			}
+		} else if statStamp(hit.stamp.path) == hit.stamp {
 			return bytes.Clone(hit.png), true
 		}
 	} else {
@@ -965,10 +1130,11 @@ func lookupIconPNG(names []string, size int) ([]byte, bool) {
 		iconDirs = append(iconDirs, filepath.Join(base, "icons"))
 	}
 	iconDirs = append(iconDirs, "/usr/share/pixmaps")
+	themes := resolveIconThemeChain(activeTheme, iconDirs)
 	sizeDirs := preferredIconSizeDirs(size)
 
 	storeAndReturn := func(matchedPath string, b []byte) ([]byte, bool) {
-		entry := iconCacheEntry{stamp: statStamp(matchedPath), png: b}
+		entry := iconCacheEntry{found: true, cachedAt: now, stamp: statStamp(matchedPath), png: b}
 		iconCacheMu.Lock()
 		if len(iconCache) >= maxIconCacheEntries {
 			clear(iconCache)
@@ -988,17 +1154,8 @@ func lookupIconPNG(names []string, size int) ([]byte, bool) {
 			}
 			continue
 		}
-		for _, root := range iconDirs {
-			if !dirExists(root) {
-				continue
-			}
-			// Direct pixmaps lookup.
-			for _, cand := range [2]string{filepath.Join(root, name+".png"), filepath.Join(root, name)} {
-				if b, ok := loadAndScalePNG(cand, size); ok {
-					return storeAndReturn(cand, b)
-				}
-			}
-			for _, theme := range iconThemes {
+		for _, theme := range themes {
+			for _, root := range iconDirs {
 				themeDir := filepath.Join(root, theme)
 				if !dirExists(themeDir) {
 					continue
@@ -1017,7 +1174,24 @@ func lookupIconPNG(names []string, size int) ([]byte, bool) {
 				}
 			}
 		}
+		// Direct pixmaps fallback.
+		for _, root := range iconDirs {
+			if !dirExists(root) {
+				continue
+			}
+			for _, cand := range [2]string{filepath.Join(root, name+".png"), filepath.Join(root, name)} {
+				if b, ok := loadAndScalePNG(cand, size); ok {
+					return storeAndReturn(cand, b)
+				}
+			}
+		}
 	}
+	iconCacheMu.Lock()
+	if len(iconCache) >= maxIconCacheEntries {
+		clear(iconCache)
+	}
+	iconCache[key] = iconCacheEntry{found: false, cachedAt: now}
+	iconCacheMu.Unlock()
 	return nil, false
 }
 

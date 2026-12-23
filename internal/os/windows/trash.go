@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -183,6 +184,8 @@ func (shell) TrashItemResult(path string) (string, error) {
 // it: the $R item whose $I file names path, which the shell's progress
 // sink reports as the delete's newly created item.
 func trashItem(path string) (string, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	if r, _, _ := procCoInitializeEx.Call(0, coinitApartmentThreaded); !failed(r) {
 		defer procCoUninitialize.Call()
 	}

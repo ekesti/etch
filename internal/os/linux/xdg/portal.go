@@ -79,6 +79,7 @@ type portalDerivedSettings struct {
 	buttonStart   string
 	buttonEnd     string
 	uiFont        string
+	iconTheme     string
 	fontRendering driver.FontRendering
 	doubleClick   driver.DoubleClick
 	prefs         driver.Preferences
@@ -496,6 +497,9 @@ func (p *Portal) rebuildDerivedSettingsLocked() {
 	if spec, ok := toString(gnome["font-name"]); ok {
 		d.uiFont = parseFontFamily(spec)
 	}
+	if theme, ok := toString(gnome["icon-theme"]); ok {
+		d.iconTheme = strings.TrimSpace(theme)
+	}
 	d.fontRendering = portalFontRendering(gnome)
 	ms := 400
 	if n, ok := toUint32(mouse["double-click"]); ok && n > 0 {
@@ -727,6 +731,24 @@ func (p *Portal) UIFont() string {
 	}
 	spec, _ := p.readSettingString(GnomeInterfaceSettingsNS, "font-name")
 	return parseFontFamily(spec)
+}
+
+// IconTheme returns the active desktop icon theme from the cached Settings
+// portal snapshot without issuing blocking D-Bus calls if still loading.
+func (p *Portal) IconTheme() string {
+	if p == nil {
+		return ""
+	}
+	if ready, pending := p.settingsCachedOrPending(); ready {
+		p.mu.Lock()
+		theme := p.derived.iconTheme
+		p.mu.Unlock()
+		return theme
+	} else if pending {
+		return ""
+	}
+	theme, _ := p.readSettingString(GnomeInterfaceSettingsNS, "icon-theme")
+	return strings.TrimSpace(theme)
 }
 
 func parseFontFamily(spec string) string {
@@ -1183,9 +1205,18 @@ func buildPortalFilters(filters []driver.FileFilter) []portalFilter {
 				rules = append(rules, portalFilterRule{Type: 0, Pattern: "*"})
 				continue
 			}
-			rules = append(rules, portalFilterRule{Type: 0, Pattern: "*." + e})
-			if up := strings.ToUpper(e); up != e {
-				rules = append(rules, portalFilterRule{Type: 0, Pattern: "*." + up})
+			for _, cand := range [3]string{e, strings.ToLower(e), strings.ToUpper(e)} {
+				pat := "*." + cand
+				dup := false
+				for _, existing := range rules {
+					if existing.Type == 0 && existing.Pattern == pat {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					rules = append(rules, portalFilterRule{Type: 0, Pattern: pat})
+				}
 			}
 		}
 		for _, m := range f.MIMETypes {
@@ -1481,12 +1512,32 @@ func (p *Portal) UnregisterHotkey(id int) {
 	}
 }
 
-func (p *Portal) shortcutSpecsLocked() []portalShortcutSpec {
+// shortcutPortalIDsLocked assigns each registered shortcut a deterministic,
+// unique XDG portal shortcut ID. Unique accelerators keep their canonical
+// s.String() so persisted user bindings across restarts remain stable; any
+// colliding registrations receive a deterministic "#<id>" suffix.
+func (p *Portal) shortcutPortalIDsLocked() ([]int, map[int]string) {
 	ids := make([]int, 0, len(p.shortcuts.shortcuts))
 	for id := range p.shortcuts.shortcuts {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
+	portalIDs := make(map[int]string, len(ids))
+	used := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		base := p.shortcuts.shortcuts[id].String()
+		pid := base
+		if used[pid] {
+			pid = fmt.Sprintf("%s#%d", base, id)
+		}
+		used[pid] = true
+		portalIDs[id] = pid
+	}
+	return ids, portalIDs
+}
+
+func (p *Portal) shortcutSpecsLocked() []portalShortcutSpec {
+	ids, portalIDs := p.shortcutPortalIDsLocked()
 	out := make([]portalShortcutSpec, len(ids))
 	for i, id := range ids {
 		s := p.shortcuts.shortcuts[id]
@@ -1495,7 +1546,7 @@ func (p *Portal) shortcutSpecsLocked() []portalShortcutSpec {
 			desc = s.String()
 		}
 		out[i] = portalShortcutSpec{
-			ID: s.String(),
+			ID: portalIDs[id],
 			Props: map[string]dbus.Variant{
 				"description":       dbus.MakeVariant(desc),
 				"preferred_trigger": dbus.MakeVariant(s.XDGTrigger()),
@@ -1653,19 +1704,20 @@ func extractShortcutTriggers(v any) map[string]string {
 
 func (p *Portal) reportShortcuts(keys map[string]string, changed bool) {
 	type item struct {
-		id int
-		s  portalShortcut
+		id       int
+		portalID string
+		s        portalShortcut
 	}
 	p.mu.Lock()
 	onBound := p.shortcuts.onBound
-	list := make([]item, 0, len(p.shortcuts.shortcuts))
-	for id, s := range p.shortcuts.shortcuts {
-		list = append(list, item{id: id, s: s})
+	ids, portalIDs := p.shortcutPortalIDsLocked()
+	list := make([]item, 0, len(ids))
+	for _, id := range ids {
+		list = append(list, item{id: id, portalID: portalIDs[id], s: p.shortcuts.shortcuts[id]})
 	}
 	p.mu.Unlock()
-	slices.SortFunc(list, func(a, b item) int { return a.id - b.id })
 	for _, it := range list {
-		k, listed := keys[it.s.String()]
+		k, listed := keys[it.portalID]
 		if changed && !listed {
 			continue
 		}
@@ -1707,8 +1759,9 @@ func (p *Portal) handleShortcutActivated(sig *dbus.Signal) {
 	foundID := 0
 	found := false
 	if cur != "" && dbus.ObjectPath(sess) == cur {
-		for id, s := range p.shortcuts.shortcuts {
-			if s.String() == name {
+		ids, portalIDs := p.shortcutPortalIDsLocked()
+		for _, id := range ids {
+			if portalIDs[id] == name {
 				foundID = id
 				found = true
 				break

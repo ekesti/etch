@@ -230,6 +230,12 @@ func keepOpenPress(menu id) {
 		return
 	}
 	if view := send(item, "view"); view != 0 {
+		if r := swatchRows[view]; r != nil {
+			if r.hovered >= 0 {
+				chooseSwatch(view, r.hovered)
+			}
+			return
+		}
 		keepOpenClick(view)
 		return
 	}
@@ -269,6 +275,10 @@ func highlightMenuItem(menu id, delta int) {
 	}
 	for _, x := range items {
 		if view := send(x, "view"); view != 0 {
+			if swatchRows[view] != nil {
+				keySwatchRow(view, sendBool(x, "isHighlighted"))
+				continue
+			}
 			setMenuViewHighlighted(view, sendBool(x, "isHighlighted"))
 		}
 	}
@@ -940,12 +950,18 @@ func retabKeepOpenMenu(item id, label, badge string, align driver.BadgeAlignment
 	var rows []row
 	labelFont := menuFont()
 	labelX := float64(menuKeepOpenLabelX)
-	var maxLabel, maxBadge, content float64
+	var maxLabel, maxBadge, content, minSwatchWidth float64
 	hasBadge := false
 	shared := false
 	for _, x := range arrayItems(send(menu, "itemArray")) {
 		view := send(x, "view")
 		if view == 0 || sendBool(x, "isHidden") {
+			continue
+		}
+		if r := swatchRows[view]; r != nil {
+			if n := float64(len(r.items)); n > 0 {
+				minSwatchWidth = max(minSwatchWidth, 2*swatchLead+n*swatchSize+max(0, n-1)*swatchGap)
+			}
 			continue
 		}
 		if icon := send(view, "viewWithTag:", menuViewIcon); icon != 0 && !sendBool(icon, "isHidden") {
@@ -984,7 +1000,7 @@ func retabKeepOpenMenu(item id, label, badge string, align driver.BadgeAlignment
 			content = max(content, maxLabel+menuBadgeGap+maxBadge)
 		}
 	}
-	width := keepOpenViewWidth(labelX, content)
+	width := max(keepOpenViewWidth(labelX, content), minSwatchWidth)
 	msgSetFloat(menu, sel("setMinimumWidth:"), width)
 	for _, r := range rows {
 		layoutKeepOpenView(r.view, r.label, r.badge, start, maxBadge, width, labelX, r.align, r.style)
@@ -1386,6 +1402,9 @@ func (b *Backend) UpdateMenuItem(it *driver.MenuItem) {
 			}
 			switch {
 			case it.Type == driver.MenuItemSeparator:
+			case view != 0 && swatchRows[view] != nil:
+				// Palette swatch rows manage their own subviews and layers;
+				// never mutate them as KeepOpen rows.
 			case view != 0:
 				// Hiding a row changes the menu's widest label and badge, and
 				// the first icon or the last one moves every label between two

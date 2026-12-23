@@ -249,13 +249,19 @@ func (t *Tray) NotifyAppearanceChanged(dark bool) {
 }
 
 func (t *Tray) runMain(fn func()) {
-	if fn == nil {
+	if fn == nil || t.Destroyed() {
 		return
 	}
-	if t.dispatch != nil {
-		t.dispatch(fn)
-	} else {
+	wrapped := func() {
+		if t.Destroyed() {
+			return
+		}
 		fn()
+	}
+	if t.dispatch != nil {
+		t.dispatch(wrapped)
+	} else {
+		wrapped()
 	}
 }
 

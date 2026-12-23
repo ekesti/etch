@@ -139,14 +139,18 @@ func (s *surface) pointerMessage(m uint32, wp uintptr) bool {
 		return false
 	}
 	if kind == driver.PointerTouch {
+		// Snapshot touch contact dimensions before fingerMessage/leavesFinger
+		// invokes synchronous DragRegionAt callbacks that could re-entrantly
+		// dispatch WM_POINTER* and overwrite package-global touchInfo.
+		cw, ch := touchContact(&touchInfo)
 		pt := at
 		procScreenToClient.Call(s.hwnd, uintptr(unsafe.Pointer(&pt)))
 		x, y := s.toDIP(pt.X), s.toDIP(pt.Y)
 		t, _, _ := procGetMessageTime.Call()
-		if s.fingerMessage(m, wp, x, y, pressure, uint32(t)) {
+		if s.fingerMessage(m, wp, x, y, pressure, cw, ch, uint32(t)) {
 			return true
 		}
-		s.sendFinger(m, wp, x, y, pressure)
+		s.sendFinger(m, wp, x, y, pressure, cw, ch)
 	}
 	if m == wmPointerUpdate && s.buttons != 0 && at == s.pointerAt && pressure != s.pressure {
 		pt := at
@@ -163,7 +167,7 @@ func (s *surface) pointerMessage(m uint32, wp uintptr) bool {
 // with the finger until it lifts. They come besides the taps, scrolls and
 // pinches of the gesture, or the mouse messages Windows makes of a finger
 // the gesture leaves.
-func (s *surface) sendFinger(m uint32, wp uintptr, x, y, pressure float64) {
+func (s *surface) sendFinger(m uint32, wp uintptr, x, y, pressure float64, cw, ch int32) {
 	kind := driver.TouchMove
 	switch {
 	case m == wmPointerDown:
@@ -175,8 +179,7 @@ func (s *surface) sendFinger(m uint32, wp uintptr, x, y, pressure float64) {
 	case hiword(wp)&pointerMessageFlagInContact == 0:
 		return // hovering over the screen, as some can tell
 	}
-	w, h := touchContact(&touchInfo)
-	s.send(driver.SurfaceEvent{Kind: kind, ID: uint64(loword(wp)), X: x, Y: y, Mods: s.currentMods(), Pressure: pressure, Width: s.toDIP(w), Height: s.toDIP(h)})
+	s.send(driver.SurfaceEvent{Kind: kind, ID: uint64(loword(wp)), X: x, Y: y, Mods: s.currentMods(), Pressure: pressure, Width: s.toDIP(cw), Height: s.toDIP(ch)})
 }
 
 // fingerMessage gives a finger's WM_POINTERDOWN, UPDATE or UP, at x, y in
@@ -186,7 +189,7 @@ func (s *surface) sendFinger(m uint32, wp uintptr, x, y, pressure float64) {
 // drag region of the content (platform.DragRegionAt), it leaves to
 // DefWindowProc, whose mouse the web view gets, or which moves the window
 // as the mouse's press does there.
-func (s *surface) fingerMessage(m uint32, wp uintptr, x, y, pressure float64, t uint32) bool {
+func (s *surface) fingerMessage(m uint32, wp uintptr, x, y, pressure float64, cw, ch int32, t uint32) bool {
 	id := uintptr(loword(wp))
 	var evs []driver.SurfaceEvent
 	switch {
@@ -207,7 +210,7 @@ func (s *surface) fingerMessage(m uint32, wp uintptr, x, y, pressure float64, t 
 	default:
 		evs = s.touch.End(id, x, y, t, pointerCanceled(wp))
 	}
-	s.sendFinger(m, wp, x, y, pressure)
+	s.sendFinger(m, wp, x, y, pressure, cw, ch)
 	s.sendTouch(evs, pressure, t)
 	return true
 }

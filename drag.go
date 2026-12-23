@@ -39,7 +39,11 @@ func (w *Window) StartDataDrag(data transfer.Data, options transfer.DragOptions)
 	if err != nil {
 		return err
 	}
-	return onMainValue(func() error { return w.startDataDragPrepared(data, nil, options, -1, -1, pix, width, height) })
+	err = ErrLoopStopped
+	onMain(func() {
+		err = w.startDataDragPrepared(data, nil, options, -1, -1, pix, width, height)
+	})
+	return err
 }
 
 // CancelDataDrag cancels a native data drag sourced by this window. It is

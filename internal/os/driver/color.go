@@ -38,7 +38,7 @@ func ParseColor(s string) (Color, error) {
 		return Color{R: uint8(v >> 24), G: uint8(v >> 16), B: uint8(v >> 8), A: uint8(v)}, nil
 	case strings.HasPrefix(s, "rgb"):
 		open, end := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
-		if open < 0 || end < open {
+		if open < 0 || end != len(s)-1 || (s[:open] != "rgb" && s[:open] != "rgba") {
 			return Color{}, bad
 		}
 		parts := strings.FieldsFunc(s[open+1:end], func(r rune) bool { return r == ',' || r == ' ' || r == '/' })
@@ -104,8 +104,8 @@ func ParseBackground(s string) (Background, error) {
 func colorComponent(s string, alpha bool) (uint8, error) {
 	pct := strings.HasSuffix(s, "%")
 	v, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 64)
-	if err != nil {
-		return 0, err
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, fmt.Errorf("invalid color component %q", s)
 	}
 	switch {
 	case pct:

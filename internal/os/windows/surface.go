@@ -902,14 +902,38 @@ func (s *surface) blitGDI(pix []byte, stride, width, height int) {
 	}
 }
 
+// cursorOwnedBySurface reports whether s should immediately apply SetCursor:
+// true while s holds mouse capture, or while the cursor lies inside s's client
+// rect and WindowFromPoint resolves to s.hwnd (or its DComp overlay child).
+func cursorOwnedBySurface(hwnd, captured, overlayHwnd, underPoint uintptr, inClient bool) bool {
+	if hwnd == 0 {
+		return false
+	}
+	if captured == hwnd {
+		return true
+	}
+	if !inClient {
+		return false
+	}
+	return underPoint == hwnd || (overlayHwnd != 0 && underPoint == overlayHwnd)
+}
+
 func (s *surface) SetCursor(c driver.Cursor) {
 	s.cursor = c
-	var pt point
-	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-	procScreenToClient.Call(s.hwnd, uintptr(unsafe.Pointer(&pt)))
+	captured, _, _ := procGetCapture.Call()
+	var screenPt point
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&screenPt)))
+	underPoint, _, _ := procWindowFromPoint.Call(uintptr(uint32(screenPt.X)) | uintptr(uint32(screenPt.Y))<<32)
+	clientPt := screenPt
+	procScreenToClient.Call(s.hwnd, uintptr(unsafe.Pointer(&clientPt)))
 	var r rect
 	procGetClientRect.Call(s.hwnd, uintptr(unsafe.Pointer(&r)))
-	if pt.X >= r.Left && pt.Y >= r.Top && pt.X < r.Right && pt.Y < r.Bottom {
+	inClient := clientPt.X >= r.Left && clientPt.Y >= r.Top && clientPt.X < r.Right && clientPt.Y < r.Bottom
+	var overlayHwnd uintptr
+	if s.overlay != nil {
+		overlayHwnd = s.overlay.hwnd
+	}
+	if cursorOwnedBySurface(s.hwnd, captured, overlayHwnd, underPoint, inClient) {
 		procSetCursor.Call(cursorHandle(c))
 	}
 }
@@ -1447,11 +1471,20 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			s.canceledUp = false
 			return 0, true
 		}
+		wasDown := s.buttons&(1<<button) != 0
+		if !wasDown {
+			// Unmatched button-up (press happened on another window or after
+			// WM_CAPTURECHANGED): never steal another window's capture or emit
+			// a spurious PointerUp.
+			return 0, true
+		}
 		s.buttons &^= 1 << button
 		releasedCapture := false
 		if s.buttons == 0 {
-			procReleaseCapture.Call()
-			releasedCapture = true
+			if cap, _, _ := procGetCapture.Call(); cap == hwnd {
+				procReleaseCapture.Call()
+				releasedCapture = true
+			}
 		}
 		s.pointer(driver.PointerUp, lp, button, s.currentModsWithMK(wp))
 		if releasedCapture && s.tracking {
@@ -1521,11 +1554,20 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 				fromMouse = src.DeviceType == imdtMouse
 			}
 		}
+		// A notched mouse wheel arriving while a touchpad scroll end-timer is
+		// still pending ends the touchpad gesture cleanly rather than getting
+		// misclassified as precise touchpad scrolling.
+		if fromMouse && rawDelta%120 == 0 && s.scrolling {
+			s.endPreciseScroll(hwnd)
+		}
 		// Keep precise sticky while s.scrolling is active so a fast touchpad
 		// tick that happens to land on ±120 stays in the same smooth gesture.
 		precise := fromTouchpad || s.scrolling || rawDelta%120 != 0
 		modifiers := s.currentModsWithMK(wp)
 		if m == wmMouseWheel && loword(wp)&0x0008 != 0 && (fromTouchpad || (!fromMouse && (s.scrolling || rawDelta%120 != 0))) { // MK_CONTROL
+			if s.scrolling {
+				s.endPreciseScroll(hwnd)
+			}
 			// A touchpad's pinch, which Windows sends as scrolling with
 			// Ctrl held, as it does Ctrl and two fingers: three notches'
 			// worth zoom twice as large. High-res mouse Ctrl+Scroll is not
@@ -1839,6 +1881,25 @@ func (s *surface) CancelIdleTimer() {
 	if s.hwnd != 0 {
 		procKillTimer.Call(s.hwnd, timerIdleResidency)
 	}
+}
+
+func (s *surface) endPreciseScroll(hwnd uintptr) {
+	if hwnd != 0 {
+		procKillTimer.Call(hwnd, timerScrollEnd)
+	}
+	if !s.scrolling {
+		return
+	}
+	s.scrolling = false
+	s.send(driver.SurfaceEvent{
+		Kind:        driver.PointerScroll,
+		X:           s.scrollLastX,
+		Y:           s.scrollLastY,
+		Buttons:     s.scrollButtons,
+		Mods:        s.scrollMods,
+		Precise:     true,
+		ScrollPhase: driver.ScrollPhaseEnded,
+	})
 }
 
 func (s *surface) cancelScroll(hwnd uintptr) {

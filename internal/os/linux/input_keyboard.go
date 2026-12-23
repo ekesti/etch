@@ -119,8 +119,11 @@ func (b *Backend) onKeyboardEnter(_ uint32, surf core.Surface, keys []uint32) {
 
 func (b *Backend) onKeyboardLeave(_ uint32, surf core.Surface) {
 	if surfID := surf.ID(); surfID != 0 {
-		if b.chromeKeyboard == nil && b.keyboardFocus != nil &&
-			!b.keyboardFocus.surface.IsZero() && b.keyboardFocus.surface.ID() != surfID {
+		if b.chromeKeyboard != nil {
+			if b.chromeSurfaces[surfID] != b.chromeKeyboard {
+				return
+			}
+		} else if b.keyboardFocus != nil && !b.keyboardFocus.surface.IsZero() && b.keyboardFocus.surface.ID() != surfID {
 			return
 		}
 	}

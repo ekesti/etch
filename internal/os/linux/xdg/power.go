@@ -32,6 +32,9 @@ type Power struct {
 	mu           sync.Mutex
 	watching     bool
 	watchingShut bool
+	hasLockState bool
+	lastLocked   bool
+	unsubs       []func()
 }
 
 var _ driver.Power = (*Power)(nil)
@@ -70,21 +73,56 @@ func (p *Power) Watch() {
 		}
 	}
 
-	_, _ = p.bus.subscribeSystem(signalFilter{
+	emitLock := func(sig *dbus.Signal) {
+		if len(sig.Body) == 0 {
+			return
+		}
+		v, ok := toBool(sig.Body[0])
+		if !ok {
+			return
+		}
+		p.mu.Lock()
+		if p.hasLockState && p.lastLocked == v {
+			p.mu.Unlock()
+			return
+		}
+		p.hasLockState = true
+		p.lastLocked = v
+		p.mu.Unlock()
+		if v {
+			p.onEvent("lock-screen")
+		} else {
+			p.onEvent("unlock-screen")
+		}
+	}
+
+	var unsubs []func()
+	if unsub, err := p.bus.subscribeSystem(signalFilter{
 		Sender: login1Dest,
 		Path:   "/org/freedesktop/login1",
 		Iface:  "org.freedesktop.login1.Manager",
 		Member: "PrepareForSleep",
-	}, emitBool("suspend", "resume"))
+	}, emitBool("suspend", "resume")); err == nil && unsub != nil {
+		unsubs = append(unsubs, unsub)
+	}
 
-	lockHandler := emitBool("lock-screen", "unlock-screen")
 	for _, iface := range [2]string{gnomeScreenSaverDest, screenSaverIface} {
-		_, _ = p.bus.subscribeSession(signalFilter{
+		if unsub, err := p.bus.subscribeSession(signalFilter{
 			Sender: iface,
 			Iface:  iface,
 			Member: "ActiveChanged",
-		}, lockHandler)
+		}, emitLock); err == nil && unsub != nil {
+			unsubs = append(unsubs, unsub)
+		}
 	}
+
+	p.mu.Lock()
+	if len(unsubs) == 0 {
+		p.watching = false
+	} else {
+		p.unsubs = append(p.unsubs, unsubs...)
+	}
+	p.mu.Unlock()
 }
 
 // WatchShutdown subscribes to logind PrepareForShutdown on the system bus
@@ -184,6 +222,45 @@ func (*Power) OnBattery() bool {
 	return discharging
 }
 
+// screenSaverIdleDuration converts org.freedesktop.ScreenSaver.GetSessionIdleTime's
+// uint32 return value to a time.Duration. Standard FreeDesktop / GNOME / MATE /
+// XFCE / Cinnamon implementations return seconds, while KDE Plasma (kscreenlocker
+// / PowerDevil) returns milliseconds.
+func screenSaverIdleDuration(raw uint32, isKDE bool) time.Duration {
+	if isKDE {
+		return time.Duration(raw) * time.Millisecond
+	}
+	return time.Duration(raw) * time.Second
+}
+
+func isKDEDesktop(xdgCurrentDesktop string) bool {
+	for part := range strings.SplitSeq(xdgCurrentDesktop, ":") {
+		p := strings.ToLower(strings.TrimSpace(part))
+		if p == "kde" || p == "plasma" {
+			return true
+		}
+	}
+	return false
+}
+
+func isKDEScreenSaver(conn *dbus.Conn) bool {
+	if conn != nil {
+		if owner, err := queryNameOwner(conn, screenSaverDest); err == nil && owner != "" {
+			for _, kdeSvc := range [...]string{"org.kde.screensaver", "org.kde.Solid.PowerManagement", "org.kde.ksmserver"} {
+				if svcOwner, err := queryNameOwner(conn, kdeSvc); err == nil && svcOwner == owner {
+					return true
+				}
+			}
+			for _, secSvc := range [...]string{gnomeScreenSaverDest, "org.cinnamon.ScreenSaver", "org.mate.ScreenSaver", "org.xfce.ScreenSaver"} {
+				if svcOwner, err := queryNameOwner(conn, secSvc); err == nil && svcOwner == owner {
+					return false
+				}
+			}
+		}
+	}
+	return isKDEDesktop(os.Getenv("XDG_CURRENT_DESKTOP"))
+}
+
 // IdleTime returns session idle duration from Mutter IdleMonitor or
 // org.freedesktop.ScreenSaver.
 func (p *Power) IdleTime() time.Duration {
@@ -197,11 +274,11 @@ func (p *Power) IdleTime() time.Duration {
 	).Store(&ms); err == nil {
 		return time.Duration(ms) * time.Millisecond
 	}
-	var sec uint32
+	var raw uint32
 	if err := conn.Object(screenSaverDest, screenSaverPath).Call(
 		screenSaverIface+".GetSessionIdleTime", 0,
-	).Store(&sec); err == nil {
-		return time.Duration(sec) * time.Second
+	).Store(&raw); err == nil {
+		return screenSaverIdleDuration(raw, isKDEScreenSaver(conn))
 	}
 	return 0
 }

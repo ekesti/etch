@@ -395,6 +395,15 @@ func (b *Backend) startXDGWatchers() {
 		if b.Stopping() {
 			return
 		}
+		if b.bus != nil {
+			_ = b.bus.ServiceAvailable(xdg.SNIWatcherDest)
+			if !b.Stopping() {
+				_ = b.bus.ServiceAvailable(xdg.SecretServiceDest)
+			}
+		}
+		if b.Stopping() {
+			return
+		}
 		if atspi != nil {
 			atspi.Watch()
 		}
@@ -805,8 +814,11 @@ func (b *Backend) NotificationsSupported() bool { return b.notify.Supported() }
 func (b *Backend) Capabilities() driver.Capability {
 	caps := driver.CapClipboardWatch | driver.CapTrash | driver.CapLoginItem
 	if b.bus != nil {
-		if _, err := b.bus.Session(); err == nil {
-			caps |= driver.CapTray | driver.CapSecrets
+		if b.bus.ServiceAvailable(xdg.SNIWatcherDest) {
+			caps |= driver.CapTray
+		}
+		if b.bus.ServiceAvailable(xdg.SecretServiceDest) {
+			caps |= driver.CapSecrets
 		}
 	}
 	if b.portal != nil && b.portal.Version(xdg.GlobalShortcutsPortalIface) > 0 {
@@ -1027,8 +1039,12 @@ func (shell) TrashItem(path string) error                       { return xdg.Tra
 func (shell) TrashItemResult(path string) (string, error)       { return xdg.TrashItemResult(path) }
 func (shell) PreviewItem(string) error                          { return driver.ErrUnsupported }
 func (shell) Beep()                                             {}
-func (shell) FileIcon(path string, size int) ([]byte, error)    { return xdg.FileIcon(path, size) }
-func (shell) TypeIcon(ext string, size int) ([]byte, error)     { return xdg.TypeIcon(ext, size) }
+func (s shell) FileIcon(path string, size int) ([]byte, error) {
+	return xdg.FileIconWithTheme(path, s.b.portal.IconTheme(), size)
+}
+func (s shell) TypeIcon(ext string, size int) ([]byte, error) {
+	return xdg.TypeIconWithTheme(ext, s.b.portal.IconTheme(), size)
+}
 func (s shell) OpenApplication(path string) error               { return xdg.OpenApplication(path, s.b.pendingToken) }
 func (shell) DefaultApp(url string) (driver.Application, error) { return xdg.DefaultApp(url) }
 

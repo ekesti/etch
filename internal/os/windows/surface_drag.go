@@ -486,9 +486,25 @@ func (s *surface) StartDataDrag(r driver.DragRequest) {
 	r.Done(result)
 }
 func (s *surface) CancelDataDrag() {
-	if s.dragSource != nil {
-		s.dragSource.canceled = true
-		procPostMessageW.Call(s.hwnd, wmMouseMove, 0, 0)
+	if s.dragSource == nil {
+		return
+	}
+	s.dragSource.canceled = true
+	const wmNull = 0x0000
+	tid := currentThreadID()
+	procPostThreadMessageW.Call(uintptr(tid), wmNull, 0, 0)
+	target := s.hwnd
+	if cap, _, _ := procGetCapture.Call(); cap != 0 {
+		if capTID, _, _ := procGetWindowThreadProcessId.Call(cap, 0); uint32(capTID) == tid {
+			target = cap
+		}
+	}
+	if target != 0 {
+		var pt point
+		procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+		procScreenToClient.Call(target, uintptr(unsafe.Pointer(&pt)))
+		lp := uintptr(uint16(pt.X)) | uintptr(uint16(pt.Y))<<16
+		procPostMessageW.Call(target, wmMouseMove, 0, lp)
 	}
 }
 

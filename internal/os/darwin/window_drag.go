@@ -87,6 +87,10 @@ type windowDrag struct {
 	put NSPoint
 	// drags counts the drags since the window server was asked.
 	drags int
+	// nativeAsked is true only when performWindowDragWithEvent: was invoked
+	// for the current press; pure manual drags must never transition to
+	// dragServer on AppKit frame clamping.
+	nativeAsked bool
 }
 
 // down notes a press of the left button in win at the point at.
@@ -123,9 +127,11 @@ func (d *windowDrag) start(win id, origin NSPoint) dragStart {
 	d.origin = origin
 	if distance(d.at, d.press) >= dragStill {
 		d.phase = dragManual
+		d.nativeAsked = false
 		return startManual
 	}
 	d.phase = dragNative
+	d.nativeAsked = true
 	return startNative
 }
 
@@ -153,7 +159,7 @@ func (d *windowDrag) dragged(at, origin NSPoint) (eat, move bool) {
 		return true, true
 	case dragManual:
 		d.at = at
-		if distance(origin, d.put) > dragAway {
+		if d.nativeAsked && distance(origin, d.put) > dragAway {
 			// The window server began after all.
 			d.phase = dragServer
 			return true, false
@@ -263,8 +269,8 @@ func moveDraggedWindow() {
 			}
 		}
 	}
-	d.placed(origin)
 	msgSetPoint(d.win, sel("setFrameOrigin:"), origin)
+	d.placed(msgRect(d.win, sel("frame")).Origin)
 }
 
 // StartDrag moves the window with the press of a drag region, while the

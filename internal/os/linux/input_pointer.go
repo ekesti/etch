@@ -283,16 +283,27 @@ func (b *Backend) applyFallbackCursor(c driver.Cursor) {
 	spec := fallbackCursorSpecs[kind]
 	if !b.cursorCommitted || b.cursorRenderedKind != kind || b.cursorRenderedScale != scale {
 		pix, pw, ph, _, _ := renderFallbackCursor(kind, scale)
+		buf, err := b.cursorShm.Acquire(int32(pw), int32(ph), core.ShmFormatArgb8888)
+		if err != nil || buf == nil {
+			return
+		}
+		copyShmFull(buf.Pixels(), int(buf.Stride), pix, pw*4, pw*4, ph)
 		if b.cursorSurf.Version() >= 3 {
 			_ = b.cursorSurf.SetBufferScale(scale)
 		}
-		if err := b.cursorShm.Present(b.cursorSurf, pix, pw*4, pw, ph, false, nil); err == nil {
-			b.cursorRenderedKind = kind
-			b.cursorRenderedScale = scale
-			b.cursorCommitted = true
-		} else if !b.cursorCommitted {
+		_ = b.cursorSurf.Attach(buf.WL, 0, 0)
+		if b.cursorSurf.Version() >= 4 {
+			_ = b.cursorSurf.DamageBuffer(0, 0, int32(pw), int32(ph))
+		} else {
+			_ = b.cursorSurf.Damage(0, 0, math.MaxInt32, math.MaxInt32)
+		}
+		b.cursorShm.MarkCommitted(buf)
+		if err := b.cursorSurf.Commit(); err != nil {
 			return
 		}
+		b.cursorRenderedKind = kind
+		b.cursorRenderedScale = scale
+		b.cursorCommitted = true
 	}
 	_ = b.seatMgr.SetCursorSurface(b.lastEnterSerial, b.cursorSurf, spec.hotX, spec.hotY)
 }
@@ -403,7 +414,16 @@ func (b *Backend) onPointerEnter(serial uint32, surf core.Surface, x, y float64)
 	b.sendPointerMove(w)
 }
 
-func (b *Backend) onPointerLeave(_ uint32, _ core.Surface) {
+func (b *Backend) onPointerLeave(_ uint32, surf core.Surface) {
+	if surfID := surf.ID(); surfID != 0 {
+		if b.chromePointer != nil {
+			if b.chromeSurfaces[surfID] != b.chromePointer {
+				return
+			}
+		} else if b.pointerFocus != nil && !b.pointerFocus.surface.IsZero() && b.pointerFocus.surface.ID() != surfID {
+			return
+		}
+	}
 	b.clearPointerFocus(false)
 }
 
@@ -518,11 +538,18 @@ func (b *Backend) onPointerButton(serial, ms, evBtn uint32, pressed bool) {
 
 	cs := b.chromePointer
 	if cs != nil && b.modalBlocksChrome(cs) {
+		if pressed {
+			b.swallowedButtons |= mask
+		} else {
+			b.swallowedButtons &^= mask
+		}
 		return
 	}
 	if b.dismissOutsidePopup(cs, pressed) {
 		if pressed {
 			b.swallowedButtons |= mask
+		} else {
+			b.swallowedButtons &^= mask
 		}
 		return
 	}
@@ -533,6 +560,11 @@ func (b *Backend) onPointerButton(serial, ms, evBtn uint32, pressed bool) {
 
 	w := b.pointerFocus
 	if !b.canDeliverInput(w) {
+		if pressed {
+			b.swallowedButtons |= mask
+		} else {
+			b.swallowedButtons &^= mask
+		}
 		return
 	}
 	kind := driver.PointerUp
@@ -582,11 +614,13 @@ func (w *window) resetScroll() {
 }
 
 // advanceScrollPhase updates per-axis precise scroll state for af and reports
-// the ScrollPhase to emit, or ok=false if the frame should be dropped.
-func (w *window) advanceScrollPhase(af wlseat.AxisFrame, precise bool) (driver.ScrollPhase, bool) {
+// the ScrollPhase to emit, whether the frame should be emitted, and whether a
+// trailing ScrollPhaseEnded must follow (when axis delta and axis_stop arrive
+// in the same wl_pointer.frame and end all active axes).
+func (w *window) advanceScrollPhase(af wlseat.AxisFrame, precise bool) (phase driver.ScrollPhase, ok bool, ended bool) {
 	if !precise {
 		w.resetScroll()
-		return driver.ScrollPhaseNone, af.HasAxis
+		return driver.ScrollPhaseNone, af.HasAxis, false
 	}
 	if af.DX != 0 {
 		w.scrollActiveX = true
@@ -603,15 +637,20 @@ func (w *window) advanceScrollPhase(af wlseat.AxisFrame, precise bool) (driver.S
 	if !af.HasAxis {
 		if af.AnyStop() && w.scrolling && !w.scrollActiveX && !w.scrollActiveY {
 			w.scrolling = false
-			return driver.ScrollPhaseEnded, true
+			return driver.ScrollPhaseEnded, true, false
 		}
-		return driver.ScrollPhaseNone, false
+		return driver.ScrollPhaseNone, false, false
 	}
+	phase = driver.ScrollPhaseChanged
 	if !w.scrolling {
-		w.scrolling = true
-		return driver.ScrollPhaseBegan, true
+		phase = driver.ScrollPhaseBegan
 	}
-	return driver.ScrollPhaseChanged, true
+	if af.AnyStop() && !w.scrollActiveX && !w.scrollActiveY {
+		w.scrolling = false
+		return phase, true, true
+	}
+	w.scrolling = true
+	return phase, true, false
 }
 
 func scrollDeltas(af wlseat.AxisFrame, precise bool, dipPerDetent float64) (dx, dy float64) {
@@ -653,11 +692,12 @@ func (b *Backend) onPointerAxis(af wlseat.AxisFrame) {
 	// wl_pointer.frame without repeating axis_source; keep precise=true so an
 	// active touchpad scroll ends with ScrollPhaseEnded.
 	precise := af.IsPrecise() || (!af.HasSource && anyStop && w.scrolling)
-	phase, ok := w.advanceScrollPhase(af, precise)
+	phase, ok, ended := w.advanceScrollPhase(af, precise)
 	if !ok {
 		return
 	}
 	dx, dy := scrollDeltas(af, precise, scrollWheelDIPPerTick)
+	now := driver.MonotonicNow()
 	// Wayland wl_pointer.axis uses positive values for scroll down/right,
 	// matching Etch's PointerScroll convention directly.
 	w.send(driver.SurfaceEvent{
@@ -670,6 +710,18 @@ func (b *Backend) onPointerAxis(af wlseat.AxisFrame) {
 		ScrollPhase: phase,
 		Mods:        b.mods,
 		Pointer:     driver.PointerMouse,
-		Timestamp:   driver.MonotonicNow(),
+		Timestamp:   now,
 	})
+	if ended {
+		w.send(driver.SurfaceEvent{
+			Kind:        driver.PointerScroll,
+			X:           b.pointerX,
+			Y:           b.pointerY,
+			Precise:     precise,
+			ScrollPhase: driver.ScrollPhaseEnded,
+			Mods:        b.mods,
+			Pointer:     driver.PointerMouse,
+			Timestamp:   now,
+		})
+	}
 }

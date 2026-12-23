@@ -109,6 +109,24 @@ func timeFormatCycle(format string) int {
 func (a appController) SavedLocale() (string, bool) { return "", false }
 func (a appController) SaveLocale(string) bool      { return false }
 
+// preferredUILanguagesArgs prepares the dwFlags and PCZZWSTR buffer for
+// SetProcessPreferredUILanguages. Empty tags are skipped; when no non-empty
+// tags remain, Win32 requires BOTH dwFlags=0 and pwszLanguagesBuffer=NULL
+// (passing MUI_LANGUAGE_NAME with NULL fails with ERROR_INVALID_PARAMETER).
+func preferredUILanguagesArgs(tags []string) (flags uintptr, buf []uint16) {
+	for _, t := range tags {
+		if t == "" {
+			continue
+		}
+		buf = append(buf, utf16z(t)...)
+	}
+	if len(buf) == 0 {
+		return 0, nil
+	}
+	buf = append(buf, 0)
+	return muiLanguageName, buf
+}
+
 // SetLanguages makes the app's languages the process's preferred display
 // languages, which the system's own texts, as those of message boxes and
 // file dialogs, are in where Windows has them, and the language of the
@@ -119,11 +137,11 @@ func (a appController) SetLanguages(tags []string, _ bool) {
 		return
 	}
 	a.b.languages = slices.Clone(tags)
-	var list []uint16
-	for _, t := range tags {
-		list = append(list, utf16z(t)...)
+	flags, list := preferredUILanguagesArgs(tags)
+	var ptr uintptr
+	if len(list) > 0 {
+		ptr = uintptr(unsafe.Pointer(&list[0]))
 	}
-	list = append(list, 0)
 	var n uint32
-	procSetProcessPreferredUILanguages.Call(muiLanguageName, uintptr(unsafe.Pointer(&list[0])), uintptr(unsafe.Pointer(&n)))
+	procSetProcessPreferredUILanguages.Call(flags, ptr, uintptr(unsafe.Pointer(&n)))
 }
