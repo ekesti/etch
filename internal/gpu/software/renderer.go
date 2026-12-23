@@ -366,6 +366,7 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	if r.width <= 0 || r.height <= 0 {
 		return stats, gpu.ErrFrameSkipped
 	}
+	r.frameSeq++
 	t0 := time.Now()
 	scale := r.scale
 	if sc != nil && sc.Scale > 0 {
@@ -414,7 +415,6 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 }
 
 func (r *Renderer) advanceResources(res gpu.Resources) {
-	r.frameSeq++
 	if res.Textures != nil {
 		res.Textures.CompleteFence(r.frameSeq)
 		res.Textures.AdvanceFrame()

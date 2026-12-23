@@ -577,3 +577,213 @@ func TestRDGNestedOpacityInsideOffscreenOrCachedLayerIsNotMemoryless(t *testing.
 		t.Fatalf("nested opacity inside blurred offscreen layer must not be Memoryless: %+v", plan.Targets)
 	}
 }
+
+func TestRDGStandaloneEffectAndStrictMaskEndMatching(t *testing.T) {
+	t.Parallel()
+	vp := geom.RectF{W: 800, H: 600}
+	imrCaps := Caps{Backend: BackendD3D12, SupportsComputeROIBlur: true, IMRScratchBudgetBytes: DefaultIMRScratchBudgetBytes}
+
+	// 1. Mixed nested standalone LayerOpEffect + paired LayerOpEffect inside LayerOpPush...Pop.
+	sc := &scene.GPUScene{
+		Scale: 1, LayoutWidth: 800, LayoutHeight: 600,
+		Spans: make([]scene.SpanDesc, 5),
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 0.9, Bounds: geom.RectF{X: 10, Y: 10, W: 300, H: 200}},
+			{Kind: scene.LayerOpEffect, Flags: scene.LayerOpFlagStandalone, SpanIdx: 1, BlurRadius: 6, Bounds: geom.RectF{X: 20, Y: 20, W: 80, H: 60}},
+			{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 0.7, Bounds: geom.RectF{X: 30, Y: 30, W: 160, H: 120}},
+			{Kind: scene.LayerOpEffect, SpanIdx: 2, BlurRadius: 4, EffectPad: 12, Bounds: geom.RectF{X: 40, Y: 40, W: 80, H: 60}},
+			{Kind: scene.LayerOpPop, SpanIdx: 3},
+			{Kind: scene.LayerOpPop, SpanIdx: 4},
+			{Kind: scene.LayerOpPop, SpanIdx: 5},
+		},
+	}
+	var c RDGCompiler
+	var plan RDGPlan
+	c.Compile(sc, imrCaps, scene.CullCPU, vp, &plan)
+
+	// Targets: Push0(ScratchAtlas), StandaloneEffect1(BlurOutput), Push2(PerGroup), PairedEffect3(PerGroup), PairedEffect3Blur(BlurOutput).
+	if len(plan.Targets) != 5 {
+		t.Fatalf("len(Targets) = %d, want 5: %+v", len(plan.Targets), plan.Targets)
+	}
+	if plan.Targets[0].Storage != RDGStorageScratchAtlas || !plan.Targets[0].HasDraws {
+		t.Fatalf("Push0 target unexpected: %+v", plan.Targets[0])
+	}
+	if plan.Targets[1].Storage != RDGStorageBlurOutput || plan.Targets[1].ParentTargetIdx != 0 {
+		t.Fatalf("StandaloneEffect1 target unexpected: %+v", plan.Targets[1])
+	}
+	if plan.Targets[2].Storage != RDGStoragePerGroup || plan.Targets[2].ParentTargetIdx != 0 {
+		t.Fatalf("Push2 target unexpected: %+v", plan.Targets[2])
+	}
+	if plan.Targets[3].Storage != RDGStoragePerGroup || plan.Targets[3].ParentTargetIdx != 2 {
+		t.Fatalf("PairedEffect3 target unexpected: %+v", plan.Targets[3])
+	}
+	if plan.Targets[4].Storage != RDGStorageBlurOutput || plan.Targets[4].ParentTargetIdx != 2 {
+		t.Fatalf("PairedEffect3Blur target unexpected: %+v", plan.Targets[4])
+	}
+	// StandaloneEffect1 had EffectPad==0, BlurRadius==6 -> ceil(6*3)=18 pad fallback.
+	if want := (geom.RectF{X: 2, Y: 2, W: 116, H: 96}); plan.Targets[1].ROI != want {
+		t.Fatalf("StandaloneEffect1 padded ROI = %+v, want %+v", plan.Targets[1].ROI, want)
+	}
+
+	// 2. Strict MaskEnd <-> MaskBegin matching: stray MaskEnd must not close Push.
+	scStray := &scene.GPUScene{
+		Scale: 1, LayoutWidth: 800, LayoutHeight: 600,
+		Spans: make([]scene.SpanDesc, 2),
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 0.5, Bounds: geom.RectF{X: 10, Y: 10, W: 100, H: 80}},
+			{Kind: scene.LayerOpMaskEnd, SpanIdx: 1},
+			{Kind: scene.LayerOpPop, SpanIdx: 2},
+		},
+	}
+	c.Compile(scStray, imrCaps, scene.CullCPU, vp, &plan)
+	if len(plan.Targets) != 1 || !plan.Targets[0].HasDraws {
+		t.Fatalf("stray MaskEnd broke Push/Pop pairing: targets=%+v", plan.Targets)
+	}
+	pops := 0
+	for _, p := range plan.Passes {
+		if p.Kind == RDGPassScratchGroup && p.TargetIdx == 0 {
+			pops++
+		}
+	}
+	if pops != 1 {
+		t.Fatalf("expected exactly 1 ScratchGroup pop for Push, got %d", pops)
+	}
+
+	// 3. Non-memoryless LayerOpMaskBegin aligns (ROI, Width, Height) 1:1 to its enclosing blurred parent.
+	scMask := &scene.GPUScene{
+		Scale: 2, LayoutWidth: 800, LayoutHeight: 600,
+		Spans: make([]scene.SpanDesc, 2),
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 1.0, BlurRadius: 5, Bounds: geom.RectF{X: 50, Y: 60, W: 100, H: 80}},
+			{Kind: scene.LayerOpMaskBegin, SpanIdx: 0, Mask: scene.MaskAlpha, Bounds: geom.RectF{X: 60, Y: 70, W: 40, H: 30}},
+			{Kind: scene.LayerOpMaskEnd, SpanIdx: 1},
+			{Kind: scene.LayerOpPop, SpanIdx: 2},
+		},
+	}
+	c.Compile(scMask, imrCaps, scene.CullCPU, vp, &plan)
+	if len(plan.Targets) < 2 {
+		t.Fatalf("expected >= 2 targets for blurred masked layer, got %d", len(plan.Targets))
+	}
+	parentT, maskT := plan.Targets[0], plan.Targets[1]
+	if maskT.Storage != RDGStoragePerGroup {
+		t.Fatalf("offscreen mask storage = %v, want RDGStoragePerGroup", maskT.Storage)
+	}
+	if maskT.Width != parentT.Width || maskT.Height != parentT.Height || maskT.ROI != parentT.ROI {
+		t.Fatalf("offscreen mask (%dx%d %+v) not aligned to blurred parent (%dx%d %+v)",
+			maskT.Width, maskT.Height, maskT.ROI, parentT.Width, parentT.Height, parentT.ROI)
+	}
+}
+
+func TestRDGBackdropPadFallbackEmptyTargetsAndMainNeedsDepthPreserve(t *testing.T) {
+	t.Parallel()
+	vp := geom.RectF{W: 800, H: 600}
+	imrCaps := Caps{Backend: BackendD3D12, SupportsComputeROIBlur: true, SubtreeExport: true, IMRScratchBudgetBytes: DefaultIMRScratchBudgetBytes}
+	var c RDGCompiler
+	var plan RDGPlan
+
+	// 1. LayerOpBackdrop with EffectPad==0 applies ceil(BlurRadius*3) fallback.
+	scBackdrop := &scene.GPUScene{
+		Scale: 1, LayoutWidth: 800, LayoutHeight: 600,
+		Spans: []scene.SpanDesc{{FirstItem: 0, ItemCount: 1}},
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpBackdrop, SpanIdx: 0, EffectPad: 0, BlurRadius: 10, Bounds: geom.RectF{X: 50, Y: 50, W: 100, H: 80}},
+		},
+	}
+	c.Compile(scBackdrop, imrCaps, scene.CullCPU, vp, &plan)
+	if len(plan.Targets) != 1 || plan.Targets[0].Storage != RDGStorageBlurOutput {
+		t.Fatalf("unexpected backdrop targets: %+v", plan.Targets)
+	}
+	if want := (geom.RectF{X: 20, Y: 20, W: 160, H: 140}); plan.Passes[0].CopyROI != want {
+		t.Fatalf("backdrop EffectPad==0 fallback CopyROI = %+v, want %+v", plan.Passes[0].CopyROI, want)
+	}
+	// Pass 0 main-reading ComputeROIBlur followed by MainRender(main) MUST preserve depth (D3D12-04)!
+	if !plan.MainNeedsDepthPreserve {
+		t.Fatal("expected MainNeedsDepthPreserve=true when Pass 0 main-reading ComputeROIBlur precedes MainRender(main)")
+	}
+
+	// 2. Single-pass scenes, offscreen blurs before single main pass, and ExportOnly before single main pass MUST keep DISCARD (false).
+	singlePassCases := []struct {
+		name string
+		sc   *scene.GPUScene
+	}{
+		{
+			name: "plain_single_main",
+			sc:   &scene.GPUScene{Scale: 1, LayoutWidth: 800, LayoutHeight: 600, Spans: []scene.SpanDesc{{FirstItem: 0, ItemCount: 1}}},
+		},
+		{
+			name: "hoisted_scratch_and_normal_pop",
+			sc: &scene.GPUScene{
+				Scale: 1, LayoutWidth: 800, LayoutHeight: 600,
+				Spans: []scene.SpanDesc{{FirstItem: 0, ItemCount: 1}, {FirstItem: 1, ItemCount: 1}},
+				LayerOps: []scene.LayerOp{
+					{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 0.5, Bounds: geom.RectF{X: 10, Y: 10, W: 80, H: 60}},
+					{Kind: scene.LayerOpPop, SpanIdx: 2},
+				},
+			},
+		},
+		{
+			name: "offscreen_blur_before_single_main",
+			sc: &scene.GPUScene{
+				Scale: 1, LayoutWidth: 800, LayoutHeight: 600,
+				Spans: []scene.SpanDesc{{FirstItem: 0, ItemCount: 1}, {FirstItem: 1, ItemCount: 1}},
+				LayerOps: []scene.LayerOp{
+					{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 0.8, BlurRadius: 4, Bounds: geom.RectF{X: 10, Y: 10, W: 80, H: 60}},
+					{Kind: scene.LayerOpPop, SpanIdx: 1},
+				},
+			},
+		},
+		{
+			name: "export_only_before_single_main",
+			sc: &scene.GPUScene{
+				Scale: 1, LayoutWidth: 800, LayoutHeight: 600,
+				Spans: []scene.SpanDesc{{FirstItem: 0, ItemCount: 1}, {FirstItem: 1, ItemCount: 1}},
+				LayerOps: []scene.LayerOp{
+					{Kind: scene.LayerOpExport, SpanIdx: 0, SpanCount: 1, ExportID: 1, ExportOnly: true, Bounds: geom.RectF{X: 0, Y: 0, W: 64, H: 64}},
+				},
+			},
+		},
+	}
+	for _, tc := range singlePassCases {
+		c.Compile(tc.sc, imrCaps, scene.CullCPU, vp, &plan)
+		if plan.MainNeedsDepthPreserve {
+			t.Fatalf("%s: expected MainNeedsDepthPreserve=false (DISCARD), got true; passes=%+v", tc.name, plan.Passes)
+		}
+	}
+
+	// 3. Pass 0 non-ExportOnly Export followed by MainRender(main) MUST preserve depth (D3D12-04).
+	scExpMain := &scene.GPUScene{
+		Scale: 1, LayoutWidth: 800, LayoutHeight: 600,
+		Spans: []scene.SpanDesc{{FirstItem: 0, ItemCount: 1}},
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpExport, SpanIdx: 0, ExportID: 2, ExportOnly: false, Bounds: geom.RectF{X: 0, Y: 0, W: 64, H: 64}},
+		},
+	}
+	c.Compile(scExpMain, imrCaps, scene.CullCPU, vp, &plan)
+	if !plan.MainNeedsDepthPreserve {
+		t.Fatal("expected MainNeedsDepthPreserve=true when Pass 0 non-ExportOnly Export precedes MainRender(main)")
+	}
+
+	// 4. Empty layer sets HasDraws=false while parent with child draws propagates HasDraws=true.
+	scEmpty := &scene.GPUScene{
+		Scale: 1, LayoutWidth: 800, LayoutHeight: 600,
+		Spans: []scene.SpanDesc{{FirstItem: 0, ItemCount: 1}},
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 0.5, Bounds: geom.RectF{X: 10, Y: 10, W: 40, H: 40}},
+			{Kind: scene.LayerOpPop, SpanIdx: 0}, // 0 spans -> empty!
+			{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 0.8, Bounds: geom.RectF{X: 60, Y: 10, W: 80, H: 80}},
+			{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 0.6, Bounds: geom.RectF{X: 70, Y: 20, W: 40, H: 40}},
+			{Kind: scene.LayerOpPop, SpanIdx: 1}, // child has span 0
+			{Kind: scene.LayerOpPop, SpanIdx: 1}, // parent had 0 direct spans, inherits HasDraws=true from child
+		},
+	}
+	c.Compile(scEmpty, imrCaps, scene.CullCPU, vp, &plan)
+	if len(plan.Targets) != 3 {
+		t.Fatalf("len(Targets) = %d, want 3", len(plan.Targets))
+	}
+	if plan.Targets[0].HasDraws {
+		t.Fatal("expected empty scratch layer HasDraws=false")
+	}
+	if !plan.Targets[1].HasDraws || !plan.Targets[2].HasDraws {
+		t.Fatalf("expected parent & child HasDraws=true, got parent=%v child=%v", plan.Targets[1].HasDraws, plan.Targets[2].HasDraws)
+	}
+}

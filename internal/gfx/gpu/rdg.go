@@ -37,10 +37,24 @@ const (
 	RDGFormatDepth32F
 )
 
+// RDGTargetStorage classifies the canonical backing storage of an RDG target.
+type RDGTargetStorage uint8
+
+const (
+	RDGStorageTBDRMemoryless RDGTargetStorage = iota
+	RDGStorageScratchAtlas
+	RDGStoragePerGroup
+	RDGStorageCache
+	RDGStorageBlurOutput
+	RDGStorageExport
+)
+
 // RDGTargetDesc describes a pointer-free RDG transient, compute, cached, or export target.
 type RDGTargetDesc struct {
 	ID, ExportID                       uint16
 	Memoryless, Persistent, Exportable bool
+	HasDraws                           bool
+	Storage                            RDGTargetStorage
 	Format                             RDGTargetFormat
 	CacheFlags                         uint8
 	Width, Height                      uint32
@@ -48,6 +62,8 @@ type RDGTargetDesc struct {
 	CacheKey                           uint64
 	CacheGen                           uint64
 	TempSlotRect                       geom.RectF
+	ROI                                geom.RectF
+	ParentROI                          geom.RectF
 }
 
 // CacheDimsMatch reports whether a cached layer texture of size (cachedW, cachedH)
@@ -91,16 +107,17 @@ type RDGPass struct {
 
 // RDGPlan holds the compiled hardware-lowered target descriptors and pass sequence.
 type RDGPlan struct {
-	Mode             RDGLoweringMode
-	CullMode         scene.CullMode
-	Targets          []RDGTargetDesc
-	Passes           []RDGPass
-	ScratchBytesUsed uint32
+	Mode                   RDGLoweringMode
+	CullMode               scene.CullMode
+	MainNeedsDepthPreserve bool
+	Targets                []RDGTargetDesc
+	Passes                 []RDGPass
+	ScratchBytesUsed       uint32
 }
 
 // Reset clears the plan while retaining slice capacities for 0-alloc reuse.
 func (p *RDGPlan) Reset() {
-	p.Mode, p.CullMode, p.ScratchBytesUsed = 0, 0, 0
+	p.Mode, p.CullMode, p.MainNeedsDepthPreserve, p.ScratchBytesUsed = 0, 0, false, 0
 	p.Targets, p.Passes = p.Targets[:0], p.Passes[:0]
 }
 
@@ -184,18 +201,32 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 	for i, op := range sc.LayerOps {
 		switch op.Kind {
 		case scene.LayerOpPush, scene.LayerOpMaskBegin, scene.LayerOpEffect:
+			if op.Kind == scene.LayerOpEffect && op.Flags&scene.LayerOpFlagStandalone != 0 {
+				continue
+			}
 			if op.Kind == scene.LayerOpMaskBegin && len(c.pairStack) > 0 {
 				c.opHasMask[c.pairStack[len(c.pairStack)-1]] = true
 			}
 			c.pairStack = append(c.pairStack, i)
-		case scene.LayerOpPop, scene.LayerOpMaskEnd:
+		case scene.LayerOpMaskEnd:
 			if n := len(c.pairStack); n > 0 {
 				pushIdx := c.pairStack[n-1]
-				c.pairStack = c.pairStack[:n-1]
-				c.opPaired[pushIdx] = true
-				if op.Kind == scene.LayerOpPop && isNoOpLayerPush(sc.LayerOps[pushIdx]) && !c.opHasMask[pushIdx] {
-					c.opElided[pushIdx] = true
-					c.opElided[i] = true
+				if sc.LayerOps[pushIdx].Kind == scene.LayerOpMaskBegin {
+					c.pairStack = c.pairStack[:n-1]
+					c.opPaired[pushIdx] = true
+				}
+			}
+		case scene.LayerOpPop:
+			if n := len(c.pairStack); n > 0 {
+				pushIdx := c.pairStack[n-1]
+				pushKind := sc.LayerOps[pushIdx].Kind
+				if pushKind == scene.LayerOpPush || pushKind == scene.LayerOpEffect {
+					c.pairStack = c.pairStack[:n-1]
+					c.opPaired[pushIdx] = true
+					if isNoOpLayerPush(sc.LayerOps[pushIdx]) && !c.opHasMask[pushIdx] {
+						c.opElided[pushIdx] = true
+						c.opElided[i] = true
+					}
 				}
 			}
 		}
@@ -216,10 +247,13 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 				top := &c.stack[n-1]
 				curTgt, curOpIdx, curLocal, curScissored, curROI = top.tgtIdx, top.opIdx, top.useLocal, top.scissored, top.roi
 			}
+			if curTgt >= 0 && int(curTgt) < len(dst.Targets) {
+				dst.Targets[curTgt].HasDraws = true
+			}
 			dst.Passes = append(dst.Passes, RDGPass{Kind: RDGPassMainRender, SpanStart: curSpan, SpanCount: targetSpan - curSpan, LayerOpIdx: curOpIdx, TargetIdx: curTgt, SecondaryTargetIdx: -1, DstTargetIdx: curTgt, UseScissoredPerGroup: curScissored, UseLocalRead: curLocal, CopyROI: curROI})
 			curSpan = targetSpan
 		}
-		pairedEffect := op.Kind == scene.LayerOpEffect && c.opPaired[opIdx]
+		pairedEffect := op.Kind == scene.LayerOpEffect && op.Flags&scene.LayerOpFlagStandalone == 0 && c.opPaired[opIdx]
 		switch {
 		case op.Kind == scene.LayerOpPush || op.Kind == scene.LayerOpMaskBegin || pairedEffect:
 			hasBlur := (pairedEffect && (op.BlurRadius > 0 || op.EffectPad > 0)) || op.BlurRadius > 0
@@ -263,7 +297,18 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 			// a child layer inside any non-memoryless offscreen RT (cached, blurred, or overflow)
 			// must render offscreen and composite into its parent RT rather than mainFB.
 			memless := parentMemless && cacheKey == 0 && dst.Mode == RDGLowerTBDRMemoryless && len(c.stack)+1 <= int(caps.MaxMemorylessDepth) && op.EffectPad == 0 && !hasBlur
-			if cacheKey == 0 {
+			parentTgt := int32(-1)
+			var parentROI geom.RectF
+			if n := len(c.stack); n > 0 {
+				parentTgt = c.stack[n-1].tgtIdx
+				parentROI = c.stack[n-1].roi
+			}
+			if op.Kind == scene.LayerOpMaskBegin && !memless && parentTgt >= 0 && int(parentTgt) < len(dst.Targets) {
+				// Align non-memoryless mask target 1:1 with its enclosing parent layer so
+				// GPU mask UV sampling matches pixel-for-pixel without stretching (GFX-08).
+				pt := dst.Targets[parentTgt]
+				roi, w, h = parentROI, pt.Width, pt.Height
+			} else if cacheKey == 0 {
 				if hasCachedAncestor {
 					if cachedAncestorROI.W <= 0 || cachedAncestorROI.H <= 0 {
 						roi, w, h = geom.RectF{}, 0, 0
@@ -275,12 +320,10 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 				}
 			}
 			frame := rdgLayerFrame{opIdx: int32(opIdx), op: op, tgtIdx: int32(len(dst.Targets)), maskTgtIdx: -1, spanStart: curSpan, memless: memless, useLocal: memless && allowLocalRead, roi: roi, slotRect: roi}
-			parentTgt := int32(-1)
-			if n := len(c.stack); n > 0 {
-				parentTgt = c.stack[n-1].tgtIdx
-			}
+			storage := RDGStorageTBDRMemoryless
 			if cacheKey != 0 {
 				frame.scissored = true
+				storage = RDGStorageCache
 			} else if !memless {
 				// Nested offscreen ScratchRT layers MUST isolate via per-group RT to prevent ScratchRT read/write feedback loops.
 				nestedIMR := parentTgt >= 0 && !dst.Targets[parentTgt].Memoryless
@@ -302,12 +345,16 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 				}
 				if !fitAtlas {
 					frame.scissored = true
+					storage = RDGStoragePerGroup
+				} else {
+					storage = RDGStorageScratchAtlas
 				}
 			}
 			dst.Targets = append(dst.Targets, RDGTargetDesc{
 				ID: uint16(frame.tgtIdx + 1), Width: w, Height: h, Format: RDGFormatBGRA8Unorm,
-				Memoryless: memless, Persistent: cacheKey != 0, ParentTargetIdx: parentTgt,
-				CacheKey: cacheKey, CacheGen: op.CacheGen, CacheFlags: op.CacheFlags, TempSlotRect: frame.slotRect,
+				Storage: storage, Memoryless: memless, Persistent: cacheKey != 0, ParentTargetIdx: parentTgt,
+				CacheKey: cacheKey, CacheGen: op.CacheGen, CacheFlags: op.CacheFlags,
+				TempSlotRect: frame.slotRect, ROI: frame.roi, ParentROI: parentROI,
 			})
 			c.stack = append(c.stack, frame)
 			if memless {
@@ -317,11 +364,20 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 			if len(c.stack) == 0 {
 				continue
 			}
+			topKind := c.stack[len(c.stack)-1].op.Kind
+			if op.Kind == scene.LayerOpMaskEnd && topKind != scene.LayerOpMaskBegin {
+				continue
+			}
+			if op.Kind == scene.LayerOpPop && topKind != scene.LayerOpPush && topKind != scene.LayerOpEffect {
+				continue
+			}
 			f := c.stack[len(c.stack)-1]
 			c.stack = c.stack[:len(c.stack)-1]
 			parentTgt := int32(-1)
+			var parentROI geom.RectF
 			if n := len(c.stack); n > 0 {
 				parentTgt = c.stack[n-1].tgtIdx
+				parentROI = c.stack[n-1].roi
 			}
 			if op.Kind == scene.LayerOpMaskEnd && len(c.stack) > 0 {
 				p := &c.stack[len(c.stack)-1]
@@ -337,7 +393,9 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 				blurTgtIdx := int32(len(dst.Targets))
 				dst.Targets = append(dst.Targets, RDGTargetDesc{
 					ID: uint16(blurTgtIdx + 1), Width: srcDesc.Width, Height: srcDesc.Height,
-					Format: RDGFormatRGBA8Unorm, ParentTargetIdx: parentTgt, TempSlotRect: f.roi,
+					Storage: RDGStorageBlurOutput, Format: RDGFormatRGBA8Unorm,
+					HasDraws: srcDesc.HasDraws || srcDesc.Storage == RDGStorageCache,
+					ParentTargetIdx: parentTgt, TempSlotRect: f.roi, ROI: f.roi, ParentROI: parentROI,
 				})
 				dst.Passes = append(dst.Passes, RDGPass{
 					Kind: RDGPassComputeROIBlur, EffectPad: effectPad, SpanStart: curSpan,
@@ -347,6 +405,12 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 				})
 				srcTgt = blurTgtIdx
 				effectPad = 0
+			}
+			if op.Kind == scene.LayerOpPop && parentTgt >= 0 && int(parentTgt) < len(dst.Targets) && srcTgt >= 0 && int(srcTgt) < len(dst.Targets) {
+				st := &dst.Targets[srcTgt]
+				if st.HasDraws || st.Storage == RDGStorageCache {
+					dst.Targets[parentTgt].HasDraws = true
+				}
 			}
 			isCachedTgt := srcTgt >= 0 && int(srcTgt) < len(dst.Targets) && dst.Targets[srcTgt].CacheKey != 0
 			pass := RDGPass{
@@ -367,25 +431,57 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 		case op.Kind == scene.LayerOpBackdrop || op.Kind == scene.LayerOpEffect || op.Kind == scene.LayerOpExport:
 			isExport := op.Kind == scene.LayerOpExport
 			curTgt := int32(-1)
+			var parentROI geom.RectF
 			if n := len(c.stack); n > 0 {
 				curTgt = c.stack[n-1].tgtIdx
+				parentROI = c.stack[n-1].roi
+			}
+			hasCachedAncestor := false
+			var cachedAncestorROI geom.RectF
+			for k := len(c.stack) - 1; k >= 0; k-- {
+				if tIdx := c.stack[k].tgtIdx; tIdx >= 0 && int(tIdx) < len(dst.Targets) && dst.Targets[tIdx].CacheKey != 0 {
+					hasCachedAncestor = true
+					cachedAncestorROI = c.stack[k].roi
+					break
+				}
 			}
 			roi, w, h := op.Bounds, uint32(0), uint32(0)
+			effPad := op.EffectPad
 			if isExport && op.ExportOnly && roi.W > 0 && roi.H > 0 {
 				w, h = max(uint32(math.Ceil(roi.W*float64(scale))), 1), max(uint32(math.Ceil(roi.H*float64(scale))), 1)
 			} else {
-				roi, w, h = clampAndPixels(padRectIf(!isExport, op.Bounds, op.EffectPad), vp, scale)
+				if !isExport && effPad == 0 && op.BlurRadius > 0 {
+					effPad = uint16(math.Ceil(float64(op.BlurRadius) * 3))
+				}
+				clampBounds := vp
+				if !isExport && hasCachedAncestor {
+					clampBounds = cachedAncestorROI
+				}
+				if !isExport && hasCachedAncestor && (cachedAncestorROI.W <= 0 || cachedAncestorROI.H <= 0) {
+					roi, w, h = geom.RectF{}, 0, 0
+				} else {
+					roi, w, h = clampAndPixels(padRectIf(!isExport, op.Bounds, effPad), clampBounds, scale)
+				}
 			}
 			tgtIdx := int32(len(dst.Targets))
-			tgt := RDGTargetDesc{ID: uint16(tgtIdx + 1), Width: w, Height: h, Format: RDGFormatRGBA8Unorm, ParentTargetIdx: curTgt, TempSlotRect: roi}
+			srcHasDraws := true
+			if !isExport && curTgt >= 0 && int(curTgt) < len(dst.Targets) {
+				pt := &dst.Targets[curTgt]
+				srcHasDraws = pt.HasDraws || pt.Storage == RDGStorageCache || pt.Storage == RDGStorageTBDRMemoryless
+			}
+			tgt := RDGTargetDesc{
+				ID: uint16(tgtIdx + 1), Width: w, Height: h,
+				Storage: RDGStorageBlurOutput, Format: RDGFormatRGBA8Unorm, HasDraws: srcHasDraws,
+				ParentTargetIdx: curTgt, TempSlotRect: roi, ROI: roi, ParentROI: parentROI,
+			}
 			pass := RDGPass{
-				Kind: RDGPassComputeROIBlur, EffectPad: op.EffectPad, SpanStart: curSpan,
+				Kind: RDGPassComputeROIBlur, EffectPad: effPad, SpanStart: curSpan,
 				LayerOpIdx: int32(opIdx), TargetIdx: tgtIdx, SecondaryTargetIdx: curTgt, DstTargetIdx: tgtIdx,
 				BlurRadius: op.BlurRadius, ProgDir: op.ProgDir, ProgStartFrac: op.ProgStartFrac,
 				CopyROI: roi, LayerBounds: op.Bounds,
 			}
 			if isExport {
-				tgt.Format, tgt.ExportID, tgt.Persistent, tgt.Exportable = RDGFormatBGRA8Unorm, op.ExportID, true, true
+				tgt.Storage, tgt.Format, tgt.ExportID, tgt.Persistent, tgt.Exportable = RDGStorageExport, RDGFormatBGRA8Unorm, op.ExportID, true, true
 				pass.Kind, pass.EffectPad, pass.BlurRadius, pass.ProgDir, pass.ProgStartFrac, pass.EmitExportBarrier = RDGPassExport, 0, 0, [2]float32{}, 0, true
 				if op.ExportOnly && op.SpanIdx < numSpans {
 					spCnt := op.SpanCount
@@ -401,6 +497,7 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 					pass.SpanStart, pass.SpanCount = op.SpanIdx, spCnt
 					curSpan = max(curSpan, op.SpanIdx+spCnt)
 				}
+				tgt.HasDraws = !op.ExportOnly || pass.SpanCount > 0
 			}
 			dst.Targets, dst.Passes = append(dst.Targets, tgt), append(dst.Passes, pass)
 		}
@@ -410,6 +507,62 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 	}
 	c.coalesceScratchPasses(dst)
 	c.hoistScratchPrePasses(dst)
+	dst.MainNeedsDepthPreserve = computeMainNeedsDepthPreserve(sc, dst)
+}
+
+func computeMainNeedsDepthPreserve(sc *scene.GPUScene, plan *RDGPlan) bool {
+	seenMain := false
+	brokeAfterMain := false
+	nTargets := len(plan.Targets)
+	for i := range plan.Passes {
+		p := &plan.Passes[i]
+		switch p.Kind {
+		case RDGPassMainRender:
+			isMain := p.TargetIdx < 0 || (int(p.TargetIdx) < nTargets && plan.Targets[p.TargetIdx].Memoryless)
+			if isMain {
+				if brokeAfterMain {
+					return true
+				}
+				seenMain = true
+			} else if seenMain {
+				brokeAfterMain = true
+			}
+		case RDGPassLayerPush, RDGPassLayerPop:
+			if brokeAfterMain {
+				return true
+			}
+			seenMain = true
+		case RDGPassComputeROIBlur:
+			readsMain := p.SecondaryTargetIdx < 0 || (int(p.SecondaryTargetIdx) < nTargets && plan.Targets[p.SecondaryTargetIdx].Memoryless)
+			if readsMain {
+				// Opens and closes main pass even when Pass 0 (D3D12-04).
+				seenMain = true
+				brokeAfterMain = true
+			} else if seenMain {
+				brokeAfterMain = true
+			}
+		case RDGPassExport:
+			exportOnly := sc != nil && p.LayerOpIdx >= 0 && int(p.LayerOpIdx) < len(sc.LayerOps) && sc.LayerOps[p.LayerOpIdx].ExportOnly
+			if !exportOnly {
+				// Non-ExportOnly opens and closes main pass even when Pass 0 (D3D12-04).
+				seenMain = true
+				brokeAfterMain = true
+			} else if seenMain {
+				brokeAfterMain = true
+			}
+		case RDGPassScratchGroup:
+			dstIsMain := p.DstTargetIdx < 0 || (int(p.DstTargetIdx) < nTargets && plan.Targets[p.DstTargetIdx].Memoryless)
+			if dstIsMain {
+				if brokeAfterMain || p.Blend != scene.BlendNormal {
+					return true
+				}
+				seenMain = true
+			} else if seenMain {
+				brokeAfterMain = true
+			}
+		}
+	}
+	return false
 }
 func padRectIf(enable bool, r geom.RectF, pad uint16) geom.RectF {
 	if !enable || pad == 0 {

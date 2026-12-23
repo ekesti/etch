@@ -98,7 +98,7 @@ func (r *Renderer) cachedTargetAt(plan *gpu.RDGPlan, tgtIdx int32) *renderTarget
 	if key == 0 {
 		return nil
 	}
-	if entry := r.cacheRTs[key]; entry != nil && entry.rt.active {
+	if entry := r.cacheRTs[key]; entry != nil && entry.rt.active && entry.lastUsed == r.frameSeq {
 		return &entry.rt
 	}
 	return nil
@@ -129,14 +129,18 @@ func (r *Renderer) passROI(sc *scene.GPUScene, plan *gpu.RDGPlan, pass gpu.RDGPa
 	return geom.RectF{}
 }
 
-func (r *Renderer) resolvePassTarget(sc *scene.GPUScene, plan *gpu.RDGPlan, pass gpu.RDGPass, scale float32) *renderTarget {
-	if pass.TargetIdx < 0 {
-		return &r.mainTarget
-	}
-	if int(pass.TargetIdx) >= len(r.targets) {
+func (r *Renderer) ensureTargetByIdx(plan *gpu.RDGPlan, tgtIdx int32, roi geom.RectF, scale float32) *renderTarget {
+	if tgtIdx < 0 || int(tgtIdx) >= len(r.targets) || int(tgtIdx) >= len(plan.Targets) {
 		return nil
 	}
-	desc := plan.Targets[pass.TargetIdx]
+	desc := plan.Targets[tgtIdx]
+	if roi.W <= 0 || roi.H <= 0 {
+		if desc.ROI.W > 0 && desc.ROI.H > 0 {
+			roi = desc.ROI
+		} else {
+			roi = desc.TempSlotRect
+		}
+	}
 	if desc.CacheKey != 0 {
 		if desc.Width == 0 || desc.Height == 0 {
 			return nil
@@ -149,7 +153,6 @@ func (r *Renderer) resolvePassTarget(sc *scene.GPUScene, plan *gpu.RDGPlan, pass
 			entry = &cachedLayerRT{}
 			r.cacheRTs[desc.CacheKey] = entry
 		}
-		roi := r.passROI(sc, plan, pass)
 		ox, oy := resolveROIPixelOrigin(roi, scale)
 		if entry.lastUsed != r.frameSeq || !entry.rt.active {
 			subX := float32(roi.X*float64(scale) - float64(ox))
@@ -170,19 +173,23 @@ func (r *Renderer) resolvePassTarget(sc *scene.GPUScene, plan *gpu.RDGPlan, pass
 			entry.scale = scale
 			entry.lastUsed = r.frameSeq
 		}
-		if len(r.layerStack) == 0 || r.layerStack[len(r.layerStack)-1] != pass.TargetIdx {
-			r.layerStack = append(r.layerStack, pass.TargetIdx)
-		}
 		return &entry.rt
 	}
-	rt := &r.targets[pass.TargetIdx]
+	rt := &r.targets[tgtIdx]
 	if !rt.active {
-		roi := r.passROI(sc, plan, pass)
 		ox, oy := resolveROIPixelOrigin(roi, scale)
 		rt.ensure(int(desc.Width), int(desc.Height), ox, oy, roi, true)
 		rt.clear([4]float32{}, true)
 	}
-	if len(r.layerStack) == 0 || r.layerStack[len(r.layerStack)-1] != pass.TargetIdx {
+	return rt
+}
+
+func (r *Renderer) resolvePassTarget(sc *scene.GPUScene, plan *gpu.RDGPlan, pass gpu.RDGPass, scale float32) *renderTarget {
+	if pass.TargetIdx < 0 {
+		return &r.mainTarget
+	}
+	rt := r.ensureTargetByIdx(plan, pass.TargetIdx, r.passROI(sc, plan, pass), scale)
+	if rt != nil && (len(r.layerStack) == 0 || r.layerStack[len(r.layerStack)-1] != pass.TargetIdx) {
 		r.layerStack = append(r.layerStack, pass.TargetIdx)
 	}
 	return rt
@@ -345,7 +352,7 @@ func (r *Renderer) execLayerPop(sc *scene.GPUScene, plan *gpu.RDGPlan, pass gpu.
 	src := &r.targets[pass.TargetIdx]
 	if isCached {
 		cachedEntry = r.cacheRTs[plan.Targets[pass.TargetIdx].CacheKey]
-		if cachedEntry != nil && cachedEntry.rt.active {
+		if cachedEntry != nil && cachedEntry.rt.active && cachedEntry.lastUsed == r.frameSeq {
 			src = &cachedEntry.rt
 		} else {
 			src = nil
@@ -357,12 +364,29 @@ func (r *Renderer) execLayerPop(sc *scene.GPUScene, plan *gpu.RDGPlan, pass gpu.
 			dst = ct
 		} else if r.targets[pass.DstTargetIdx].active {
 			dst = &r.targets[pass.DstTargetIdx]
+		} else if dt := r.ensureTargetByIdx(plan, pass.DstTargetIdx, geom.RectF{}, scale); dt != nil {
+			dst = dt
 		}
 	}
+	dstRectF := geom.RectF{X: pass.CopyROI.X * float64(scale), Y: pass.CopyROI.Y * float64(scale), W: pass.CopyROI.W * float64(scale), H: pass.CopyROI.H * float64(scale)}
 	if src == nil || !src.active || src.width <= 0 || src.height <= 0 {
+		// Preserve Porter-Duff empty-source semantics (SrcIn/DstIn/SrcOut clear dst to 0).
+		if (pass.Blend == scene.BlendSrcIn || pass.Blend == scene.BlendDstIn || pass.Blend == scene.BlendSrcOut) && dstRectF.W > 0 && dstRectF.H > 0 {
+			emptyArea := image.Rect(
+				int(math.Floor(dstRectF.X)),
+				int(math.Floor(dstRectF.Y)),
+				int(math.Ceil(dstRectF.X+dstRectF.W)),
+				int(math.Ceil(dstRectF.Y+dstRectF.H)),
+			).Intersect(dst.rect())
+			r.forEachClippedRect(dst, emptyArea, func(sub image.Rectangle) {
+				x0, x1 := (sub.Min.X-dst.originX)*4, (sub.Max.X-dst.originX)*4
+				for py := sub.Min.Y; py < sub.Max.Y; py++ {
+					clear(dst.rowAt(py)[x0:x1])
+				}
+			})
+		}
 		return
 	}
-	dstRectF := geom.RectF{X: pass.CopyROI.X * float64(scale), Y: pass.CopyROI.Y * float64(scale), W: pass.CopyROI.W * float64(scale), H: pass.CopyROI.H * float64(scale)}
 	var area image.Rectangle
 	if isCached {
 		if dstRectF.W <= 0 || dstRectF.H <= 0 {
@@ -469,19 +493,15 @@ func (r *Renderer) execExport(sc *scene.GPUScene, items []scene.Item, plan *gpu.
 	ox, oy := resolveROIPixelOrigin(roi, scale)
 	exportOnly := pass.LayerOpIdx >= 0 && int(pass.LayerOpIdx) < len(sc.LayerOps) && sc.LayerOps[pass.LayerOpIdx].ExportOnly
 	expRT.ensure(int(desc.Width), int(desc.Height), ox, oy, roi, exportOnly && pass.SpanCount > 0)
-	if exportOnly && pass.SpanCount > 0 {
+	if exportOnly {
 		expRT.clear([4]float32{}, true)
-		r.execMainRender(sc, items, pass, expRT, res, scale, stats)
+		if pass.SpanCount > 0 {
+			r.execMainRender(sc, items, pass, expRT, res, scale, stats)
+		}
 		return
 	}
 	src := r.activeTarget()
 	copyTargetRectClampedRGBA(expRT.buf, expRT.stride, src, ox, oy, expRT.width, expRT.height)
-	if exportOnly {
-		cr := expRT.rect().Intersect(src.rect())
-		for py := cr.Min.Y; py < cr.Max.Y; py++ {
-			clear(src.rowAt(py)[(cr.Min.X-src.originX)*4 : (cr.Max.X-src.originX)*4])
-		}
-	}
 }
 
 func evalClipChain(wx, wy float32, clipIdx int32, clips []scene.ClipNode, xforms []scene.TransformGPU, scale float32) float32 {

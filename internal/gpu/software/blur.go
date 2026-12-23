@@ -183,19 +183,23 @@ func (r *Renderer) execComputeROIBlur(sc *scene.GPUScene, plan *gpu.RDGPlan, pas
 	tgt := &r.targets[pass.TargetIdx]
 	tgt.ensure(w, h, ox, oy, roi, false)
 	srcTgt := r.activeTarget()
-	isPopBlur := false
-	if pass.SecondaryTargetIdx >= 0 && int(pass.SecondaryTargetIdx) < len(r.targets) {
-		if ct := r.cachedTargetAt(plan, pass.SecondaryTargetIdx); ct != nil {
-			srcTgt = ct
-			if pass.LayerOpIdx >= 0 && int(pass.LayerOpIdx) < len(sc.LayerOps) && sc.LayerOps[pass.LayerOpIdx].Kind != scene.LayerOpBackdrop {
-				isPopBlur = true
-			}
+	isPopBlur := pass.SecondaryTargetIdx >= 0 && pass.LayerOpIdx >= 0 && int(pass.LayerOpIdx) < len(sc.LayerOps) && sc.LayerOps[pass.LayerOpIdx].Kind != scene.LayerOpBackdrop
+	if pass.SecondaryTargetIdx >= 0 && int(pass.SecondaryTargetIdx) < len(r.targets) && int(pass.SecondaryTargetIdx) < len(plan.Targets) {
+		secDesc := plan.Targets[pass.SecondaryTargetIdx]
+		if secDesc.Storage == gpu.RDGStorageCache {
+			srcTgt = r.cachedTargetAt(plan, pass.SecondaryTargetIdx)
 		} else if r.targets[pass.SecondaryTargetIdx].active {
 			srcTgt = &r.targets[pass.SecondaryTargetIdx]
-			if pass.LayerOpIdx >= 0 && int(pass.LayerOpIdx) < len(sc.LayerOps) && sc.LayerOps[pass.LayerOpIdx].Kind != scene.LayerOpBackdrop {
-				isPopBlur = true
-			}
+		} else {
+			srcTgt = nil
 		}
+	}
+	if srcTgt == nil || !srcTgt.active || srcTgt.width <= 0 || srcTgt.height <= 0 {
+		tgt.clear([4]float32{}, false)
+		if !isPopBlur {
+			r.roiTargets = append(r.roiTargets, pass.TargetIdx)
+		}
+		return
 	}
 	copyTargetRectClampedRGBA(tgt.buf, tgt.stride, srcTgt, ox, oy, w, h)
 	blurPx := max(pass.BlurRadius*scale, 0)

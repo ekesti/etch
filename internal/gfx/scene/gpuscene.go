@@ -21,6 +21,13 @@ const (
 	LayerCacheBypass uint8 = 1 << 1
 )
 
+// LayerOpFlags control explicit RDG compilation semantics on LayerOp.
+const (
+	// LayerOpFlagStandalone marks a LayerOpEffect as a standalone ROI blur/effect
+	// that does not open a layer scope and must not pair with an enclosing LayerOpPop.
+	LayerOpFlagStandalone uint8 = 1 << 0
+)
+
 // LayerOp describes a pointer-free layer/mask/effect/export boundary in GPUScene.
 type LayerOp struct {
 	Kind          LayerOpKind
@@ -28,6 +35,7 @@ type LayerOp struct {
 	Mask          MaskMode
 	ExportOnly    bool
 	CacheFlags    uint8
+	Flags         uint8
 	ExportID      uint16
 	EffectPad     uint16
 	SpanIdx       uint32

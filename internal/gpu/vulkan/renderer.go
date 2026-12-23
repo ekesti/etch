@@ -130,10 +130,7 @@ type (
 		activeSlot                                                                                                         *frameSlot
 		activeDS                                                                                                           *dsPoolSlot
 		activeTex                                                                                                          *vkTex
-		targetPerGroup                                                                                                     []bool
 		targetSkipped                                                                                                      []bool
-		targetROI                                                                                                          []geom.RectF
-		targetDst                                                                                                          []int32
 		boundTexs                                                                                                          [maxBoundTextures]vkImageView
 		texMetasHost                                                                                                       [64]texMetaGPU
 		dirtyHost                                                                                                          [][4]float32

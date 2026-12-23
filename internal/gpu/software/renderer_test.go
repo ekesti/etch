@@ -283,3 +283,82 @@ func TestSoftwareCustomBackdropTransformedUVs(t *testing.T) {
 		t.Fatalf("transformed custom backdrop sampled wrong pixel at (96,32): got RGBA=%v, want green ~(0,255,0,255)", got)
 	}
 }
+
+func TestSoftwareEmptyCachedPorterDuffAndExportOnlyContract(t *testing.T) {
+	t.Parallel()
+	const W, H = 64, 64
+	r := NewRenderer(W, H, 1)
+	defer r.Destroy()
+
+	// 1. Frame 1 populates cached layer (CacheKey=7, CacheGen=1) with bright red.
+	sc1 := makeTestScene(W, H, 1)
+	sc1.ClearColor = [4]float32{0, 0, 1, 1}
+	sc1.Items = []scene.Item{{
+		Geom: [4]float32{8, 8, 32, 32}, Color0: [4]float32{1, 0, 0, 1},
+		Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone,
+	}}
+	sc1.Spans = []scene.SpanDesc{{FirstItem: 0, ItemCount: 1, LayerOpIdx: 0}}
+	sc1.LayerOps = []scene.LayerOp{
+		{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 1, CacheKey: 7, CacheGen: 1, Bounds: geom.RectF{X: 8, Y: 8, W: 32, H: 32}},
+		{Kind: scene.LayerOpPop, SpanIdx: 1},
+	}
+	if _, err := r.Render(sc1, nil, gpu.Resources{}); err != nil {
+		t.Fatalf("Render(1): %v", err)
+	}
+	if px := rgbaAt(r.Pixels(), W, 20, 20); px[0] < 245 || px[2] > 10 {
+		t.Fatalf("frame 1 cached red missing: %v", px)
+	}
+
+	// 2. Frame 2: cache miss (CacheGen=2) with 0 spans -> must NOT ghost red;
+	// also run empty BlendSrcIn over [40..56, 8..24] -> must clear dst to (0,0,0,0).
+	sc2 := makeTestScene(W, H, 1)
+	sc2.ClearColor = [4]float32{0, 0, 1, 1}
+	sc2.LayerOps = []scene.LayerOp{
+		{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 1, CacheKey: 7, CacheGen: 2, Bounds: geom.RectF{X: 8, Y: 8, W: 32, H: 32}},
+		{Kind: scene.LayerOpPop, SpanIdx: 0},
+		{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 1, Blend: scene.BlendSrcIn, Bounds: geom.RectF{X: 40, Y: 8, W: 16, H: 16}},
+		{Kind: scene.LayerOpPop, SpanIdx: 0},
+	}
+	if _, err := r.Render(sc2, nil, gpu.Resources{}); err != nil {
+		t.Fatalf("Render(2): %v", err)
+	}
+	if px := rgbaAt(r.Pixels(), W, 20, 20); px[0] > 5 || px[2] < 245 {
+		t.Fatalf("empty cached miss ghosted red: %v", px)
+	}
+	if px := rgbaAt(r.Pixels(), W, 48, 16); px != ([4]byte{0, 0, 0, 0}) {
+		t.Fatalf("empty BlendSrcIn did not clear dst: %v", px)
+	}
+
+	// 3. Empty ExportOnly (SpanCount==0) must clear export RT to transparent WITHOUT erasing mainFB!
+	sc3 := makeTestScene(W, H, 1)
+	sc3.ClearColor = [4]float32{0, 1, 0, 1}
+	sc3.Items = []scene.Item{{
+		Geom: [4]float32{0, 0, 24, 24}, Color0: [4]float32{1, 0, 0, 1},
+		Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone,
+	}}
+	sc3.Spans = []scene.SpanDesc{{FirstItem: 0, ItemCount: 1, LayerOpIdx: 0}}
+	sc3.LayerOps = []scene.LayerOp{
+		{Kind: scene.LayerOpExport, SpanIdx: 0, SpanCount: 1, ExportID: 3, ExportOnly: true, Bounds: geom.RectF{X: 0, Y: 0, W: 24, H: 24}},
+	}
+	if _, err := r.Render(sc3, nil, gpu.Resources{}); err != nil {
+		t.Fatalf("Render(3): %v", err)
+	}
+	sc4 := makeTestScene(W, H, 1)
+	sc4.ClearColor = [4]float32{0, 1, 0, 1}
+	sc4.LayerOps = []scene.LayerOp{
+		{Kind: scene.LayerOpExport, SpanIdx: 0, SpanCount: 0, ExportID: 3, ExportOnly: true, Bounds: geom.RectF{X: 0, Y: 0, W: 24, H: 24}},
+	}
+	if _, err := r.Render(sc4, nil, gpu.Resources{}); err != nil {
+		t.Fatalf("Render(4): %v", err)
+	}
+	if px := rgbaAt(r.Pixels(), W, 12, 12); px[0] > 5 || px[1] < 245 || px[2] > 5 || px[3] != 255 {
+		t.Fatalf("empty ExportOnly erased or corrupted mainFB: got %v, want green", px)
+	}
+	exp := make([]byte, 24*24*4)
+	if _, _, _, ok := r.ReadbackExportPass(3, exp); !ok {
+		t.Fatal("ReadbackExportPass(3) failed")
+	}
+	if px := rgbaAt(exp, 24, 12, 12); px != ([4]byte{0, 0, 0, 0}) {
+		t.Fatalf("empty ExportOnly export RT not cleared to transparent: got %v", px)
+	}
+}

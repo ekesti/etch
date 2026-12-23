@@ -146,10 +146,7 @@ type Renderer struct {
 	boundTexs                                                         [maxBoundTextures]uint32
 	texMetasHost                                                      [64]texMetaGPU
 	texTableHost                                                      [maxTexTableSlots]uint32
-	targetPerGroup                                                    []bool
 	targetSkipped                                                     []bool
-	targetROI                                                         []geom.RectF
-	targetDst                                                         []int32
 	activeDirtyBuf                                                    []geom.RectF
 	dirtyPxRects                                                      []image.Rectangle
 	presentDirtyRects                                                 []d3d12Rect
