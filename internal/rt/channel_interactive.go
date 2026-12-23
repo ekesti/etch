@@ -16,16 +16,17 @@ import (
 )
 
 type interactiveLease struct {
-	nodeID     uint64
-	nodeGen    uint32
-	bindIdx    int
-	subIdx     uint16
-	eventMask  EventMask
-	targetKind TargetKind
-	spring     motion.SpringState
-	target     float32
-	lastColor  [4]float32
-	hasApplied bool
+	nodeID      uint64
+	nodeGen     uint32
+	bindIdx     int
+	subIdx      uint16
+	eventMask   EventMask
+	targetKind  TargetKind
+	spring      motion.SpringState
+	target      float32
+	lastColor   [4]float32
+	hasApplied  bool
+	everApplied bool
 }
 
 type storedInteractiveState struct {
@@ -316,7 +317,7 @@ func (b *ChannelBank) stepInteractiveLeasesLocked(dt time.Duration, reducedMotio
 		if il.spring.Active() {
 			il.spring.Step(dt, reducedMotion)
 		}
-		if il.target == 0 && !il.spring.Active() && il.spring.Value() <= 1e-4 && !il.hasApplied {
+		if il.target == 0 && !il.spring.Active() && il.spring.Value() <= 1e-4 && !il.everApplied {
 			continue
 		}
 		stillActive = stillActive || il.spring.Active()
@@ -348,7 +349,7 @@ func (b *ChannelBank) prepareXFInteractiveLocked(meta *SceneMeta, nXFs int) {
 	}
 }
 
-func (b *ChannelBank) evalInteractiveTransformLocked(meta *SceneMeta, xfSlot uint32, evalNode TransformNode) (node TransformNode, animating bool, bounds geom.RectF) {
+func (b *ChannelBank) evalInteractiveTransformLocked(meta *SceneMeta, xfSlot uint32, evalNode TransformNode, markApplied bool) (node TransformNode, animating bool, bounds geom.RectF) {
 	if evalNode.Is3D || meta == nil {
 		return evalNode, false, geom.RectF{}
 	}
@@ -376,10 +377,15 @@ func (b *ChannelBank) evalInteractiveTransformLocked(meta *SceneMeta, xfSlot uin
 				continue
 			}
 			if il.eventMask == EventHover && cb.SuppressHover {
-				il.hasApplied = false
+				if markApplied {
+					il.hasApplied = false
+				}
 				continue
 			}
-			il.hasApplied = true
+			if markApplied {
+				il.hasApplied = true
+				il.everApplied = true
+			}
 			anyContrib = true
 			if il.spring.Active() {
 				animating = true
@@ -550,7 +556,7 @@ func (b *ChannelBank) applyInteractiveLeases(meta *SceneMeta, work *scene.GPUSce
 					if il.targetKind == TargetLayerOpacity && il.bindIdx >= 0 && il.bindIdx < len(meta.ChannelBinds) {
 						cb := &meta.ChannelBinds[il.bindIdx]
 						if cb.TargetSlot == tk.slot && il.nodeGen == cb.NodeGen && !(il.eventMask == EventHover && cb.SuppressHover) {
-							il.lastColor, il.hasApplied = valVec, true
+							il.lastColor, il.hasApplied, il.everApplied = valVec, true, true
 						}
 					}
 				}
@@ -619,20 +625,23 @@ func (b *ChannelBank) applyInteractiveLeases(meta *SceneMeta, work *scene.GPUSce
 					if il.targetKind == TargetBorderColor && il.bindIdx >= 0 && il.bindIdx < len(meta.ChannelBinds) {
 						cb := &meta.ChannelBinds[il.bindIdx]
 						if cb.ItemSlot == tk.slot && il.nodeGen == cb.NodeGen && !(il.eventMask == EventHover && cb.SuppressHover) {
-							il.lastColor, il.hasApplied = col, true
+							il.lastColor, il.hasApplied, il.everApplied = col, true, true
 						}
 					}
 				}
 				if int(tk.slot) < len(work.Items) {
 					it := &work.Items[tk.slot]
-					it.Param[1], it.Param[2], it.Param[3] = col[0], col[1], col[2]
-					k, pid, _ := scene.UnpackItemKind(it.Kind)
-					it.Kind = scene.PackItemKind(k, pid, scene.PackBorderAlpha(col[3]))
-					syncRectOpaqueAndAlphaBounds(work, tk.slot)
-					b.emitItemPatch(work, tk.slot)
-					mutated++
-					if firstCB != nil {
-						damage = projectSceneDamage(work, grid, damage, bindItemXF(work, firstCB), firstCB.Bounds)
+					k, pid, oldAux := scene.UnpackItemKind(it.Kind)
+					newAux := scene.PackBorderAlpha(col[3])
+					if it.Param[1] != col[0] || it.Param[2] != col[1] || it.Param[3] != col[2] || oldAux != newAux {
+						it.Param[1], it.Param[2], it.Param[3] = col[0], col[1], col[2]
+						it.Kind = scene.PackItemKind(k, pid, newAux)
+						syncRectOpaqueAndAlphaBounds(work, tk.slot)
+						b.emitItemPatch(work, tk.slot)
+						mutated++
+						if firstCB != nil {
+							damage = projectSceneDamage(work, grid, damage, bindItemXF(work, firstCB), firstCB.Bounds)
+						}
 					}
 				}
 			}
@@ -707,7 +716,7 @@ func (b *ChannelBank) applyInteractiveLeases(meta *SceneMeta, work *scene.GPUSce
 					if il.targetKind == tk.kind && il.bindIdx >= 0 && il.bindIdx < len(meta.ChannelBinds) {
 						cb := &meta.ChannelBinds[il.bindIdx]
 						if matchesParamOrItem(cb) && il.nodeGen == cb.NodeGen && !(il.eventMask == EventHover && cb.SuppressHover) {
-							il.lastColor, il.hasApplied = col, true
+							il.lastColor, il.hasApplied, il.everApplied = col, true, true
 						}
 					}
 				}
@@ -720,7 +729,7 @@ func (b *ChannelBank) applyInteractiveLeases(meta *SceneMeta, work *scene.GPUSce
 							damage = projectSceneDamage(work, grid, damage, firstCB.ParentXF, firstCB.Bounds)
 						}
 					}
-				} else if int(tk.slot) < len(work.Items) {
+				} else if int(tk.slot) < len(work.Items) && work.Items[tk.slot].Color0 != col {
 					work.Items[tk.slot].Color0 = col
 					syncRectOpaqueAndAlphaBounds(work, tk.slot)
 					b.emitItemPatch(work, tk.slot)

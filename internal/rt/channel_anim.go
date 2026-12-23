@@ -90,6 +90,8 @@ type propLease struct {
 	prop          animProp
 	useTransition bool
 	hasApplied    bool
+	everApplied   bool
+	freshWall     bool
 	target        float32
 	fromColor     [4]float32
 	toColor       [4]float32
@@ -120,10 +122,15 @@ func (pl *propLease) value() float32 {
 	return float32(pl.spring.Value())
 }
 
-func (pl *propLease) step(dt time.Duration, reducedMotion bool) bool {
+func (pl *propLease) step(dt, wallDT time.Duration, reducedMotion bool) bool {
+	slotWallDT := wallDT
+	if pl.freshWall {
+		pl.freshWall = false
+		slotWallDT = dt
+	}
 	if pl.useTransition {
 		if pl.trans.Active() {
-			pl.trans.Step(dt, reducedMotion)
+			pl.trans.StepWithWall(dt, slotWallDT, reducedMotion)
 		}
 		return pl.trans.Active()
 	}
@@ -221,7 +228,7 @@ func (b *ChannelBank) diffFLIPPropLocked(key uint64, nodeIdx int, prop animProp,
 				cur := pl.value() + delta
 				tr := motion.NewTransitionState(cur)
 				tr.SetTarget(0, spec)
-				pl.useTransition, pl.trans, pl.target = true, tr, 0
+				pl.useTransition, pl.trans, pl.target, pl.freshWall = true, tr, 0, true
 			}
 			return
 		}
@@ -258,7 +265,7 @@ func (b *ChannelBank) diffFLIPPropLocked(key uint64, nodeIdx int, prop animProp,
 		tr.SetTarget(0, spec)
 		if tr.Active() {
 			b.animLeases = append(b.animLeases, propLease{
-				key: key, nodeIdx: nodeIdx, prop: prop, useTransition: true, target: 0, trans: tr,
+				key: key, nodeIdx: nodeIdx, prop: prop, useTransition: true, freshWall: true, target: 0, trans: tr,
 			})
 		}
 		return
@@ -271,7 +278,7 @@ func (b *ChannelBank) diffFLIPPropLocked(key uint64, nodeIdx int, prop animProp,
 	sp.SetTarget(0, spec)
 	if sp.Active() {
 		b.animLeases = append(b.animLeases, propLease{
-			key: key, nodeIdx: nodeIdx, prop: prop, target: 0, spring: sp,
+			key: key, nodeIdx: nodeIdx, prop: prop, freshWall: true, target: 0, spring: sp,
 		})
 	}
 }
@@ -285,12 +292,16 @@ func (b *ChannelBank) diffValuePropLocked(key uint64, nodeIdx int, prop animProp
 		}
 		if an.UseTransition {
 			spec := animTransitionSpec(an)
+			wasActive := pl.active()
 			if !pl.useTransition {
 				pl.trans = motion.NewTransitionState(pl.value())
 				pl.useTransition = true
 			}
 			pl.trans.SetTarget(currVal, spec)
 			pl.target = currVal
+			if !wasActive || spec.Delay > 0 {
+				pl.freshWall = true
+			}
 			return
 		}
 		spec := animSpringSpec(an, dipSpace)
@@ -314,7 +325,7 @@ func (b *ChannelBank) diffValuePropLocked(key uint64, nodeIdx int, prop animProp
 		tr.SetTarget(currVal, spec)
 		if tr.Active() {
 			b.animLeases = append(b.animLeases, propLease{
-				key: key, nodeIdx: nodeIdx, prop: prop, useTransition: true, target: currVal, trans: tr,
+				key: key, nodeIdx: nodeIdx, prop: prop, useTransition: true, freshWall: true, target: currVal, trans: tr,
 			})
 		}
 		return
@@ -327,7 +338,7 @@ func (b *ChannelBank) diffValuePropLocked(key uint64, nodeIdx int, prop animProp
 	sp.SetTarget(float64(currVal), spec)
 	if sp.Active() {
 		b.animLeases = append(b.animLeases, propLease{
-			key: key, nodeIdx: nodeIdx, prop: prop, target: currVal, spring: sp,
+			key: key, nodeIdx: nodeIdx, prop: prop, freshWall: true, target: currVal, spring: sp,
 		})
 	}
 }
@@ -358,12 +369,16 @@ func (b *ChannelBank) diffColorPropLocked(key uint64, nodeIdx int, prop animProp
 			}
 			if an.UseTransition {
 				spec := animTransitionSpec(an)
+				wasActive := pl.active()
 				if !pl.useTransition {
 					pl.trans = motion.NewTransitionState(pl.value())
 					pl.useTransition = true
 				}
 				pl.trans.SetTarget(newTarget, spec)
 				pl.target = newTarget
+				if !wasActive || spec.Delay > 0 {
+					pl.freshWall = true
+				}
 				return
 			}
 			spec := animSpringSpec(an, false)
@@ -383,6 +398,7 @@ func (b *ChannelBank) diffColorPropLocked(key uint64, nodeIdx int, prop animProp
 			pl.trans = motion.NewTransitionState(0)
 			pl.trans.SetTarget(1, spec)
 			pl.useTransition = true
+			pl.freshWall = true
 			return
 		}
 		spec := animSpringSpec(an, false)
@@ -403,7 +419,7 @@ func (b *ChannelBank) diffColorPropLocked(key uint64, nodeIdx int, prop animProp
 		tr.SetTarget(1, spec)
 		if tr.Active() {
 			b.animLeases = append(b.animLeases, propLease{
-				key: key, nodeIdx: nodeIdx, prop: prop, useTransition: true,
+				key: key, nodeIdx: nodeIdx, prop: prop, useTransition: true, freshWall: true,
 				target: 1, fromColor: prevCol, toColor: currCol, trans: tr,
 			})
 		}
@@ -417,7 +433,7 @@ func (b *ChannelBank) diffColorPropLocked(key uint64, nodeIdx int, prop animProp
 	sp.SetTarget(1, spec)
 	if sp.Active() {
 		b.animLeases = append(b.animLeases, propLease{
-			key: key, nodeIdx: nodeIdx, prop: prop,
+			key: key, nodeIdx: nodeIdx, prop: prop, freshWall: true,
 			target: 1, fromColor: prevCol, toColor: currCol, spring: sp,
 		})
 	}
@@ -533,7 +549,7 @@ func (b *ChannelBank) finishAnimInstallLocked(meta *SceneMeta) {
 	}
 }
 
-func (b *ChannelBank) stepAnimLeasesLocked(dt time.Duration, reducedMotion bool) bool {
+func (b *ChannelBank) stepAnimLeasesLocked(dt, wallDT time.Duration, reducedMotion bool) bool {
 	if len(b.animLeases) == 0 {
 		return false
 	}
@@ -541,8 +557,8 @@ func (b *ChannelBank) stepAnimLeasesLocked(dt time.Duration, reducedMotion bool)
 	kept := b.animLeases[:0]
 	for i := range b.animLeases {
 		pl := b.animLeases[i]
-		act := pl.step(dt, reducedMotion)
-		if !act && !pl.hasApplied {
+		act := pl.step(dt, wallDT, reducedMotion)
+		if !act && !pl.everApplied {
 			continue
 		}
 		stillActive = stillActive || act
@@ -580,7 +596,7 @@ func animXFStableKey(key uint64) uint64 {
 	return key ^ (uint64(0xA5) << 56)
 }
 
-func (b *ChannelBank) evalAnimTransformLocked(an *AnimNode, nodeIdx int, evalNode TransformNode, bindDelta bindTransformDelta) (TransformNode, bool) {
+func (b *ChannelBank) evalAnimTransformLocked(an *AnimNode, nodeIdx int, evalNode TransformNode, bindDelta bindTransformDelta, markApplied bool) (TransformNode, bool) {
 	if evalNode.Is3D {
 		return evalNode, false
 	}
@@ -599,7 +615,10 @@ func (b *ChannelBank) evalAnimTransformLocked(an *AnimNode, nodeIdx int, evalNod
 		if pl.nodeIdx != nodeIdx || !pl.prop.isTransform() {
 			continue
 		}
-		pl.hasApplied = true
+		if markApplied {
+			pl.hasApplied = true
+			pl.everApplied = true
+		}
 		if pl.active() {
 			animating = true
 		}
@@ -729,6 +748,7 @@ func (b *ChannelBank) applyAnimPropsLocked(meta *SceneMeta, work *scene.GPUScene
 				continue
 			}
 			pl.hasApplied = true
+			pl.everApplied = true
 			v := pl.value()
 			switch pl.prop {
 			case animPropSizeW:

@@ -13,16 +13,16 @@ import (
 
 // channelSlot is 100% Go-pointer-free so ChannelBank.slots triggers zero GC scan work.
 type channelSlot struct {
-	gen, scrollIdx                            int32
-	alive, active, dirty, notifySettle, fresh bool
-	kind                                      ChannelKind
-	exprOp                                    ExprOp
-	value, prevValue                          float32
-	exprArgA, exprArgB, exprArgT              ChannelID
-	exprValA, exprValB                        float32
-	spring                                    motion.SpringState
-	tween                                     motion.TweenState
-	trans                                     motion.TransitionState
+	gen, scrollIdx                                       int32
+	alive, active, dirty, notifySettle, fresh, freshWall bool
+	kind                                                 ChannelKind
+	exprOp                                               ExprOp
+	value, prevValue                                     float32
+	exprArgA, exprArgB, exprArgT                         ChannelID
+	exprValA, exprValB                                   float32
+	spring                                               motion.SpringState
+	tween                                                motion.TweenState
+	trans                                                motion.TransitionState
 }
 
 // ChannelBank owns L1's flat pointer-free channel slots, topological ChanExpr graph,
@@ -52,6 +52,8 @@ type ChannelBank struct {
 	xfAnimIdx        []int
 	xfHasInteractive []bool
 	xfAnimating      []bool
+	previewMutated   []bool
+	lastAppliedXFs   []scene.TransformGPU
 
 	interactiveBindByNode map[uint64]int
 	interactiveBindNext   []int
@@ -70,13 +72,13 @@ type ChannelBank struct {
 	prevXFBounds             map[uint64]geom.RectF
 	activeXFKeys             map[uint64]struct{}
 
-	animPrev        map[uint64]animSnapshot
-	animCurr        map[uint64]animSnapshot
-	animLeases      []propLease
-	animNodeScratch []int
-	animMutItems    []uint32
-	animMutParams   []uint32
-	animMutLayers   []uint32
+	animPrev             map[uint64]animSnapshot
+	animCurr             map[uint64]animSnapshot
+	animLeases           []propLease
+	animNodeScratch      []int
+	animMutItems         []uint32
+	animMutParams        []uint32
+	animMutLayers        []uint32
 	directMutItems       []uint32
 	directMutParams      []uint32
 	animLayerBase        map[uint64]animLayerBaseEntry
@@ -217,7 +219,16 @@ func (b *ChannelBank) HasImmediateMotion() bool {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if len(b.animLeases) > 0 {
+	for i := range b.animLeases {
+		pl := &b.animLeases[i]
+		if !pl.active() {
+			continue
+		}
+		if pl.useTransition {
+			if d, ok := pl.trans.NextWake(); !ok || d > 0 {
+				continue
+			}
+		}
 		return true
 	}
 	for i := range b.interactiveLeases {
@@ -260,7 +271,26 @@ func (b *ChannelBank) NextWake() (time.Duration, bool) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if len(b.animLeases) > 0 {
+	var minWake time.Duration
+	hasSparse := false
+	for i := range b.animLeases {
+		pl := &b.animLeases[i]
+		if !pl.active() {
+			continue
+		}
+		if pl.useTransition {
+			d, ok := pl.trans.NextWake()
+			if !ok {
+				continue
+			}
+			if d <= 0 {
+				return 0, true
+			}
+			if !hasSparse || d < minWake {
+				minWake, hasSparse = d, true
+			}
+			continue
+		}
 		return 0, true
 	}
 	for i := range b.interactiveLeases {
@@ -268,8 +298,6 @@ func (b *ChannelBank) NextWake() (time.Duration, bool) {
 			return 0, true
 		}
 	}
-	var minWake time.Duration
-	hasSparse := false
 	for _, slot := range b.activeList {
 		if int(slot) >= len(b.slots) {
 			continue
@@ -523,6 +551,7 @@ func (b *ChannelBank) animateLocked(id ChannelID, target float32, spec AnimSpec,
 		active := sc.AnimateToSpec(target, spec.Spring)
 		s.active = sc.Active()
 		s.fresh = deferFirstStep && s.active && (!wasActive || s.fresh)
+		s.freshWall = s.active && (!wasActive || s.freshWall)
 		if cur := sc.Offset(); cur != prev {
 			s.prevValue, s.value, s.dirty = prev, cur, true
 			b.markChanged(slot)
@@ -572,6 +601,7 @@ func (b *ChannelBank) animateLocked(id ChannelID, target float32, spec AnimSpec,
 		return b.setLocked(id, target)
 	}
 	s.fresh = deferFirstStep && s.active && (!wasActive || s.fresh)
+	s.freshWall = s.active && (!wasActive || s.freshWall || spec.Kind == ChanTween || (spec.Kind == ChanTransition && spec.Transition.Delay > 0))
 	s.dirty = true
 	b.markChanged(slot)
 	b.markActive(slot)
@@ -814,7 +844,11 @@ func (b *ChannelBank) StepAllWithClock(dt, wallDT time.Duration, reducedMotion b
 		slotDT, slotWallDT := dt, wallDT
 		if s.fresh {
 			s.fresh = false
+			s.freshWall = false
 			slotDT, slotWallDT = 0, 0
+		} else if s.freshWall {
+			s.freshWall = false
+			slotWallDT = slotDT
 		}
 		switch s.kind {
 		case ChanSpring:
@@ -879,7 +913,7 @@ func (b *ChannelBank) StepAllWithClock(dt, wallDT time.Duration, reducedMotion b
 	if b.stepInteractiveLeasesLocked(dt, reducedMotion) {
 		stillActive = true
 	}
-	if b.stepAnimLeasesLocked(dt, reducedMotion) {
+	if b.stepAnimLeasesLocked(dt, wallDT, reducedMotion) {
 		stillActive = true
 	}
 	return stillActive
@@ -1005,201 +1039,300 @@ func (b *ChannelBank) applyMetaToSceneWithResources(meta *SceneMeta, work *scene
 	return mutated, damage
 }
 
+func (b *ChannelBank) setAnyXFMutated(v bool) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.anyXFMutated = v
+	b.mu.Unlock()
+}
+
+// ApplyTransformsOnly evaluates live L1 channel, AnimNode, and interactive transforms
+// into work.Transforms immediately after CommitScene so synchronous queries and events
+// observe live transforms without clearing boundApplied, changed, or lease state.
+func (b *ChannelBank) ApplyTransformsOnly(meta *SceneMeta, work *scene.GPUScene) {
+	if b == nil || meta == nil || work == nil {
+		return
+	}
+	layoutW, layoutH, nWorkXF, storeVer := sceneLayoutMetrics(work)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.installMetaLocked(meta, layoutW, layoutH, nWorkXF, storeVer)
+
+	nXFs := len(work.Transforms)
+	if nXFs <= 1 {
+		b.previewMutated = b.previewMutated[:0]
+		return
+	}
+	if cap(b.xfAnimating) < nXFs {
+		b.xfAnimating = make([]bool, nXFs)
+	} else {
+		b.xfAnimating = b.xfAnimating[:nXFs]
+	}
+	clear(b.xfAnimating)
+	oldLen := len(b.previewMutated)
+	if cap(b.previewMutated) < nXFs {
+		next := make([]bool, nXFs)
+		copy(next, b.previewMutated)
+		b.previewMutated = next
+	} else {
+		b.previewMutated = b.previewMutated[:nXFs]
+		if nXFs > oldLen {
+			clear(b.previewMutated[oldLen:nXFs])
+		}
+	}
+
+	b.prepareXFAnimIdxLocked(meta, nXFs)
+	b.prepareXFInteractiveLocked(meta, nXFs)
+
+	for i := 1; i < nXFs; i++ {
+		_, _, _, _, _, _, xfGPU, _ := b.evalTransformAtLocked(meta, work, i, false)
+		if work.Transforms[i] != xfGPU {
+			work.Transforms[i] = xfGPU
+			work.MarkPoolDirty(scene.DirtyTrackTransforms, uint32(i), 1)
+			b.previewMutated[i] = true
+		}
+	}
+}
+
+func (b *ChannelBank) evalTransformAtLocked(meta *SceneMeta, work *scene.GPUScene, i int, markApplied bool) (
+	cb *ChannelBind, an *AnimNode, hasInterXF, chanDirty, isScroll bool,
+	parGPU, xfGPU scene.TransformGPU, interBounds geom.RectF,
+) {
+	var node TransformNode
+	if i < len(meta.TransformNodes) {
+		node = meta.TransformNodes[i]
+	} else {
+		node = TransformNodeFromGPU(work.Transforms[i], false)
+	}
+	bindIdx := -1
+	if i < len(b.xfBindIdx) {
+		bindIdx = b.xfBindIdx[i]
+	}
+	if bindIdx >= 0 && bindIdx < len(meta.ChannelBinds) {
+		cb = &meta.ChannelBinds[bindIdx]
+		if node.Parent == 0 && cb.ParentXF != 0 {
+			node.Parent = cb.ParentXF
+		}
+	}
+	animIdx := -1
+	if i < len(b.xfAnimIdx) {
+		animIdx = b.xfAnimIdx[i]
+	}
+	if animIdx >= 0 && animIdx < len(meta.AnimNodes) {
+		an = &meta.AnimNodes[animIdx]
+		if node.Parent == 0 && an.ParentXF != 0 {
+			node.Parent = an.ParentXF
+		}
+	}
+	hasInterXF = i < len(b.xfHasInteractive) && b.xfHasInteractive[i]
+
+	var s, sY, sScale, sScaleY, sRot *channelSlot
+	var isAnimating bool
+	if cb != nil {
+		s, _ = b.resolve(cb.Channel)
+		sY, _ = b.resolve(cb.ChannelY)
+		sScale, _ = b.resolve(cb.ChannelScale)
+		sScaleY, _ = b.resolve(cb.ChannelScaleY)
+		sRot, _ = b.resolve(cb.ChannelRot)
+		chanDirty = (s != nil && s.dirty) || (sY != nil && sY.dirty) || (sScale != nil && sScale.dirty) || (sScaleY != nil && sScaleY.dirty) || (sRot != nil && sRot.dirty)
+		isAnimating = (s != nil && s.active) || (sY != nil && sY.active) || (sScale != nil && sScale.active) || (sScaleY != nil && sScaleY.active) || (sRot != nil && sRot.active)
+		isScroll = (s != nil && s.kind == ChanScroll) || (sY != nil && sY.kind == ChanScroll)
+	}
+	if int(node.Parent) < len(b.xfAnimating) && b.xfAnimating[node.Parent] {
+		isAnimating = true
+	}
+
+	evalNode := node
+	var bindDelta bindTransformDelta
+	if cb != nil && cb.TargetKind == TargetTransform2D && !evalNode.Is3D {
+		xf2d := cb.BaseTransform
+		if xf2d == (scene.Transform2D{}) && evalNode.Local2D != (scene.Transform2D{}) {
+			xf2d = evalNode.Local2D
+		}
+		scaleValCh := sScale
+		if scaleValCh == nil && cb.HasScale && sScaleY == nil && !cb.IndependentScale {
+			scaleValCh = s
+		}
+		if scaleValCh != nil || sScaleY != nil || sRot != nil {
+			evalScale := func(v float32) float32 {
+				sp := cb.ScaleSpan
+				if sp == 0 && cb.ScaleBase == 0 {
+					sp = 1
+				}
+				return cb.ScaleBase + sp*v
+			}
+			var baseSX, baseSY, c, sn float32
+			c = 1
+			if cb.HasBaseSRT {
+				baseSX, baseSY = cb.BaseScaleX, cb.BaseScaleY
+				rot := cb.BaseRot
+				if sRot != nil {
+					rot = sRot.value
+				}
+				if rot != 0 {
+					c = float32(math.Cos(float64(rot)))
+					sn = float32(math.Sin(float64(rot)))
+				}
+			} else {
+				rawSX := float32(math.Hypot(float64(xf2d[0]), float64(xf2d[1])))
+				rawSY := float32(math.Hypot(float64(xf2d[2]), float64(xf2d[3])))
+				baseSX, baseSY = rawSX, rawSY
+				if baseSX <= 1e-4 {
+					baseSX = 1
+				}
+				if baseSY <= 1e-4 {
+					baseSY = 1
+				}
+				if xf2d[0]*xf2d[3]-xf2d[1]*xf2d[2] < 0 {
+					baseSY = -baseSY
+				}
+				if sRot != nil {
+					c = float32(math.Cos(float64(sRot.value)))
+					sn = float32(math.Sin(float64(sRot.value)))
+				} else if rawSX > 1e-4 {
+					c, sn = xf2d[0]/rawSX, xf2d[1]/rawSX
+				} else if rawSY > 1e-4 {
+					c, sn = xf2d[3]/rawSY, -xf2d[2]/rawSY
+				}
+			}
+			sx, sy := baseSX, baseSY
+			if scaleValCh != nil {
+				sx = evalScale(scaleValCh.value)
+				bindDelta.hasSX, bindDelta.sx = true, sx
+				if !cb.IndependentScale && sScaleY == nil {
+					if math.Abs(float64(baseSX)) > 1e-4 {
+						sy = baseSY * (sx / baseSX)
+					} else {
+						sy = sx
+					}
+					bindDelta.hasSY, bindDelta.sy = true, sy
+				}
+			}
+			if sScaleY != nil {
+				sy = evalScale(sScaleY.value)
+				bindDelta.hasSY, bindDelta.sy = true, sy
+			}
+			if sRot != nil {
+				bindDelta.hasRot, bindDelta.rot = true, sRot.value
+			}
+			xf2d[0], xf2d[1], xf2d[2], xf2d[3] = c*sx, sn*sx, -sn*sy, c*sy
+		}
+		tx, ty := xf2d[4], xf2d[5]
+		baseTX, baseTY := tx, ty
+		if cb.HasSticky {
+			if cb.FromScalar[3] != 0 {
+				sxVal := float32(0)
+				if s != nil {
+					sxVal = s.value
+				}
+				tx += min(max(sxVal+cb.FromScalar[0], cb.FromScalar[1]), cb.FromScalar[2])
+			}
+			if cb.ToScalar[3] != 0 {
+				syVal := float32(0)
+				if sY != nil {
+					syVal = sY.value
+				}
+				ty += min(max(syVal+cb.ToScalar[0], cb.ToScalar[1]), cb.ToScalar[2])
+			}
+		} else {
+			if s != nil {
+				tx += cb.AxisX * s.value
+				if sY == nil {
+					ty += cb.AxisY * s.value
+				}
+			}
+			if sY != nil {
+				ty += cb.AxisY * sY.value
+			}
+		}
+		bindDelta.dx, bindDelta.dy = tx-baseTX, ty-baseTY
+		bindDelta.hasBind = s != nil || sY != nil || scaleValCh != nil || sScaleY != nil || sRot != nil
+		bindDelta.hasOrigin, bindDelta.originX, bindDelta.originY = cb.HasOrigin, cb.OriginX, cb.OriginY
+		xf2d[4], xf2d[5] = tx, ty
+		if cb.HasOrigin && (sScale != nil || sScaleY != nil || sRot != nil || cb.HasScale || cb.HasRot) {
+			xf2d[4] += cb.OriginX - (xf2d[0]*cb.OriginX + xf2d[2]*cb.OriginY)
+			xf2d[5] += cb.OriginY - (xf2d[1]*cb.OriginX + xf2d[3]*cb.OriginY)
+		}
+		evalNode.Local2D = xf2d
+	}
+
+	if an != nil {
+		var animXFActive bool
+		evalNode, animXFActive = b.evalAnimTransformLocked(an, animIdx, evalNode, bindDelta, markApplied)
+		if animXFActive {
+			isAnimating = true
+		}
+	}
+	if hasInterXF {
+		var interXFActive bool
+		evalNode, interXFActive, interBounds = b.evalInteractiveTransformLocked(meta, uint32(i), evalNode, markApplied)
+		if interXFActive {
+			isAnimating = true
+		}
+	}
+	b.xfAnimating[i] = isAnimating
+
+	if int(evalNode.Parent) < len(work.Transforms) {
+		parGPU = work.Transforms[evalNode.Parent]
+	} else {
+		parGPU = scene.TransformGPUFrom2D(scene.IdentityTransform(), work.Scale, false)
+	}
+	// Gate pixel snapping strictly when settled (!isAnimating).
+	snapPermitted := evalNode.SnapPixels && !isAnimating
+	xfGPU = ComposeTransformGPU(parGPU, evalNode, work.Scale, snapPermitted)
+	return cb, an, hasInterXF, chanDirty, isScroll, parGPU, xfGPU, interBounds
+}
+
 func (b *ChannelBank) applyTransforms(meta *SceneMeta, work *scene.GPUScene, grid *DirtyGrid, forceAll bool) (mutated int, damage geom.RectF) {
 	nXFs := len(work.Transforms)
 	for i := 1; i < nXFs; i++ {
-		var node TransformNode
+		parentIdx := uint16(0)
 		if i < len(meta.TransformNodes) {
-			node = meta.TransformNodes[i]
-		} else {
-			node = TransformNodeFromGPU(work.Transforms[i], false)
+			parentIdx = meta.TransformNodes[i].Parent
 		}
-		bindIdx := -1
-		if i < len(b.xfBindIdx) {
-			bindIdx = b.xfBindIdx[i]
-		}
-		var cb *ChannelBind
-		if bindIdx >= 0 && bindIdx < len(meta.ChannelBinds) {
-			cb = &meta.ChannelBinds[bindIdx]
-			if node.Parent == 0 && cb.ParentXF != 0 {
-				node.Parent = cb.ParentXF
+		if i < len(b.xfBindIdx) && b.xfBindIdx[i] >= 0 && b.xfBindIdx[i] < len(meta.ChannelBinds) {
+			if parentIdx == 0 && meta.ChannelBinds[b.xfBindIdx[i]].ParentXF != 0 {
+				parentIdx = meta.ChannelBinds[b.xfBindIdx[i]].ParentXF
 			}
 		}
-		animIdx := -1
-		if i < len(b.xfAnimIdx) {
-			animIdx = b.xfAnimIdx[i]
-		}
-		var an *AnimNode
-		if animIdx >= 0 && animIdx < len(meta.AnimNodes) {
-			an = &meta.AnimNodes[animIdx]
-			if node.Parent == 0 && an.ParentXF != 0 {
-				node.Parent = an.ParentXF
+		if i < len(b.xfAnimIdx) && b.xfAnimIdx[i] >= 0 && b.xfAnimIdx[i] < len(meta.AnimNodes) {
+			if parentIdx == 0 && meta.AnimNodes[b.xfAnimIdx[i]].ParentXF != 0 {
+				parentIdx = meta.AnimNodes[b.xfAnimIdx[i]].ParentXF
 			}
 		}
-		hasInterXF := i < len(b.xfHasInteractive) && b.xfHasInteractive[i]
-
-		var s, sY, sScale, sScaleY, sRot *channelSlot
-		var chanDirty, isAnimating, isScroll bool
-		if cb != nil {
-			s, _ = b.resolve(cb.Channel)
-			sY, _ = b.resolve(cb.ChannelY)
-			sScale, _ = b.resolve(cb.ChannelScale)
-			sScaleY, _ = b.resolve(cb.ChannelScaleY)
-			sRot, _ = b.resolve(cb.ChannelRot)
-			chanDirty = (s != nil && s.dirty) || (sY != nil && sY.dirty) || (sScale != nil && sScale.dirty) || (sScaleY != nil && sScaleY.dirty) || (sRot != nil && sRot.dirty)
-			isAnimating = (s != nil && s.active) || (sY != nil && sY.active) || (sScale != nil && sScale.active) || (sScaleY != nil && sScaleY.active) || (sRot != nil && sRot.active)
-			isScroll = (s != nil && s.kind == ChanScroll) || (sY != nil && sY.kind == ChanScroll)
-		}
-		if int(node.Parent) < len(b.xfAnimating) && b.xfAnimating[node.Parent] {
-			isAnimating = true
-		}
-
-		parentDirty := b.isXFDirty(node.Parent)
-		if !forceAll && !parentDirty && !chanDirty && an == nil && !hasInterXF {
-			b.xfAnimating[i] = isAnimating
-			continue
-		}
-		evalNode := node
-		var bindDelta bindTransformDelta
-		if cb != nil && cb.TargetKind == TargetTransform2D && !evalNode.Is3D {
-			xf2d := cb.BaseTransform
-			if xf2d == (scene.Transform2D{}) && evalNode.Local2D != (scene.Transform2D{}) {
-				xf2d = evalNode.Local2D
+		parentDirty := b.isXFDirty(parentIdx)
+		previewChanged := i < len(b.previewMutated) && b.previewMutated[i]
+		hasAnim := i < len(b.xfAnimIdx) && b.xfAnimIdx[i] >= 0
+		hasInter := i < len(b.xfHasInteractive) && b.xfHasInteractive[i]
+		if !forceAll && !parentDirty && !previewChanged && !hasAnim && !hasInter {
+			var chanDirty, isAnimating bool
+			if i < len(b.xfBindIdx) && b.xfBindIdx[i] >= 0 && b.xfBindIdx[i] < len(meta.ChannelBinds) {
+				cb := &meta.ChannelBinds[b.xfBindIdx[i]]
+				s, _ := b.resolve(cb.Channel)
+				sY, _ := b.resolve(cb.ChannelY)
+				sScale, _ := b.resolve(cb.ChannelScale)
+				sScaleY, _ := b.resolve(cb.ChannelScaleY)
+				sRot, _ := b.resolve(cb.ChannelRot)
+				chanDirty = (s != nil && s.dirty) || (sY != nil && sY.dirty) || (sScale != nil && sScale.dirty) || (sScaleY != nil && sScaleY.dirty) || (sRot != nil && sRot.dirty)
+				isAnimating = (s != nil && s.active) || (sY != nil && sY.active) || (sScale != nil && sScale.active) || (sScaleY != nil && sScaleY.active) || (sRot != nil && sRot.active)
 			}
-			scaleValCh := sScale
-			if scaleValCh == nil && cb.HasScale && sScaleY == nil && !cb.IndependentScale {
-				scaleValCh = s
-			}
-			if scaleValCh != nil || sScaleY != nil || sRot != nil {
-				evalScale := func(v float32) float32 {
-					sp := cb.ScaleSpan
-					if sp == 0 && cb.ScaleBase == 0 {
-						sp = 1
-					}
-					return cb.ScaleBase + sp*v
-				}
-				var baseSX, baseSY, c, sn float32
-				c = 1
-				if cb.HasBaseSRT {
-					baseSX, baseSY = cb.BaseScaleX, cb.BaseScaleY
-					rot := cb.BaseRot
-					if sRot != nil {
-						rot = sRot.value
-					}
-					if rot != 0 {
-						c = float32(math.Cos(float64(rot)))
-						sn = float32(math.Sin(float64(rot)))
-					}
-				} else {
-					rawSX := float32(math.Hypot(float64(xf2d[0]), float64(xf2d[1])))
-					rawSY := float32(math.Hypot(float64(xf2d[2]), float64(xf2d[3])))
-					baseSX, baseSY = rawSX, rawSY
-					if baseSX <= 1e-4 {
-						baseSX = 1
-					}
-					if baseSY <= 1e-4 {
-						baseSY = 1
-					}
-					if xf2d[0]*xf2d[3]-xf2d[1]*xf2d[2] < 0 {
-						baseSY = -baseSY
-					}
-					if sRot != nil {
-						c = float32(math.Cos(float64(sRot.value)))
-						sn = float32(math.Sin(float64(sRot.value)))
-					} else if rawSX > 1e-4 {
-						c, sn = xf2d[0]/rawSX, xf2d[1]/rawSX
-					} else if rawSY > 1e-4 {
-						c, sn = xf2d[3]/rawSY, -xf2d[2]/rawSY
-					}
-				}
-				sx, sy := baseSX, baseSY
-				if scaleValCh != nil {
-					sx = evalScale(scaleValCh.value)
-					bindDelta.hasSX, bindDelta.sx = true, sx
-					if !cb.IndependentScale && sScaleY == nil {
-						if math.Abs(float64(baseSX)) > 1e-4 {
-							sy = baseSY * (sx / baseSX)
-						} else {
-							sy = sx
-						}
-						bindDelta.hasSY, bindDelta.sy = true, sy
-					}
-				}
-				if sScaleY != nil {
-					sy = evalScale(sScaleY.value)
-					bindDelta.hasSY, bindDelta.sy = true, sy
-				}
-				if sRot != nil {
-					bindDelta.hasRot, bindDelta.rot = true, sRot.value
-				}
-				xf2d[0], xf2d[1], xf2d[2], xf2d[3] = c*sx, sn*sx, -sn*sy, c*sy
-			}
-			tx, ty := xf2d[4], xf2d[5]
-			baseTX, baseTY := tx, ty
-			if cb.HasSticky {
-				if cb.FromScalar[3] != 0 {
-					sxVal := float32(0)
-					if s != nil {
-						sxVal = s.value
-					}
-					tx += min(max(sxVal+cb.FromScalar[0], cb.FromScalar[1]), cb.FromScalar[2])
-				}
-				if cb.ToScalar[3] != 0 {
-					syVal := float32(0)
-					if sY != nil {
-						syVal = sY.value
-					}
-					ty += min(max(syVal+cb.ToScalar[0], cb.ToScalar[1]), cb.ToScalar[2])
-				}
-			} else {
-				if s != nil {
-					tx += cb.AxisX * s.value
-					if sY == nil {
-						ty += cb.AxisY * s.value
-					}
-				}
-				if sY != nil {
-					ty += cb.AxisY * sY.value
-				}
-			}
-			bindDelta.dx, bindDelta.dy = tx-baseTX, ty-baseTY
-			bindDelta.hasBind = s != nil || sY != nil || scaleValCh != nil || sScaleY != nil || sRot != nil
-			bindDelta.hasOrigin, bindDelta.originX, bindDelta.originY = cb.HasOrigin, cb.OriginX, cb.OriginY
-			xf2d[4], xf2d[5] = tx, ty
-			if cb.HasOrigin && (sScale != nil || sScaleY != nil || sRot != nil || cb.HasScale || cb.HasRot) {
-				xf2d[4] += cb.OriginX - (xf2d[0]*cb.OriginX + xf2d[2]*cb.OriginY)
-				xf2d[5] += cb.OriginY - (xf2d[1]*cb.OriginX + xf2d[3]*cb.OriginY)
-			}
-			evalNode.Local2D = xf2d
-		}
-
-		if an != nil {
-			var animXFActive bool
-			evalNode, animXFActive = b.evalAnimTransformLocked(an, animIdx, evalNode, bindDelta)
-			if animXFActive {
+			if int(parentIdx) < len(b.xfAnimating) && b.xfAnimating[parentIdx] {
 				isAnimating = true
 			}
-		}
-		var interBounds geom.RectF
-		if hasInterXF {
-			var interXFActive bool
-			evalNode, interXFActive, interBounds = b.evalInteractiveTransformLocked(meta, uint32(i), evalNode)
-			if interXFActive {
-				isAnimating = true
+			if !chanDirty {
+				b.xfAnimating[i] = isAnimating
+				continue
 			}
 		}
-		b.xfAnimating[i] = isAnimating
 
-		var parGPU scene.TransformGPU
-		if int(evalNode.Parent) < len(work.Transforms) {
-			parGPU = work.Transforms[evalNode.Parent]
-		} else {
-			parGPU = scene.TransformGPUFrom2D(scene.IdentityTransform(), work.Scale, false)
+		cb, an, hasInterXF, chanDirty, isScroll, parGPU, xfGPU, interBounds := b.evalTransformAtLocked(meta, work, i, true)
+		xfChanged := work.Transforms[i] != xfGPU
+		if !xfChanged && previewChanged {
+			xfChanged = i >= len(b.lastAppliedXFs) || b.lastAppliedXFs[i] != xfGPU || chanDirty || parentDirty
 		}
-		// Gate pixel snapping strictly when settled (!isAnimating).
-		snapPermitted := evalNode.SnapPixels && !isAnimating
-		xfGPU := ComposeTransformGPU(parGPU, evalNode, work.Scale, snapPermitted)
-		if work.Transforms[i] != xfGPU {
+		if xfChanged {
 			work.Transforms[i] = xfGPU
 			work.MarkPoolDirty(scene.DirtyTrackTransforms, uint32(i), 1)
 			b.markXFDirty(uint32(i))
@@ -1221,6 +1354,8 @@ func (b *ChannelBank) applyTransforms(meta *SceneMeta, work *scene.GPUScene, gri
 			}
 		}
 	}
+	clear(b.previewMutated)
+	b.lastAppliedXFs = append(b.lastAppliedXFs[:0], work.Transforms...)
 	return mutated, damage
 }
 

@@ -29,8 +29,8 @@ type ModalScope struct {
 	DismissOnOut bool
 }
 type RouterPolicy struct {
-	NoAutoFocusClear, NoAutoModalDismiss, NoPressCapture bool
-	DragSlop                                             float64
+	NoAutoFocusClear, NoAutoFocusSet, NoAutoModalDismiss, NoPressCapture bool
+	DragSlop                                                             float64
 }
 type nodeGen struct {
 	node uint64
@@ -75,9 +75,31 @@ func (r *Router) Hovered() uint64                { return r.hoverChain[0].node }
 func (r *Router) Pressed() uint64                { return r.pressed.node }
 func (r *Router) PressedGen() uint32             { return r.pressed.gen }
 func (r *Router) Captured() uint64               { return r.captured.node }
+func (r *Router) CapturedGen() uint32            { return r.captured.gen }
 func (r *Router) Focused() uint64                { return r.focused.node }
 func (r *Router) ClearModals()                   { r.modalLen = 0 }
 func (r *Router) SetFocused(id uint64, g uint32) { r.focused = pickNG(id != 0, nodeGen{id, g}) }
+
+// SetCaptured synchronizes explicit pointer capture (e.g. L2 InputEvent.SetCapture)
+// into L1 Router without mutating pressed state. Passing id == 0 clears capture.
+func (r *Router) SetCaptured(id uint64, g uint32) {
+	if r == nil {
+		return
+	}
+	r.captured = pickNG(id != 0, nodeGen{id, g})
+	if id == 0 {
+		r.dragSlop = false
+	}
+}
+
+// ClearCapture releases any active L1 pointer capture without altering pressed or focused state.
+func (r *Router) ClearCapture() {
+	if r == nil {
+		return
+	}
+	r.captured = nodeGen{}
+	r.dragSlop = false
+}
 func (r *Router) HoveredChain(dst []uint64) []uint64 {
 	out := dst[:0]
 	for i := range r.hoverLen {

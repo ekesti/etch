@@ -26,89 +26,119 @@ var ErrDeviceLost = gpu.ErrDeviceLost
 // EventKindHoverRefresh notifies L2 when L1 RefreshHover changes the hovered chain without pointer motion.
 const EventKindHoverRefresh EventKind = EventKindChannelSettled + 1
 
+// AdvanceResult summarizes L1 channel and transform state advanced by
+// Surface.AdvanceChannels prior to Surface.RenderFrame.
+type AdvanceResult struct {
+	XFMutated  bool
+	Animating  bool
+	SparseWake bool
+	NextWake   time.Duration
+}
+
+type pendingFrameStep struct {
+	valid         bool
+	probeOn       bool
+	stepWallStart time.Time
+	frameStart    time.Time
+	animDur       time.Duration
+	hadCommits    bool
+	animating     bool
+	sparseWake    bool
+	nextWake      time.Duration
+	scrollRem     time.Duration
+	scrollActive  bool
+	l2FollowUp    bool
+	motionHint    bool
+	bankChanged   bool
+	mutated       int
+	damage        geom.RectF
+	xfMutated     bool
+}
+
 // Surface is the L1 compositor owning ChannelBank, HitIndex, Router, DirtyGrid,
 // Pacer, Residency, RDGCompiler, SceneStore, and L0 gpu.Renderer.
 type Surface struct {
-	bank                                                *ChannelBank
-	hitIdx                                              *hit.Index
-	router                                              *hit.Router
-	dirty                                               DirtyGrid
-	pacerMu, residencyMu, rendererMu, resMu, sparseWakeMu sync.Mutex // pacerMu: wake() may hit pacer directly when Conn.Post is nil
-	pacer                                                 pacing.Pacer
-	clockZero, residencyAnchorWall                        time.Time
-	lastPacerNow, residencyDeadline, residencyAnchorNow   time.Duration
-	lastStepNow                                           time.Duration
-	residency                                             pacing.Residency
-	appliedResidency                                      gpu.ResidencyTier
-	renderer, residencyRenderer                           gpu.Renderer
-	ownedRenderer                                         bool
-	residencyTimer, sparseWakeTimer                       *time.Timer
-	residencyHostTimer                                    driver.IdleTimerHost
-	residencyGen, sparseWakeGen                           uint64
-	rdg                                                 gpu.RDGCompiler
-	plan                                                gpu.RDGPlan
-	access                                              *AccessSync
-	connPtr                                             atomic.Pointer[content.Conn]
-	store                                               SceneStore
-	txnBuf                                              SceneTxn
-	sceneMeta                                           SceneMeta
-	curMeta                                             *SceneMeta
-	workScene                                           scene.GPUScene
-	dirtyRects                                          []geom.RectF
-	vpNeeds, vpPending                                  []ViewportNeed
-	compScratch                                         []scene.CompositorLayer
-	ovScratch                                           []scene.DriverOverlayLayer
-	lastOvSynced                                        []scene.DriverOverlayLayer
-	lastOvAnims                                         []scene.OverlayAnim
-	lastPtrX, lastPtrY                                  float64
-	events                                              []Event
-	eventSink                                           func(Event)
-	viewportNeedSink                                    func(ViewportNeed)
-	settledChans                                        []ChannelID
-	hoverChainTmp                                       []uint64
-	focusedNode                                         uint64
-	focusedGen                                          uint32
-	focusVisible                                        bool
-	blurSavedFocusNode                                  uint64
-	blurSavedFocusGen                                   uint32
-	blurSavedFocusVisible                               bool
-	hasBlurSavedFocus                                   bool
-	wakeFn                                              atomic.Pointer[func()]
-	wakeDrawableFn, readyWakeFn, postWakeFn, postFrameNowFn func()
-	onDetachHook, onAttachHook, onChangedHook           func()
-	defFn                                               func(text string, x, y float64, family string, size float64, weight int, italic bool) bool
-	onEnvHook                                           func(input.Env, input.EnvMask)
-	onEventHook                                         func(input.SurfaceEvent) input.EventOutcome
-	onFitHook                                           func() bool
-	wakePosted, wakeDiscrete, frameNowPosted            atomic.Bool
-	inReadyCall, syncReadyWake                          atomic.Bool
-	wakeSeq, renderedWakeSeq, resourceEpoch             atomic.Uint64
-	residencyFiredGen                                   atomic.Uint64
-	inStepFrame, residencyPosted, internalDragActive    atomic.Bool
-	accessActive, hasConn, motionActive, resourceDirty  atomic.Bool
-	width, height, scale                                float32
-	env                                                 input.Env
-	res                                                 gpu.Resources
-	lastCacheResEpochs                                  cacheResourceEpochs
-	cursor                                              input.Cursor
-	textInput                                           input.TextInputState
-	motionScale                                         float64
-	motionStepPending, lastAccessFlush                  time.Duration
+	bank                                                             *ChannelBank
+	hitIdx                                                           *hit.Index
+	router                                                           *hit.Router
+	dirty                                                            DirtyGrid
+	pacerMu, residencyMu, rendererMu, resMu, sparseWakeMu            sync.Mutex // pacerMu: wake() may hit pacer directly when Conn.Post is nil
+	pacer                                                            pacing.Pacer
+	clockZero, residencyAnchorWall                                   time.Time
+	lastPacerNow, residencyDeadline, residencyAnchorNow              time.Duration
+	lastStepNow                                                      time.Duration
+	residency                                                        pacing.Residency
+	appliedResidency                                                 gpu.ResidencyTier
+	renderer, residencyRenderer                                      gpu.Renderer
+	ownedRenderer                                                    bool
+	residencyTimer, sparseWakeTimer                                  *time.Timer
+	residencyHostTimer                                               driver.IdleTimerHost
+	residencyGen, sparseWakeGen                                      uint64
+	rdg                                                              gpu.RDGCompiler
+	plan                                                             gpu.RDGPlan
+	access                                                           *AccessSync
+	connPtr                                                          atomic.Pointer[content.Conn]
+	store                                                            SceneStore
+	txnBuf                                                           SceneTxn
+	sceneMeta                                                        SceneMeta
+	curMeta                                                          *SceneMeta
+	workScene                                                        scene.GPUScene
+	dirtyRects                                                       []geom.RectF
+	vpNeeds, vpPending                                               []ViewportNeed
+	compScratch                                                      []scene.CompositorLayer
+	ovScratch                                                        []scene.DriverOverlayLayer
+	lastOvSynced                                                     []scene.DriverOverlayLayer
+	lastOvAnims                                                      []scene.OverlayAnim
+	lastPtrX, lastPtrY                                               float64
+	events                                                           []Event
+	eventSink                                                        func(Event)
+	viewportNeedSink                                                 func(ViewportNeed)
+	settledChans                                                     []ChannelID
+	hoverChainTmp                                                    []uint64
+	focusedNode                                                      uint64
+	focusedGen                                                       uint32
+	focusVisible                                                     bool
+	blurSavedFocusNode                                               uint64
+	blurSavedFocusGen                                                uint32
+	blurSavedFocusVisible                                            bool
+	hasBlurSavedFocus                                                bool
+	wakeFn                                                           atomic.Pointer[func()]
+	wakeDrawableFn, readyWakeFn, postWakeFn, postFrameNowFn          func()
+	onDetachHook, onAttachHook, onChangedHook                        func()
+	defFn                                                            func(text string, x, y float64, family string, size float64, weight int, italic bool) bool
+	onEnvHook                                                        func(input.Env, input.EnvMask)
+	onEventHook                                                      func(input.SurfaceEvent) input.EventOutcome
+	onFitHook                                                        func() bool
+	wakePosted, wakeDiscrete, frameNowPosted                         atomic.Bool
+	inReadyCall, syncReadyWake                                       atomic.Bool
+	wakeSeq, renderedWakeSeq, resourceEpoch                          atomic.Uint64
+	residencyFiredGen                                                atomic.Uint64
+	inStepFrame, residencyPosted, internalDragActive                 atomic.Bool
+	accessActive, hasConn, motionActive, resourceDirty               atomic.Bool
+	width, height, scale                                             float32
+	env                                                              input.Env
+	res                                                              gpu.Resources
+	lastCacheResEpochs                                               cacheResourceEpochs
+	cursor                                                           input.Cursor
+	textInput                                                        input.TextInputState
+	motionScale                                                      float64
+	motionStepPending, lastAccessFlush                               time.Duration
 	hasClockZero, residencyArmed, residencyDestroyed, hasLastStepNow bool
-	dirtyAccum, hasCommitted, hadCompSync, hadOvSync    bool
-	lastPtrValid, nextFrameFollowUp, lastMotionHint     bool
-	reducedMotion, motionPaused, accessBoundsDirty      bool
-	dirtyRender, forceRender, firstPresented            bool
-	hasAccessFlushed, pendingAccessFlush                bool
-	lastBg                                              driver.Color
-	hasLastBg                                           bool
-	lastBufferAge, bufferAgeHits                        uint32
-	FramesRendered, IdleSkips, DeviceLostCount          uint64
-	LastStats                                           gpu.FrameStats
-	dev                                                 *surfaceDevState
-	anchorIdx                                           map[uint64]int
-	dropTargetByNode                                    map[uint64]DropTargetDesc
-	dropTargetHitsBuf                                   []hit.Region
+	dirtyAccum, hasCommitted, hadCompSync, hadOvSync                 bool
+	lastPtrValid, nextFrameFollowUp, lastMotionHint                  bool
+	reducedMotion, motionPaused, accessBoundsDirty                   bool
+	dirtyRender, forceRender, firstPresented                         bool
+	hasAccessFlushed, pendingAccessFlush                             bool
+	lastBg                                                           driver.Color
+	hasLastBg                                                        bool
+	lastBufferAge, bufferAgeHits                                     uint32
+	FramesRendered, IdleSkips, DeviceLostCount                       uint64
+	LastStats                                                        gpu.FrameStats
+	dev                                                              *surfaceDevState
+	anchorIdx                                                        map[uint64]int
+	dropTargetByNode                                                 map[uint64]DropTargetDesc
+	dropTargetHitsBuf                                                []hit.Region
+	pendingStep                                                      pendingFrameStep
 }
 
 func physPixels(v, scale float32) int {
@@ -192,9 +222,9 @@ func (s *Surface) Dirty() *DirtyGrid {
 	}
 	return &s.dirty
 }
-func (s *Surface) Env() input.Env             { return s.env }
-func (s *Surface) Scale() float32             { return s.scale }
-func (s *Surface) AccessibilityOn() bool      { return s.accessActive.Load() }
+func (s *Surface) Env() input.Env        { return s.env }
+func (s *Surface) Scale() float32        { return s.scale }
+func (s *Surface) AccessibilityOn() bool { return s.accessActive.Load() }
 
 // SetFocusState updates L1's focused node and focus-visible flag, syncing Router and
 // waking transient EventFocusVisible interactive leases without requiring an L2 rebuild.
@@ -671,6 +701,12 @@ func (s *Surface) CommitScene(txn *SceneTxn) CommitResult {
 	}
 	if res.DropTargetsChanged && s.curMeta != nil {
 		s.rebuildDropTargets(s.curMeta.DropTargets)
+	}
+	if s.curMeta != nil && (res.AnyChange || res.StructuralBindsDiff) {
+		// Apply live L1 transforms immediately so synchronous queries (ProjectNodeRect,
+		// ResolveAnchor, AccessTree, HandleEvent) see live transforms before StepFrame
+		// without clearing boundApplied or suppressing AnyXFMutated (RT-16, MT-22).
+		s.bank.ApplyTransformsOnly(s.curMeta, &s.workScene)
 	}
 	if res.AnyChange {
 		s.dirtyRender, s.dirtyAccum, s.hasCommitted, s.accessBoundsDirty = true, true, true, true
@@ -1181,23 +1217,25 @@ func (s *Surface) ReadyForPacedFrame() bool {
 	return ready
 }
 
-// StepFrame executes one L1 frame tick, skipping all GPU work when completely idle.
-func (s *Surface) StepFrame(dt, now time.Duration) (rendered bool, err error) {
+// AdvanceChannels advances L1 channel clocks, leases, transforms, binds, and hover
+// state without rendering, enabling callers (e.g. L2 anchored portals) to inspect
+// live transforms and commit adjustments before RenderFrame renders the frame.
+func (s *Surface) AdvanceChannels(dt, now time.Duration) AdvanceResult {
+	if s == nil {
+		return AdvanceResult{}
+	}
 	rec := probe.Default()
 	probeOn := rec != nil && rec.Enabled()
 	stepWallStart := time.Now()
-	var frameStart time.Time
-	var animDur, compileDur, renderDur, presentDur, accessDur time.Duration
+	var frameStart, animStart time.Time
+	var animDur time.Duration
 	if probeOn {
 		frameStart = stepWallStart
+		animStart = stepWallStart
 	}
 
 	hadCommits := s.hasCommitted
 	s.hasCommitted = false
-	var animStart time.Time
-	if probeOn {
-		animStart = time.Now()
-	}
 	wallDT := dt
 	if s.hasLastStepNow && now > s.lastStepNow {
 		if d := now - s.lastStepNow; d > wallDT {
@@ -1254,9 +1292,6 @@ func (s *Surface) StepFrame(dt, now time.Duration) (rendered bool, err error) {
 	mutated, damage := s.bank.applyMetaToSceneWithResources(s.curMeta, &s.workScene, &s.dirty, false, resEpochs, resEpochsChanged)
 	s.lastCacheResEpochs = resEpochs
 	xfMutated := s.bank.AnyXFMutated()
-	if probeOn {
-		animDur = time.Since(animStart)
-	}
 	if hadCommits {
 		s.store.FlushLocalDamage(&s.workScene, &s.dirty)
 	}
@@ -1268,6 +1303,7 @@ func (s *Surface) StepFrame(dt, now time.Duration) (rendered bool, err error) {
 				_ = s.bank.StepAll(0, s.reducedMotion)
 				mut2, dmg2 := s.bank.applyMetaToSceneWithResources(s.curMeta, &s.workScene, &s.dirty, false, resEpochs, false)
 				xfMutated = xfMutated || s.bank.AnyXFMutated()
+				s.bank.setAnyXFMutated(xfMutated)
 				if !s.motionPaused {
 					nextWake, hasL1Wake = s.bank.NextWake()
 					animating = hasL1Wake && nextWake == 0
@@ -1288,6 +1324,130 @@ func (s *Surface) StepFrame(dt, now time.Duration) (rendered bool, err error) {
 	if hadCommits || xfMutated {
 		s.accessBoundsDirty = true
 	}
+	if hadCommits || bankChanged || mutated > 0 || damage.W > 0 || resDirty {
+		// Preserve dirty pool ranges and patches across any inter-phase CommitScene
+		// (e.g. syncAnchoredPortals) executed between AdvanceChannels and RenderFrame.
+		s.dirtyAccum = true
+	}
+	if probeOn {
+		animDur = time.Since(animStart)
+	}
+	s.pendingStep = pendingFrameStep{
+		valid:         true,
+		probeOn:       probeOn,
+		stepWallStart: stepWallStart,
+		frameStart:    frameStart,
+		animDur:       animDur,
+		hadCommits:    hadCommits,
+		animating:     animating,
+		sparseWake:    sparseWake,
+		nextWake:      nextWake,
+		scrollRem:     scrollRem,
+		scrollActive:  scrollActive,
+		l2FollowUp:    l2FollowUp,
+		motionHint:    motionHint,
+		bankChanged:   bankChanged,
+		mutated:       mutated,
+		damage:        damage,
+		xfMutated:     xfMutated,
+	}
+	return AdvanceResult{
+		XFMutated:  xfMutated,
+		Animating:  animating,
+		SparseWake: sparseWake,
+		NextWake:   nextWake,
+	}
+}
+
+// RenderFrame renders the scene state prepared by AdvanceChannels (or runs a 0-dt
+// AdvanceChannels first if called standalone), skipping GPU work when idle.
+func (s *Surface) RenderFrame(now time.Duration) (rendered bool, err error) {
+	if s == nil {
+		return false, nil
+	}
+	if !s.pendingStep.valid {
+		s.AdvanceChannels(0, now)
+	}
+	ps := s.pendingStep
+	s.pendingStep = pendingFrameStep{}
+
+	if s.nextFrameFollowUp {
+		ps.l2FollowUp = true
+		s.nextFrameFollowUp = false
+		ps.motionHint = ps.animating || ps.scrollActive || ps.l2FollowUp
+	}
+	// Apply any inter-phase CommitScene (e.g. syncAnchoredPortals), resource invalidation,
+	// or channel update performed between AdvanceChannels and RenderFrame.
+	if s.hasCommitted || s.resourceDirty.Load() || s.bank.HasPendingChanges() {
+		postCommit := s.hasCommitted
+		s.hasCommitted = false
+		ps.hadCommits = ps.hadCommits || postCommit
+		resDirty := s.resourceDirty.Swap(false)
+		resEpochs := s.snapshotResourceEpochs()
+		resEpochsChanged := resDirty || resEpochs != s.lastCacheResEpochs
+		if resDirty {
+			s.dirty.MarkFull()
+			s.dirtyRender = true
+		}
+		ps.bankChanged = ps.bankChanged || s.bank.HasPendingChanges()
+		mut2, dmg2 := s.bank.applyMetaToSceneWithResources(s.curMeta, &s.workScene, &s.dirty, false, resEpochs, resEpochsChanged)
+		s.lastCacheResEpochs = resEpochs
+		ps.mutated += mut2
+		if dmg2.W > 0 && dmg2.H > 0 {
+			ps.damage = unionRectF(ps.damage, dmg2)
+		}
+		ps.xfMutated = ps.xfMutated || s.bank.AnyXFMutated()
+		s.bank.setAnyXFMutated(ps.xfMutated)
+		if postCommit {
+			s.store.FlushLocalDamage(&s.workScene, &s.dirty)
+			s.accessBoundsDirty = true
+			if s.lastPtrValid && s.curMeta != nil {
+				hres := s.router.RefreshHover(s.lastPtrX, s.lastPtrY, s.hitIdx, s.workScene.Transforms, s.workScene.Clips, s.DIPViewport())
+				if hres.HoverChanged {
+					if s.syncInteractiveState() {
+						s.dirtyRender = true
+						_ = s.bank.StepAll(0, s.reducedMotion)
+						mut3, dmg3 := s.bank.applyMetaToSceneWithResources(s.curMeta, &s.workScene, &s.dirty, false, resEpochs, false)
+						ps.xfMutated = ps.xfMutated || s.bank.AnyXFMutated()
+						s.bank.setAnyXFMutated(ps.xfMutated)
+						ps.mutated += mut3
+						if dmg3.W > 0 && dmg3.H > 0 {
+							ps.damage = unionRectF(ps.damage, dmg3)
+						}
+						ps.bankChanged = ps.bankChanged || s.bank.HasPendingChanges()
+					}
+					s.pushEvent(Event{Kind: EventKindHoverRefresh, NodeID: hres.Hit.NodeID, NodeGen: hres.Hit.Gen, Input: input.SurfaceEvent{Kind: input.PointerMove, X: s.lastPtrX, Y: s.lastPtrY, Timestamp: now}, RouterRes: hres})
+				}
+				if hres.CursorChanged {
+					s.SetCursor(hres.Cursor)
+				}
+			}
+		}
+		if !s.motionPaused {
+			nextWake, hasL1Wake := s.bank.NextWake()
+			ps.nextWake = nextWake
+			ps.animating = hasL1Wake && nextWake == 0
+			ps.sparseWake = hasL1Wake && nextWake > 0
+			ps.motionHint = ps.animating || ps.scrollActive || ps.l2FollowUp
+		}
+	}
+
+	probeOn := ps.probeOn
+	stepWallStart := ps.stepWallStart
+	frameStart := ps.frameStart
+	animDur := ps.animDur
+	hadCommits := ps.hadCommits
+	animating := ps.animating
+	sparseWake := ps.sparseWake
+	nextWake := ps.nextWake
+	scrollRem := ps.scrollRem
+	l2FollowUp := ps.l2FollowUp
+	motionHint := ps.motionHint
+	bankChanged := ps.bankChanged
+	mutated := ps.mutated
+	damage := ps.damage
+	var compileDur, renderDur, presentDur, accessDur time.Duration
+
 	if !s.dirtyRender && !bankChanged && mutated == 0 && damage.W <= 0 && !s.forceRender {
 		s.dirtyAccum = false
 		s.IdleSkips++
@@ -1409,6 +1569,12 @@ frameRendered:
 	}
 	scheduleFollowUp(false)
 	return true, nil
+}
+
+// StepFrame executes one L1 frame tick, skipping all GPU work when completely idle.
+func (s *Surface) StepFrame(dt, now time.Duration) (rendered bool, err error) {
+	s.AdvanceChannels(dt, now)
+	return s.RenderFrame(now)
 }
 func (s *Surface) layoutMatchesSurface() bool {
 	if s.curMeta == nil {

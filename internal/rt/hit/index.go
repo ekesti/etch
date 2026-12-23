@@ -25,6 +25,7 @@ const (
 	FlagScrollHandler
 	FlagDragWindow
 	FlagModalExempt
+	FlagPortalBarrier
 )
 
 type Region struct {

@@ -141,8 +141,13 @@ func (r *Router) handleDown(ev input.SurfaceEvent, idx *Index, xforms []scene.Tr
 		r.pressed, res.PressChanged = pNG, true
 	}
 	r.captured = cNG
-	if !preserveFocus && (fNG.node != 0 || !r.policy.NoAutoFocusClear) && r.focused != fNG {
-		r.focused, res.FocusChanged, res.NeedsL2 = fNG, true, true
+	if !preserveFocus {
+		allowFocus := (fNG.node != 0 && !r.policy.NoAutoFocusSet) || (fNG.node == 0 && !r.policy.NoAutoFocusClear)
+		if allowFocus && r.focused != fNG {
+			r.focused, res.FocusChanged, res.NeedsL2 = fNG, true, true
+		} else if fNG.node != 0 && r.policy.NoAutoFocusSet && r.focused != fNG {
+			res.NeedsL2 = true
+		}
 	}
 }
 func (r *Router) handleUp(ev input.SurfaceEvent, idx *Index, xforms []scene.TransformGPU, clips []scene.ClipNode, viewport geom.RectF, res *RouterResult) {
@@ -150,7 +155,14 @@ func (r *Router) handleUp(ev input.SurfaceEvent, idx *Index, xforms []scene.Tran
 		return
 	}
 	prev := r.pressed
+	prevCap := r.captured
 	pr, prevAlive := idx.Lookup(prev.node, prev.gen)
+	var capHasHandler bool
+	if prevCap.node != 0 && prevCap != prev {
+		if cr, ok := idx.Lookup(prevCap.node, prevCap.gen); ok {
+			capHasHandler = cr.HasHandler
+		}
+	}
 	res.DragExceeded = r.dragSlop
 	dragCanceled := r.dragSlop && (pr.Flags&FlagDraggable != 0 || ev.Pointer == input.PointerTouch)
 	r.clearPress(res)
@@ -159,7 +171,7 @@ func (r *Router) handleUp(ev input.SurfaceEvent, idx *Index, xforms []scene.Tran
 	if !ev.Canceled && prevAlive && !dragCanceled && slices.ContainsFunc(hits, func(h Region) bool { return h.NodeID == prev.node && h.Gen == prev.gen }) {
 		res.ClickedNode, res.ClickedGen = prev.node, prev.gen
 	}
-	res.NeedsL2 = res.NeedsL2 || pr.HasHandler || res.ClickedNode != 0
+	res.NeedsL2 = res.NeedsL2 || pr.HasHandler || capHasHandler || res.ClickedNode != 0
 }
 func (r *Router) findScrollTarget(hits []Region, dx, dy float64, swipe bool) (Region, bool) {
 	domX, domY := math.Abs(dx) > math.Abs(dy), math.Abs(dy) > math.Abs(dx)
@@ -172,19 +184,21 @@ func (r *Router) findScrollTarget(hits []Region, dx, dy float64, swipe bool) (Re
 		}
 		matchDom := (domX && h.ScrollChX != 0) || (domY && h.ScrollChY != 0) ||
 			(!domX && !domY && ((dx != 0 && h.ScrollChX != 0) || (dy != 0 && h.ScrollChY != 0) || (dx == 0 && dy == 0 && hasCh)))
-		if !matchDom {
-			continue
+		if matchDom {
+			if r.scrollCanConsume == nil || (dx == 0 && dy == 0) {
+				return h, true
+			}
+			canX := dx != 0 && h.ScrollChX != 0 && r.scrollCanConsume(h.ScrollChX, float32(dx))
+			canY := dy != 0 && h.ScrollChY != 0 && r.scrollCanConsume(h.ScrollChY, float32(dy))
+			if (domX && canX) || (domY && canY) || (!domX && !domY && (canX || canY)) {
+				return h, true
+			}
+			if !hasFallback && !(swipe && domX) {
+				fallback, hasFallback = h, true
+			}
 		}
-		if r.scrollCanConsume == nil || (dx == 0 && dy == 0) {
-			return h, true
-		}
-		canX := dx != 0 && h.ScrollChX != 0 && r.scrollCanConsume(h.ScrollChX, float32(dx))
-		canY := dy != 0 && h.ScrollChY != 0 && r.scrollCanConsume(h.ScrollChY, float32(dy))
-		if (domX && canX) || (domY && canY) || (!domX && !domY && (canX || canY)) {
-			return h, true
-		}
-		if !hasFallback && !(swipe && domX) {
-			fallback, hasFallback = h, true
+		if h.Flags&FlagPortalBarrier != 0 {
+			break
 		}
 	}
 	return fallback, hasFallback
