@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 
+	"ekesti.dev/wlx/proto/wlr"
 	wlxdg "ekesti.dev/wlx/proto/xdg"
 
 	"ekesti.dev/etch/internal/os/driver"
@@ -146,6 +147,10 @@ func (b *Backend) showPopupMenu(m *driver.Menu, pw driver.Window, pos *driver.Po
 	}
 
 	b.abortActivePopup()
+	b.closeConflictingPopups(nil, parent)
+	if parent.closed || (parent.xdgSurface.IsZero() && parent.layerSurface.IsZero()) {
+		return
+	}
 
 	ax, ay := int(b.pointerX), int(b.pointerY)
 	if pos != nil {
@@ -185,13 +190,13 @@ func (b *Backend) resolvePopupParent(pw driver.Window) *window {
 	}
 	if parent == nil {
 		for _, w := range b.windows {
-			if w.visible && !w.closed && !w.xdgSurface.IsZero() {
+			if w.visible && !w.closed && (!w.xdgSurface.IsZero() || !w.layerSurface.IsZero()) {
 				parent = w
 				break
 			}
 		}
 	}
-	if parent == nil || parent.closed || parent.xdgSurface.IsZero() {
+	if parent == nil || parent.closed || (parent.xdgSurface.IsZero() && parent.layerSurface.IsZero()) {
 		return nil
 	}
 	return parent
@@ -259,7 +264,17 @@ func (pm *popupMenu) layoutRows(items []*driver.MenuItem) bool {
 
 func (b *Backend) createPopupMenu(items []*driver.MenuItem, rtl bool, parent *window, parentMenu *popupMenu, anchor driver.Rect) *popupMenu {
 	isRoot := parentMenu == nil
+	if isRoot {
+		if parent == nil {
+			return nil
+		}
+		b.closeConflictingPopups(nil, parent)
+		if parent.closed || (parent.xdgSurface.IsZero() && parent.layerSurface.IsZero()) {
+			return nil
+		}
+	}
 	parentXdgSurf := parent.xdgSurface
+	var parentLayer wlr.LayerSurfaceV1
 	var grabSerial uint32
 	canGrab := true
 	if !isRoot {
@@ -270,6 +285,9 @@ func (b *Backend) createPopupMenu(items []*driver.MenuItem, rtl bool, parent *wi
 			grabSerial = parentMenu.rootMenu().grabSerial
 		}
 	} else {
+		if parentXdgSurf.IsZero() {
+			parentLayer = parent.layerSurface
+		}
 		grabSerial = b.grabSerial()
 		if parent != nil && !parent.xdgPopup.IsZero() {
 			canGrab = parent.hasGrab
@@ -322,6 +340,13 @@ func (b *Backend) createPopupMenu(items []*driver.MenuItem, rtl bool, parent *wi
 	if err != nil {
 		pm.layer.destroy(pm)
 		return nil
+	}
+	if isRoot && parentXdgSurf.IsZero() && !parentLayer.IsZero() {
+		if err := parentLayer.GetPopup(xdgPop); err != nil {
+			_ = xdgPop.Destroy()
+			pm.layer.destroy(pm)
+			return nil
+		}
 	}
 	pm.xdgPop = xdgPop
 	// Grab only when protocol-legal: root menus anchored to a non-popup parent

@@ -1790,3 +1790,395 @@ func TestLINUX02FocusedPopupRetainsFocusOnReconfigure(t *testing.T) {
 	roundtripOrFail(t, b)
 	fc.assertNoViolations(t)
 }
+
+// TestLINUX06HiddenPlaceFlyoutPersistsSizeAndAnchorAcrossRemap verifies LINUX-06:
+// PlaceFlyout while hidden/unmapped persists updated size and anchor into the
+// remapped xdg_popup, does not drift anchor Y with CSD parents, and resizes
+// roleToplevel tray flyouts.
+func TestLINUX06HiddenPlaceFlyoutPersistsSizeAndAnchorAcrossRemap(t *testing.T) {
+	fc := startFakeCompositor(t)
+	b := withFakeBackend(t, fc, nil)
+
+	parentIface, err := b.NewWindow(&driver.WindowOptions{
+		Title:   "Parent",
+		Width:   400,
+		Height:  300,
+		Surface: true,
+	}, &stateWindowHandler{shouldClose: true})
+	if err != nil {
+		t.Fatalf("NewWindow(parent): %v", err)
+	}
+	parent := parentIface.(*window)
+	parent.Show()
+	roundtripOrFail(t, b)
+
+	popIface, err := b.NewWindow(&driver.WindowOptions{
+		Width:   160,
+		Height:  120,
+		Surface: true,
+		Parent:  parent,
+		Flyout: &driver.Flyout{
+			Anchor: driver.Rect{X: 10, Y: 20, Width: 40, Height: 24},
+			Side:   driver.SideBottom,
+			Align:  driver.AlignStart,
+		},
+	}, &stateWindowHandler{shouldClose: true})
+	if err != nil {
+		t.Fatalf("NewWindow(popup): %v", err)
+	}
+	pop := popIface.(*window)
+	pop.Show()
+	roundtripOrFail(t, b)
+
+	// Hide tears down xdg_popup; calling PlaceFlyout with a new size and anchor
+	// while hidden must persist both into the subsequent Show() remap.
+	pop.Hide()
+	roundtripOrFail(t, b)
+	if !pop.xdgPopup.IsZero() {
+		t.Fatal("expected xdg_popup destroyed on Hide")
+	}
+
+	newSpec := driver.Flyout{
+		Anchor: driver.Rect{X: 50, Y: 70, Width: 80, Height: 30},
+		Side:   driver.SideRight,
+		Align:  driver.AlignEnd,
+	}
+	pop.PlaceFlyout(newSpec, driver.Size{Width: 240, Height: 180})
+	if pop.width != 240 || pop.height != 180 || pop.flyoutSpec.Anchor != newSpec.Anchor {
+		t.Fatalf("hidden PlaceFlyout did not persist state: %dx%d spec=%+v", pop.width, pop.height, pop.flyoutSpec)
+	}
+
+	pop.Show()
+	roundtripOrFail(t, b)
+	roundtripOrFail(t, b)
+	if pop.xdgPopup.IsZero() {
+		t.Fatal("expected xdg_popup remapped on Show")
+	}
+	if pop.width != 240 || pop.height != 180 {
+		t.Fatalf("remapped popup size = %dx%d, want 240x180", pop.width, pop.height)
+	}
+	// Stored flyoutSpec anchor Y must remain un-shifted (not mutated by CSD offset).
+	if pop.flyoutSpec.Anchor.Y != 70 {
+		t.Fatalf("flyoutSpec.Anchor.Y mutated to %d, want 70", pop.flyoutSpec.Anchor.Y)
+	}
+
+	// Tray flyout (roleToplevel) must update dimensions on PlaceFlyout.
+	trayIface, err := b.NewWindow(&driver.WindowOptions{
+		Width:   150,
+		Height:  100,
+		Surface: true,
+		Flyout:  &driver.Flyout{Side: driver.SideBottom, Align: driver.AlignStart},
+	}, &stateWindowHandler{shouldClose: true})
+	if err != nil {
+		t.Fatalf("NewWindow(tray flyout): %v", err)
+	}
+	trayWin := trayIface.(*window)
+	roundtripOrFail(t, b)
+	trayWin.PlaceFlyout(driver.Flyout{Side: driver.SideTop}, driver.Size{Width: 280, Height: 210})
+	if trayWin.width != 280 || trayWin.height != 210 {
+		t.Fatalf("toplevel flyout PlaceFlyout size = %dx%d, want 280x210", trayWin.width, trayWin.height)
+	}
+
+	trayWin.Close()
+	pop.Close()
+	parent.Close()
+	roundtripOrFail(t, b)
+	fc.assertNoViolations(t)
+}
+
+// TestLINUX06MappedPopupPlaceFlyoutResizeEmitsConfigureResize verifies LINUX-06
+// on live mapped xdg_popups:
+//  1. On v3+ compositors, PlaceFlyout sends xdg_popup.reposition with the new
+//     size WITHOUT prematurely mutating live w.width/w.height, so the
+//     compositor's xdg_popup.configure triggers Resized() + SurfaceResize.
+//  2. On v1/v2 compositors (no xdg_popup.reposition), PlaceFlyout leaves live
+//     w.width/w.height aligned with the committed buffer while persisting
+//     flyoutSize for the next Hide()->Show() completeRemap.
+func TestLINUX06MappedPopupPlaceFlyoutResizeEmitsConfigureResize(t *testing.T) {
+	t.Run("v3_reposition", func(t *testing.T) {
+		fc := startFakeCompositor(t)
+		b := withFakeBackend(t, fc, nil)
+
+		parentIface, err := b.NewWindow(&driver.WindowOptions{
+			Title:   "Parent",
+			Width:   400,
+			Height:  300,
+			Surface: true,
+		}, &stateWindowHandler{shouldClose: true})
+		if err != nil {
+			t.Fatalf("NewWindow(parent): %v", err)
+		}
+		parent := parentIface.(*window)
+		parent.Show()
+		roundtripOrFail(t, b)
+
+		popH := &stateWindowHandler{shouldClose: true}
+		popIface, err := b.NewWindow(&driver.WindowOptions{
+			Width:   160,
+			Height:  120,
+			Surface: true,
+			Parent:  parent,
+			Flyout: &driver.Flyout{
+				Anchor: driver.Rect{X: 10, Y: 20, Width: 40, Height: 24},
+				Side:   driver.SideBottom,
+				Align:  driver.AlignStart,
+			},
+		}, popH)
+		if err != nil {
+			t.Fatalf("NewWindow(popup): %v", err)
+		}
+		pop := popIface.(*window)
+		pop.Show()
+		pix1 := make([]byte, 160*120*4)
+		pop.PresentPixels(pix1, 160*4, 160, 120)
+		roundtripOrFail(t, b)
+
+		if !pop.CanRepositionFlyout() {
+			t.Fatal("expected CanRepositionFlyout() == true on xdg_wm_base v6")
+		}
+		if pop.hasPendingGeometryOrScale() {
+			t.Fatal("expected no pending geometry/scale mismatch after initial present")
+		}
+
+		popH.recordingWindowHandler.mu.Lock()
+		beforeResized := popH.resized
+		popH.recordingWindowHandler.mu.Unlock()
+		beforeEvents := len(popH.snapshot())
+
+		newSpec := driver.Flyout{
+			Anchor: driver.Rect{X: 30, Y: 40, Width: 60, Height: 24},
+			Side:   driver.SideRight,
+			Align:  driver.AlignEnd,
+		}
+		pop.PlaceFlyout(newSpec, driver.Size{Width: 220, Height: 160})
+		roundtripOrFail(t, b)
+
+		// Live mapped popup dimensions must NOT be mutated before compositor configure.
+		if pop.width != 160 || pop.height != 120 {
+			t.Fatalf("PlaceFlyout mutated live popup size prematurely: %dx%d, want 160x120", pop.width, pop.height)
+		}
+		if pop.hasPendingGeometryOrScale() {
+			t.Fatal("PlaceFlyout dirtied geometry/scale mismatch before compositor configure")
+		}
+		if pop.flyoutSize != (driver.Size{Width: 220, Height: 160}) {
+			t.Fatalf("flyoutSize = %+v, want {220 160}", pop.flyoutSize)
+		}
+
+		repos := countReqs(fc, wlxdg.PopupInterface.Name, "reposition", pop.xdgPopup.ID())
+		if len(repos) != 1 {
+			t.Fatalf("xdg_popup.reposition count = %d, want 1", len(repos))
+		}
+		posID := repos[0].Args[0].(uint32)
+		token := repos[0].Args[1].(uint32)
+		fc.mu.Lock()
+		reqSz := fc.posSizes[posID]
+		fc.mu.Unlock()
+		if reqSz != [2]int32{220, 160} {
+			t.Fatalf("reposition positioner size = %v, want [220 160]", reqSz)
+		}
+
+		// Compositor responds to reposition with repositioned + configure + xdg_surface.configure.
+		if err := fc.sendEvent(pop.xdgPopup.ID(), &wlxdg.PopupInterface, "repositioned", token); err != nil {
+			t.Fatalf("sendEvent(repositioned): %v", err)
+		}
+		if err := fc.sendEvent(pop.xdgPopup.ID(), &wlxdg.PopupInterface, "configure", int32(30), int32(40), int32(220), int32(160)); err != nil {
+			t.Fatalf("sendEvent(popup.configure): %v", err)
+		}
+		if err := fc.sendEvent(pop.xdgSurface.ID(), &wlxdg.SurfaceInterface, "configure", fc.nextSerial()); err != nil {
+			t.Fatalf("sendEvent(xdg_surface.configure): %v", err)
+		}
+		roundtripOrFail(t, b)
+
+		if pop.width != 220 || pop.height != 160 {
+			t.Fatalf("popup size after reposition configure = %dx%d, want 220x160", pop.width, pop.height)
+		}
+		popH.recordingWindowHandler.mu.Lock()
+		afterResized := popH.resized
+		popH.recordingWindowHandler.mu.Unlock()
+		if afterResized != beforeResized+1 {
+			t.Fatalf("Resized() count after reposition configure = %d, want %d", afterResized, beforeResized+1)
+		}
+		var sawResize bool
+		for _, ev := range popH.snapshot()[beforeEvents:] {
+			if ev.Kind == driver.SurfaceResize && ev.Width == 220 && ev.Height == 160 {
+				sawResize = true
+			}
+		}
+		if !sawResize {
+			t.Fatalf("expected SurfaceResize(220x160) after reposition configure, got %+v", popH.snapshot()[beforeEvents:])
+		}
+
+		// Presenting the resized buffer clears the pending geometry mismatch.
+		pix2 := make([]byte, 220*160*4)
+		pop.PresentPixels(pix2, 220*4, 220, 160)
+		roundtripOrFail(t, b)
+		if pop.hasPendingGeometryOrScale() {
+			t.Fatal("expected pending geometry mismatch cleared after presenting 220x160 buffer")
+		}
+
+		pop.Close()
+		parent.Close()
+		roundtripOrFail(t, b)
+		fc.assertNoViolations(t)
+	})
+
+	t.Run("v2_no_reposition", func(t *testing.T) {
+		fc := startFakeCompositor(t, func(fc *fakeCompositor) {
+			fc.xdgWmBaseVersion = 2
+		})
+		b := withFakeBackend(t, fc, nil)
+
+		parentIface, err := b.NewWindow(&driver.WindowOptions{
+			Title:   "Parent",
+			Width:   400,
+			Height:  300,
+			Surface: true,
+		}, &stateWindowHandler{shouldClose: true})
+		if err != nil {
+			t.Fatalf("NewWindow(parent): %v", err)
+		}
+		parent := parentIface.(*window)
+		parent.Show()
+		roundtripOrFail(t, b)
+
+		popIface, err := b.NewWindow(&driver.WindowOptions{
+			Width:   160,
+			Height:  120,
+			Surface: true,
+			Parent:  parent,
+			Flyout: &driver.Flyout{
+				Anchor: driver.Rect{X: 10, Y: 20, Width: 40, Height: 24},
+				Side:   driver.SideBottom,
+				Align:  driver.AlignStart,
+			},
+		}, &stateWindowHandler{shouldClose: true})
+		if err != nil {
+			t.Fatalf("NewWindow(popup): %v", err)
+		}
+		pop := popIface.(*window)
+		pop.Show()
+		pix1 := make([]byte, 160*120*4)
+		pop.PresentPixels(pix1, 160*4, 160, 120)
+		roundtripOrFail(t, b)
+
+		if pop.CanRepositionFlyout() {
+			t.Fatal("expected CanRepositionFlyout() == false on xdg_wm_base v2")
+		}
+
+		newSpec := driver.Flyout{
+			Anchor: driver.Rect{X: 45, Y: 55, Width: 70, Height: 24},
+			Side:   driver.SideTop,
+			Align:  driver.AlignCenter,
+		}
+		pop.PlaceFlyout(newSpec, driver.Size{Width: 220, Height: 160})
+		roundtripOrFail(t, b)
+
+		if repos := countReqs(fc, wlxdg.PopupInterface.Name, "reposition", pop.xdgPopup.ID()); len(repos) != 0 {
+			t.Fatalf("v2 popup issued %d xdg_popup.reposition requests, want 0", len(repos))
+		}
+		if pop.width != 160 || pop.height != 120 {
+			t.Fatalf("v2 PlaceFlyout mutated live popup size: %dx%d, want 160x120", pop.width, pop.height)
+		}
+		if pop.hasPendingGeometryOrScale() {
+			t.Fatal("v2 PlaceFlyout caused pending geometry mismatch on live popup")
+		}
+		if pop.flyoutSize != (driver.Size{Width: 220, Height: 160}) {
+			t.Fatalf("v2 PlaceFlyout flyoutSize = %+v, want {220 160}", pop.flyoutSize)
+		}
+
+		// Hide -> Show remaps the popup using the persisted flyoutSpec and flyoutSize.
+		pop.Hide()
+		roundtripOrFail(t, b)
+		pop.Show()
+		roundtripOrFail(t, b)
+		roundtripOrFail(t, b)
+
+		if pop.width != 220 || pop.height != 160 {
+			t.Fatalf("v2 remapped popup size = %dx%d, want 220x160", pop.width, pop.height)
+		}
+		if pop.flyoutSpec.Anchor != newSpec.Anchor {
+			t.Fatalf("v2 remapped popup anchor = %+v, want %+v", pop.flyoutSpec.Anchor, newSpec.Anchor)
+		}
+
+		pop.Close()
+		parent.Close()
+		roundtripOrFail(t, b)
+		fc.assertNoViolations(t)
+	})
+}
+
+// TestLINUX07PopupMenuOnLayerParentAndDismissesConflictingFlyout verifies LINUX-07:
+// software popup menus support zwlr_layer_shell_v1 Panel parents via
+// layerSurface.GetPopup and dismiss conflicting grabbed flyouts before creation.
+func TestLINUX07PopupMenuOnLayerParentAndDismissesConflictingFlyout(t *testing.T) {
+	fc := startFakeCompositor(t)
+	b := withFakeBackend(t, fc, nil)
+
+	panelIface, err := b.NewWindow(&driver.WindowOptions{
+		Title:   "Panel",
+		Width:   300,
+		Height:  200,
+		Panel:   true,
+		Surface: true,
+	}, &stateWindowHandler{shouldClose: true})
+	if err != nil {
+		t.Fatalf("NewWindow(panel): %v", err)
+	}
+	panel := panelIface.(*window)
+	panel.Show()
+	roundtripOrFail(t, b)
+	if panel.layerSurface.IsZero() || !panel.xdgSurface.IsZero() {
+		t.Fatalf("expected layer-shell panel: layerZero=%v xdgZero=%v", panel.layerSurface.IsZero(), panel.xdgSurface.IsZero())
+	}
+
+	if got := b.resolvePopupParent(panel); got != panel {
+		t.Fatalf("resolvePopupParent(layer panel) = %v, want panel", got)
+	}
+
+	// Open a conflicting grabbed flyout on a sibling toplevel window.
+	topIface, err := b.NewWindow(&driver.WindowOptions{Title: "Sibling", Width: 400, Height: 300, Surface: true}, &stateWindowHandler{shouldClose: true})
+	if err != nil {
+		t.Fatalf("NewWindow(sibling): %v", err)
+	}
+	top := topIface.(*window)
+	top.Show()
+	roundtripOrFail(t, b)
+
+	b.lastPressSerial = 42
+	flyIface, err := b.NewWindow(&driver.WindowOptions{
+		Width:   120,
+		Height:  80,
+		Parent:  top,
+		Surface: true,
+		Flyout:  &driver.Flyout{Anchor: driver.Rect{X: 10, Y: 10, Width: 20, Height: 20}, Focusable: true},
+	}, &stateWindowHandler{shouldClose: true})
+	if err != nil {
+		t.Fatalf("NewWindow(flyout): %v", err)
+	}
+	fly := flyIface.(*window)
+	roundtripOrFail(t, b)
+	if fly.closed || fly.xdgPopup.IsZero() {
+		t.Fatal("expected sibling flyout open before popup menu creation")
+	}
+
+	items := []*driver.MenuItem{{ID: 1, Type: driver.MenuItemNormal, Label: "Action", Enabled: true, Visible: true}}
+	pm := b.createPopupMenu(items, false, panel, nil, driver.Rect{X: 10, Y: 10, Width: 1, Height: 1})
+	if pm == nil {
+		t.Fatal("createPopupMenu on layer-shell panel returned nil")
+	}
+	roundtripOrFail(t, b)
+
+	if !fly.closed {
+		t.Fatal("createPopupMenu did not dismiss conflicting sibling flyout")
+	}
+	layerPopups := countReqs(fc, wlr.LayerSurfaceV1Interface.Name, "get_popup", panel.layerSurface.ID())
+	if len(layerPopups) == 0 {
+		t.Fatal("expected zwlr_layer_surface_v1.get_popup request for layer-shell popup menu")
+	}
+
+	pm.destroy()
+	top.Close()
+	panel.Close()
+	roundtripOrFail(t, b)
+	fc.assertNoViolations(t)
+}

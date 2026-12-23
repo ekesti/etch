@@ -146,7 +146,7 @@ func TestPackageInfo(t *testing.T) {
 
 func TestFileArgs(t *testing.T) {
 	defer func(s string) { packageFileExtensions = s }(packageFileExtensions)
-	packageFileExtensions = "md,txt"
+	packageFileExtensions = " .MD , txt "
 	dir := t.TempDir()
 	for _, f := range []string{"a.md", "b.TXT", "c.png"} {
 		if err := os.WriteFile(filepath.Join(dir, f), nil, 0o644); err != nil {
@@ -154,11 +154,15 @@ func TestFileArgs(t *testing.T) {
 		}
 	}
 	fileURL := (&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(dir, "b.TXT"))}).String()
+	localhostURL := (&url.URL{Scheme: "file", Host: "LOCALHOST", Path: filepath.ToSlash(filepath.Join(dir, "a.md"))}).String()
+	remoteURL := (&url.URL{Scheme: "file", Host: "evil.example", Path: filepath.ToSlash(filepath.Join(dir, "a.md"))}).String()
 	if runtime.GOOS == "windows" {
 		fileURL = "file:///" + filepath.ToSlash(filepath.Join(dir, "b.TXT"))
+		localhostURL = "file://LOCALHOST/" + filepath.ToSlash(filepath.Join(dir, "a.md"))
+		remoteURL = "file://evil.example/" + filepath.ToSlash(filepath.Join(dir, "a.md"))
 	}
-	got := fileArgs([]string{"--flag", "a.md", fileURL, "c.png", "missing.md", dir}, dir)
-	want := []string{filepath.Join(dir, "a.md"), filepath.Join(dir, "b.TXT")}
+	got := fileArgs([]string{"--flag", "a.md", fileURL, localhostURL, remoteURL, "c.png", "missing.md", dir}, dir)
+	want := []string{filepath.Join(dir, "a.md"), filepath.Join(dir, "b.TXT"), filepath.Join(dir, "a.md")}
 	if !slices.Equal(got, want) {
 		t.Errorf("fileArgs = %q, want %q", got, want)
 	}

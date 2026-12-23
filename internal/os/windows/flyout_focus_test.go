@@ -56,3 +56,67 @@ func TestFlyoutPressKeepsKeyboard(t *testing.T) {
 		}
 	}
 }
+
+type dismissSpyHandler struct {
+	driver.WindowHandler
+	shouldCloseCalls int
+	allowClose       bool
+}
+
+func (h *dismissSpyHandler) ShouldClose() bool {
+	h.shouldCloseCalls++
+	return h.allowClose
+}
+
+// TestWIN08NestedFocusableFlyoutDismissChainAndStaleGuard verifies WIN-08:
+// deactivating nested focusable flyouts produces a child-to-parent dismissal
+// chain stopping before the newly activated ancestor or modal-blocked flyout,
+// and dismissFlyout ignores stale wmAppDismiss messages when active or modal.
+func TestWIN08NestedFocusableFlyoutDismissChainAndStaleGuard(t *testing.T) {
+	b := &Backend{windows: map[uintptr]*window{}}
+	root := &window{b: b, hwnd: 1, opts: &driver.WindowOptions{}}
+	f1 := &window{
+		b:      b,
+		hwnd:   2,
+		parent: root,
+		opts:   &driver.WindowOptions{Flyout: &driver.Flyout{Focusable: true}},
+		flyout: driver.Flyout{Focusable: true},
+	}
+	f2 := &window{
+		b:      b,
+		hwnd:   3,
+		parent: f1,
+		opts:   &driver.WindowOptions{Flyout: &driver.Flyout{Focusable: true}},
+		flyout: driver.Flyout{Focusable: true},
+	}
+	b.windows[1], b.windows[2], b.windows[3] = root, f1, f2
+
+	// Clicking outside onto root or another app dismisses child-to-parent: [f2, f1].
+	if chain := f2.flyoutDismissChain(root); len(chain) != 2 || chain[0] != f2 || chain[1] != f1 {
+		t.Fatalf("chain(root) = %v, want [f2, f1]", chain)
+	}
+	if chain := f2.flyoutDismissChain(nil); len(chain) != 2 || chain[0] != f2 || chain[1] != f1 {
+		t.Fatalf("chain(nil) = %v, want [f2, f1]", chain)
+	}
+	// Clicking back onto f1 dismisses ONLY f2.
+	if chain := f2.flyoutDismissChain(f1); len(chain) != 1 || chain[0] != f2 {
+		t.Fatalf("chain(f1) = %v, want [f2]", chain)
+	}
+
+	// Modal child over f1 stops the dismissal chain before f1.
+	modal := &window{b: b, hwnd: 4, parent: f1, opts: &driver.WindowOptions{Modal: true}}
+	b.windows[4] = modal
+	if chain := f2.flyoutDismissChain(nil); len(chain) != 1 || chain[0] != f2 {
+		t.Fatalf("chain with modal on f1 = %v, want [f2]", chain)
+	}
+	delete(b.windows, 4)
+
+	// Stale wmAppDismiss must not call ShouldClose while w.active is true.
+	spy := &dismissSpyHandler{allowClose: true}
+	f2.h = spy
+	f2.active = true
+	f2.dismissFlyout()
+	if spy.shouldCloseCalls != 0 {
+		t.Fatalf("stale dismissFlyout while active invoked ShouldClose %d times, want 0", spy.shouldCloseCalls)
+	}
+}

@@ -710,3 +710,183 @@ func TestNewWindowClampsInitialSize(t *testing.T) {
 		})
 	}
 }
+
+// TestWindowStatePreservesRestoredFlagsBeforeShowAndWhileHidden verifies SHELL-04:
+// restoring a saved FullScreen/Maximized window must not clobber those flags in
+// initState before Show, nor when a Hidden restored window closes without showing.
+func TestWindowStatePreservesRestoredFlagsBeforeShowAndWhileHidden(t *testing.T) {
+	forget := func() {
+		windowStates.mu.Lock()
+		windowStates.loaded, windowStates.byKey, windowStates.dirty, windowStates.cleared, windowStates.rev = false, nil, false, false, 0
+		windowStates.mu.Unlock()
+	}
+	onMain(forget)
+	store := &memoryStates{states: map[string]WindowState{
+		"fs":      {X: 100, Y: 120, Width: 800, Height: 600, FullScreen: true},
+		"corrupt": {Width: 0, Height: 0},
+	}}
+	App.SetWindowStateStore(store)
+	t.Cleanup(func() {
+		onMain(forget)
+		App.SetWindowStateStore(nil)
+	})
+
+	// Hidden window restored from FullScreen: mock starts IsFullScreen()==false
+	// until entered; initState and closeState while unshown must preserve FullScreen.
+	w, fw := testWindow(t, WindowOptions{StateKey: "fs", Width: 400, Height: 300, Hidden: true})
+	if !fw.Opts.FullScreen {
+		t.Fatalf("restored Opts.FullScreen = false, want true")
+	}
+	onMain(func() {
+		// Simulate macOS/Wayland async fullscreen where IsFullScreen() is still false.
+		fw.SetFullScreen(false)
+		w.captureState()
+	})
+	if got := onMainValue(func() WindowState { return windowStates.byKey["fs"] }); !got.FullScreen || got.Width != 800 {
+		t.Fatalf("after initState/captureState before Show: got %+v, want FullScreen=true Width=800", got)
+	}
+	if dirty := onMainValue(func() bool { return windowStates.dirty }); dirty {
+		t.Fatal("initState unexpectedly marked restored state dirty")
+	}
+	w.Destroy()
+	if got := onMainValue(func() WindowState { return windowStates.byKey["fs"] }); !got.FullScreen || got.Width != 800 {
+		t.Fatalf("closing Hidden restored window clobbered state: %+v", got)
+	}
+
+	// Corrupt zero-size saved entry must still capture requestedState when Maximized.
+	testWindow(t, WindowOptions{StateKey: "corrupt", Maximized: true, Width: 900, Height: 650})
+	if got := onMainValue(func() WindowState { return windowStates.byKey["corrupt"] }); !got.Maximized || got.Width != 900 || got.Height != 650 {
+		t.Fatalf("corrupt saved entry with Maximized=true got %+v, want 900x650 Maximized=true", got)
+	}
+}
+
+// TestWindowStateMinimizePreservesMaximizedAndFullScreen verifies SHELL-05:
+// minimizing (where Win32 IsZoomed reports false while IsIconic is true) must
+// preserve both normal bounds and saved Maximized/FullScreen flags.
+func TestWindowStateMinimizePreservesMaximizedAndFullScreen(t *testing.T) {
+	savedMax := WindowState{X: 50, Y: 60, Width: 900, Height: 600, Maximized: true}
+	n := &pixelWindow{
+		bounds:    driver.Rect{X: -32000, Y: -32000, Width: 160, Height: 28},
+		pixels:    driver.Rect{X: -32000, Y: -32000, Width: 160, Height: 28},
+		minimized: true,
+		maximized: false, // Win32 IsZoomed() == false while IsIconic() == true
+	}
+	if got := captureWindowState(savedMax, n); got != savedMax {
+		t.Fatalf("minimized maximized window clobbered state: got %+v, want %+v", got, savedMax)
+	}
+	savedFS := WindowState{X: 50, Y: 60, Width: 900, Height: 600, FullScreen: true}
+	if got := captureWindowState(savedFS, n); got != savedFS {
+		t.Fatalf("minimized fullscreen window clobbered state: got %+v, want %+v", got, savedFS)
+	}
+}
+
+// TestWindowStateFileCreatesMissingParentDir verifies SHELL-08:
+// stateFile.SaveWindowStates calls os.MkdirAll for missing UserData dirs, while
+// LoadWindowStates does not create directories on first-run read.
+func TestWindowStateFileCreatesMissingParentDir(t *testing.T) {
+	nested := filepath.Join(t.TempDir(), "nested", "userdata")
+	prevAppPath := host.AppPath
+	host.AppPath = func(string) (string, error) { return nested, nil }
+	t.Cleanup(func() { host.AppPath = prevAppPath })
+
+	sf := stateFile{}
+	states, err := sf.LoadWindowStates()
+	if err != nil || states != nil {
+		t.Fatalf("LoadWindowStates on missing dir = (%v, %v), want (nil, nil)", states, err)
+	}
+	if _, err := os.Stat(nested); !os.IsNotExist(err) {
+		t.Fatalf("LoadWindowStates unexpectedly created %q", nested)
+	}
+
+	want := map[string]WindowState{"main": {X: 10, Y: 20, Width: 700, Height: 500}}
+	if err := sf.SaveWindowStates(want); err != nil {
+		t.Fatalf("SaveWindowStates with missing parent dir failed: %v", err)
+	}
+	got, err := sf.LoadWindowStates()
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("round-tripped states = (%+v, %v), want %+v", got, err, want)
+	}
+}
+
+type mutatingStateStore struct {
+	onSave func(map[string]WindowState) error
+}
+
+func (m *mutatingStateStore) LoadWindowStates() (map[string]WindowState, error) { return nil, nil }
+func (m *mutatingStateStore) SaveWindowStates(s map[string]WindowState) error {
+	return m.onSave(s)
+}
+
+// TestWindowStateCapabilitiesZeroWorkAreaAndDirtyRev verifies SHELL-16:
+// capability flags clamp restored Maximized/FullScreen, zero WorkArea does not
+// zero restored dimensions, and concurrent/re-entrant updates during save keep
+// dirty set via revision tracking.
+func TestWindowStateCapabilitiesZeroWorkAreaAndDirtyRev(t *testing.T) {
+	forget := func() {
+		windowStates.mu.Lock()
+		windowStates.loaded, windowStates.byKey, windowStates.dirty, windowStates.cleared, windowStates.rev = false, nil, false, false, 0
+		windowStates.mu.Unlock()
+	}
+	onMain(forget)
+	t.Cleanup(func() {
+		onMain(forget)
+		App.SetWindowStateStore(nil)
+	})
+
+	// 1. Panel / DisableMaximize / DisableFullScreen clamp restored Maximized/FullScreen.
+	App.SetWindowStateStore(&memoryStates{states: map[string]WindowState{
+		"panel": {X: 100, Y: 100, Width: 500, Height: 400, Maximized: true, FullScreen: true},
+	}})
+	_, fwPanel := testWindow(t, WindowOptions{StateKey: "panel", Panel: true, Hidden: true})
+	if fwPanel.Opts.Maximized || fwPanel.Opts.FullScreen {
+		t.Fatalf("panel restored Maximized=%v FullScreen=%v, want false/false", fwPanel.Opts.Maximized, fwPanel.Opts.FullScreen)
+	}
+	_, fwCaps := testWindow(t, WindowOptions{StateKey: "panel", DisableMaximize: true, DisableFullScreen: true, Hidden: true})
+	if fwCaps.Opts.Maximized || fwCaps.Opts.FullScreen {
+		t.Fatalf("disabled caps restored Maximized=%v FullScreen=%v, want false/false", fwCaps.Opts.Maximized, fwCaps.Opts.FullScreen)
+	}
+
+	// 2. Zero WorkArea on primary display must not clamp Width/Height to 0.
+	p := &driver.WindowOptions{Center: true}
+	b := &dipBackend{displays: []driver.Display{{Primary: true, WorkArea: driver.Rect{}}}}
+	restoreWindowStateFrom(WindowState{X: 5000, Y: 5000, Width: 640, Height: 480}, p, b)
+	if p.Width != 640 || p.Height != 480 || !p.Center {
+		t.Fatalf("zero WorkArea restore = %+v, want 640x480 Center=true", p)
+	}
+
+	// 3. Revision tracking keeps dirty=true if byKey mutates while SaveWindowStates runs.
+	onMain(forget)
+	var savedSnaps []map[string]WindowState
+	App.SetWindowStateStore(&mutatingStateStore{
+		onSave: func(s map[string]WindowState) error {
+			savedSnaps = append(savedSnaps, maps.Clone(s))
+			if len(savedSnaps) == 1 {
+				windowStates.mu.Lock()
+				windowStates.byKey["b"] = WindowState{Width: 320, Height: 240}
+				windowStates.rev++
+				windowStates.dirty = true
+				windowStates.mu.Unlock()
+			}
+			return nil
+		},
+	})
+	dirtyAfterFirst := onMainValue(func() bool {
+		windowStates.mu.Lock()
+		windowStates.loaded = true
+		windowStates.byKey = map[string]WindowState{"a": {Width: 200, Height: 100}}
+		windowStates.rev++
+		windowStates.dirty = true
+		windowStates.mu.Unlock()
+		saveWindowStates()
+		windowStates.mu.Lock()
+		defer windowStates.mu.Unlock()
+		return windowStates.dirty
+	})
+	if !dirtyAfterFirst {
+		t.Fatal("saveWindowStates cleared dirty despite concurrent revision bump")
+	}
+	onMain(saveWindowStates)
+	if len(savedSnaps) != 2 || savedSnaps[1]["b"].Width != 320 {
+		t.Fatalf("second save did not flush updated state: %+v", savedSnaps)
+	}
+}

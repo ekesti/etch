@@ -156,9 +156,31 @@ func (w *Window) fitWidths() (lo, hi float64) {
 }
 
 // fitWorkArea returns the size of the work area a flyout is in, which
-// the platforms keep it within: that of the display it was placed on
-// next to its anchor. Zero where none is known. Main thread only.
+// the platforms keep it within: derived from the current tray or parent
+// anchor so SetAnchor and fitBeforeShow always resolve the target display
+// rather than stale pre-move native bounds. Zero where none is known.
+// Main thread only.
 func (w *Window) fitWorkArea() (width, height int) {
-	wa := driver.WorkAreaFor(w.native.Bounds(), Screen.rawSnapshot())
+	displays := Screen.rawSnapshot()
+	var wa driver.Rect
+	switch {
+	case w.flyout != nil && w.flyout.Tray != nil:
+		if b := w.flyout.Tray.Bounds(); b.Width > 0 && b.Height > 0 {
+			wa = driver.WorkAreaFor(b, displays)
+		} else {
+			wa = driver.PrimaryWorkArea(displays)
+		}
+	case w.flyout != nil && w.parent != nil && w.parent.native != nil:
+		cb := w.parent.native.ContentBounds()
+		anchor := driver.Rect{
+			X:      cb.X + w.flyout.Anchor.X,
+			Y:      cb.Y + w.flyout.Anchor.Y,
+			Width:  w.flyout.Anchor.Width,
+			Height: w.flyout.Anchor.Height,
+		}
+		wa = driver.WorkAreaFor(anchor, displays)
+	case w.native != nil:
+		wa = driver.WorkAreaFor(w.native.Bounds(), displays)
+	}
 	return max(wa.Width, 0), max(wa.Height, 0)
 }

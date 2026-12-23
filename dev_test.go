@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 	"time"
 
@@ -214,4 +215,40 @@ func TestHandleDevI18nCommand(t *testing.T) {
 		t.Fatalf("unexpected type %T", res)
 	}
 	_ = info
+}
+
+// TestDevReloadSnapshotAndFlyoutResize verifies SHELL-17:
+// maximized/fullscreen windows are preserved in captureDevReloadSnapshot,
+// minimized windows without prior saved normal bounds never capture iconic
+// bounds, and dev windows resize updates flyoutSize.
+func TestDevReloadSnapshotAndFlyoutResize(t *testing.T) {
+	wMax, fwMax := testWindow(t, WindowOptions{Width: 700, Height: 500, Hidden: true})
+	onMain(func() { fwMax.Maximize() })
+
+	wMin, fwMin := testWindow(t, WindowOptions{Width: 600, Height: 400, Hidden: true})
+	onMain(func() {
+		fwMin.SetBounds(driver.Rect{X: -32000, Y: -32000, Width: 160, Height: 28})
+		fwMin.Minimize()
+	})
+
+	snap := onMainValue(captureDevReloadSnapshot)
+	gotMax, ok := snap.Windows[devWindowKey(wMax)]
+	if !ok || !gotMax.Maximized || gotMax.Width <= 0 || gotMax.Height <= 0 {
+		t.Fatalf("maximized window missing or invalid in reload snapshot: ok=%v st=%+v", ok, gotMax)
+	}
+	if _, leakedMin := snap.Windows[devWindowKey(wMin)]; leakedMin {
+		t.Fatalf("minimized window without saved bounds unexpectedly captured iconic rect: %+v", snap.Windows[devWindowKey(wMin)])
+	}
+
+	fl, err := NewFlyout(FlyoutOptions{Parent: wMax, Width: 180, Height: 120, Hidden: true})
+	if err != nil {
+		t.Fatalf("NewFlyout: %v", err)
+	}
+	t.Cleanup(func() { fl.Destroy() })
+	if _, err := handleDevWindowsCommand([]string{"resize", "260", "190", strconv.Itoa(fl.ID())}); err != nil {
+		t.Fatalf("handleDevWindowsCommand(resize flyout): %v", err)
+	}
+	if got := onMainValue(func() driver.Size { return fl.flyoutSize }); got != (driver.Size{Width: 260, Height: 190}) {
+		t.Fatalf("flyoutSize after dev resize = %+v, want {260 190}", got)
+	}
 }

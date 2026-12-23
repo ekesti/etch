@@ -92,7 +92,7 @@ func addRecentDocument(path string) error {
 	}
 	recentDocs.Unlock()
 	if err == nil {
-		err = writeRecentPaths(paths)
+		err = writeRecentPaths()
 	}
 	return errors.Join(err, host.OnMainValue(func() error { return host.Backend().App().AddRecentDocument(path) }))
 }
@@ -104,7 +104,7 @@ func ClearRecentDocuments() error {
 	recentDocs.loaded = true
 	recentDocs.paths = nil
 	recentDocs.Unlock()
-	err := writeRecentPaths(nil)
+	err := writeRecentPaths()
 	return errors.Join(err, host.OnMainValue(func() error { return host.Backend().App().ClearRecentDocuments() }))
 }
 
@@ -120,11 +120,19 @@ func RecentDocuments() []string {
 	})
 }
 
-func writeRecentPaths(paths []string) error {
+func writeRecentPaths() error {
 	f, err := recentFile()
 	if err == nil {
+		// Always acquire ioMu before snapshotting recentDocs.paths under Mutex
+		// so concurrent AddRecentDocument/ClearRecentDocuments writes serialize
+		// in final-state order and never resurrect cleared or older lists.
 		recentDocs.ioMu.Lock()
-		err = appfile.Write(f, func(w io.Writer) error { return json.MarshalWrite(w, paths) })
+		recentDocs.Lock()
+		snap := slices.Clone(recentDocs.paths)
+		recentDocs.Unlock()
+		if err = os.MkdirAll(filepath.Dir(f), 0o755); err == nil {
+			err = appfile.Write(f, func(w io.Writer) error { return json.MarshalWrite(w, snap) })
+		}
 		recentDocs.ioMu.Unlock()
 	}
 	if host.RefreshMenus != nil {

@@ -421,3 +421,93 @@ func TestTrayMenuVisibilityChecksAndAppearanceSwitch(t *testing.T) {
 		t.Fatal("expected hasMenu=false after SetMenu(nil)")
 	}
 }
+
+// TestLINUX11ATSPIGetStringAtOffsetWindowTitleExtentsAndState verifies LINUX-11:
+// GetStringAtOffset/GetTextAtOffset/GetCharacterAtOffset rune granularity,
+// dynamic SetWindowTitle, window frame GetExtents/GetSize, and live frame GetState.
+func TestLINUX11ATSPIGetStringAtOffsetWindowTitleExtentsAndState(t *testing.T) {
+	a := NewATSPI(NewBus(nil), nil, nil)
+	a.RegisterWindow(42, "Initial", nil)
+	a.SetWindowBounds(42, 1024, 768)
+	a.SetWindowState(42, false, true, false)
+	a.UpdateTree(42, "Initial", &driver.AccessTree{
+		Nodes: []driver.AccessNode{
+			{
+				ID:     1,
+				Parent: -1,
+				Role:   driver.RoleTextField,
+				Value:  "Hello 🌍! Second line.\nThird line",
+			},
+		},
+	})
+
+	sub := &atspiSubtree{a: a}
+	winMsg := atspiMsgForPath(a.windowPath(42))
+	txtMsg := atspiMsgForPath(a.nodePath(42, 1))
+
+	// 1. Dynamic window title update.
+	a.SetWindowTitle(42, "Renamed")
+	nameProp, err := sub.PropGet(winMsg, atspiAccessIface, "Name")
+	if err != nil || nameProp.Value() != "Renamed" {
+		t.Fatalf("window Name after SetWindowTitle = (%v, %v), want Renamed", nameProp.Value(), err)
+	}
+
+	// 2. Window frame extents & size.
+	ext, _ := sub.GetExtents(winMsg, 0)
+	if ext != (atspiRect{X: 0, Y: 0, W: 1024, H: 768}) {
+		t.Fatalf("window frame GetExtents = %+v, want 1024x768", ext)
+	}
+	w, h, _ := sub.GetSize(winMsg)
+	if w != 1024 || h != 768 {
+		t.Fatalf("window frame GetSize = (%d, %d), want (1024, 768)", w, h)
+	}
+
+	// 3. Live frame state bitset (unfocused -> focused -> minimized -> hidden).
+	hasBit := func(bits []uint32, st uint) bool {
+		return len(bits) > int(st/32) && bits[st/32]&(1<<(st%32)) != 0
+	}
+	stUnfocused, _ := sub.GetState(winMsg)
+	if hasBit(stUnfocused, atspiStateActive) || !hasBit(stUnfocused, atspiStateVisible) || !hasBit(stUnfocused, atspiStateShowing) {
+		t.Fatalf("unfocused visible frame states = %x", stUnfocused)
+	}
+	a.SetWindowState(42, true, true, false)
+	stFocused, _ := sub.GetState(winMsg)
+	if !hasBit(stFocused, atspiStateActive) || hasBit(stFocused, atspiStateIconified) {
+		t.Fatalf("focused visible frame states = %x", stFocused)
+	}
+	a.SetWindowState(42, false, true, true)
+	stMin, _ := sub.GetState(winMsg)
+	if hasBit(stMin, atspiStateActive) || hasBit(stMin, atspiStateVisible) || !hasBit(stMin, atspiStateIconified) {
+		t.Fatalf("minimized frame states = %x", stMin)
+	}
+
+	// 4. GetStringAtOffset / GetTextAtOffset / GetCharacterAtOffset with rune offsets.
+	ch, s, e, _ := sub.GetStringAtOffset(txtMsg, 6, atspiGranularityChar)
+	if ch != "🌍" || s != 6 || e != 7 {
+		t.Fatalf("CHAR(6) = (%q, %d, %d), want (🌍, 6, 7)", ch, s, e)
+	}
+	if runeVal, _ := sub.GetCharacterAtOffset(txtMsg, 6); runeVal != '🌍' {
+		t.Fatalf("GetCharacterAtOffset(6) = %U, want U+1F30D", runeVal)
+	}
+	word, s, e, _ := sub.GetStringAtOffset(txtMsg, 2, atspiGranularityWord)
+	if word != "Hello" || s != 0 || e != 5 {
+		t.Fatalf("WORD(2) = (%q, %d, %d), want (Hello, 0, 5)", word, s, e)
+	}
+	sent, s, e, _ := sub.GetStringAtOffset(txtMsg, 10, atspiGranularitySentence)
+	if sent != "Second line." || s != 9 || e != 21 {
+		t.Fatalf("SENTENCE(10) = (%q, %d, %d), want (Second line., 9, 21)", sent, s, e)
+	}
+	line, s, e, _ := sub.GetStringAtOffset(txtMsg, 24, atspiGranularityLine)
+	if line != "Third line" || s != 22 || e != 32 {
+		t.Fatalf("LINE(24) = (%q, %d, %d), want (Third line, 22, 32)", line, s, e)
+	}
+	// Out-of-range offsets must return empty cleanly.
+	empty, s, e, _ := sub.GetStringAtOffset(txtMsg, -1, atspiGranularityWord)
+	if empty != "" || s != 0 || e != 0 {
+		t.Fatalf("out-of-range(-1) = (%q, %d, %d)", empty, s, e)
+	}
+	empty, s, e, _ = sub.GetStringAtOffset(txtMsg, 999, atspiGranularityWord)
+	if empty != "" || s != 0 || e != 0 {
+		t.Fatalf("out-of-range(999) = (%q, %d, %d)", empty, s, e)
+	}
+}

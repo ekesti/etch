@@ -588,10 +588,7 @@ func (w *window) orderOutClosing() {
 }
 
 func (w *window) Handle() uintptr {
-	if w.closed {
-		return 0
-	}
-	return uintptr(w.win)
+	return uintptr(w.hostWin())
 }
 
 func (w *window) SetTitle(title string) {
@@ -1109,12 +1106,14 @@ func (w *window) Hide() {
 	}
 	w.hiddenWithParent = false
 	w.hidMiniaturized = w.IsMinimized()
+	// Hide and detach children BEFORE ordering out w so attached children are
+	// still onScreen when enumerated and grandchildren are hidden recursively.
+	w.hideChildren()
 	// Attached, AppKit would show it again with its parent or hide its parent.
 	if w.attached {
 		w.detach()
 	}
 	send(w.win, "orderOut:", 0)
-	w.hideChildren()
 }
 
 // IsVisible reports whether Show (or the options) showed the window and
@@ -1155,8 +1154,8 @@ func (w *window) Focus() {
 		return
 	}
 	if w.host != nil {
-		if w.win != 0 {
-			send(w.win, "makeFirstResponder:", uintptr(w.embeddedView))
+		if win := w.hostWin(); win != 0 {
+			send(win, "makeFirstResponder:", uintptr(w.embeddedView))
 		}
 		return
 	}
@@ -1871,6 +1870,14 @@ func registerWindowClasses() {
 				if w := b().windowFor(self); w != nil {
 					if inputRegionMoved != nil {
 						inputRegionMoved(w)
+					}
+					w.h.Moved()
+				}
+			}),
+			method("windowDidChangeScreen:", func(self id, _ objc.SEL, n id) {
+				if w := b().windowFor(self); w != nil {
+					if w.surface != nil {
+						w.surface.applyDisplayRate(w.surface.linkRunning)
 					}
 					w.h.Moved()
 				}

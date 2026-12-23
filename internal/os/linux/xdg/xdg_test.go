@@ -64,6 +64,24 @@ func TestEncodeSNIPixmapARGB32(t *testing.T) {
 	if !bytes.Equal(tplLight.Pixels[:4], want) {
 		t.Fatalf("template light pixel = %x, want original ARGB %x", tplLight.Pixels[:4], want)
 	}
+
+	// LINUX-10 Pt 2 (MT-14): transparent pixels (A == 0) must zero RGB to
+	// 0x00000000 (never 0x00FFFFFF), while semi-transparent pixels stay straight alpha.
+	zeroAlpha := makeTestPNG(t, 1, 1, color.NRGBA{R: 0x11, G: 0x22, B: 0x33, A: 0x00})
+	tplDarkZero, err := encodeSNIPixmap(zeroAlpha, true, true)
+	if err != nil {
+		t.Fatalf("encodeSNIPixmap template dark zero-alpha: %v", err)
+	}
+	if wantZero := []byte{0x00, 0x00, 0x00, 0x00}; !bytes.Equal(tplDarkZero.Pixels[:4], wantZero) {
+		t.Fatalf("template dark transparent pixel = %x, want %x", tplDarkZero.Pixels[:4], wantZero)
+	}
+	plainZero, err := encodeSNIPixmap(zeroAlpha, false, true)
+	if err != nil {
+		t.Fatalf("encodeSNIPixmap plain zero-alpha: %v", err)
+	}
+	if wantZero := []byte{0x00, 0x00, 0x00, 0x00}; !bytes.Equal(plainZero.Pixels[:4], wantZero) {
+		t.Fatalf("plain transparent pixel = %x, want %x", plainZero.Pixels[:4], wantZero)
+	}
 }
 
 func TestEncodeNotifyImageScalesLargeImage(t *testing.T) {

@@ -187,17 +187,24 @@ func (w *window) hideChildren() {
 func (w *window) hideChildrenNow() {
 	for i, c := range w.children(false) {
 		c.hiddenWithParent, c.hiddenRank = true, i
-		send(c.win, "orderOut:", 0)
 		c.hideChildrenNow()
+		if c.attached {
+			c.detach()
+		}
+		send(c.win, "orderOut:", 0)
 	}
 }
+
+// windowsFrontToBackFunc allows unit tests to supply deterministic window
+// Z-ordering without requiring an active WindowServer connection.
+var windowsFrontToBackFunc = (*Backend).windowsFrontToBack
 
 // children returns w's child windows that show, front to back, then,
 // with hidden, those that hid with it, as they were.
 func (w *window) children(hidden bool) []*window {
 	var front, gone []*window
 	withPool(func() {
-		for _, x := range w.b.windowsFrontToBack() {
+		for _, x := range windowsFrontToBackFunc(w.b) {
 			if c := w.b.byNSWindow[x]; c != nil {
 				front = append(front, c)
 			}
@@ -269,6 +276,11 @@ func (w *window) applyLevel() {
 // window of its parent: when its parent is in full screen, attached itself,
 // or w is a parent-scoped attached companion panel.
 func (w *window) shouldAttach() bool {
+	if w.attached && w.win != 0 && w.parent != nil && w.parent.win != 0 {
+		if send(w.win, "parentWindow") != w.parent.win {
+			w.attached = false
+		}
+	}
 	return !w.attached && w.isChild() &&
 		(w.parent.childrenAttached || w.parent.attached || w.isAttachedPanel())
 }

@@ -1,8 +1,11 @@
 package dialog
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -95,6 +98,52 @@ func TestDialogSaveCopy(t *testing.T) {
 	if got, err := SaveCopy(src, "report.txt"); err == nil || got != "" {
 		t.Errorf("SaveCopy to missing directory = (%q, %v), want error", got, err)
 	}
+
+	// SYS-19: Read-only source produces a writable copy.
+	roSrc := filepath.Join(dir, "readonly.txt")
+	if err := os.WriteFile(roSrc, []byte("ro-data"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(roSrc, 0o644) })
+	roDst := filepath.Join(dir, "ro-copy.txt")
+	host.OnMain(func() { chosen = roDst })
+	if got, err := SaveCopy(roSrc, "ro-copy.txt"); err != nil || got != roDst {
+		t.Fatalf("SaveCopy(read-only) = (%q, %v), want (%q, nil)", got, err, roDst)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(roDst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0o200 == 0 {
+			t.Errorf("SaveCopy of read-only source left copy non-writable: mode %o", info.Mode().Perm())
+		}
+	}
+
+	// SYS-19: Mid-copy failure preserves existing destination intact (atomic swap).
+	existing := filepath.Join(dir, "existing.txt")
+	if err := os.WriteFile(existing, []byte("precious"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCopyAtomic(existing, failingReader{first: []byte("partial")}, 0o644); err == nil {
+		t.Fatal("writeCopyAtomic with failingReader succeeded, want error")
+	}
+	if got, err := os.ReadFile(existing); err != nil || string(got) != "precious" {
+		t.Fatalf("existing destination corrupted after failed atomic copy: %q (%v)", got, err)
+	}
+}
+
+type failingReader struct {
+	first []byte
+	done  bool
+}
+
+func (r failingReader) Read(p []byte) (int, error) {
+	if !r.done && len(r.first) > 0 {
+		n := copy(p, r.first)
+		return n, errors.New("simulated read error")
+	}
+	return 0, io.ErrUnexpectedEOF
 }
 
 // TestDialogMessageCancel infers the cancel button from "Cancel" or "No"

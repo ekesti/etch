@@ -70,10 +70,12 @@ func encodeSNIPixmap(pngData []byte, template, darkPanel bool) (sniPixmap, error
 			si := x * 4
 			di := (y*w + x) * 4
 			r, g, bl, a := row[si], row[si+1], row[si+2], row[si+3]
-			if template && darkPanel {
+			if a == 0 {
+				r, g, bl = 0, 0, 0
+			} else if template && darkPanel {
 				r, g, bl = 255, 255, 255
 			}
-			// Network byte order ARGB32: [A, R, G, B].
+			// Network byte order ARGB32 (straight alpha): [A, R, G, B].
 			pix[di] = a
 			pix[di+1] = r
 			pix[di+2] = g

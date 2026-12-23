@@ -6,11 +6,15 @@
 package dialog
 
 import (
+	"errors"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"ekesti.dev/etch"
+	"ekesti.dev/etch/internal/os/appfile"
 	"ekesti.dev/etch/internal/os/driver"
 	"ekesti.dev/etch/internal/os/host"
 	"ekesti.dev/etch/internal/os/l10n"
@@ -233,19 +237,68 @@ func SaveCopy(path, name string, opts ...SaveCopyOptions) (string, error) {
 	if mode == 0 {
 		mode = 0o644
 	}
-	dst, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-	if err != nil {
+	mode |= 0o200 // exported copies must remain writable even when src is read-only
+	if err := writeCopyAtomic(to, src, mode); err != nil {
 		return "", err
 	}
-	if _, err := io.Copy(dst, src); err != nil {
-		_ = dst.Close()
-		return "", err
-	}
-	if err := dst.Close(); err != nil {
-		return "", err
-	}
-	_ = os.Chmod(to, mode)
 	return to, nil
+}
+
+// writeCopyAtomic writes src to a temporary sibling file and atomically
+// replaces to so a mid-copy failure never truncates an existing destination.
+// If creating the sibling temp file is denied by a sandbox/document portal,
+// it falls back to direct writing on fs.ErrPermission only.
+func writeCopyAtomic(to string, src io.Reader, mode fs.FileMode) error {
+	dir, base := filepath.Split(to)
+	if dir == "" {
+		dir = "."
+	}
+	tmp, err := os.CreateTemp(dir, "."+base+".*.tmp")
+	if err != nil {
+		if !errors.Is(err, fs.ErrPermission) {
+			return err
+		}
+		dst, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(dst, src); err != nil {
+			_ = dst.Close()
+			return err
+		}
+		if err := dst.Close(); err != nil {
+			return err
+		}
+		_ = os.Chmod(to, mode)
+		return nil
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := io.Copy(tmp, src); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	chmodErr := tmp.Chmod(mode)
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if chmodErr != nil {
+		_ = os.Chmod(tmpName, mode)
+	}
+	if err := appfile.Replace(tmpName, to); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // Save shows a dialog to choose where to save a file and returns the path,

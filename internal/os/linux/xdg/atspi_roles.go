@@ -77,6 +77,7 @@ const (
 	atspiStateFocusable              = 11
 	atspiStateFocused                = 12
 	atspiStateHorizontal             = 14
+	atspiStateIconified              = 15
 	atspiStateMultiLine              = 17
 	atspiStateMultiselectable        = 18
 	atspiStateSelectable             = 22
@@ -207,6 +208,28 @@ func atspiRoleName(role uint32) string {
 		return name
 	}
 	return "panel"
+}
+
+func atspiFrameStatesBitset(focused, visible, minimized bool) []uint32 {
+	var bits [2]uint32
+	set := func(state uint) {
+		if state < 64 {
+			bits[state/32] |= 1 << (state % 32)
+		}
+	}
+	set(atspiStateEnabled)
+	set(atspiStateSensitive)
+	if visible && !minimized {
+		set(atspiStateVisible)
+		set(atspiStateShowing)
+		if focused {
+			set(atspiStateActive)
+		}
+	}
+	if minimized {
+		set(atspiStateIconified)
+	}
+	return bits[:]
 }
 
 func atspiStatesBitset(

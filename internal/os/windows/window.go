@@ -33,10 +33,11 @@ type window struct {
 	buttonsTheme           string      // "light" or "dark" for the controls (SetWindowButtonsTheme), "" as the app
 	topEdge                uintptr     // the window over the top resize border of one without a caption (topedge.go), or 0
 	noRedirect             bool        // no redirection bitmap, for a material behind the surface
-	fullScreen             bool
-	fullByApp              bool // the app asked for the full screen
-	reframing              bool // SetFullScreen is changing the frame
-	showMaximized          bool // on the first show (WindowOptions.Maximized)
+	fullScreen      bool
+	fullByApp       bool // the app asked for the full screen
+	reframing       bool // SetFullScreen is changing the frame
+	fittingWorkArea bool // fitWorkArea re-entrancy guard inside WM_SIZE
+	showMaximized   bool // on the first show (WindowOptions.Maximized)
 	skipTaskbar            bool
 	progress               struct {
 		state string
@@ -60,9 +61,9 @@ type window struct {
 	placing *rect
 	// surface shows the content Etch draws.
 	surface *surface
-	saved   struct {
-		style, exStyle uintptr
-		placement      windowPlacement
+	saved struct {
+		stripped  uintptr
+		placement windowPlacement
 	}
 	state       int // last sizeRestored, sizeMinimized or sizeMaximized
 	sizedSeq    uint32
@@ -166,10 +167,12 @@ func (b *Backend) NewWindow(o *driver.WindowOptions, h driver.WindowHandler) (dr
 		return nil, errors.New("etch: cannot create a window")
 	}
 	b.windows[w.hwnd] = w
-	if o.Panel || o.Frameless && o.CornerRadius > 0 {
+	if o.Panel || (o.Flyout == nil && o.Frameless && o.CornerRadius > 0) {
 		// Windows 11 gives tool windows the small corners of menus, and
 		// frameless windows none: rounded, they take its own corners,
-		// whatever the radius.
+		// whatever the radius. Flyouts are rounded solely when HasShadow is
+		// true (below) so Shadow: false flyouts never get a forced DWM
+		// border and shadow.
 		w.roundFlyout()
 	}
 	if o.Flyout != nil {
@@ -722,6 +725,15 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 // and tells the app.
 func (w *window) sized(kind uintptr) {
 	w.sizedSeq++
+	if kind == sizeMaximized {
+		seq := w.sizedSeq
+		w.fitWorkArea()
+		if w.sizedSeq != seq {
+			// fitWorkArea's SetWindowPos synchronously re-entered WM_SIZE and
+			// completed layout, state transitions, and Resized with the final rect.
+			return
+		}
+	}
 	if w.surface != nil {
 		// What the window grew by shows the content's background, not
 		// black, until the surface presents the frame of its new size,
@@ -746,7 +758,6 @@ func (w *window) sized(kind uintptr) {
 			w.h.Minimized()
 		}
 	case sizeMaximized:
-		w.fitWorkArea()
 		if w.state != sizeMaximized {
 			if w.state == sizeMinimized {
 				w.h.Restored()
@@ -803,20 +814,41 @@ func (w *window) maximizeInWorkArea(pos *windowPos) {
 	}
 }
 
+// workAreaFitRect computes the deterministic outer window rect for a
+// maximized window constrained to work, accounting for invisible thick-frame
+// overhang without querying stale async DWMWA_EXTENDED_FRAME_BOUNDS.
+func workAreaFitRect(work rect, thickFrame bool, frameX, frameY, padded, visibleBorder int32) rect {
+	if !thickFrame {
+		return work
+	}
+	bx := max(frameX+padded-visibleBorder, 0)
+	byTop := max(frameY+padded, 0)
+	byBot := max(frameY+padded-visibleBorder, 0)
+	return rect{
+		Left:   work.Left - bx,
+		Top:    work.Top - byTop,
+		Right:  work.Right + bx,
+		Bottom: work.Bottom + byBot,
+	}
+}
+
 // fitWorkArea moves a maximized window without a maximize box into the
 // work area once it is maximized, where maximizeInWorkArea did not as it
 // was about to be: a window not yet zoomed as the move applied, or a
 // rectangle that did not cover the monitor. It overhangs the work area by
-// its invisible borders, the window's rectangle beyond what DWM shows.
+// its deterministic invisible thick-frame border insets and guards against
+// synchronous WM_SIZE re-entrancy from SetWindowPos.
 func (w *window) fitWorkArea() {
-	if w.fullScreen || w.hasStyle(wsMaximizeBox) {
+	if w.fittingWorkArea || w.fullScreen || w.hasStyle(wsMaximizeBox) {
 		return
 	}
-	var r, shown rect
-	procGetWindowRect.Call(w.hwnd, uintptr(unsafe.Pointer(&r)))
-	if procDwmGetWindowAttribute.Call(w.hwnd, dwmwaExtendedFrameBounds, uintptr(unsafe.Pointer(&shown)), unsafe.Sizeof(shown)); shown.Right <= shown.Left {
-		shown = r
+	w.fittingWorkArea = true
+	defer func() { w.fittingWorkArea = false }()
+	if w.hwnd == 0 {
+		return
 	}
+	var r rect
+	procGetWindowRect.Call(w.hwnd, uintptr(unsafe.Pointer(&r)))
 	mon, _, _ := procMonitorFromWindow.Call(w.hwnd, monitorDefaultToNearest)
 	if mon == 0 {
 		return
@@ -825,11 +857,14 @@ func (w *window) fitWorkArea() {
 	if mi.Work == mi.Monitor {
 		return
 	}
-	fit := rect{
-		Left:   mi.Work.Left - (shown.Left - r.Left),
-		Top:    mi.Work.Top - (shown.Top - r.Top),
-		Right:  mi.Work.Right + (r.Right - shown.Right),
-		Bottom: mi.Work.Bottom + (r.Bottom - shown.Bottom),
+	var fit rect
+	if w.hasStyle(wsThickFrame) {
+		pad := int32(systemMetric(smCxPaddedBorder, w.hwnd))
+		fx := int32(systemMetric(smCxFrame, w.hwnd))
+		fy := int32(systemMetric(smCyFrame, w.hwnd))
+		fit = workAreaFitRect(mi.Work, true, fx, fy, pad, w.frameBorder())
+	} else {
+		fit = mi.Work
 	}
 	if fit != r {
 		procSetWindowPos.Call(w.hwnd, 0, uintptr(fit.Left), uintptr(fit.Top), uintptr(fit.Right-fit.Left), uintptr(fit.Bottom-fit.Top), swpNoZOrder|swpNoActivate)
@@ -1197,6 +1232,18 @@ func (w *window) setExStyle(bits uint32, on bool) {
 func (w *window) hasStyle(bits uint32) bool { return windowLong(w.hwnd, gwlStyle)&uintptr(bits) != 0 }
 
 func (w *window) SetResizable(v bool) {
+	if w.fullScreen {
+		if v {
+			w.saved.stripped |= wsThickFrame
+		} else {
+			w.saved.stripped &^= wsThickFrame
+		}
+		if w.opts.Maximizable {
+			w.setStyle(wsMaximizeBox, v)
+		}
+		w.captionChanged()
+		return
+	}
 	bits := uint32(wsThickFrame)
 	if w.opts.Maximizable {
 		bits |= wsMaximizeBox
@@ -1210,7 +1257,12 @@ func (w *window) SetResizable(v bool) {
 	w.captionChanged()
 }
 
-func (w *window) IsResizable() bool { return w.hasStyle(wsThickFrame) }
+func (w *window) IsResizable() bool {
+	if w.fullScreen {
+		return w.saved.stripped&wsThickFrame != 0
+	}
+	return w.hasStyle(wsThickFrame)
+}
 func (w *window) SetMovable(v bool) { w.movable = v }
 func (w *window) IsMovable() bool   { return w.movable }
 
@@ -1349,11 +1401,17 @@ func (w *window) IsFocused() bool {
 }
 
 // CornerRadius is the 8 DIPs Windows 11 rounds a window's corners with: a
-// window with a frame, a panel, or a frameless one given a CornerRadius
-// (which takes the system's whatever its radius). A maximized or full-screen
-// window and every window before Windows 11 are square.
+// window with a frame, a panel, a flyout with HasShadow, or a non-flyout
+// frameless window given a CornerRadius. Shadowless flyouts, maximized or
+// full-screen windows, and every window before Windows 11 report 0.
 func (w *window) CornerRadius() float64 {
 	if !windows11() || w.fullScreen || w.isZoomed() {
+		return 0
+	}
+	if w.opts.Flyout != nil {
+		if w.opts.HasShadow {
+			return 8
+		}
 		return 0
 	}
 	if w.frameless && !w.opts.Panel && w.opts.CornerRadius <= 0 {
@@ -1418,6 +1476,28 @@ func (w *window) SetFullScreen(v bool) { w.setFullScreen(v, true) }
 // full screen, as AppKit leaves macOS windows that the user made full
 // screen while a video played in one. The page driving the window in and
 // out of full screen is webview.go's pageFullScreenChanged.
+// fullScreenEnterStyle returns the borderless fullscreen GWL_STYLE (stripping
+// caption, thick frame, and WS_MAXIMIZE so IsZoomed/IsMaximized do not lie
+// while fullscreen) along with the stripped frame mask to restore on exit.
+func fullScreenEnterStyle(curStyle uintptr) (newStyle, stripped uintptr) {
+	stripped = curStyle & (wsCaption | wsThickFrame)
+	newStyle = curStyle &^ (wsCaption | wsThickFrame | wsMaximize)
+	return newStyle, stripped
+}
+
+// fullScreenExitStyleAndShowCmd restores only the frame bits stripped on entry
+// onto the live GWL_STYLE (preserving WS_VISIBLE and dynamic style changes
+// made while fullscreen) and promotes SW_HIDE to SW_SHOWNORMAL when a window
+// started fullscreen has since been shown.
+func fullScreenExitStyleAndShowCmd(curStyle, stripped uintptr, showCmd uint32) (restoredStyle uintptr, restoredShowCmd uint32) {
+	restoredStyle = curStyle | stripped
+	restoredShowCmd = showCmd
+	if curStyle&wsVisible != 0 && restoredShowCmd == swHide {
+		restoredShowCmd = swShowNormal
+	}
+	return restoredStyle, restoredShowCmd
+}
+
 func (w *window) setFullScreen(v bool, byApp bool) {
 	if v && byApp {
 		// Also when the page has the window full screen already: the app
@@ -1438,29 +1518,35 @@ func (w *window) setFullScreen(v bool, byApp bool) {
 	}
 	w.reframing = true
 	if v {
-		w.saved.style = windowLong(w.hwnd, gwlStyle)
-		w.saved.exStyle = windowLong(w.hwnd, gwlExStyle)
 		w.saved.placement.Length = uint32(unsafe.Sizeof(w.saved.placement))
 		procGetWindowPlacement.Call(w.hwnd, uintptr(unsafe.Pointer(&w.saved.placement)))
+		curStyle := windowLong(w.hwnd, gwlStyle)
+		style, stripped := fullScreenEnterStyle(curStyle)
+		w.saved.stripped = stripped
 		w.fullScreen = true
-		style := w.saved.style &^ (wsCaption | wsThickFrame)
 		setWindowLong(w.hwnd, gwlStyle, style)
 		w.attachMenu() // no menu bar in full screen
 		m := monitorInfo(w.monitor()).Monitor
 		procSetWindowPos.Call(w.hwnd, 0, uintptr(m.Left), uintptr(m.Top), uintptr(m.Right-m.Left), uintptr(m.Bottom-m.Top), swpNoZOrder|swpFrameChanged)
 	} else {
 		w.fullScreen = false
-		setWindowLong(w.hwnd, gwlStyle, w.saved.style)
-		setWindowLong(w.hwnd, gwlExStyle, w.saved.exStyle)
+		curStyle := windowLong(w.hwnd, gwlStyle)
+		placement := w.saved.placement
+		restoredStyle, showCmd := fullScreenExitStyleAndShowCmd(curStyle, w.saved.stripped, placement.ShowCmd)
+		placement.ShowCmd = showCmd
+		setWindowLong(w.hwnd, gwlStyle, restoredStyle)
 		w.attachMenu()
-		procSetWindowPlacement.Call(w.hwnd, uintptr(unsafe.Pointer(&w.saved.placement)))
+		procSetWindowPlacement.Call(w.hwnd, uintptr(unsafe.Pointer(&placement)))
 		procSetWindowPos.Call(w.hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpFrameChanged)
+		if w.opacity < 1 || w.ignoreMouse || w.inputRegion != nil {
+			w.updateLayered()
+		}
 	}
 	w.reframing = false
 	kind := uintptr(sizeRestored)
 	if w.IsMinimized() {
 		kind = sizeMinimized
-	} else if zoomed, _, _ := procIsZoomed.Call(w.hwnd); zoomed != 0 {
+	} else if !w.fullScreen && w.isZoomed() {
 		kind = sizeMaximized
 	}
 	w.sized(kind)

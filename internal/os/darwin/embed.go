@@ -22,6 +22,22 @@ const nsViewMinYMargin = 8
 
 var _ driver.ViewSurface = (*surface)(nil)
 
+// hostWin returns the live NSWindow hosting w: embedded views resolve this
+// dynamically from w.host.win so popover hosts whose NSWindow is created on
+// show and forgotten on hide never leave a dangling NSWindow pointer.
+func (w *window) hostWin() id {
+	if w == nil || w.closed {
+		return 0
+	}
+	if w.host != nil {
+		if w.host.closed {
+			return 0
+		}
+		return w.host.win
+	}
+	return w.win
+}
+
 // EmbedView puts a view of a native module under the surface, which places
 // and clips it alongside the UI.
 func (s *surface) EmbedView(view uintptr) (driver.EmbeddedView, error) {
@@ -29,7 +45,7 @@ func (s *surface) EmbedView(view uintptr) (driver.EmbeddedView, error) {
 	if host.closed {
 		return nil, errors.New("darwin: the window is closed")
 	}
-	v := &window{b: host.b, h: host.h, opts: &driver.WindowOptions{}, win: host.win, host: host, embeddedView: id(view)}
+	v := &window{b: host.b, h: host.h, opts: &driver.WindowOptions{}, host: host, embeddedView: id(view)}
 	withPool(func() {
 		retain(v.embeddedView)
 		send(v.embeddedView, "removeFromSuperview")
@@ -128,10 +144,10 @@ func (s *surface) PlaceViews(views []driver.ViewPlacement) {
 		}
 		for _, v := range host.embeddedViews {
 			if !slices.Contains(shown, v) && !sendBool(v.clip, "isHidden") {
-				if v.hasKeyboard() {
+				if win := host.win; win != 0 && v.hasKeyboard() {
 					// A hidden view keeps no keyboard: it goes back to the
 					// content.
-					send(host.win, "makeFirstResponder:", uintptr(s.view))
+					send(win, "makeFirstResponder:", uintptr(s.view))
 				}
 				send(v.clip, "setHidden:", 1)
 			}
@@ -175,7 +191,7 @@ func (w *window) roundPane(radii [4]float64, width, height float64) {
 		symCGPathRelease = mustDlsym(libCG, "CGPathRelease")
 	})
 	layer := send(w.pane, "layer")
-	if radii == [4]float64{} {
+	if radii == [4]float64{} || width <= 0 || height <= 0 {
 		msgSetFloat(layer, sel("setCornerRadius:"), 0)
 		w.unmask(layer)
 		return
@@ -185,12 +201,23 @@ func (w *window) roundPane(radii [4]float64, width, height float64) {
 	toLayer := func(x, y float64) NSPoint { return msgPointToPoint(w.pane, sel("convertPointToLayer:"), NSPoint{x, y}) }
 	corners := [4]NSPoint{toLayer(0, 0), toLayer(width, 0), toLayer(width, height), toLayer(0, height)}
 	k := math.Abs(corners[1].X-corners[0].X) / width // the layer's units per the bounds'
+	if math.IsNaN(k) || math.IsInf(k, 0) || k <= 0 {
+		k = 1
+	}
 	same, r := true, 0.0
 	for _, v := range radii {
-		if v > 0 && r > 0 && v != r {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+			continue
+		}
+		if r > 0 && v != r {
 			same = false
 		}
 		r = max(r, v)
+	}
+	if r <= 0 {
+		msgSetFloat(layer, sel("setCornerRadius:"), 0)
+		w.unmask(layer)
+		return
 	}
 	if same {
 		// kCALayerMinXMinYCorner and the others, for the corners whose
@@ -230,7 +257,11 @@ func (w *window) roundPane(radii [4]float64, width, height float64) {
 	cgPathMoveTo(path, 0, start.X, start.Y)
 	for i := range 4 {
 		p, next := corners[i], mid(corners[i], corners[(i+1)%4])
-		cgPathArcTo(path, 0, p.X, p.Y, next.X, next.Y, radii[i]*k)
+		rad := radii[i] * k
+		if math.IsNaN(rad) || math.IsInf(rad, 0) || rad < 0 {
+			rad = 0
+		}
+		cgPathArcTo(path, 0, p.X, p.Y, next.X, next.Y, rad)
 	}
 	cgPathClose(path)
 	send(class("CATransaction"), "begin")
@@ -273,14 +304,17 @@ func (s *surface) stackViews(shown []*window) {
 	}
 	// Moving a view out of its superview takes the keyboard from it: the
 	// first responder goes back to it.
-	first := send(s.w.win, "firstResponder")
+	var first id
+	if s.w.win != 0 {
+		first = send(s.w.win, "firstResponder")
+	}
 	for _, v := range shown {
 		retain(v.clip)
 		send(v.clip, "removeFromSuperview")
 		send(s.w.view, "addSubview:positioned:relativeTo:", uintptr(v.clip), nsWindowBelow, uintptr(s.view))
 		release(v.clip)
 	}
-	if first != 0 && first != send(s.w.win, "firstResponder") {
+	if s.w.win != 0 && first != 0 && first != send(s.w.win, "firstResponder") {
 		send(s.w.win, "makeFirstResponder:", uintptr(first))
 	}
 }
@@ -302,7 +336,11 @@ func (s *surface) viewAt(x, y float64) *window {
 // hasKeyboard reports whether the embedded view, or a view in it, is the first
 // responder of its window.
 func (w *window) hasKeyboard() bool {
-	r := send(w.win, "firstResponder")
+	win := w.hostWin()
+	if win == 0 || w.embeddedView == 0 {
+		return false
+	}
+	r := send(win, "firstResponder")
 	return r != 0 && sendBool(r, "isKindOfClass:", uintptr(class("NSView"))) &&
 		sendBool(r, "isDescendantOf:", uintptr(w.embeddedView))
 }
@@ -310,17 +348,18 @@ func (w *window) hasKeyboard() bool {
 // TabInto gives the embedded view the keyboard as the window's key view loop
 // does.
 func (w *window) TabInto(back bool) {
+	win := w.hostWin()
 	s := w.host.surface
-	if w.closed || s == nil {
+	if w.closed || s == nil || win == 0 {
 		return
 	}
 	withPool(func() {
 		if back {
 			send(w.embeddedView, "setNextKeyView:", uintptr(s.view))
-			send(w.win, "selectKeyViewPrecedingView:", uintptr(s.view))
+			send(win, "selectKeyViewPrecedingView:", uintptr(s.view))
 		} else {
 			send(s.view, "setNextKeyView:", uintptr(w.embeddedView))
-			send(w.win, "selectKeyViewFollowingView:", uintptr(s.view))
+			send(win, "selectKeyViewFollowingView:", uintptr(s.view))
 		}
 	})
 }
@@ -331,7 +370,9 @@ func (w *window) tabOut(back bool) {
 	if s == nil || w.host.closed {
 		return
 	}
-	send(w.win, "makeFirstResponder:", uintptr(s.view))
+	if win := w.hostWin(); win != 0 {
+		send(win, "makeFirstResponder:", uintptr(s.view))
+	}
 	ev := driver.SurfaceEvent{Kind: driver.ViewTabOut, Key: driver.KeyTab, View: w}
 	if back {
 		ev.Mods = driver.ModShift
@@ -359,10 +400,12 @@ func (w *window) closeEmbeddedView() {
 	if w.closed {
 		return
 	}
+	win := w.hostWin()
+	hadKB := win != 0 && w.hasKeyboard()
 	w.closed = true
 	withPool(func() {
-		if w.hasKeyboard() && w.host.surface != nil {
-			send(w.win, "makeFirstResponder:", uintptr(w.host.surface.view))
+		if hadKB && w.host != nil && w.host.surface != nil {
+			send(win, "makeFirstResponder:", uintptr(w.host.surface.view))
 		}
 		send(w.embeddedView, "removeFromSuperview")
 		send(w.clip, "removeFromSuperview")

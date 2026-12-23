@@ -978,7 +978,8 @@ func registerSurfaceClass() {
 				s.handleDidEndLiveResize()
 			}
 		}),
-		method("viewDidChangeBackingProperties", func(self id, _ objc.SEL) {
+		method("viewDidChangeBackingProperties", func(self id, cmd objc.SEL) {
+			sendSuper(self, "EtchSurfaceView", cmd)
 			if s := b().surfaceOf(self); s != nil {
 				s.handleResize()
 			}

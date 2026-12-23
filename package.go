@@ -100,11 +100,23 @@ func fileArgs(args []string, wd string) []string {
 	if rawExts == "" {
 		return nil
 	}
-	exts := strings.Split(rawExts, ",")
+	var exts []string
+	for raw := range strings.SplitSeq(rawExts, ",") {
+		ext := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "."))
+		if ext != "" {
+			exts = append(exts, ext)
+		}
+	}
+	if len(exts) == 0 {
+		return nil
+	}
 	var files []string
 	for _, a := range args {
 		p := a
-		if u, err := url.Parse(a); err == nil && u.Scheme == "file" {
+		if u, err := url.Parse(a); err == nil && strings.EqualFold(u.Scheme, "file") {
+			if (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) || strings.ContainsRune(u.Path, 0) {
+				continue
+			}
 			p = filepath.FromSlash(u.Path)
 			if runtime.GOOS == "windows" {
 				p = strings.TrimPrefix(p, `\`)

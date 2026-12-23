@@ -157,7 +157,7 @@ func NewFlyout(opts FlyoutOptions) (*Window, error) {
 			fit.native, fit.show = (*Window).connectFit, (*Window).fitBeforeShow
 		}
 	}
-	w, err := createWindow("NewFlyout", WindowOptions{
+	return createWindow("NewFlyout", WindowOptions{
 		Width:             cmp.Or(opts.Width, 200),
 		Height:            cmp.Or(opts.Height, 200),
 		UseContentSize:    true,
@@ -173,30 +173,25 @@ func NewFlyout(opts FlyoutOptions) (*Window, error) {
 		Content:           opts.Content,
 		Hidden:            opts.Hidden,
 		Vibrancy:          opts.Vibrancy,
-	}, nil, nil, &flyoutOptions{fo, opts.Tray, fit})
-	if err != nil {
-		return nil, err
-	}
-	if opts.OnBeforeClose != nil {
-		fn := opts.OnBeforeClose
-		w.OnClose(func(e *CloseEvent) {
-			if !fn() {
-				e.PreventDefault()
-			}
-		})
-	}
-	if opts.OnClosed != nil {
-		w.OnClosed(opts.OnClosed)
-	}
-	return w, nil
+		CornerRadius:      opts.CornerRadius,
+	}, nil, nil, &flyoutOptions{
+		flyout:        fo,
+		tray:          opts.Tray,
+		fit:           fit,
+		onBeforeClose: opts.OnBeforeClose,
+		onClosed:      opts.OnClosed,
+	})
 }
 
 // flyoutOptions carries what newWindow needs of a flyout: its tray's
-// native icon is read on the main thread, and FitContent's limits.
+// native icon is read on the main thread, FitContent's limits, and close
+// callbacks registered before OnWindowCreated and Show.
 type flyoutOptions struct {
-	flyout *driver.Flyout
-	tray   *TrayAnchor
-	fit    *fitContent
+	flyout        *driver.Flyout
+	tray          *TrayAnchor
+	fit           *fitContent
+	onBeforeClose func() bool
+	onClosed      func()
 }
 
 func (o *FlyoutOptions) platform() (*driver.Flyout, error) {

@@ -288,6 +288,7 @@ func (w *window) applyPendingSize(wasMax, wasFS bool) bool {
 func (w *window) notifyToplevelStateChanges(wasMax, wasFS bool) {
 	if w.pendingAct && w.minimized {
 		w.minimized = false
+		w.syncATSPIWindow()
 		if w.h != nil && !w.closed {
 			w.h.Restored()
 		}
@@ -337,6 +338,7 @@ func (w *window) handleLayerConfigure(serial, width, height uint32) {
 }
 
 func (w *window) finishConfigure(first, resized bool) {
+	w.syncATSPIWindow()
 	w.controls.reposition()
 	if w.visible && w.controls != nil {
 		w.controls.setVisible(!w.fullscreen)
@@ -390,7 +392,11 @@ func (w *window) SetContentBounds(r driver.Rect) {
 	}
 	w.width = r.Width
 	w.height = r.Height
+	if w.hasFlyoutSpec {
+		w.flyoutSize = driver.Size{Width: r.Width, Height: r.Height}
+	}
 	w.recordNormalSize()
+	w.syncATSPIWindow()
 	if !w.resizable && !w.xdgToplevel.IsZero() {
 		w.applySizeLimits(true)
 	}

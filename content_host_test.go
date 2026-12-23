@@ -8,6 +8,7 @@ import (
 
 	"ekesti.dev/etch/internal/os/content"
 	"ekesti.dev/etch/internal/os/driver"
+	"ekesti.dev/etch/internal/os/mock"
 	"ekesti.dev/etch/internal/rt/pacing"
 )
 
@@ -535,13 +536,25 @@ func TestFlyoutOptionsUnifiedSideAlignCallbacks(t *testing.T) {
 	parent, _ := testWindow(t, WindowOptions{Hidden: true})
 	var beforeCalls, closedCalls int
 	allow := false
+	// Verify OnBeforeClose and OnClosed are already registered before
+	// App.OnWindowCreated runs (SHELL-14: zero post-show callback race).
+	var createdTriggeredClose bool
+	offCreated := App.OnWindowCreated(func(w *Window) {
+		if w.IsFlyout() && !createdTriggeredClose {
+			createdTriggeredClose = true
+			w.Close()
+		}
+	})
+	defer offCreated()
+
 	fl, err := NewFlyout(FlyoutOptions{
-		Parent:    parent,
-		Side:      AnchorRight,
-		Align:     AnchorEnd,
-		Focusable: true,
-		Shadow:    true,
-		Hidden:    true,
+		Parent:       parent,
+		Side:         AnchorRight,
+		Align:        AnchorEnd,
+		Focusable:    true,
+		Shadow:       true,
+		CornerRadius: 12,
+		Hidden:       true,
 		OnBeforeClose: func() bool {
 			beforeCalls++
 			return allow
@@ -556,13 +569,88 @@ func TestFlyoutOptionsUnifiedSideAlignCallbacks(t *testing.T) {
 	if fl.flyout.Side != driver.SideRight || fl.flyout.Align != driver.AlignEnd || !fl.flyout.Focusable {
 		t.Fatalf("driver.Flyout = %+v, want SideRight/AlignEnd/Focusable=true", fl.flyout)
 	}
-	fl.Close()
-	if beforeCalls != 1 || closedCalls != 0 || fl.IsDestroyed() {
-		t.Fatalf("expected OnBeforeClose=false to veto close: before=%d closed=%d destroyed=%v", beforeCalls, closedCalls, fl.IsDestroyed())
+	if fl.cornerRadius != 12 {
+		t.Fatalf("flyout cornerRadius = %d, want 12", fl.cornerRadius)
+	}
+	if fw := onMainValue(func() *mock.Window { mw, _ := fl.native.(*mock.Window); return mw }); fw != nil {
+		if fw.Opts.CornerRadius != 12 {
+			t.Fatalf("driver.WindowOptions.CornerRadius = %d, want 12", fw.Opts.CornerRadius)
+		}
+	}
+	if !createdTriggeredClose || beforeCalls != 1 || closedCalls != 0 || fl.IsDestroyed() {
+		t.Fatalf("expected OnBeforeClose veto during OnWindowCreated: created=%v before=%d closed=%d destroyed=%v",
+			createdTriggeredClose, beforeCalls, closedCalls, fl.IsDestroyed())
 	}
 	allow = true
 	fl.Close()
 	if beforeCalls != 2 || closedCalls != 1 || !fl.IsDestroyed() {
 		t.Fatalf("expected OnBeforeClose=true to close and invoke OnClosed: before=%d closed=%d destroyed=%v", beforeCalls, closedCalls, fl.IsDestroyed())
+	}
+}
+
+// TestOnWindowCreatedHideAndShowInactiveNotOverwritten verifies SHELL-13:
+// Hide() or ShowInactive() called from App.OnWindowCreated is not overwritten
+// by NewWindow's default Show() / settleShow().
+func TestOnWindowCreatedHideAndShowInactiveNotOverwritten(t *testing.T) {
+	t.Run("Hide", func(t *testing.T) {
+		off := App.OnWindowCreated(func(w *Window) { w.Hide() })
+		defer off()
+		w, fw := testWindow(t, WindowOptions{Width: 300, Height: 200})
+		_ = w
+		if onMainValue(func() bool { return fw.IsVisible() }) {
+			t.Fatal("window hidden in OnWindowCreated was unexpectedly shown by NewWindow")
+		}
+	})
+	t.Run("ShowInactive", func(t *testing.T) {
+		off := App.OnWindowCreated(func(w *Window) { w.ShowInactive() })
+		defer off()
+		_, fw := testWindow(t, WindowOptions{Width: 300, Height: 200})
+		if !onMainValue(func() bool { return fw.IsVisible() }) {
+			t.Fatal("window shown inactive in OnWindowCreated is not visible")
+		}
+		if onMainValue(func() bool { return fw.IsFocused() }) {
+			t.Fatal("window shown inactive in OnWindowCreated was unexpectedly focused by Show()")
+		}
+	})
+}
+
+// TestFitWorkAreaUsesAnchorDisplay verifies SHELL-23: fitWorkArea resolves the
+// target display from the updated parent anchor rather than stale pre-move
+// flyout bounds.
+func TestFitWorkAreaUsesAnchorDisplay(t *testing.T) {
+	setDisplays(t,
+		driver.Display{ID: 1, Primary: true, Bounds: driver.Rect{X: 0, Y: 0, Width: 1440, Height: 900}, WorkArea: driver.Rect{X: 0, Y: 25, Width: 1440, Height: 875}, ScaleFactor: 1},
+		driver.Display{ID: 2, Bounds: driver.Rect{X: 1440, Y: 0, Width: 1920, Height: 1080}, WorkArea: driver.Rect{X: 1440, Y: 0, Width: 1920, Height: 1040}, ScaleFactor: 1},
+	)
+
+	parent, fp := testWindow(t, WindowOptions{Hidden: true, Position: &Point{X: 100, Y: 100}, Width: 400, Height: 300})
+	onMain(func() { fp.SetBounds(driver.Rect{X: 100, Y: 100, Width: 400, Height: 300}) })
+	fl, err := NewFlyout(FlyoutOptions{
+		Parent:     parent,
+		Anchor:     Rectangle{X: 10, Y: 10, Width: 20, Height: 20},
+		Width:      120,
+		Height:     80,
+		FitContent: true,
+		Hidden:     true,
+	})
+	if err != nil {
+		t.Fatalf("NewFlyout: %v", err)
+	}
+	t.Cleanup(func() { fl.Destroy() })
+
+	// Flyout bounds stay on display 1, while parent+anchor move onto display 2.
+	onMain(func() {
+		fp.SetBounds(driver.Rect{X: 1600, Y: 100, Width: 400, Height: 300})
+		fl.flyout.Anchor = driver.Rect{X: 50, Y: 50, Width: 40, Height: 20}
+	})
+	w, h := onMainValue(func() (r [2]int) {
+		r[0], r[1] = fl.fitWorkArea()
+		return r
+	})[0], onMainValue(func() (r [2]int) {
+		r[0], r[1] = fl.fitWorkArea()
+		return r
+	})[1]
+	if w != 1920 || h != 1040 {
+		t.Fatalf("fitWorkArea = %dx%d, want display 2 work area 1920x1040", w, h)
 	}
 }

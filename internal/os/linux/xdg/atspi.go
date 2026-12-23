@@ -31,6 +31,7 @@ const (
 	atspiEditTextIface = "org.a11y.atspi.EditableText"
 	atspiValueIface    = "org.a11y.atspi.Value"
 	atspiEventObjIface = "org.a11y.atspi.Event.Object"
+	atspiEventWinIface = "org.a11y.atspi.Event.Window"
 
 	atspiAppRootPath = dbus.ObjectPath("/org/a11y/atspi/accessible/root")
 	atspiPrefix      = "/org/a11y/atspi/accessible/etch"
@@ -40,6 +41,11 @@ const (
 type atspiWindow struct {
 	id         uint64
 	title      string
+	width      int
+	height     int
+	focused    bool
+	visible    bool
+	minimized  bool
 	tree       *driver.AccessTree
 	byID       map[uint64]int
 	childrenOf map[uint64][]uint64 // 0 = window root's direct children
@@ -430,6 +436,87 @@ func (a *ATSPI) UnregisterWindow(winID uint64) {
 	if conn != nil && idx >= 0 {
 		a.emitObjectEvent(conn, atspiAppRootPath, "ChildrenChanged", "remove", int32(idx), 0,
 			dbus.MakeVariant(atspiRef{BusName: busName, Path: a.windowPath(winID)}))
+	}
+}
+
+// SetWindowTitle updates the accessible name of winID and emits
+// Object:PropertyChange:accessible-name when changed.
+func (a *ATSPI) SetWindowTitle(winID uint64, title string) {
+	a.mu.Lock()
+	w := a.windows[winID]
+	if w == nil || w.title == title {
+		a.mu.Unlock()
+		return
+	}
+	w.title = title
+	conn := a.conn
+	a.mu.Unlock()
+
+	if conn != nil {
+		a.emitObjectEvent(conn, a.windowPath(winID), "PropertyChange", "accessible-name", 0, 0, dbus.MakeVariant(title))
+	}
+}
+
+// SetWindowBounds records the window frame's logical size for AT-SPI2 Component
+// GetExtents and GetSize queries.
+func (a *ATSPI) SetWindowBounds(winID uint64, width, height int) {
+	a.mu.Lock()
+	if w := a.windows[winID]; w != nil {
+		w.width = max(width, 0)
+		w.height = max(height, 0)
+	}
+	a.mu.Unlock()
+}
+
+// SetWindowState updates winID's active/visible/iconified state and emits
+// AT-SPI2 window and state-changed signals outside a.mu.
+func (a *ATSPI) SetWindowState(winID uint64, focused, visible, minimized bool) {
+	a.mu.Lock()
+	w := a.windows[winID]
+	if w == nil {
+		a.mu.Unlock()
+		return
+	}
+	prevActive := w.focused && w.visible && !w.minimized
+	prevVisible := w.visible && !w.minimized
+	prevMinimized := w.minimized
+	w.focused = focused
+	w.visible = visible
+	w.minimized = minimized
+	active := w.focused && w.visible && !w.minimized
+	nowVisible := w.visible && !w.minimized
+	title := w.title
+	conn := a.conn
+	a.mu.Unlock()
+
+	if conn == nil {
+		return
+	}
+	path := a.windowPath(winID)
+	if active != prevActive {
+		v := int32(0)
+		winMember := "Deactivate"
+		if active {
+			v = 1
+			winMember = "Activate"
+		}
+		a.emitObjectEvent(conn, path, "StateChanged", "active", v, 0, dbus.MakeVariant(int32(0)))
+		_ = conn.Emit(path, atspiEventWinIface+"."+winMember, "", int32(0), int32(0), dbus.MakeVariant(title), map[string]dbus.Variant{})
+	}
+	if nowVisible != prevVisible {
+		v := int32(0)
+		if nowVisible {
+			v = 1
+		}
+		a.emitObjectEvent(conn, path, "StateChanged", "visible", v, 0, dbus.MakeVariant(int32(0)))
+		a.emitObjectEvent(conn, path, "StateChanged", "showing", v, 0, dbus.MakeVariant(int32(0)))
+	}
+	if minimized != prevMinimized {
+		v := int32(0)
+		if minimized {
+			v = 1
+		}
+		a.emitObjectEvent(conn, path, "StateChanged", "iconified", v, 0, dbus.MakeVariant(int32(0)))
 	}
 }
 

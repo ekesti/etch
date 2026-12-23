@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -119,7 +120,8 @@ func (a *ATSPI) exportRoot(conn *dbus.Conn) error {
 			"GetActions":           "GetActions",
 		}},
 		{atspiTextIface, sameNameMethods(
-			"GetText", "GetCharacterCount", "GetCaretOffset", "SetCaretOffset",
+			"GetText", "GetStringAtOffset", "GetTextAtOffset", "GetCharacterAtOffset",
+			"GetCharacterCount", "GetCaretOffset", "SetCaretOffset",
 			"GetNSelections", "GetSelection", "SetSelection",
 			"GetCharacterExtents", "GetRangeExtents",
 		)},
@@ -230,7 +232,7 @@ func (s *atspiSubtree) GetState(msg dbus.Message) ([]uint32, *dbus.Error) {
 		return []uint32{0, 0}, nil
 	}
 	if n == nil {
-		return atspiStatesBitset(driver.RoleGroup, 0, false, true, driver.PopupNone, driver.AutoCompleteNone), nil
+		return atspiFrameStatesBitset(w.focused, w.visible, w.minimized), nil
 	}
 	focused := w.tree != nil && w.tree.Focus == n.ID
 	return atspiStatesBitset(n.Role, n.States, focused, false, n.HasPopup, n.AutoComplete), nil
@@ -438,9 +440,12 @@ func (s *atspiSubtree) PropGetAll(msg dbus.Message, iface string) (map[string]db
 func (s *atspiSubtree) GetExtents(msg dbus.Message, coordType uint32) (atspiRect, *dbus.Error) {
 	s.a.mu.RLock()
 	defer s.a.mu.RUnlock()
-	_, n, _, ok := s.lookupLocked(msg)
-	if !ok || n == nil {
+	w, n, _, ok := s.lookupLocked(msg)
+	if !ok {
 		return atspiRect{}, nil
+	}
+	if n == nil {
+		return atspiRect{X: 0, Y: 0, W: int32(w.width), H: int32(w.height)}, nil
 	}
 	return atspiRect{X: int32(n.Bounds.X), Y: int32(n.Bounds.Y), W: int32(n.Bounds.W), H: int32(n.Bounds.H)}, nil
 }
@@ -635,6 +640,153 @@ func (s *atspiSubtree) GetText(msg dbus.Message, start, end int32) (string, *dbu
 		return "", nil
 	}
 	return string(runes[start:end]), nil
+}
+
+// AT-SPI2 Text granularity constants (AtspiTextGranularity).
+const (
+	atspiGranularityChar      uint32 = 0
+	atspiGranularityWord      uint32 = 1
+	atspiGranularitySentence  uint32 = 2
+	atspiGranularityLine      uint32 = 3
+	atspiGranularityParagraph uint32 = 4
+)
+
+// AT-SPI2 legacy boundary constants (AtspiTextBoundaryType).
+const (
+	atspiBoundaryChar          uint32 = 0
+	atspiBoundaryWordStart     uint32 = 1
+	atspiBoundaryWordEnd       uint32 = 2
+	atspiBoundarySentenceStart uint32 = 3
+	atspiBoundarySentenceEnd   uint32 = 4
+	atspiBoundaryLineStart     uint32 = 5
+	atspiBoundaryLineEnd       uint32 = 6
+)
+
+func atspiWordClass(r rune) uint8 {
+	switch {
+	case unicode.IsSpace(r):
+		return 0
+	case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_':
+		return 1
+	default:
+		return 2
+	}
+}
+
+func atspiIsSentenceEnd(r rune) bool {
+	return r == '.' || r == '!' || r == '?'
+}
+
+func atspiStringAtOffset(text string, offset int, granularity uint32) (string, int32, int32) {
+	runes := []rune(text)
+	n := len(runes)
+	if n == 0 || offset < 0 || offset >= n {
+		return "", 0, 0
+	}
+	switch granularity {
+	case atspiGranularityChar:
+		return string(runes[offset : offset+1]), int32(offset), int32(offset + 1)
+	case atspiGranularityWord:
+		cls := atspiWordClass(runes[offset])
+		start, end := offset, offset+1
+		for start > 0 && atspiWordClass(runes[start-1]) == cls {
+			start--
+		}
+		for end < n && atspiWordClass(runes[end]) == cls {
+			end++
+		}
+		return string(runes[start:end]), int32(start), int32(end)
+	case atspiGranularitySentence:
+		start := offset
+		for start > 0 {
+			if runes[start-1] == '\n' {
+				break
+			}
+			// Sentence starts after sentence-ending punctuation followed by whitespace.
+			if start >= 2 && unicode.IsSpace(runes[start-1]) && atspiIsSentenceEnd(runes[start-2]) && !unicode.IsSpace(runes[start]) {
+				break
+			}
+			start--
+		}
+		end := offset
+		for end < n {
+			if runes[end] == '\n' {
+				if end == offset {
+					end++
+				}
+				break
+			}
+			if atspiIsSentenceEnd(runes[end]) {
+				end++
+				for end < n && atspiIsSentenceEnd(runes[end]) {
+					end++
+				}
+				break
+			}
+			end++
+		}
+		if end <= start {
+			end = min(start+1, n)
+		}
+		return string(runes[start:end]), int32(start), int32(end)
+	case atspiGranularityLine, atspiGranularityParagraph:
+		start := offset
+		for start > 0 && runes[start-1] != '\n' {
+			start--
+		}
+		end := offset
+		for end < n && runes[end] != '\n' {
+			end++
+		}
+		if end < n && runes[end] == '\n' {
+			end++
+		}
+		return string(runes[start:end]), int32(start), int32(end)
+	default:
+		return string(runes[offset : offset+1]), int32(offset), int32(offset + 1)
+	}
+}
+
+func (s *atspiSubtree) GetStringAtOffset(msg dbus.Message, offset int32, granularity uint32) (string, int32, int32, *dbus.Error) {
+	s.a.mu.RLock()
+	defer s.a.mu.RUnlock()
+	_, n, _, ok := s.lookupLocked(msg)
+	if !ok || n == nil {
+		return "", 0, 0, nil
+	}
+	str, start, end := atspiStringAtOffset(n.Value, int(offset), granularity)
+	return str, start, end, nil
+}
+
+func (s *atspiSubtree) GetTextAtOffset(msg dbus.Message, offset int32, boundaryType uint32) (string, int32, int32, *dbus.Error) {
+	var gran uint32
+	switch boundaryType {
+	case atspiBoundaryChar:
+		gran = atspiGranularityChar
+	case atspiBoundaryWordStart, atspiBoundaryWordEnd:
+		gran = atspiGranularityWord
+	case atspiBoundarySentenceStart, atspiBoundarySentenceEnd:
+		gran = atspiGranularitySentence
+	case atspiBoundaryLineStart, atspiBoundaryLineEnd:
+		gran = atspiGranularityLine
+	default:
+		gran = atspiGranularityChar
+	}
+	return s.GetStringAtOffset(msg, offset, gran)
+}
+
+func (s *atspiSubtree) GetCharacterAtOffset(msg dbus.Message, offset int32) (int32, *dbus.Error) {
+	s.a.mu.RLock()
+	defer s.a.mu.RUnlock()
+	_, n, _, ok := s.lookupLocked(msg)
+	if !ok || n == nil || offset < 0 {
+		return 0, nil
+	}
+	runes := []rune(n.Value)
+	if int(offset) >= len(runes) {
+		return 0, nil
+	}
+	return int32(runes[offset]), nil
 }
 
 func (s *atspiSubtree) GetCharacterCount(msg dbus.Message) (int32, *dbus.Error) {

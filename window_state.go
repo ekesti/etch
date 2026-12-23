@@ -36,6 +36,7 @@ var windowStates struct {
 	loaded bool
 	byKey  map[string]WindowState
 	dirty  bool
+	rev    uint64
 	// cleared: App.ClearWindowStates dropped the states, and the windows
 	// capture none for the rest of the run.
 	cleared   bool
@@ -85,11 +86,16 @@ func saveWindowStates() {
 		return
 	}
 	snap := maps.Clone(windowStates.byKey)
+	snapRev := windowStates.rev
 	windowStates.mu.Unlock()
 
 	err := App.windowStateStore().SaveWindowStates(snap)
 	windowStates.mu.Lock()
-	windowStates.dirty = err != nil
+	if err != nil {
+		windowStates.dirty = true
+	} else if windowStates.rev == snapRev {
+		windowStates.dirty = false
+	}
 	windowStates.mu.Unlock()
 }
 
@@ -100,11 +106,17 @@ func clearWindowStates() error {
 	windowStates.mu.Lock()
 	windowStates.loaded, windowStates.cleared = true, true
 	windowStates.byKey = map[string]WindowState{}
+	windowStates.rev++
+	snapRev := windowStates.rev
 	windowStates.mu.Unlock()
 
 	err := App.windowStateStore().SaveWindowStates(map[string]WindowState{})
 	windowStates.mu.Lock()
-	windowStates.dirty = err != nil
+	if err != nil {
+		windowStates.dirty = true
+	} else if windowStates.rev == snapRev {
+		windowStates.dirty = false
+	}
 	windowStates.mu.Unlock()
 	return err
 }
@@ -159,6 +171,9 @@ func (f stateFile) SaveWindowStates(states map[string]WindowState) error {
 	if err != nil {
 		return err
 	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
 	return appfile.Write(path, func(w io.Writer) error {
 		return json.MarshalWrite(w, states, jsontext.WithIndent("  "))
 	})
@@ -210,7 +225,12 @@ func restoreWindowStateFrom(st WindowState, p *driver.WindowOptions, b driver.Ba
 	}
 	for _, d := range displays {
 		if d.Primary {
-			p.Width, p.Height = min(r.Width, d.WorkArea.Width), min(r.Height, d.WorkArea.Height)
+			if d.WorkArea.Width > 0 {
+				p.Width = min(r.Width, d.WorkArea.Width)
+			}
+			if d.WorkArea.Height > 0 {
+				p.Height = min(r.Height, d.WorkArea.Height)
+			}
 		}
 	}
 	p.Center = true
@@ -244,8 +264,11 @@ func displayOf(r Rectangle, displays []driver.Display) (driver.Rect, bool) {
 }
 
 // initState records the state of a window just created with the options
-// p. A window that starts maximized or full screen has not shown its normal
-// bounds yet, so they are the requested ones.
+// p. A window restored from an existing valid state keeps it untouched until
+// shown (preventing async fullscreen/maximized transitions on macOS/Wayland
+// from clobbering saved flags before Show). A brand-new window that starts
+// maximized or full screen has not shown its normal bounds yet, so they are
+// the requested ones.
 func (w *Window) initState(p *driver.WindowOptions) {
 	if w.stateKey == "" {
 		return
@@ -255,9 +278,13 @@ func (w *Window) initState(p *driver.WindowOptions) {
 		windowStates.mu.Unlock()
 		return
 	}
-	_, ok := windowStates.byKey[w.stateKey]
+	prev, ok := windowStates.byKey[w.stateKey]
 	windowStates.mu.Unlock()
-	if !ok && (p.Maximized || p.FullScreen) {
+	if ok && prev.Width > 0 && prev.Height > 0 {
+		w.restoredState = true
+		return
+	}
+	if p.Maximized || p.FullScreen {
 		st := requestedState(p)
 		windowStates.mu.Lock()
 		if !windowStates.cleared {
@@ -265,6 +292,7 @@ func (w *Window) initState(p *driver.WindowOptions) {
 				windowStates.byKey = map[string]WindowState{}
 			}
 			windowStates.byKey[w.stateKey] = st
+			windowStates.rev++
 			windowStates.dirty = true
 		}
 		windowStates.mu.Unlock()
@@ -306,6 +334,9 @@ func (w *Window) captureState() {
 	if w.stateKey == "" || n == nil {
 		return
 	}
+	if w.restoredState && !w.shown {
+		return
+	}
 	windowStates.mu.Lock()
 	cleared := windowStates.cleared
 	windowStates.mu.Unlock()
@@ -331,18 +362,24 @@ func (w *Window) captureState() {
 				windowStates.byKey = map[string]WindowState{}
 			}
 			windowStates.byKey[w.stateKey] = st
+			windowStates.rev++
 			windowStates.dirty = true
 		}
 	}
 	windowStates.mu.Unlock()
 }
 
-// captureWindowState takes the current state from n into st. A maximized,
-// full screen or minimized window keeps st's normal bounds, and so does
-// one whose bounds or pixels the system does not give.
+// captureWindowState takes the current state from n into st. A minimized
+// window preserves both its normal bounds and pre-minimize Maximized/FullScreen
+// flags (on Windows IsZoomed is false while IsIconic is true). A maximized or
+// full screen window keeps st's normal bounds, and so does one whose bounds or
+// pixels the system does not give.
 func captureWindowState(st WindowState, n driver.Window) WindowState {
+	if n.IsMinimized() {
+		return st
+	}
 	st.Maximized, st.FullScreen = n.IsMaximized(), n.IsFullScreen()
-	if st.Maximized || st.FullScreen || n.IsMinimized() {
+	if st.Maximized || st.FullScreen {
 		return st
 	}
 	b := n.Bounds()
@@ -367,7 +404,9 @@ func (w *Window) closeState() {
 		w.stateTimer.Stop()
 		w.stateTimer = nil
 	}
-	w.captureState()
+	if !w.restoredState || w.shown {
+		w.captureState()
+	}
 	windowStates.mu.Lock()
 	deferred := windowStates.deferSave
 	windowStates.mu.Unlock()

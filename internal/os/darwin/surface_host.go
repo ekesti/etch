@@ -188,16 +188,19 @@ func (s *surface) ensureMetalLayer() uintptr {
 	return uintptr(s.metal)
 }
 
-// syncMetalGeometry updates the dedicated CAMetalLayer's frame and backing
-// scale synchronously inside a non-animated Core Animation transaction.
+// syncMetalGeometry updates the dedicated CAMetalLayer and/or overlay root
+// layer's frame and backing scale synchronously inside a non-animated Core
+// Animation transaction (including software surfaces where s.metal == 0).
 func (s *surface) syncMetalGeometry() {
-	if s.metal == 0 || s.view == 0 {
+	if s.view == 0 || (s.metal == 0 && s.overlayRoot == 0) {
 		return
 	}
 	send(class("CATransaction"), "begin")
 	send(class("CATransaction"), "setDisableActions:", 1)
-	msgSetRect(s.metal, sel("setFrame:"), msgRect(s.view, sel("bounds")))
-	msgSetFloat(s.metal, sel("setContentsScale:"), s.scale())
+	if s.metal != 0 {
+		msgSetRect(s.metal, sel("setFrame:"), msgRect(s.view, sel("bounds")))
+		msgSetFloat(s.metal, sel("setContentsScale:"), s.scale())
+	}
 	s.syncOverlayRootGeometry()
 	send(class("CATransaction"), "commit")
 }

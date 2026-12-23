@@ -89,7 +89,28 @@ func captureDevReloadSnapshot() devReloadSnapshot {
 				continue
 			}
 			key := devWindowKey(w)
-			st := captureWindowState(WindowState{}, w.native)
+			var prev WindowState
+			if w.stateKey != "" {
+				windowStates.mu.Lock()
+				prev = windowStates.byKey[w.stateKey]
+				windowStates.mu.Unlock()
+			}
+			st := captureWindowState(prev, w.native)
+			// Preserve maximized/fullscreen windows that have no prior normal
+			// bounds, but never fall back to Bounds() while minimized because
+			// Win32 GetWindowRect returns iconic (-32000, -32000) coordinates.
+			if (st.Width <= 0 || st.Height <= 0) && !w.native.IsMinimized() {
+				b := w.native.Bounds()
+				if b.Width > 0 && b.Height > 0 {
+					st.X, st.Y, st.Width, st.Height = b.X, b.Y, b.Width, b.Height
+					if nw, ok := w.native.(driver.WindowStateWindow); ok {
+						px := nw.WindowStateBounds()
+						if px.Width > 0 && px.Height > 0 {
+							st.PixelX, st.PixelY, st.PixelWidth, st.PixelHeight = px.X, px.Y, px.Width, px.Height
+						}
+					}
+				}
+			}
 			if st.Width > 0 && st.Height > 0 {
 				snap.Windows[key] = st
 				if vaultBackend != nil {
@@ -182,10 +203,12 @@ func handleDevWindowsCommand(args []string) (any, error) {
 			if target == nil {
 				return
 			}
-			b := target.native.Bounds()
-			b.Width = width
-			b.Height = height
-			target.native.SetBounds(b)
+			if !target.setFlyoutSize(width, height) {
+				b := target.native.Bounds()
+				b.Width = width
+				b.Height = height
+				target.native.SetBounds(b)
+			}
 			out = []devWindowInfo{devWindowSnapshot(target)}
 		})
 	})

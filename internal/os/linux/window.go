@@ -118,6 +118,9 @@ type window struct {
 	lastIMEAnc       int
 	hasLastIMESurr   bool
 	dropFormats      []transfer.Format
+	flyoutSpec       driver.Flyout
+	hasFlyoutSpec    bool
+	flyoutSize       driver.Size
 	popupParent      *window
 	idleTimer        *wlloop.Timer
 	idleTimerFn      func()
@@ -234,6 +237,10 @@ func (b *Backend) NewWindow(opts *driver.WindowOptions, h driver.WindowHandler) 
 		cursor:      driver.CursorDefault,
 		outputs:     map[uint32]bool{},
 	}
+	if opts.Flyout != nil {
+		w.flyoutSpec = *opts.Flyout
+		w.hasFlyoutSpec = true
+	}
 	if opts.StateBounds != nil && opts.StateBounds.Width > 0 && opts.StateBounds.Height > 0 {
 		w.width = opts.StateBounds.Width
 		w.height = opts.StateBounds.Height
@@ -336,9 +343,18 @@ func (w *window) registerAccessibility() {
 	w.b.atspi.RegisterWindow(w.id, w.title, func(ev driver.SurfaceEvent) {
 		w.send(ev)
 	})
+	w.syncATSPIWindow()
 	if w.b.atspi.Enabled() {
 		w.send(driver.SurfaceEvent{Kind: driver.AccessibilityOn})
 	}
+}
+
+func (w *window) syncATSPIWindow() {
+	if w == nil || w.closed || w.b == nil || w.b.atspi == nil {
+		return
+	}
+	w.b.atspi.SetWindowBounds(w.id, w.width, w.height)
+	w.b.atspi.SetWindowState(w.id, w.focused, w.visible, w.minimized)
 }
 
 func (w *window) Close() { w.close(true) }
@@ -529,6 +545,7 @@ func (w *window) setFocused(focused bool) {
 	}
 	wasActive := w.b.hasFocusedWindow()
 	w.focused = focused
+	w.syncATSPIWindow()
 	w.csdBar.render()
 	if w.h != nil {
 		if focused {
@@ -549,7 +566,7 @@ func (w *window) setFocused(focused bool) {
 			}
 		}
 	}
-	if !focused && !w.closed && w.opts != nil && w.opts.Flyout != nil && w.opts.Flyout.Focusable && w.role == roleToplevel {
+	if !focused && !w.closed && w.hasFlyoutSpec && w.flyoutSpec.Focusable && w.role == roleToplevel {
 		if w.h == nil || w.h.ShouldClose() {
 			w.Close()
 		}
@@ -601,7 +618,13 @@ func (w *window) Surface() driver.Surface {
 
 func (w *window) SetTitle(title string) {
 	w.title = title
-	if w.closed || w.xdgToplevel.IsZero() {
+	if w.closed {
+		return
+	}
+	if w.b.atspi != nil {
+		w.b.atspi.SetWindowTitle(w.id, title)
+	}
+	if w.xdgToplevel.IsZero() {
 		return
 	}
 	_ = w.xdgToplevel.SetTitle(title)

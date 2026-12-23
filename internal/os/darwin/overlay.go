@@ -113,13 +113,16 @@ func (s *surface) SyncOverlays(layers []driver.OverlayLayer) bool {
 		nowCA := caCurrentMediaTime()
 
 		for i, ol := range layers {
+			if _, dup := s.overlays[ol.ID]; dup {
+				break
+			}
 			ov := &darwinOverlay{}
 			parent := s.overlayRoot
 			localX, localY := ol.Rect.X, ol.Rect.Y
 			if ol.HasClip {
 				cl := send(class("CALayer"), "layer")
 				if cl == 0 {
-					continue
+					break
 				}
 				send(cl, "setGeometryFlipped:", 1)
 				send(cl, "setMasksToBounds:", 1)
@@ -140,7 +143,7 @@ func (s *surface) SyncOverlays(layers []driver.OverlayLayer) bool {
 			layer := send(class("CALayer"), "layer")
 			if layer == 0 {
 				ov.removeAndRelease()
-				continue
+				break
 			}
 			anchorX := float64(ol.AnchorX)
 			anchorY := float64(ol.AnchorY)

@@ -1,11 +1,13 @@
 package shell
 
 import (
+	"encoding/json/v2"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"testing"
 
 	"ekesti.dev/etch"
@@ -224,5 +226,55 @@ func TestRecentDocsWithoutHostAppPath(t *testing.T) {
 	// Must not panic when sys/paths was never imported.
 	if docs := RecentDocuments(); len(docs) != 0 {
 		t.Fatalf("RecentDocuments = %v, want empty", docs)
+	}
+}
+
+// TestRecentDocsConcurrentAddAndClearMatchesFinalState verifies SYS-14:
+// concurrent AddRecentDocument and ClearRecentDocuments serialize disk writes
+// against final in-memory state so cleared/older lists are never resurrected.
+func TestRecentDocsConcurrentAddAndClearMatchesFinalState(t *testing.T) {
+	testRecent(t)
+	dir := t.TempDir()
+	var docPaths []string
+	for i := range 8 {
+		p := filepath.Join(dir, fmt.Sprintf("doc-%d.txt", i))
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		docPaths = append(docPaths, p)
+	}
+
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			if n%3 == 0 {
+				_ = ClearRecentDocuments()
+			} else {
+				_ = AddRecentDocument(docPaths[n%len(docPaths)])
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	recentDocs.Lock()
+	mem := slices.Clone(recentDocs.paths)
+	recentDocs.Unlock()
+
+	f, err := recentFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var onDisk []string
+	if err := json.Unmarshal(data, &onDisk); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(onDisk, mem) {
+		t.Fatalf("on-disk recent docs %q diverged from final in-memory state %q", onDisk, mem)
 	}
 }

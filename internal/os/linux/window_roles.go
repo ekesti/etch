@@ -62,8 +62,8 @@ func (w *window) initRole() error {
 	if err := w.initXdgSurface(); err != nil {
 		return err
 	}
-	if w.opts.Flyout != nil {
-		return w.createPopup(*w.opts.Flyout, true)
+	if w.hasFlyoutSpec {
+		return w.createPopup(w.flyoutSpec, true)
 	}
 	return w.createToplevel()
 }
@@ -217,10 +217,10 @@ func isAncestorOf(cand, target *window) bool {
 // chain (including sibling/descendant branches under parent) in deepest-first
 // order so parent and its ancestors stay intact and xdg_popup destruction
 // obeys LIFO stack order.
-func (w *window) closeConflictingPopups(parent *window) {
+func (b *Backend) closeConflictingPopups(exclude, parent *window) {
 	var victims []*window
-	for _, other := range w.b.windows {
-		if other == w || other.closed || other.xdgPopup.IsZero() {
+	for _, other := range b.windows {
+		if other == exclude || other.closed || other.xdgPopup.IsZero() {
 			continue
 		}
 		if isAncestorOf(other, parent) {
@@ -256,7 +256,7 @@ func (w *window) createPopup(f driver.Flyout, allowToplevelFallback bool) error 
 	}
 	w.b.abortActivePopup()
 	if f.Focusable {
-		w.closeConflictingPopups(parent)
+		w.b.closeConflictingPopups(w, parent)
 	}
 	// Re-check parent after dismissing conflicting popups in case a Close callback
 	// closed or unmapped the parent surface.
@@ -419,17 +419,55 @@ func (w *window) CanRepositionFlyout() bool {
 }
 
 func (w *window) PlaceFlyout(f driver.Flyout, size driver.Size) {
-	if w.closed || w.xdgPopup.IsZero() || w.xdgPopup.Version() < xdgPopupRepositionMinVersion {
+	if w.closed {
 		return
 	}
+	// Persist the updated flyout spec and requested size before checking popup
+	// mapping/version so hidden remaps, v<3 compositors, tray toplevel flyouts,
+	// and devhost IPC callers all honor the latest placement and dimensions.
+	// Never mutate w.flyoutSpec with parent.csdHeight() (add CSD offset only on
+	// a local copy before building the positioner so repeated calls do not drift).
+	w.flyoutSpec = f
+	w.hasFlyoutSpec = true
+	if size.Width > 0 && size.Height > 0 {
+		w.flyoutSize = size
+	}
+	if w.role == roleToplevel {
+		if size.Width > 0 && size.Height > 0 {
+			w.SetContentBounds(driver.Rect{Width: size.Width, Height: size.Height})
+		}
+		return
+	}
+	if w.role != rolePopup {
+		return
+	}
+	if w.xdgPopup.IsZero() {
+		if w.flyoutSize.Width > 0 && w.flyoutSize.Height > 0 {
+			w.width = w.flyoutSize.Width
+			w.height = w.flyoutSize.Height
+			w.recordNormalSize()
+		}
+		return
+	}
+	if w.xdgPopup.Version() < xdgPopupRepositionMinVersion {
+		// Keep live w.width/w.height aligned with the mapped buffer on v1/v2
+		// compositors; w.flyoutSize is applied on the next completeRemap.
+		return
+	}
+	// Do not mutate w.width/w.height on a live mapped v3+ xdg_popup before
+	// xdg_popup.reposition; let the compositor's xdg_popup.configure drive
+	// applyPendingSize so resized==true triggers Resized() + SurfaceResize.
 	reqW, reqH := w.width, w.height
 	if size.Width > 0 && size.Height > 0 {
 		reqW, reqH = size.Width, size.Height
+	} else if w.flyoutSize.Width > 0 && w.flyoutSize.Height > 0 {
+		reqW, reqH = w.flyoutSize.Width, w.flyoutSize.Height
 	}
+	local := f
 	if parent := w.parentWindow(); parent != nil {
-		f.Anchor.Y += parent.csdHeight()
+		local.Anchor.Y += parent.csdHeight()
 	}
-	pos, err := w.b.buildPositioner(f, reqW, reqH)
+	pos, err := w.b.buildPositioner(local, reqW, reqH)
 	if err != nil {
 		return
 	}
@@ -479,6 +517,7 @@ func (w *window) show(activate bool) {
 	w.visible = true
 	w.appHid = false
 	w.b.appHidden = false
+	w.syncATSPIWindow()
 	if !w.unmapSync.IsZero() {
 		// Wait for the compositor to process the preceding unmap commit before
 		// sending the remap commit, avoiding stale-configure protocol errors.
@@ -531,7 +570,12 @@ func (w *window) completeRemap(activate, roundtrip bool) {
 			w.replayLayerState(w.wantsLayerKeyboard(activate))
 		}
 	case rolePopup:
-		if w.opts != nil && w.opts.Flyout != nil && w.xdgPopup.IsZero() {
+		if w.hasFlyoutSpec && w.xdgPopup.IsZero() {
+			if w.flyoutSize.Width > 0 && w.flyoutSize.Height > 0 {
+				w.width = w.flyoutSize.Width
+				w.height = w.flyoutSize.Height
+				w.recordNormalSize()
+			}
 			createdXdg := false
 			if w.xdgSurface.IsZero() {
 				if err := w.initXdgSurface(); err != nil {
@@ -540,7 +584,7 @@ func (w *window) completeRemap(activate, roundtrip bool) {
 				}
 				createdXdg = true
 			}
-			if err := w.createPopup(*w.opts.Flyout, false); err != nil {
+			if err := w.createPopup(w.flyoutSpec, false); err != nil {
 				if createdXdg {
 					destroyProtocolObject(&w.xdgSurface)
 				}
@@ -584,6 +628,7 @@ func (w *window) Hide() {
 
 	w.visible = false
 	w.pendingShow = false
+	w.syncATSPIWindow()
 	w.dropPendingShm()
 	w.shmState.reset()
 	w.invalidateAppliedSurfaceState()
@@ -673,6 +718,7 @@ func (w *window) Minimize() {
 	}
 	wasMin := w.minimized
 	w.minimized = true
+	w.syncATSPIWindow()
 	_ = w.xdgToplevel.SetMinimized()
 	w.b.flush()
 	if !wasMin && w.h != nil && !w.closed {

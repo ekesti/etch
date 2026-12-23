@@ -120,9 +120,10 @@ func (w *window) flyoutMessage(m uint32, wp, lp uintptr) (uintptr, bool) {
 		}
 	case wmActivate:
 		if loword(wp) == waInactive && w.flyout.Focusable {
+			next := w.b.windows[lp]
 			// Unless the window activated is a flyout or a window of
 			// its own, or one is modal to it.
-			for x := w.b.windows[lp]; x != nil; x = x.parent {
+			for x := next; x != nil; x = x.parent {
 				if x == w {
 					return 0, false
 				}
@@ -130,17 +131,24 @@ func (w *window) flyoutMessage(m uint32, wp, lp uintptr) (uintptr, bool) {
 			if w.hasModal() {
 				return 0, false
 			}
-			w.ownersInactive(w.b.windows[lp])
-			// A press on its own tray icon, which activates the taskbar:
-			// the icon's click toggles it.
-			if t, ok := w.flyout.Tray.(*tray); ok {
-				var pt point
-				procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-				if r, shows := t.rect(); shows && pt.X >= r.Left && pt.X < r.Right && pt.Y >= r.Top && pt.Y < r.Bottom {
-					return 0, false
+			w.ownersInactive(next)
+			chain := w.flyoutDismissChain(next)
+			var pt point
+			havePt := false
+			for _, cur := range chain {
+				// A press on a flyout's own tray icon activates the taskbar;
+				// the icon's click toggles it directly, so stop before cur.
+				if t, ok := cur.flyout.Tray.(*tray); ok {
+					if !havePt {
+						procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+						havePt = true
+					}
+					if r, shows := t.rect(); shows && pt.X >= r.Left && pt.X < r.Right && pt.Y >= r.Top && pt.Y < r.Bottom {
+						break
+					}
 				}
+				postMessage(cur.hwnd, wmAppDismiss, 0, 0)
 			}
-			postMessage(w.hwnd, wmAppDismiss, 0, 0)
 		}
 	case wmAppDismiss:
 		w.dismissFlyout()
@@ -211,10 +219,38 @@ func (w *window) hasModal() bool {
 	return false
 }
 
+// flyoutDismissChain returns the focusable flyouts to dismiss in child-to-parent
+// order when activation leaves w for next, stopping before non-flyouts, closed
+// flyouts, modal-blocked flyouts, or any ancestor of next.
+func (w *window) flyoutDismissChain(next *window) []*window {
+	var chain []*window
+	for cur := w; cur != nil && cur.opts.Flyout != nil && cur.flyout.Focusable; cur = cur.parent {
+		if cur.closed || cur.hasModal() {
+			break
+		}
+		isNextAncestor := false
+		for n := next; n != nil; n = n.parent {
+			if n == cur {
+				isNextAncestor = true
+				break
+			}
+		}
+		if isNextAncestor {
+			break
+		}
+		chain = append(chain, cur)
+	}
+	return chain
+}
+
 // dismissFlyout closes a focusable flyout another window was activated
-// over, as the user closing it.
+// over, as the user closing it, guarding against stale queued wmAppDismiss
+// messages after re-activation, modal opening, or a surviving child flyout.
 func (w *window) dismissFlyout() {
-	if !w.closed && w.IsVisible() && w.h.ShouldClose() {
+	if w.closed || w.active || !w.IsVisible() || w.hasModal() || w.ownsFocusableFlyout() {
+		return
+	}
+	if w.h.ShouldClose() {
 		w.Close()
 	}
 }

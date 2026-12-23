@@ -328,10 +328,12 @@ type Window struct {
 	// by host.Windows); nil once destroyed.
 	native    driver.Window
 	destroyed atomic.Bool
-	closing   bool // re-entrancy guard in close()/ShouldClose(); main thread only.
-	closed    bool // re-entrancy guard in Closed()/destroy(); main thread only.
-	shown     bool
-	readyShow bool
+	closing       bool // re-entrancy guard in close()/ShouldClose(); main thread only.
+	closed        bool // re-entrancy guard in Closed()/destroy(); main thread only.
+	shown         bool
+	visTouched    bool // Show/ShowInactive/Hide called explicitly (e.g. from OnWindowCreated); main thread only.
+	restoredState bool // restored from a valid saved StateKey entry; main thread only.
+	readyShow     bool
 	// showLater tells that NewWindow left showing the window of native UI
 	// to the main loop's next turn (settleShow), and framing that its
 	// content draws a frame. Main thread only.
@@ -527,6 +529,17 @@ func newWindow(opts WindowOptions, bg, tint *driver.Background, flyout *flyoutOp
 	w := &Window{id: id, parent: opts.Parent, stateKey: opts.StateKey, background: bg, vibrancyTint: tint, content: opts.Content.Valid(), panel: opts.Panel && flyout == nil, active: true, cornerRadius: opts.CornerRadius, transparent: opts.Transparent, frameless: opts.Frameless}
 	if flyout != nil {
 		w.fit = flyout.fit
+		if flyout.onBeforeClose != nil {
+			fn := flyout.onBeforeClose
+			w.OnClose(func(e *CloseEvent) {
+				if !fn() {
+					e.PreventDefault()
+				}
+			})
+		}
+		if flyout.onClosed != nil {
+			w.OnClosed(flyout.onClosed)
+		}
 	}
 	w.hiddenTitleBar = !opts.Frameless && (opts.TitleBarStyle == TitleBarHidden || opts.TitleBarStyle == TitleBarHiddenInset)
 	w.hideWindowButtons = opts.HideWindowButtons
@@ -557,6 +570,8 @@ func newWindow(opts WindowOptions, bg, tint *driver.Background, flyout *flyoutOp
 	if hostdevparam.IsDev() && flyout == nil {
 		restoreDevWindowState(devWindowKey(w), popts)
 	}
+	popts.Maximized = popts.Maximized && popts.Maximizable
+	popts.FullScreen = popts.FullScreen && popts.Fullscreenable
 	w.title = popts.Title
 	nw, err := backend().NewWindow(popts, &windowHandler{w})
 	if err != nil {
@@ -583,21 +598,23 @@ func newWindow(opts WindowOptions, bg, tint *driver.Background, flyout *flyoutOp
 	windows.Unlock()
 
 	fire1(&App.onWindowCreated, w)
-	switch {
-	case opts.Hidden:
-	case w.content:
-		// The window of native UI shows, and its view runs for the first
-		// frame, once NewWindow returned on the main thread, so that the
-		// view can use what NewWindow returns (#1053): shown now, the
-		// window would draw its first frame at once on some systems, as
-		// AppKit may display a window it orders in and Windows a window
-		// maximized as it shows. The frame the content asked for draws on
-		// that turn as well, while the window is still hidden, as a
-		// window made Hidden draws its first, or as it shows.
-		w.showLater = true
-		PostOnMain(w.settleShow)
-	default:
-		w.Show()
+	if !w.visTouched && w.native != nil {
+		switch {
+		case opts.Hidden:
+		case w.content:
+			// The window of native UI shows, and its view runs for the first
+			// frame, once NewWindow returned on the main thread, so that the
+			// view can use what NewWindow returns (#1053): shown now, the
+			// window would draw its first frame at once on some systems, as
+			// AppKit may display a window it orders in and Windows a window
+			// maximized as it shows. The frame the content asked for draws on
+			// that turn as well, while the window is still hidden, as a
+			// window made Hidden draws its first, or as it shows.
+			w.showLater = true
+			PostOnMain(w.settleShow)
+		default:
+			w.Show()
+		}
 	}
 	return w, nil
 }
@@ -839,6 +856,7 @@ func (w *Window) destroy() {
 func (w *Window) Show() { onMain(w.show) }
 
 func (w *Window) show() {
+	w.visTouched = true
 	w.showLater = false
 	if w.native == nil {
 		return
@@ -858,6 +876,7 @@ func (w *Window) show() {
 func (w *Window) ShowInactive() { onMain(w.showInactive) }
 
 func (w *Window) showInactive() {
+	w.visTouched = true
 	w.showLater = false
 	if w.native == nil {
 		return
@@ -890,6 +909,7 @@ func (w *Window) fitShow(visible bool) {
 // of native UI from showing at all.
 func (w *Window) Hide() {
 	onMain(func() {
+		w.visTouched = true
 		w.showLater = false
 		if w.native == nil || !w.native.IsVisible() {
 			return

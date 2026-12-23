@@ -1781,9 +1781,14 @@ func (s *Surface) syncPlatformAndViewports(now time.Duration, scrollOrMotion boo
 		if len(s.curMeta.DriverOverlays) > 0 {
 			s.ovScratch = s.projectDriverOverlays(s.ovScratch[:0], s.curMeta.DriverOverlays)
 			if !s.hadOvSync || !driverOverlaysEqual(s.lastOvSynced, s.ovScratch) {
-				c.SyncOverlays(s.ovScratch)
-				s.saveLastOverlays(s.ovScratch)
-				s.hadOvSync = true
+				if c.SyncOverlays(s.ovScratch) {
+					s.saveLastOverlays(s.ovScratch)
+					s.hadOvSync = true
+				} else {
+					s.lastOvSynced = s.lastOvSynced[:0]
+					s.lastOvAnims = s.lastOvAnims[:0]
+					s.hadOvSync = false
+				}
 			}
 		} else if s.hadOvSync {
 			c.SyncOverlays(nil)

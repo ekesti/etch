@@ -175,8 +175,9 @@ type fakeCompositor struct {
 	offerDestroyed   map[uint32]bool
 
 	// Configurable behavior for specific protocol tests.
-	autoConfigure   bool
-	seatCaps        uint32
+	autoConfigure    bool
+	xdgWmBaseVersion uint32
+	seatCaps         uint32
 	outputScale     int32
 	outputTransform int32
 	advertiseExtras []fakeGlobal
@@ -337,11 +338,15 @@ func (fc *fakeCompositor) assertNoViolations(t *testing.T) {
 }
 
 func (fc *fakeCompositor) globalsList() []fakeGlobal {
+	xdgVer := fc.xdgWmBaseVersion
+	if xdgVer == 0 {
+		xdgVer = 6
+	}
 	base := []fakeGlobal{
 		{1, core.CompositorInterface.Name, 6},
 		{2, core.SubcompositorInterface.Name, 1},
 		{3, core.ShmInterface.Name, 1},
-		{4, wlxdg.WmBaseInterface.Name, 6},
+		{4, wlxdg.WmBaseInterface.Name, xdgVer},
 		{5, core.SeatInterface.Name, 8},
 		{6, core.OutputInterface.Name, 4},
 		{7, wp.FractionalScaleManagerV1Interface.Name, 1},
