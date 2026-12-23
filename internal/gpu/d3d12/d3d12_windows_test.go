@@ -1351,3 +1351,117 @@ func TestD3D12ImageUpdateInPlaceLive(t *testing.T) {
 		t.Fatalf("frame 2 center pixel = %v, want blue", rgba2[off:off+4])
 	}
 }
+
+func TestD3D12BufferEnsureOOMPreservesOldCapAndAbortClosesNonMainPass(t *testing.T) {
+	// D3D12-02: failed grow with nil device must preserve valid old buffer/capBytes/stride.
+	var backing [256]byte
+	origPtr := unsafe.Pointer(&backing[0])
+	b := gpuBuf{res: 0x1234, ptr: origPtr, capBytes: 4096, stride: 64}
+	if grew, ok := b.ensure(0, 8192, 64); grew || ok {
+		t.Fatalf("gpuBuf.ensure(0, 8192) = (%v, %v), want (false, false)", grew, ok)
+	}
+	if b.res != 0x1234 || b.ptr != origPtr || b.capBytes != 4096 || b.stride != 64 {
+		t.Fatalf("gpuBuf.ensure OOM corrupted old buffer: %+v", b)
+	}
+
+	// D3D12-16: cbvRing.allocWrite failure must return (0, false) without aliasing offset 0.
+	var ring cbvRing
+	if va, ok := ring.allocWrite(0, origPtr, 64); ok || va != 0 {
+		t.Fatalf("cbvRing.allocWrite(0) = (%#x, %v), want (0, false)", va, ok)
+	}
+
+	// D3D12-16: abortFrame must clear inGraphicsPass even when a non-main RenderPass is active.
+	r := &Renderer{
+		hasPendingSubmit: true,
+		inGraphicsPass:   true,
+		mainPassOpen:     false,
+		frameAllocFailed: true,
+	}
+	r.abortFrame()
+	if r.inGraphicsPass || r.mainPassOpen || r.hasPendingSubmit || r.frameAllocFailed {
+		t.Fatalf("abortFrame left dirty state: inGraphics=%v mainOpen=%v pending=%v allocFailed=%v",
+			r.inGraphicsPass, r.mainPassOpen, r.hasPendingSubmit, r.frameAllocFailed)
+	}
+}
+
+func TestD3D12EnsureExternalBadSyncFenceFailsWithoutAdvancingGen(t *testing.T) {
+	dev, err := SharedDevice()
+	if err != nil {
+		t.Fatalf("SharedDevice: %v", err)
+	}
+	r, err := NewOffscreenRenderer(32, 32, 1)
+	if err != nil {
+		t.Fatalf("NewOffscreenRenderer: %v", err)
+	}
+	defer r.Destroy()
+
+	// Fresh open with invalid D3D12 SyncFence handle must fail instead of sampling unsynchronized.
+	resH, sharedH, auxH := CreateSharedTextureRGBA(16, 16)
+	if resH == 0 || sharedH == 0 {
+		t.Fatal("CreateSharedTextureRGBA failed")
+	}
+	defer ReleaseSharedTexture(resH, sharedH)
+
+	reg := gpu.NewTextureRegistry()
+	h, ok := reg.Register(gpu.ExternalTextureDesc{
+		Kind:        gpu.ExternalHandleDXGIShared,
+		Width:       16,
+		Height:      16,
+		Format:      gpu.TexFormatRGBA8Premul,
+		BackendHint: gpu.BackendD3D12,
+		Handle:      sharedH,
+		AuxHandle:   auxH,
+		SyncFence:   0xdeadbeef,
+		SyncValue:   1,
+	})
+	if !ok {
+		t.Fatal("Register(bad fence) failed")
+	}
+	tid := gpu.TextureID(h)
+	if _, ok := r.store.ensureExternal(reg, tid, 1); ok {
+		t.Fatal("expected ensureExternal to fail on invalid D3D12 SyncFence handle")
+	}
+
+	// Valid unsynchronized open succeeds; subsequent fast-reuse update with bad SyncFence must fail
+	// without advancing ext.gen or evicting the cached valid entry.
+	h2, ok := reg.Update(h, gpu.ExternalTextureDesc{
+		Kind:        gpu.ExternalHandleDXGIShared,
+		Width:       16,
+		Height:      16,
+		Format:      gpu.TexFormatRGBA8Premul,
+		BackendHint: gpu.BackendD3D12,
+		Handle:      sharedH,
+		AuxHandle:   auxH,
+	})
+	if !ok {
+		t.Fatal("Update(no fence) failed")
+	}
+	ext1, ok := r.store.ensureExternal(reg, tid, 2)
+	if !ok || ext1.tex.res == 0 {
+		t.Fatal("expected valid unsynchronized shared texture open to succeed")
+	}
+	origGen := ext1.gen
+
+	if _, ok := reg.Update(h2, gpu.ExternalTextureDesc{
+		Kind:        gpu.ExternalHandleDXGIShared,
+		Width:       16,
+		Height:      16,
+		Format:      gpu.TexFormatRGBA8Premul,
+		BackendHint: gpu.BackendD3D12,
+		Handle:      sharedH,
+		AuxHandle:   auxH,
+		SyncFence:   0xdeadbeef,
+		SyncValue:   2,
+	}); !ok {
+		t.Fatal("Update(bad fence fast-reuse) failed")
+	}
+	if _, ok := r.store.ensureExternal(reg, tid, 3); ok {
+		t.Fatal("expected fast-reuse ensureExternal to fail on invalid SyncFence handle")
+	}
+	cached, exists := r.store.extImages[tid]
+	if !exists || cached.tex.res != ext1.tex.res || cached.gen != origGen {
+		t.Fatalf("fast-reuse failure mutated cached entry: exists=%v res=%#x/%#x gen=%d/%d",
+			exists, cached.tex.res, ext1.tex.res, cached.gen, origGen)
+	}
+	_ = dev
+}

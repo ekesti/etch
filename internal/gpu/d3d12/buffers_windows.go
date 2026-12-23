@@ -57,6 +57,9 @@ func waitFence(fence uintptr, val uint64) {
 }
 
 func createBufferResource(dev uintptr, heapType, resFlags, initState uint32, sizeBytes uint64) (uintptr, unsafe.Pointer, error) {
+	if dev == 0 {
+		return 0, nil, fmt.Errorf("d3d12: nil ID3D12Device")
+	}
 	sizeBytes = max((sizeBytes+255)&^255, 256)
 	hp := d3d12HeapProperties{Type: heapType}
 	desc := d3d12ResourceDesc{
@@ -154,14 +157,19 @@ type gpuBuf struct {
 	curState      uint32
 }
 
-func (b *gpuBuf) ensure(dev uintptr, needBytes uint64, stride uint32) bool {
+func (b *gpuBuf) ensure(dev uintptr, needBytes uint64, stride uint32) (grew, ok bool) {
 	needBytes = max(needBytes, 256)
-	b.stride = max(stride, 4)
+	wantStride := max(stride, 4)
 	if b.res != 0 && b.capBytes >= needBytes {
-		return false
+		b.stride = wantStride
+		return false, true
 	}
-	b.destroy()
-	newCap := max(b.capBytes*2, needBytes, 4096)
+	prevCap := b.capBytes
+	doubled := ^uint64(0)
+	if prevCap <= ^uint64(0)/2 {
+		doubled = prevCap * 2
+	}
+	newCap := max(doubled, needBytes, 4096)
 	flags := uint32(d3d12ResFlagNone)
 	if b.isUAV {
 		flags = d3d12ResFlagAllowUnorderedAccess
@@ -170,18 +178,23 @@ func (b *gpuBuf) ensure(dev uintptr, needBytes uint64, stride uint32) bool {
 	case b.gpuOnly, b.stagedDefault:
 		// DEFAULT VRAM buffer: staged on demand through frameSlot.stage linear upload ring.
 		res, _, err := createBufferResource(dev, d3d12HeapTypeDefault, flags, d3d12ResStateCommon, newCap)
-		if err != nil {
-			return false
+		if err != nil || res == 0 {
+			return false, false
 		}
-		b.res, b.ptr, b.capBytes, b.curState = res, nil, newCap, d3d12ResStateCommon
+		b.destroy()
+		b.res, b.ptr, b.capBytes, b.stride, b.curState = res, nil, newCap, wantStride, d3d12ResStateCommon
 	default:
 		res, ptr, err := createBufferResource(dev, d3d12HeapTypeUpload, d3d12ResFlagNone, d3d12ResStateGenericRead, newCap)
-		if err != nil {
-			return false
+		if err != nil || res == 0 || ptr == nil {
+			if res != 0 {
+				releaseCOM(res)
+			}
+			return false, false
 		}
-		b.res, b.ptr, b.capBytes, b.curState = res, ptr, newCap, d3d12ResStateGenericRead
+		b.destroy()
+		b.res, b.ptr, b.capBytes, b.stride, b.curState = res, ptr, newCap, wantStride, d3d12ResStateGenericRead
 	}
-	return true
+	return true, true
 }
 
 func (b *gpuBuf) destroy() {
@@ -189,39 +202,41 @@ func (b *gpuBuf) destroy() {
 	b.res, b.ptr, b.capBytes, b.inFlushBatch = 0, nil, 0, false
 }
 
-func uploadSlice[T any](dev uintptr, slot *frameSlot, b *gpuBuf, stride uint32, s []T) uint64 {
+func uploadSlice[T any](dev uintptr, slot *frameSlot, b *gpuBuf, stride uint32, s []T) (uint64, bool) {
 	if len(s) == 0 {
-		b.ensure(dev, 256, stride)
+		if _, ok := b.ensure(dev, 256, stride); !ok || b.res == 0 {
+			return 0, false
+		}
 		b.elemCount = 1
-		return 0
+		return 0, true
 	}
 	var z T
 	bytes := uint64(len(s)) * uint64(unsafe.Sizeof(z))
-	b.ensure(dev, bytes, stride)
-	b.elemCount = uint32(len(s))
-	if b.res == 0 {
-		return 0
+	if _, ok := b.ensure(dev, bytes, stride); !ok || b.res == 0 || b.capBytes < bytes {
+		return 0, false
 	}
+	b.elemCount = uint32(len(s))
 	if b.stagedDefault || b.gpuOnly {
 		srcRes, ptr, srcOff := slot.stage.alloc(dev, bytes)
 		if ptr == nil {
-			return 0
+			return 0, false
 		}
 		copy(unsafe.Slice((*byte)(ptr), bytes), unsafe.Slice((*byte)(unsafe.Pointer(&s[0])), bytes))
 		slot.stageCopies = append(slot.stageCopies, stageCopyRec{
 			dst: b, dstOff: 0, srcRes: srcRes, srcOff: srcOff, size: bytes,
 		})
-		return bytes
+		return bytes, true
 	}
-	if b.ptr != nil {
-		copy(unsafe.Slice((*byte)(b.ptr), bytes), unsafe.Slice((*byte)(unsafe.Pointer(&s[0])), bytes))
+	if b.ptr == nil {
+		return 0, false
 	}
-	return bytes
+	copy(unsafe.Slice((*byte)(b.ptr), bytes), unsafe.Slice((*byte)(unsafe.Pointer(&s[0])), bytes))
+	return bytes, true
 }
 
-func uploadSliceRanges[T any](dev uintptr, slot *frameSlot, b *gpuBuf, stride uint32, s []T, ranges []scene.PoolRange) uint64 {
+func uploadSliceRanges[T any](dev uintptr, slot *frameSlot, b *gpuBuf, stride uint32, s []T, ranges []scene.PoolRange) (uint64, bool) {
 	if len(s) == 0 || len(ranges) == 0 {
-		return 0
+		return 0, true
 	}
 	var z T
 	sz := uint64(unsafe.Sizeof(z))
@@ -243,7 +258,7 @@ func uploadSliceRanges[T any](dev uintptr, slot *frameSlot, b *gpuBuf, stride ui
 			bytes := uint64(end-start) * sz
 			srcRes, ptr, srcOff := slot.stage.alloc(dev, bytes)
 			if ptr == nil {
-				continue
+				return uploaded, false
 			}
 			copy(unsafe.Slice((*byte)(ptr), bytes), unsafe.Slice((*byte)(unsafe.Pointer(&s[start])), bytes))
 			slot.stageCopies = append(slot.stageCopies, stageCopyRec{
@@ -251,7 +266,7 @@ func uploadSliceRanges[T any](dev uintptr, slot *frameSlot, b *gpuBuf, stride ui
 			})
 			uploaded += bytes
 		}
-		return uploaded
+		return uploaded, true
 	}
 	dst := unsafe.Slice((*T)(b.ptr), len(s))
 	for _, rg := range ranges {
@@ -263,15 +278,18 @@ func uploadSliceRanges[T any](dev uintptr, slot *frameSlot, b *gpuBuf, stride ui
 		copy(dst[start:end], s[start:end])
 		uploaded += uint64(end-start) * sz
 	}
-	return uploaded
+	return uploaded, true
 }
 
-func patchSlice[T any](dev uintptr, slot *frameSlot, b *gpuBuf, s []T, indices []uint32) uint64 {
-	if len(indices) == 0 || len(s) == 0 || b.res == 0 {
-		return 0
+func patchSlice[T any](dev uintptr, slot *frameSlot, b *gpuBuf, s []T, indices []uint32) (uint64, bool) {
+	if len(indices) == 0 || len(s) == 0 {
+		return 0, true
 	}
 	var z T
 	sz := uint64(unsafe.Sizeof(z))
+	if b.res == 0 || b.capBytes < uint64(len(s))*sz {
+		return 0, false
+	}
 	if b.stagedDefault || b.gpuOnly {
 		slot.patchScratch = slot.patchScratch[:0]
 		for _, idx := range indices {
@@ -280,16 +298,21 @@ func patchSlice[T any](dev uintptr, slot *frameSlot, b *gpuBuf, s []T, indices [
 			}
 		}
 		if len(slot.patchScratch) == 0 {
-			return 0
+			return 0, true
 		}
 		if len(slot.patchScratch) > 1 {
 			slices.Sort(slot.patchScratch)
 		}
 		var uploaded uint64
+		allocOK := true
 		flushRun := func(runStart, runEnd uint32) {
+			if !allocOK {
+				return
+			}
 			bytes := uint64(runEnd-runStart) * sz
 			srcRes, ptr, srcOff := slot.stage.alloc(dev, bytes)
 			if ptr == nil {
+				allocOK = false
 				return
 			}
 			copy(unsafe.Slice((*byte)(ptr), bytes), unsafe.Slice((*byte)(unsafe.Pointer(&s[runStart])), bytes))
@@ -312,10 +335,10 @@ func patchSlice[T any](dev uintptr, slot *frameSlot, b *gpuBuf, s []T, indices [
 			runStart, runEnd = idx, idx+1
 		}
 		flushRun(runStart, runEnd)
-		return uploaded
+		return uploaded, allocOK
 	}
 	if b.ptr == nil {
-		return 0
+		return 0, false
 	}
 	dst, uploaded := unsafe.Slice((*T)(b.ptr), len(s)), uint64(0)
 	for _, idx := range indices {
@@ -324,7 +347,7 @@ func patchSlice[T any](dev uintptr, slot *frameSlot, b *gpuBuf, s []T, indices [
 			uploaded += sz
 		}
 	}
-	return uploaded
+	return uploaded, true
 }
 
 type cbvRing struct {
@@ -351,13 +374,20 @@ func (r *cbvRing) reset(dev uintptr) {
 	r.off = 0
 }
 
-func (r *cbvRing) allocWrite(dev uintptr, src unsafe.Pointer, sz uintptr) uint64 {
+func (r *cbvRing) allocWrite(dev uintptr, src unsafe.Pointer, sz uintptr) (uint64, bool) {
 	aligned := uint64((sz + cbvAlignBytes - 1) &^ (cbvAlignBytes - 1))
 	if r.res == 0 || r.ptr == nil || r.off+aligned > r.capBytes {
-		newCap := max(r.capBytes*2, aligned, 64<<10)
+		doubled := ^uint64(0)
+		if r.capBytes <= ^uint64(0)/2 {
+			doubled = r.capBytes * 2
+		}
+		newCap := max(doubled, aligned, 64<<10)
 		res, ptr, err := createBufferResource(dev, d3d12HeapTypeUpload, d3d12ResFlagNone, d3d12ResStateGenericRead, newCap)
 		if err != nil || res == 0 || ptr == nil {
-			return r.gpuVA
+			if res != 0 {
+				releaseCOM(res)
+			}
+			return 0, false
 		}
 		if r.res != 0 {
 			r.extraRes = append(r.extraRes, r.res)
@@ -365,13 +395,13 @@ func (r *cbvRing) allocWrite(dev uintptr, src unsafe.Pointer, sz uintptr) uint64
 		r.res, r.ptr, r.capBytes, r.off = res, ptr, newCap, 0
 		r.gpuVA = uint64(com1(res, slotResGetGPUVirtualAddr))
 	}
-	if r.ptr == nil {
-		return r.gpuVA
+	if r.ptr == nil || r.off+aligned > r.capBytes {
+		return 0, false
 	}
 	copy(unsafe.Slice((*byte)(unsafe.Add(r.ptr, r.off)), sz), unsafe.Slice((*byte)(src), sz))
 	va := r.gpuVA + r.off
 	r.off += aligned
-	return va
+	return va, true
 }
 
 func (r *cbvRing) destroy() {
@@ -449,7 +479,7 @@ func (s *frameSlot) invalidateDescriptors() {
 	s.lastTexTableEpoch = 0
 }
 
-func (s *frameSlot) ensureAllStatic(dev uintptr) {
+func (s *frameSlot) ensureAllStatic(dev uintptr) bool {
 	strides := [23]uint32{
 		64, 32, 112, 48, 32, 8, 32,
 		32, 32, 8, 4,
@@ -459,22 +489,27 @@ func (s *frameSlot) ensureAllStatic(dev uintptr) {
 	}
 	for i, b := range s.allBufs() {
 		if b.res == 0 {
-			b.ensure(dev, 256, strides[i])
+			if _, ok := b.ensure(dev, 256, strides[i]); !ok || b.res == 0 {
+				return false
+			}
 			b.elemCount = 1
 			s.upload.Invalidate()
 		}
 	}
 	if s.texSlotMap.capBytes < 65536*2 {
-		s.texSlotMap.ensure(dev, 65536*2, 4)
-		if s.texSlotMap.ptr != nil {
-			clear(unsafe.Slice((*byte)(s.texSlotMap.ptr), 65536*2))
+		if _, ok := s.texSlotMap.ensure(dev, 65536*2, 4); !ok || s.texSlotMap.res == 0 || s.texSlotMap.ptr == nil {
+			return false
 		}
+		clear(unsafe.Slice((*byte)(s.texSlotMap.ptr), 65536*2))
 	}
 	s.texSlotMap.elemCount = 65536 * 2 / 4
 	if s.texMetas.capBytes < 64*32 {
-		s.texMetas.ensure(dev, 64*32, 32)
+		if _, ok := s.texMetas.ensure(dev, 64*32, 32); !ok || s.texMetas.res == 0 || s.texMetas.ptr == nil {
+			return false
+		}
 	}
 	s.texMetas.elemCount = 64
+	return true
 }
 
 func (s *frameSlot) writeDescriptors(dev uintptr, heapCPU uint64, inc uint32, slotIdx int) {

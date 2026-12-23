@@ -478,13 +478,14 @@ type ExternalTextureDesc struct {
 	BackendHint BackendKind
 
 	// Native GPU / OS handles (zero-copy interop).
-	Handle      uintptr
-	AuxHandle   uintptr
-	FD          int32
-	PlaneCount  int
-	Strides     [4]uint32
-	Offsets     [4]uint32
-	DRMModifier uint64
+	Handle         uintptr
+	AuxHandle      uintptr
+	FD             int32
+	PlaneCount     int
+	Strides        [4]uint32
+	Offsets        [4]uint32
+	DRMModifier    uint64
+	HasDRMModifier bool // disambiguates explicit DRM_FORMAT_MOD_LINEAR (0) from "no modifier"
 
 	// Cross-queue / cross-device synchronization hints.
 	KeyedMutexKey uint64

@@ -133,6 +133,7 @@ type Renderer struct {
 	mainPreserveDepth                                                 bool
 	inGraphicsPass                                                    bool
 	inComputePass                                                     bool
+	frameAllocFailed                                                  bool
 	lastCBV                                                           uint64
 	lastSlotHeapBase                                                  uint32
 	backdropCount                                                     uint32
@@ -242,7 +243,7 @@ func newRendererBase(dev *Device, offscreen, composed bool, pf uint32, w, h int,
 		dev: dev, cal: dev.cal, isOffscr: offscreen, composed: composed,
 		pixelFmt: pf, width: w, height: h, scale: scale, needFullFrame: true,
 		srvPool: srvPool, activeSRVPool: srvPool, cpuSRVPool: cpuSRVPool, rtvPool: rtvPool, dsvPool: dsvPool,
-		store:             newStagedUploadStore(dev.dev, cpuSRVPool, rtvPool),
+		store:             newStagedUploadStore(dev, dev.dev, cpuSRVPool, rtvPool),
 		exportRTs:         make(map[uint16]*exportRT, 4),
 		cacheRTs:          make(map[uint64]*cachedD3D12RT, 8),
 		residency:         gpu.ResidencyActive,
@@ -254,7 +255,10 @@ func newRendererBase(dev *Device, offscreen, composed bool, pf uint32, w, h int,
 			r.Destroy()
 			return nil, err
 		}
-		r.slots[i].ensureAllStatic(dev.dev)
+		if !r.slots[i].ensureAllStatic(dev.dev) {
+			r.Destroy()
+			return nil, fmt.Errorf("d3d12: static slot buffer allocation failed")
+		}
 		r.slots[i].writeDescriptors(dev.dev, srvPool.cpuStart, srvPool.inc, i)
 	}
 	if hr := com7(dev.dev, slotDevCreateCommandList, 0, d3d12CmdListTypeDirect, r.slots[0].alloc, 0, uintptr(unsafe.Pointer(&iidID3D12GraphicsCommandList)), uintptr(unsafe.Pointer(&r.cl))); failed(hr) || r.cl == 0 {

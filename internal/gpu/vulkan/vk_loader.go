@@ -163,21 +163,25 @@ func vkErr(op string, res vkResult) error {
 }
 
 type instanceProcs struct {
-	destroyInstance, enumeratePhysicalDevices, getPhysicalDeviceProperties, getPhysicalDeviceFeatures, getPhysicalDeviceFeatures2 uintptr
-	getPhysicalDeviceMemProperties, getPhysicalDeviceQueueFamilies, enumerateDeviceExtensionProps, createDevice                   uintptr
-	createDebugUtilsMessengerEXT, destroyDebugUtilsMessengerEXT, destroySurfaceKHR                                                uintptr
-	getPhysicalDeviceSurfaceSupport, getPhysicalDeviceSurfaceCaps, getPhysicalDeviceSurfaceFormats, getPhysicalDeviceSurfaceModes uintptr
-	createXlibSurfaceKHR, createWaylandSurfaceKHR, createMetalSurfaceEXT                                                          uintptr
+	destroyInstance, enumeratePhysicalDevices, getPhysicalDeviceProperties, getPhysicalDeviceProperties2, getPhysicalDeviceFeatures, getPhysicalDeviceFeatures2 uintptr
+	getPhysicalDeviceMemProperties, getPhysicalDeviceQueueFamilies, enumerateDeviceExtensionProps, createDevice                                                 uintptr
+	createDebugUtilsMessengerEXT, destroyDebugUtilsMessengerEXT, destroySurfaceKHR                                                                              uintptr
+	getPhysicalDeviceSurfaceSupport, getPhysicalDeviceSurfaceCaps, getPhysicalDeviceSurfaceFormats, getPhysicalDeviceSurfaceModes                               uintptr
+	createXlibSurfaceKHR, createWaylandSurfaceKHR, createMetalSurfaceEXT                                                                                        uintptr
 }
 
 func resolveInstanceProcs(inst vkInstance) instanceProcs {
 	p := func(n string) uintptr { return instanceProc(inst, n) }
+	gp2 := p("vkGetPhysicalDeviceProperties2\x00")
+	if gp2 == 0 {
+		gp2 = p("vkGetPhysicalDeviceProperties2KHR\x00")
+	}
 	gf2 := p("vkGetPhysicalDeviceFeatures2\x00")
 	if gf2 == 0 {
 		gf2 = p("vkGetPhysicalDeviceFeatures2KHR\x00")
 	}
 	return instanceProcs{
-		p("vkDestroyInstance\x00"), p("vkEnumeratePhysicalDevices\x00"), p("vkGetPhysicalDeviceProperties\x00"), p("vkGetPhysicalDeviceFeatures\x00"), gf2,
+		p("vkDestroyInstance\x00"), p("vkEnumeratePhysicalDevices\x00"), p("vkGetPhysicalDeviceProperties\x00"), gp2, p("vkGetPhysicalDeviceFeatures\x00"), gf2,
 		p("vkGetPhysicalDeviceMemoryProperties\x00"), p("vkGetPhysicalDeviceQueueFamilyProperties\x00"), p("vkEnumerateDeviceExtensionProperties\x00"), p("vkCreateDevice\x00"),
 		p("vkCreateDebugUtilsMessengerEXT\x00"), p("vkDestroyDebugUtilsMessengerEXT\x00"), p("vkDestroySurfaceKHR\x00"),
 		p("vkGetPhysicalDeviceSurfaceSupportKHR\x00"), p("vkGetPhysicalDeviceSurfaceCapabilitiesKHR\x00"), p("vkGetPhysicalDeviceSurfaceFormatsKHR\x00"), p("vkGetPhysicalDeviceSurfacePresentModesKHR\x00"),
@@ -190,8 +194,8 @@ type deviceProcs struct {
 	createCommandPool, destroyCommandPool, resetCommandPool, allocateCommandBuffers                                         uintptr
 	beginCommandBuffer, endCommandBuffer                                                                                    uintptr
 	createBuffer, destroyBuffer, getBufferMemoryReqs, bindBufferMemory                                                      uintptr
-	createImage, destroyImage, getImageMemoryReqs, bindImageMemory                                                          uintptr
-	allocateMemory, freeMemory, mapMemory, unmapMemory                                                                      uintptr
+	createImage, destroyImage, getImageMemoryReqs, getImageMemoryReqs2, bindImageMemory                                     uintptr
+	allocateMemory, freeMemory, mapMemory, unmapMemory, getMemoryFdPropertiesKHR                                            uintptr
 	createImageView, destroyImageView, createSampler, destroySampler                                                        uintptr
 	createShaderModule, destroyShaderModule, createPipelineCache, destroyPipelineCache, getPipelineCacheData                uintptr
 	createDescriptorSetLayout, destroyDescriptorSetLayout, createDescriptorPool, destroyDescriptorPool                      uintptr
@@ -218,8 +222,8 @@ func resolveDeviceProcs(dev vkDevice, inst vkInstance) deviceProcs {
 		p("vkCreateCommandPool\x00"), p("vkDestroyCommandPool\x00"), p("vkResetCommandPool\x00"), p("vkAllocateCommandBuffers\x00"),
 		p("vkBeginCommandBuffer\x00"), p("vkEndCommandBuffer\x00"),
 		p("vkCreateBuffer\x00"), p("vkDestroyBuffer\x00"), p("vkGetBufferMemoryRequirements\x00"), p("vkBindBufferMemory\x00"),
-		p("vkCreateImage\x00"), p("vkDestroyImage\x00"), p("vkGetImageMemoryRequirements\x00"), p("vkBindImageMemory\x00"),
-		p("vkAllocateMemory\x00"), p("vkFreeMemory\x00"), p("vkMapMemory\x00"), p("vkUnmapMemory\x00"),
+		p("vkCreateImage\x00"), p("vkDestroyImage\x00"), p("vkGetImageMemoryRequirements\x00"), first("vkGetImageMemoryRequirements2\x00", "vkGetImageMemoryRequirements2KHR\x00"), p("vkBindImageMemory\x00"),
+		p("vkAllocateMemory\x00"), p("vkFreeMemory\x00"), p("vkMapMemory\x00"), p("vkUnmapMemory\x00"), p("vkGetMemoryFdPropertiesKHR\x00"),
 		p("vkCreateImageView\x00"), p("vkDestroyImageView\x00"), p("vkCreateSampler\x00"), p("vkDestroySampler\x00"),
 		p("vkCreateShaderModule\x00"), p("vkDestroyShaderModule\x00"), p("vkCreatePipelineCache\x00"), p("vkDestroyPipelineCache\x00"), p("vkGetPipelineCacheData\x00"),
 		p("vkCreateDescriptorSetLayout\x00"), p("vkDestroyDescriptorSetLayout\x00"), p("vkCreateDescriptorPool\x00"), p("vkDestroyDescriptorPool\x00"),

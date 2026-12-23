@@ -74,6 +74,7 @@ type retiredRec struct {
 }
 
 type stagedUploadStore struct {
+	gpuDev            *Device
 	dev, cl           uintptr
 	srvPool, rtvPool  *descPool
 	whiteTex, zeroTex gpuTex
@@ -92,10 +93,12 @@ type stagedUploadStore struct {
 	frameUploaded     uint64
 	frameCopies       uint32
 	fallbackPx        [4]byte
+	allocFailed       bool
 }
 
-func newStagedUploadStore(dev uintptr, srvPool, rtvPool *descPool) *stagedUploadStore {
+func newStagedUploadStore(gpuDev *Device, dev uintptr, srvPool, rtvPool *descPool) *stagedUploadStore {
 	return &stagedUploadStore{
+		gpuDev:    gpuDev,
 		dev:       dev,
 		srvPool:   srvPool,
 		rtvPool:   rtvPool,
@@ -152,7 +155,7 @@ func (s *stagedUploadStore) drainRetired(completedVal uint64, all bool) {
 
 func (s *stagedUploadStore) beginFrame(cl uintptr, slotIdx int, completedVal, nextVal uint64) {
 	s.drainRetired(completedVal, false)
-	s.cl, s.stageSlot, s.curFenceVal, s.stageOffset, s.frameUploaded, s.frameCopies = cl, slotIdx, nextVal, 0, 0, 0
+	s.cl, s.stageSlot, s.curFenceVal, s.stageOffset, s.frameUploaded, s.frameCopies, s.allocFailed = cl, slotIdx, nextVal, 0, 0, 0, false
 	s.dirtyTexs = s.dirtyTexs[:0]
 }
 
@@ -188,14 +191,22 @@ func (s *stagedUploadStore) allocStage(size uint64) (uintptr, unsafe.Pointer, ui
 	aligned := (s.stageOffset + 511) &^ 511 // D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT = 512
 	if sb.res == 0 || sb.capBytes < aligned+size {
 		prevCap := sb.capBytes
+		doubled := ^uint64(0)
+		if prevCap <= ^uint64(0)/2 {
+			doubled = prevCap * 2
+		}
 		if sb.res != 0 && aligned > 0 {
 			s.retireAt(s.curFenceVal, sb.res, 0, 0, 0, 0, false)
 			*sb = gpuBuf{}
 			aligned = 0
 		}
-		sb.ensure(s.dev, max(prevCap*2, aligned+size, defaultStagingBytes), 256)
+		if _, ok := sb.ensure(s.dev, max(doubled, aligned+size, defaultStagingBytes), 256); !ok {
+			s.allocFailed = true
+			return 0, nil, 0
+		}
 	}
-	if sb.ptr == nil {
+	if sb.ptr == nil || sb.capBytes < aligned+size {
+		s.allocFailed = true
 		return 0, nil, 0
 	}
 	s.stageOffset = aligned + size
@@ -365,10 +376,25 @@ func (s *stagedUploadStore) clearTexZero(t *gpuTex, bpp int, deferBarrier bool) 
 	if s.cl == 0 || t == nil || t.res == 0 || t.w <= 0 || t.h <= 0 || bpp <= 0 {
 		return
 	}
+	finishBarrier := func() {
+		if deferBarrier {
+			if !t.dirtyTransfer {
+				t.dirtyTransfer = true
+				s.dirtyTexs = append(s.dirtyTexs, t)
+			}
+		} else {
+			transitionLegacy(s.cl, t.res, &t.curState, d3d12ResStateAllShaderRes)
+			t.curLayout = d3d12BarrierLayoutShaderResource
+		}
+	}
 	rowPitch, chunkH := (t.w*bpp+255)&^255, min(t.h, 64)
 	tot := uint64(rowPitch * chunkH)
 	buf, ptr, off := s.allocStage(tot)
 	if ptr == nil {
+		// Never leave a freshly created COPY_DEST texture untracked on staging OOM.
+		if t.curState != d3d12ResStateAllShaderRes {
+			finishBarrier()
+		}
 		return
 	}
 	clear(unsafe.Slice((*byte)(ptr), tot))
@@ -379,15 +405,7 @@ func (s *stagedUploadStore) clearTexZero(t *gpuTex, bpp int, deferBarrier bool) 
 		srcLoc := d3d12TextureCopyLocation{Resource: buf, Type: 1, Placed: d3d12PlacedSubresourceFootprint{Offset: off, Format: t.fmt, Width: uint32(t.w), Height: uint32(min(chunkH, t.h-y)), Depth: 1, RowPitch: uint32(rowPitch)}}
 		com7(s.cl, slotCLCopyTextureRegion, uintptr(unsafe.Pointer(&dstLoc)), 0, uintptr(y), 0, uintptr(unsafe.Pointer(&srcLoc)), 0)
 	}
-	if deferBarrier {
-		if !t.dirtyTransfer {
-			t.dirtyTransfer = true
-			s.dirtyTexs = append(s.dirtyTexs, t)
-		}
-	} else {
-		transitionLegacy(s.cl, t.res, &t.curState, d3d12ResStateAllShaderRes)
-		t.curLayout = d3d12BarrierLayoutShaderResource
-	}
+	finishBarrier()
 }
 
 func (s *stagedUploadStore) EnsurePage(kind scene.AtlasKind, page atlas.PageID, width, height, bpp int, gen uint64) {
@@ -514,12 +532,17 @@ func (s *stagedUploadStore) ensureExternal(reg *gpu.TextureRegistry, texID uint1
 					ext.syncVal = d.SyncValue
 				} else {
 					var sf uintptr
-					if !failed(com4(s.dev, slotDevOpenSharedHandle, d.SyncFence, uintptr(unsafe.Pointer(&iidID3D12Fence)), uintptr(unsafe.Pointer(&sf)))) && sf != 0 {
-						if ext.ownedFence {
-							s.retireAt(s.curFenceVal, uintptr(ext.syncFence), 0, 0, 0, 0, false)
+					hr := com4(s.dev, slotDevOpenSharedHandle, d.SyncFence, uintptr(unsafe.Pointer(&iidID3D12Fence)), uintptr(unsafe.Pointer(&sf)))
+					if failed(hr) || sf == 0 {
+						if s.gpuDev != nil {
+							_ = s.gpuDev.checkDeviceLost("OpenSharedHandle(fence)", hr)
 						}
-						ext.syncFence, ext.syncVal, ext.srcSyncFence, ext.ownedFence = uint64(sf), d.SyncValue, d.SyncFence, true
+						return gpuExtTex{}, false
 					}
+					if ext.ownedFence {
+						s.retireAt(s.curFenceVal, uintptr(ext.syncFence), 0, 0, 0, 0, false)
+					}
+					ext.syncFence, ext.syncVal, ext.srcSyncFence, ext.ownedFence = uint64(sf), d.SyncValue, d.SyncFence, true
 				}
 			} else {
 				if ext.ownedFence {
@@ -558,9 +581,14 @@ func (s *stagedUploadStore) ensureExternal(reg *gpu.TextureRegistry, texID uint1
 	}()
 	if d.BackendHint == gpu.BackendD3D12 && d.SyncFence != 0 && d.SyncValue != 0 {
 		var sf uintptr
-		if !failed(com4(s.dev, slotDevOpenSharedHandle, d.SyncFence, uintptr(unsafe.Pointer(&iidID3D12Fence)), uintptr(unsafe.Pointer(&sf)))) && sf != 0 {
-			nxt.syncFence, nxt.syncVal, nxt.srcSyncFence, nxt.ownedFence = uint64(sf), d.SyncValue, d.SyncFence, true
+		hr := com4(s.dev, slotDevOpenSharedHandle, d.SyncFence, uintptr(unsafe.Pointer(&iidID3D12Fence)), uintptr(unsafe.Pointer(&sf)))
+		if failed(hr) || sf == 0 {
+			if s.gpuDev != nil {
+				_ = s.gpuDev.checkDeviceLost("OpenSharedHandle(fence)", hr)
+			}
+			return gpuExtTex{}, false
 		}
+		nxt.syncFence, nxt.syncVal, nxt.srcSyncFence, nxt.ownedFence = uint64(sf), d.SyncValue, d.SyncFence, true
 	}
 	switch d.Kind {
 	case gpu.ExternalHandleDXGIShared:
@@ -569,6 +597,9 @@ func (s *stagedUploadStore) ensureExternal(reg *gpu.TextureRegistry, texID uint1
 		}
 		var res uintptr
 		if hr := com4(s.dev, slotDevOpenSharedHandle, d.Handle, uintptr(unsafe.Pointer(&iidID3D12Resource)), uintptr(unsafe.Pointer(&res))); failed(hr) || res == 0 {
+			if s.gpuDev != nil {
+				_ = s.gpuDev.checkDeviceLost("OpenSharedHandle(resource)", hr)
+			}
 			return gpuExtTex{}, false
 		}
 		rd := comGetResDesc(res)

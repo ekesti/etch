@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -212,7 +213,10 @@ func (r *Renderer) createTimelineSemaphore() (vkSemaphore, error) {
 	tci := vkSemaphoreTypeCreateInfo{vkStructureTypeSemaphoreTypeCreateInfo, 0, vkSemaphoreTypeTimeline, 0}
 	sci := vkSemaphoreCreateInfo{vkStructureTypeSemaphoreCreateInfo, uint64(uintptr(unsafe.Pointer(&tci)))}
 	var sem vkSemaphore
-	return sem, r.dev.vkErr("vkCreateSemaphore(timeline)", vkCall4(r.dev.dp.createSemaphore, r.dev.dev, uintptr(unsafe.Pointer(&sci)), 0, uintptr(unsafe.Pointer(&sem))))
+	err := r.dev.vkErr("vkCreateSemaphore(timeline)", vkCall4(r.dev.dp.createSemaphore, r.dev.dev, uintptr(unsafe.Pointer(&sci)), 0, uintptr(unsafe.Pointer(&sem))))
+	runtime.KeepAlive(&tci)
+	runtime.KeepAlive(&sci)
+	return sem, err
 }
 
 func (r *Renderer) initSyncAndSlots() error {
@@ -311,7 +315,10 @@ func (r *Renderer) allocDSChunkEx(ds *dsPoolSlot, bank *dsBank, dsl vkDescriptor
 	pf := uint32(bool2Int(r.dev.hasBindless && dsl == r.dev.dslSceneTex)) * vkDescriptorPoolCreateUpdateAfterBindBit
 	dpci := vkDescriptorPoolCreateInfo{vkStructureTypeDescriptorPoolCreateInfo, 0, u64(pf, uint32(count)), uint64(nSizes), uint64(uintptr(unsafe.Pointer(&sizes[0])))}
 	var pool vkDescriptorPool
-	if err := r.dev.vkErr("vkCreateDescriptorPool(grow)", vkCall4(r.dev.dp.createDescriptorPool, r.dev.dev, uintptr(unsafe.Pointer(&dpci)), 0, uintptr(unsafe.Pointer(&pool)))); err != nil {
+	err := r.dev.vkErr("vkCreateDescriptorPool(grow)", vkCall4(r.dev.dp.createDescriptorPool, r.dev.dev, uintptr(unsafe.Pointer(&dpci)), 0, uintptr(unsafe.Pointer(&pool))))
+	runtime.KeepAlive(&sizes)
+	runtime.KeepAlive(&dpci)
+	if err != nil {
 		return 0, err
 	}
 	ds.pools = append(ds.pools, pool)
@@ -322,7 +329,13 @@ func (r *Renderer) allocDSChunkEx(ds *dsPoolSlot, bank *dsBank, dsl vkDescriptor
 	start := len(bank.sets)
 	bank.sets = append(bank.sets, make([]vkDescriptorSet, count)...)
 	ai := vkDescriptorSetAllocateInfo{vkStructureTypeDescriptorSetAllocateInfo, 0, pool, uint64(count), uint64(uintptr(unsafe.Pointer(&layouts[0])))}
-	if err := r.dev.vkErr("vkAllocateDescriptorSets(grow)", vkCall3(r.dev.dp.allocateDescriptorSets, r.dev.dev, uintptr(unsafe.Pointer(&ai)), uintptr(unsafe.Pointer(&bank.sets[start])))); err != nil {
+	err = r.dev.vkErr("vkAllocateDescriptorSets(grow)", vkCall3(r.dev.dp.allocateDescriptorSets, r.dev.dev, uintptr(unsafe.Pointer(&ai)), uintptr(unsafe.Pointer(&bank.sets[start]))))
+	runtime.KeepAlive(layouts)
+	runtime.KeepAlive(&ai)
+	if err != nil {
+		bank.sets = bank.sets[:start]
+		ds.pools = ds.pools[:len(ds.pools)-1]
+		r.dev.destroyHandles(r.dev.dp.destroyDescriptorPool, pool)
 		return 0, err
 	}
 	out := bank.sets[bank.used]
@@ -342,7 +355,10 @@ func (r *Renderer) initSlotDescriptors(slotIdx int) error {
 	pf := uint32(bool2Int(d.hasBindless)) * vkDescriptorPoolCreateUpdateAfterBindBit
 	dpci := vkDescriptorPoolCreateInfo{vkStructureTypeDescriptorPoolCreateInfo, 0, u64(pf, 1+initTexDSPerSlot+initLayerDSPerSlot+initTBDRDSPerSlot+initBlurDSPerSlot+initCustomDSPerSlot), 5, uint64(uintptr(unsafe.Pointer(&sizes[0])))}
 	var pool vkDescriptorPool
-	if err := d.vkErr("vkCreateDescriptorPool", vkCall4(d.dp.createDescriptorPool, d.dev, uintptr(unsafe.Pointer(&dpci)), 0, uintptr(unsafe.Pointer(&pool)))); err != nil {
+	err := d.vkErr("vkCreateDescriptorPool", vkCall4(d.dp.createDescriptorPool, d.dev, uintptr(unsafe.Pointer(&dpci)), 0, uintptr(unsafe.Pointer(&pool))))
+	runtime.KeepAlive(&sizes)
+	runtime.KeepAlive(&dpci)
+	if err != nil {
 		return err
 	}
 	ds.pools = append(ds.pools, pool)
@@ -361,7 +377,10 @@ func (r *Renderer) initSlotDescriptors(slotIdx int) error {
 			layouts[i] = g.dsl
 		}
 		ai := vkDescriptorSetAllocateInfo{vkStructureTypeDescriptorSetAllocateInfo, 0, pool, uint64(len(g.dst)), uint64(uintptr(unsafe.Pointer(&layouts[0])))}
-		if err := d.vkErr("vkAllocateDescriptorSets", vkCall3(d.dp.allocateDescriptorSets, d.dev, uintptr(unsafe.Pointer(&ai)), uintptr(unsafe.Pointer(&g.dst[0])))); err != nil {
+		err = d.vkErr("vkAllocateDescriptorSets", vkCall3(d.dp.allocateDescriptorSets, d.dev, uintptr(unsafe.Pointer(&ai)), uintptr(unsafe.Pointer(&g.dst[0]))))
+		runtime.KeepAlive(&layouts)
+		runtime.KeepAlive(&ai)
+		if err != nil {
 			return err
 		}
 	}
@@ -784,8 +803,7 @@ func (r *Renderer) readbackTexture(t *vkTex, w, h int, dst []byte) (int, int, in
 	if r.dev.lost.Load() {
 		return stride, w, h, false
 	}
-	r.readbackBuf.ensure(r.dev, uint64(need), vkBufferUsageTransferDstBit, 0)
-	if r.readbackBuf.ptr == nil {
+	if _, ok := r.readbackBuf.ensure(r.dev, uint64(need), vkBufferUsageTransferDstBit, 0); !ok || r.readbackBuf.buf == 0 || r.readbackBuf.ptr == nil || r.readbackBuf.capBytes < uint64(need) {
 		return stride, w, h, false
 	}
 	slot := &r.slots[r.curSlot]

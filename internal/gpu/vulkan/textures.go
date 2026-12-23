@@ -4,11 +4,13 @@ package vulkan
 
 import (
 	"image"
+	"runtime"
 	"unsafe"
 
 	"ekesti.dev/etch/internal/gfx/atlas"
 	"ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/gfx/scene"
+	"golang.org/x/sys/unix"
 )
 
 type (
@@ -18,8 +20,8 @@ type (
 		w, h, bpp                                    int
 		validW, validH                               int
 		frameSeq                                     uint64
-		fmt, layout, usage                           uint32
-		dirtyTransfer, unowned                       bool
+		fmt, layout, usage                             uint32
+		dirtyTransfer, unowned, needsForeignAcquire    bool
 	}
 	gpuExtTex struct {
 		kind              gpu.ExternalHandleKind
@@ -49,6 +51,7 @@ type (
 		retiredTexs                 []retiredTexRec
 		retiredBufs                 []retiredBufRec
 		dirtyTransfers              []*vkTex
+		pendingExtAcquires          []uint16
 		curRetireVal                uint64
 		stageOff, lastImgEvict      uint64
 		lastExtEvict, frameUploaded uint64
@@ -134,8 +137,12 @@ func (d *Device) destroyTexture(t *vkTex) {
 }
 
 func cmdImageBarrier2With(b *vkImageMemoryBarrier2, dep *vkDependencyInfo, d *Device, cmd vkCommandBuffer, img vkImage, aspect vkFlags, oldLayout, newLayout uint32, srcStage, srcAccess, dstStage, dstAccess vkFlags64) {
+	cmdImageBarrier2QueuesWith(b, dep, d, cmd, img, aspect, oldLayout, newLayout, vkQueueFamilyIgnored, vkQueueFamilyIgnored, srcStage, srcAccess, dstStage, dstAccess)
+}
+
+func cmdImageBarrier2QueuesWith(b *vkImageMemoryBarrier2, dep *vkDependencyInfo, d *Device, cmd vkCommandBuffer, img vkImage, aspect vkFlags, oldLayout, newLayout, srcQ, dstQ uint32, srcStage, srcAccess, dstStage, dstAccess vkFlags64) {
 	if img != 0 {
-		*b = vkImageMemoryBarrier2{vkStructureTypeImageMemoryBarrier2, 0, srcStage, srcAccess, dstStage, dstAccess, u64(oldLayout, newLayout), u64(vkQueueFamilyIgnored, vkQueueFamilyIgnored), img, u64(aspect, 0), u64(1, 0), 1}
+		*b = vkImageMemoryBarrier2{vkStructureTypeImageMemoryBarrier2, 0, srcStage, srcAccess, dstStage, dstAccess, u64(oldLayout, newLayout), u64(srcQ, dstQ), img, u64(aspect, 0), u64(1, 0), 1}
 		*dep = vkDependencyInfo{vkStructureTypeDependencyInfo, 0, 0, 0, 0, 0, 1, uint64(uintptr(unsafe.Pointer(b)))}
 		vkCall2(d.dp.cmdPipelineBarrier2, cmd, uintptr(unsafe.Pointer(dep)))
 	}
@@ -197,6 +204,27 @@ func (s *vkUploadStore) beginFrame(cmd vkCommandBuffer, slotIdx int, completedVa
 	s.drainRetired(completedVal, false)
 	s.activeCmd, s.stageSlot, s.curRetireVal, s.stageOff, s.frameUploaded, s.frameCopies = cmd, slotIdx, retireVal, 0, 0, 0
 	s.dirtyTransfers = s.dirtyTransfers[:0]
+	s.pendingExtAcquires = s.pendingExtAcquires[:0]
+}
+
+func (s *vkUploadStore) commitPendingAcquires() {
+	if s != nil {
+		s.pendingExtAcquires = s.pendingExtAcquires[:0]
+	}
+}
+
+func (s *vkUploadStore) rollbackPendingAcquires() {
+	if s == nil || len(s.pendingExtAcquires) == 0 {
+		return
+	}
+	for _, id := range s.pendingExtAcquires {
+		if ext, ok := s.extImages[id]; ok {
+			ext.tex.needsForeignAcquire = true
+			ext.tex.layout = vkImageLayoutGeneral
+			s.extImages[id] = ext
+		}
+	}
+	s.pendingExtAcquires = s.pendingExtAcquires[:0]
 }
 
 func (s *vkUploadStore) endUploads() {
@@ -228,9 +256,11 @@ func (s *vkUploadStore) allocStage(size uint64) (vkBuffer, unsafe.Pointer, uint6
 			s.retiredBufs = append(s.retiredBufs, retiredBufRec{buf: *sb, retireVal: s.curRetireVal})
 			*sb, off = vkBufferMem{}, 0
 		}
-		sb.ensure(s.dev, max(off+size, defaultStagingBytes), vkBufferUsageTransferSrcBit, 0)
+		if _, ok := sb.ensure(s.dev, max(off+size, defaultStagingBytes), vkBufferUsageTransferSrcBit, 0); !ok {
+			return 0, nil, 0
+		}
 	}
-	if sb.ptr == nil {
+	if sb.ptr == nil || sb.capBytes < off+size {
 		return 0, nil, 0
 	}
 	s.stageOff = off + size
@@ -417,6 +447,7 @@ func (s *vkUploadStore) ensureExternal(reg *gpu.TextureRegistry, texID uint16, c
 	if ext, exists := s.extImages[texID]; exists && ext.tex.view != 0 {
 		if ext.gen == entry.Gen {
 			ext.lastUsed = curFrame
+			s.acquireDMABufIfNeeded(texID, &ext)
 			s.extImages[texID] = ext
 			return ext, true
 		}
@@ -451,7 +482,7 @@ func (s *vkUploadStore) ensureExternal(reg *gpu.TextureRegistry, texID uint16, c
 			nxt.tex = vkTex{img: vkImage(d.Handle), view: vw, w: d.Width, h: d.Height, fmt: vkFmt, layout: vkImageLayoutShaderReadOnlyOptimal, unowned: true}
 		}
 	case gpu.ExternalHandleDMABuf:
-		if s.dev.SupportsDMABuf() && d.FD >= 0 && d.Width > 0 && d.Height > 0 {
+		if s.dev.SupportsDMABuf() && d.FD >= 0 && d.Width > 0 && d.Height > 0 && !d.Format.IsYCbCr() {
 			nxt.tex = s.importDMABuf(d, vkFmt)
 		}
 	case gpu.ExternalHandleSoftwareBuffer:
@@ -476,37 +507,120 @@ func (s *vkUploadStore) ensureExternal(reg *gpu.TextureRegistry, texID uint16, c
 	if old, exists := s.extImages[texID]; exists {
 		s.retireTex(old.tex, old.texUV, old.texV)
 	}
+	s.acquireDMABufIfNeeded(texID, &nxt)
 	s.extImages[texID] = nxt
 	return nxt, true
 }
 
+func dmaBufAcquireQueueFamily(hasForeign bool) uint32 {
+	if hasForeign {
+		return vkQueueFamilyForeignEXT
+	}
+	return vkQueueFamilyExternal
+}
+
+func (s *vkUploadStore) acquireDMABufIfNeeded(texID uint16, ext *gpuExtTex) {
+	if !ext.tex.needsForeignAcquire || s.activeCmd == 0 || ext.tex.img == 0 {
+		return
+	}
+	// Acquire imported DMA-BUF from foreign/external queue family using GENERAL -> SHADER_READ_ONLY_OPTIMAL.
+	// NEVER use oldLayout = UNDEFINED, which permits drivers (Intel CCS / AMD DCC / ARM AFBC) to wipe imported pixels.
+	srcQ := dmaBufAcquireQueueFamily(s.dev.hasQueueFamilyForeign)
+	cmdImageBarrier2QueuesWith(&s.scImgBar, &s.scDep, s.dev, s.activeCmd, ext.tex.img, vkImageAspectColorBit,
+		vkImageLayoutGeneral, vkImageLayoutShaderReadOnlyOptimal, srcQ, s.dev.qFamily,
+		0, vkAccess2None, vkPipelineStage2FragmentShaderBit, vkAccess2ShaderSampledReadBit)
+	ext.tex.layout = vkImageLayoutShaderReadOnlyOptimal
+	ext.tex.needsForeignAcquire = false
+	s.pendingExtAcquires = append(s.pendingExtAcquires, texID)
+}
+
+func useDMABufExplicitModifier(hasDRMModifiers bool, d gpu.ExternalTextureDesc) bool {
+	return hasDRMModifiers && (d.HasDRMModifier || d.DRMModifier != 0)
+}
+
 func (s *vkUploadStore) importDMABuf(d gpu.ExternalTextureDesc, vkFmt uint32) vkTex {
+	dupFD, err := unix.FcntlInt(uintptr(d.FD), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil || dupFD < 0 {
+		return vkTex{}
+	}
+	fdOwned := true
+	defer func() {
+		if fdOwned {
+			_ = unix.Close(dupFD)
+		}
+	}()
 	extCI := vkExternalMemoryImageCreateInfo{vkStructureTypeExternalMemoryImageCreateInfo, 0, vkExternalMemoryHandleTypeDmaBufBit}
 	ici := vkImageCreateInfo{vkStructureTypeImageCreateInfo, uint64(uintptr(unsafe.Pointer(&extCI))), u64(0, vkImageType2D), u64(vkFmt, uint32(d.Width)), u64(uint32(d.Height), 1), u64(1, 1), u64(vkSampleCount1Bit, vkImageTilingOptimal), u64(vkImageUsageSampledBit, 0)}
 	var modInfo vkImageDrmFormatModifierExplicitCreateInfoEXT
 	var plane vkSubresourceLayout
-	if s.dev.hasDRMModifiers && d.DRMModifier != 0 {
-		plane = vkSubresourceLayout{Offset: vkDeviceSize(d.Offsets[0]), RowPitch: vkDeviceSize(d.Strides[0])}
+	if useDMABufExplicitModifier(s.dev.hasDRMModifiers, d) {
+		if d.Strides[0] == 0 {
+			return vkTex{}
+		}
+		plane = vkSubresourceLayout{Offset: vkDeviceSize(d.Offsets[0]), Size: 0, RowPitch: vkDeviceSize(d.Strides[0])}
 		modInfo = vkImageDrmFormatModifierExplicitCreateInfoEXT{vkStructureTypeImageDrmFormatModifierExplicitCreateInfoEXT, uint64(uintptr(unsafe.Pointer(&extCI))), d.DRMModifier, 1, uint64(uintptr(unsafe.Pointer(&plane)))}
 		ici[1], ici[6] = uint64(uintptr(unsafe.Pointer(&modInfo))), u64(vkSampleCount1Bit, vkImageTilingDrmFormatModifierEXT)
 	}
 	var img vkImage
-	if vkCall4(s.dev.dp.createImage, s.dev.dev, uintptr(unsafe.Pointer(&ici)), 0, uintptr(unsafe.Pointer(&img))) != vkSuccess || img == 0 {
+	res := vkCall4(s.dev.dp.createImage, s.dev.dev, uintptr(unsafe.Pointer(&ici)), 0, uintptr(unsafe.Pointer(&img)))
+	runtime.KeepAlive(&extCI)
+	runtime.KeepAlive(&plane)
+	runtime.KeepAlive(&modInfo)
+	runtime.KeepAlive(&ici)
+	if res != vkSuccess || img == 0 {
 		return vkTex{}
 	}
 	var req vkMemoryRequirements
-	vkCall3(s.dev.dp.getImageMemoryReqs, s.dev.dev, uintptr(img), uintptr(unsafe.Pointer(&req)))
-	memIdx, _, ok := s.dev.findMemoryType(req.MemoryTypeBits, 0, vkMemoryPropertyDeviceLocalBit)
-	impFD := vkImportMemoryFdInfoKHR{vkStructureTypeImportMemoryFdInfoKHR, 0, u64(vkExternalMemoryHandleTypeDmaBufBit, uint32(d.FD))}
+	useDedicated := false
+	if s.dev.dp.getImageMemoryReqs2 != 0 {
+		dedReq := vkMemoryDedicatedRequirements{SType: vkStructureTypeMemoryDedicatedRequirements}
+		mr2 := vkMemoryRequirements2{SType: vkStructureTypeMemoryRequirements2, PNext: uintptr(unsafe.Pointer(&dedReq))}
+		info2 := vkImageMemoryRequirementsInfo2{SType: vkStructureTypeImageMemoryRequirementsInfo2, Image: img}
+		vkCall3(s.dev.dp.getImageMemoryReqs2, s.dev.dev, uintptr(unsafe.Pointer(&info2)), uintptr(unsafe.Pointer(&mr2)))
+		runtime.KeepAlive(&dedReq)
+		runtime.KeepAlive(&mr2)
+		runtime.KeepAlive(&info2)
+		req = mr2.MemoryRequirements
+		useDedicated = dedReq.PrefersDedicatedAllocation != 0 || dedReq.RequiresDedicatedAllocation != 0
+	} else {
+		vkCall3(s.dev.dp.getImageMemoryReqs, s.dev.dev, uintptr(img), uintptr(unsafe.Pointer(&req)))
+	}
+	typeBits := req.MemoryTypeBits
+	if s.dev.dp.getMemoryFdPropertiesKHR != 0 {
+		fdProps := vkMemoryFdPropertiesKHR{SType: vkStructureTypeMemoryFdPropertiesKHR}
+		fdRes := vkCall4(s.dev.dp.getMemoryFdPropertiesKHR, s.dev.dev, vkExternalMemoryHandleTypeDmaBufBit, uintptr(dupFD), uintptr(unsafe.Pointer(&fdProps)))
+		runtime.KeepAlive(&fdProps)
+		if fdRes != vkSuccess {
+			s.dev.destroyHandles(s.dev.dp.destroyImage, img)
+			return vkTex{}
+		}
+		typeBits &= fdProps.MemoryTypeBits
+	}
+	memIdx, _, ok := s.dev.findMemoryType(typeBits, 0, vkMemoryPropertyDeviceLocalBit)
+	var dedInfo vkMemoryDedicatedAllocateInfo
+	var impNext uint64
+	if useDedicated {
+		dedInfo = vkMemoryDedicatedAllocateInfo{SType: vkStructureTypeMemoryDedicatedAllocateInfo, Image: img}
+		impNext = uint64(uintptr(unsafe.Pointer(&dedInfo)))
+	}
+	impFD := vkImportMemoryFdInfoKHR{vkStructureTypeImportMemoryFdInfoKHR, impNext, u64(vkExternalMemoryHandleTypeDmaBufBit, uint32(dupFD))}
 	var mem vkDeviceMemory
+	if ok {
+		mem = s.dev.allocMem(req.Size, memIdx, uintptr(unsafe.Pointer(&impFD)))
+	}
+	runtime.KeepAlive(&dedInfo)
+	runtime.KeepAlive(&impFD)
+	if mem != 0 {
+		// Per VK_KHR_external_memory_fd, successful vkAllocateMemory takes ownership of dupFD.
+		fdOwned = false
+	}
 	var vw vkImageView
-	if !ok || func() bool { mem = s.dev.allocMem(req.Size, memIdx, uintptr(unsafe.Pointer(&impFD))); return mem == 0 }() ||
-		vkCall4(s.dev.dp.bindImageMemory, s.dev.dev, uintptr(img), uintptr(mem), 0) != vkSuccess || !func() bool { vw, ok = s.dev.newImageView(img, vkFmt, vkImageAspectColorBit); return ok }() {
+	if mem == 0 || vkCall4(s.dev.dp.bindImageMemory, s.dev.dev, uintptr(img), uintptr(mem), 0) != vkSuccess || !func() bool { vw, ok = s.dev.newImageView(img, vkFmt, vkImageAspectColorBit); return ok }() {
 		s.dev.destroyHandles(s.dev.dp.destroyImage, img)
 		s.dev.destroyHandles(s.dev.dp.freeMemory, mem)
 		return vkTex{}
 	}
-	return vkTex{img: img, view: vw, mem: mem, w: d.Width, h: d.Height, fmt: vkFmt, layout: vkImageLayoutShaderReadOnlyOptimal, byteSize: req.Size}
+	return vkTex{img: img, view: vw, mem: mem, w: d.Width, h: d.Height, fmt: vkFmt, layout: vkImageLayoutGeneral, byteSize: req.Size, needsForeignAcquire: true}
 }
 
 func (s *vkUploadStore) destroyTexs(ts ...*vkTex) {

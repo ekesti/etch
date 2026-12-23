@@ -5,6 +5,7 @@ package vulkan
 import (
 	"errors"
 	"testing"
+	"unsafe"
 
 	"ekesti.dev/etch/internal/gfx/gpu"
 )
@@ -148,5 +149,97 @@ func TestRebuildSwapchainWithoutHostSurfaceLost(t *testing.T) {
 	}
 	if !r.surfaceLost {
 		t.Fatal("expected surfaceLost to remain true after failed recreate")
+	}
+}
+
+func TestSync2FirstAcquireSwapchainBarrier(t *testing.T) {
+	// VK-MG-02: swapchain UNDEFINED and PRESENT_SRC_KHR must chain with acqSem's
+	// COLOR_ATTACHMENT_OUTPUT wait rather than TOP_OF_PIPE (= NONE in Sync2).
+	for _, layout := range []uint32{vkImageLayoutUndefined, vkImageLayoutPresentSrcKHR} {
+		st, ac := resolveBarrierSrcSync(true, layout)
+		if st != vkPipelineStage2ColorAttOutputBit || ac != vkAccess2None {
+			t.Fatalf("swapchain layout %d: got (%#x, %#x), want (COLOR_ATTACHMENT_OUTPUT=%#x, NONE=0)",
+				layout, st, ac, vkPipelineStage2ColorAttOutputBit)
+		}
+	}
+	// Non-swapchain targets (offscreen/transients) retain TOP_OF_PIPE from UNDEFINED.
+	if st, ac := resolveBarrierSrcSync(false, vkImageLayoutUndefined); st != vkPipelineStage2TopOfPipeBit || ac != vkAccess2None {
+		t.Fatalf("offscreen UNDEFINED: got (%#x, %#x), want (TOP_OF_PIPE, NONE)", st, ac)
+	}
+	// Swapchain COLOR_ATTACHMENT_OPTIMAL -> PRESENT_SRC_KHR keeps COLOR_ATTACHMENT_WRITE.
+	if st, ac := resolveBarrierSrcSync(true, vkImageLayoutColorAttachmentOptimal); st != vkPipelineStage2ColorAttOutputBit || ac != vkAccess2ColorAttachmentWriteBit {
+		t.Fatalf("swapchain COLOR_ATTACHMENT_OPTIMAL: got (%#x, %#x), want (COLOR_ATTACHMENT_OUTPUT, COLOR_ATTACHMENT_WRITE)", st, ac)
+	}
+}
+
+func TestDMABufExplicitModifierQueueFamilyAndAbortRollback(t *testing.T) {
+	if got := dmaBufAcquireQueueFamily(true); got != vkQueueFamilyForeignEXT {
+		t.Fatalf("dmaBufAcquireQueueFamily(true) = %#x, want VK_QUEUE_FAMILY_FOREIGN_EXT (%#x)", got, vkQueueFamilyForeignEXT)
+	}
+	if got := dmaBufAcquireQueueFamily(false); got != vkQueueFamilyExternal {
+		t.Fatalf("dmaBufAcquireQueueFamily(false) = %#x, want VK_QUEUE_FAMILY_EXTERNAL (%#x)", got, vkQueueFamilyExternal)
+	}
+
+	// DRM_FORMAT_MOD_LINEAR == 0 must trigger explicit DRM modifier path when HasDRMModifier == true.
+	if !useDMABufExplicitModifier(true, gpu.ExternalTextureDesc{DRMModifier: 0, HasDRMModifier: true}) {
+		t.Fatal("expected DRM_FORMAT_MOD_LINEAR (0) with HasDRMModifier=true to use explicit modifier")
+	}
+	if useDMABufExplicitModifier(true, gpu.ExternalTextureDesc{DRMModifier: 0, HasDRMModifier: false}) {
+		t.Fatal("expected zero DRMModifier with HasDRMModifier=false to NOT use explicit modifier")
+	}
+	if !useDMABufExplicitModifier(true, gpu.ExternalTextureDesc{DRMModifier: 0x0100000000000001}) {
+		t.Fatal("expected non-zero DRMModifier to use explicit modifier")
+	}
+	if useDMABufExplicitModifier(false, gpu.ExternalTextureDesc{DRMModifier: 0, HasDRMModifier: true}) {
+		t.Fatal("expected explicit modifier disabled when extension absent")
+	}
+
+	// Aborted frame must roll back pending DMA-BUF acquire to GENERAL (NEVER UNDEFINED) + needsForeignAcquire=true.
+	store := newUploadStore(&Device{})
+	store.extImages[7] = gpuExtTex{
+		kind: gpu.ExternalHandleDMABuf,
+		tex:  vkTex{img: 0x123, view: 0x456, layout: vkImageLayoutShaderReadOnlyOptimal, needsForeignAcquire: false},
+	}
+	store.pendingExtAcquires = append(store.pendingExtAcquires, 7)
+	store.rollbackPendingAcquires()
+	got := store.extImages[7]
+	if !got.tex.needsForeignAcquire || got.tex.layout != vkImageLayoutGeneral {
+		t.Fatalf("rollbackPendingAcquires: needsForeignAcquire=%v layout=%d, want true and GENERAL(%d)",
+			got.tex.needsForeignAcquire, got.tex.layout, vkImageLayoutGeneral)
+	}
+	if len(store.pendingExtAcquires) != 0 {
+		t.Fatalf("expected pendingExtAcquires cleared, len=%d", len(store.pendingExtAcquires))
+	}
+}
+
+func TestVulkanBufferEnsureOOMPreservesOldBufferAndGuardsOverflow(t *testing.T) {
+	// VK-08: failed grow must preserve old valid buffer and never overflow mapped pointer.
+	var backing [64]byte
+	origPtr := unsafe.Pointer(&backing[0])
+	b := vkBufferMem{buf: 0x111, mem: 0x222, capBytes: 64, ptr: origPtr}
+	if grew, ok := b.ensureMem(nil, 256, vkBufferUsageStorageBufferBit, 0, 0, true); grew || ok {
+		t.Fatalf("ensureMem(nil, 256) = (%v, %v), want (false, false)", grew, ok)
+	}
+	if b.buf != 0x111 || b.mem != 0x222 || b.capBytes != 64 || b.ptr != origPtr {
+		t.Fatalf("ensureMem OOM clobbered old buffer: %+v", b)
+	}
+
+	var slot frameSlot
+	src := make([]byte, 256)
+	if n, ok := slot.uploadSlice(nil, 0, &b, vkBufferUsageStorageBufferBit, unsafe.Pointer(&src[0]), uint64(len(src))); ok || n != 0 {
+		t.Fatalf("uploadSlice OOM = (%d, %v), want (0, false)", n, ok)
+	}
+
+	// ensureStageSpace when stageOff==0 and grow fails must return ok=false (no silent overflow of smaller stageBuf).
+	slot.stageBuf = vkBufferMem{buf: 0x333, mem: 0x444, capBytes: 64, ptr: origPtr}
+	slot.stageOff = 0
+	if _, ok := slot.ensureStageSpace(nil, 256); ok {
+		t.Fatal("ensureStageSpace(256) with capBytes=64 and nil device returned ok=true")
+	}
+
+	// patchHostSlice when slice exceeds capBytes must return ok=false instead of overflowing b.ptr.
+	big := make([]uint32, 64) // 256 bytes > 64 bytes
+	if n, ok := patchHostSlice(nil, 0, &slot, &b, big, []uint32{0, 63}); ok || n != 0 {
+		t.Fatalf("patchHostSlice OOM = (%d, %v), want (0, false)", n, ok)
 	}
 }

@@ -48,8 +48,9 @@ type (
 		hasWaylandWSI, hasXlibWSI, hasMetalWSI, hasSwapchain                 bool
 		hasIncrementalPresent, hasSurfaceMaint1, hasSwapchainMaint1          bool
 		cacheLoaded                                                          bool
-		hasBindless, hasDynSampledIdx, hasStorageExtFmts                     bool
-		hasExtMemoryFD, hasDMABuf, hasDRMModifiers, hasExtSemFD              bool
+		hasBindless, hasDescriptorIndexing, hasDynSampledIdx, hasStorageExtFmts          bool
+		hasDrawIndirectFirstInstance, hasSubgroupComputeArith                            bool
+		hasExtMemoryFD, hasDMABuf, hasDRMModifiers, hasExtSemFD, hasQueueFamilyForeign   bool
 		hasSync2, hasTimeline, hasDemote, hasMaint4, hasReBAR, unifiedMemory bool
 		hasLazilyAllocated, hasLocalRead                                     bool
 		debugMessenger                                                       vkDebugUtilsMessengerEXT
@@ -224,7 +225,15 @@ func (d *Device) initInstance(opts DeviceOptions) error {
 		ci[7] = uint64(uintptr(unsafe.Pointer(&extPtrs[0])))
 	}
 	var inst vkInstance
-	if res := vkCall3(fnCreateInstance, uintptr(unsafe.Pointer(&ci)), 0, uintptr(unsafe.Pointer(&inst))); res != vkSuccess || inst == 0 {
+	res := vkCall3(fnCreateInstance, uintptr(unsafe.Pointer(&ci)), 0, uintptr(unsafe.Pointer(&inst)))
+	runtime.KeepAlive(keepC)
+	runtime.KeepAlive(extPtrs)
+	runtime.KeepAlive(layPtrs)
+	runtime.KeepAlive(app)
+	runtime.KeepAlive(eng)
+	runtime.KeepAlive(&appInfo)
+	runtime.KeepAlive(&ci)
+	if res != vkSuccess || inst == 0 {
 		return vkErr("vkCreateInstance", res)
 	}
 	d.inst, d.ip = inst, resolveInstanceProcs(inst)
@@ -232,6 +241,7 @@ func (d *Device) initInstance(opts DeviceOptions) error {
 		debugDeviceRegistry.Store(uintptr(unsafe.Pointer(d)), d)
 		dci := vkDebugUtilsMessengerCreateInfoEXT{vkStructureTypeDebugUtilsMessengerCreateInfoEXT, 0, u64(0, vkDebugUtilsMessageSeverityWarningBitEXT|vkDebugUtilsMessageSeverityErrorBitEXT), vkDebugUtilsMessageTypeGeneralBitEXT | vkDebugUtilsMessageTypeValidationBitEXT | vkDebugUtilsMessageTypePerformanceBitEXT, uint64(vkDebugMessengerCBAddr()), uint64(uintptr(unsafe.Pointer(d)))}
 		_ = vkCall4(d.ip.createDebugUtilsMessengerEXT, inst, uintptr(unsafe.Pointer(&dci)), 0, uintptr(unsafe.Pointer(&d.debugMessenger)))
+		runtime.KeepAlive(&dci)
 	}
 	return nil
 }
@@ -347,23 +357,24 @@ func (d *Device) pickPhysicalDevice() error {
 	if res < 0 || len(pds) == 0 {
 		return fmt.Errorf("vulkan: no physical devices found (res=%d)", res)
 	}
+	if d.ip.getPhysicalDeviceFeatures2 == 0 {
+		return fmt.Errorf("vulkan: vkGetPhysicalDeviceFeatures2 unavailable")
+	}
 	bestScore := -1
 	for _, pd := range pds {
 		var props vkPhysicalDeviceProperties
 		vkCall2(d.ip.getPhysicalDeviceProperties, pd, uintptr(unsafe.Pointer(&props)))
+		if props.APIVersion < vkAPIVersion1_3 {
+			continue
+		}
+		if props.Limits.MaxPerStageDescriptorSampledImages > 0 && props.Limits.MaxPerStageDescriptorSampledImages < maxTexSlots {
+			continue
+		}
 		qfs, _ := vkEnum[vkQueueFamilyProperties](d.ip.getPhysicalDeviceQueueFamilies, 3, pd, 0)
 		gfxIdx, _, ok, _ := selectQueueFamilies(qfs, nil)
 		if !ok {
 			continue
 		}
-		if score := [5]int{10, 80, 100, 40, 10}[min(int(props.DeviceType), 4)]; score > bestScore {
-			bestScore, d.pd, d.pdProps, d.qFamily, d.queueFamilies = score, pd, props, gfxIdx, qfs
-		}
-	}
-	if d.pd == 0 || d.pdProps.APIVersion < vkAPIVersion1_3 {
-		return fmt.Errorf("vulkan: no Vulkan 1.3 graphics device found")
-	}
-	if d.ip.getPhysicalDeviceFeatures2 != 0 {
 		sm1Feat := vkPhysicalDeviceSwapchainMaintenance1FeaturesEXT{SType: vkStructureTypePhysicalDeviceSwapchainMaintenance1FeaturesEXT}
 		lrFeat := vkPhysicalDeviceDynamicRenderingLocalReadFeatures{SType: vkStructureTypePhysicalDeviceDynamicRenderingLocalReadFeatures}
 		if d.hasSurfaceMaint1 {
@@ -372,12 +383,37 @@ func (d *Device) pickPhysicalDevice() error {
 		vk13 := vkPhysicalDeviceVulkan13Features{SType: vkStructureTypePhysicalDeviceVulkan13Features, PNext: uintptr(unsafe.Pointer(&lrFeat))}
 		vk12 := vkPhysicalDeviceVulkan12Features{SType: vkStructureTypePhysicalDeviceVulkan12Features, PNext: uintptr(unsafe.Pointer(&vk13))}
 		f2 := vkPhysicalDeviceFeatures2{SType: vkStructureTypePhysicalDeviceFeatures2, PNext: uintptr(unsafe.Pointer(&vk12))}
-		vkCall2(d.ip.getPhysicalDeviceFeatures2, d.pd, uintptr(unsafe.Pointer(&f2)))
-		d.hasDynSampledIdx, d.hasStorageExtFmts = f2.Features.B[26] != 0, f2.Features.B[21] != 0
-		d.hasSync2, d.hasDemote, d.hasMaint4, d.hasTimeline = vk13.B[9] != 0, vk13.B[5] != 0, vk13.B[14] != 0, vk12.B[37] != 0
-		d.hasBindless = vk12.B[14] != 0 && vk12.B[21] != 0 && vk12.B[27] != 0
-		d.hasLocalRead = lrFeat.DynamicRenderingLocalRead != 0
-		d.hasSwapchainMaint1 = d.hasSurfaceMaint1 && sm1Feat.SwapchainMaintenance1 != 0
+		vkCall2(d.ip.getPhysicalDeviceFeatures2, pd, uintptr(unsafe.Pointer(&f2)))
+		runtime.KeepAlive(&sm1Feat)
+		runtime.KeepAlive(&lrFeat)
+		runtime.KeepAlive(&vk13)
+		runtime.KeepAlive(&vk12)
+		runtime.KeepAlive(&f2)
+		// Require mandatory Vulkan 1.3 + SPIR-V shader capabilities before accepting this candidate.
+		if vk12.B[14] == 0 || vk12.B[37] == 0 || vk13.B[5] == 0 || vk13.B[9] == 0 || vk13.B[12] == 0 {
+			continue
+		}
+		if score := [5]int{10, 80, 100, 40, 10}[min(int(props.DeviceType), 4)]; score > bestScore {
+			bestScore, d.pd, d.pdProps, d.qFamily, d.queueFamilies = score, pd, props, gfxIdx, qfs
+			d.hasDrawIndirectFirstInstance = f2.Features.B[2] != 0
+			d.hasDynSampledIdx, d.hasStorageExtFmts = f2.Features.B[26] != 0, f2.Features.B[21] != 0
+			d.hasDescriptorIndexing = vk12.B[9] != 0
+			d.hasSync2, d.hasDemote, d.hasMaint4, d.hasTimeline = vk13.B[9] != 0, vk13.B[5] != 0, vk13.B[14] != 0, vk12.B[37] != 0
+			d.hasBindless = vk12.B[21] != 0 && vk12.B[27] != 0
+			d.hasLocalRead = lrFeat.DynamicRenderingLocalRead != 0
+			d.hasSwapchainMaint1 = d.hasSurfaceMaint1 && sm1Feat.SwapchainMaintenance1 != 0
+		}
+	}
+	if d.pd == 0 {
+		return fmt.Errorf("vulkan: no compliant Vulkan 1.3 graphics device found")
+	}
+	if d.ip.getPhysicalDeviceProperties2 != 0 {
+		sg := vkPhysicalDeviceSubgroupProperties{SType: vkStructureTypePhysicalDeviceSubgroupProperties}
+		p2 := vkPhysicalDeviceProperties2{SType: vkStructureTypePhysicalDeviceProperties2, PNext: uintptr(unsafe.Pointer(&sg))}
+		vkCall2(d.ip.getPhysicalDeviceProperties2, d.pd, uintptr(unsafe.Pointer(&p2)))
+		runtime.KeepAlive(&sg)
+		runtime.KeepAlive(&p2)
+		d.hasSubgroupComputeArith = sg.SupportedStages&vkShaderStageComputeBit != 0 && sg.SupportedOperations&vkSubgroupFeatureArithmeticBit != 0
 	}
 	vkCall2(d.ip.getPhysicalDeviceMemProperties, d.pd, uintptr(unsafe.Pointer(&d.memProps)))
 	for i := uint32(0); i < d.memProps.MemoryTypeCount; i++ {
@@ -404,7 +440,7 @@ func (d *Device) createLogicalDevice() error {
 	d.hasSwapchain = addExt("VK_KHR_swapchain\x00")
 	d.hasIncrementalPresent = addExt("VK_KHR_incremental_present\x00")
 	addExt("VK_KHR_portability_subset\x00")
-	d.hasExtMemoryFD, d.hasDMABuf, d.hasDRMModifiers, d.hasExtSemFD = addExt("VK_KHR_external_memory_fd\x00"), addExt("VK_EXT_external_memory_dma_buf\x00"), addExt("VK_EXT_image_drm_format_modifier\x00"), addExt("VK_KHR_external_semaphore_fd\x00")
+	d.hasExtMemoryFD, d.hasDMABuf, d.hasDRMModifiers, d.hasExtSemFD, d.hasQueueFamilyForeign = addExt("VK_KHR_external_memory_fd\x00"), addExt("VK_EXT_external_memory_dma_buf\x00"), addExt("VK_EXT_image_drm_format_modifier\x00"), addExt("VK_KHR_external_semaphore_fd\x00"), addExt("VK_EXT_queue_family_foreign\x00")
 	if d.hasLocalRead {
 		d.hasLocalRead = addExt("VK_KHR_dynamic_rendering_local_read\x00")
 	}
@@ -428,9 +464,11 @@ func (d *Device) createLogicalDevice() error {
 	vk13.B[5], vk13.B[9], vk13.B[12], vk13.B[14] = boolU32(d.hasDemote), boolU32(d.hasSync2), vkTrue, boolU32(d.hasMaint4)
 	vk12 := vkPhysicalDeviceVulkan12Features{SType: vkStructureTypePhysicalDeviceVulkan12Features, PNext: uintptr(unsafe.Pointer(&vk13))}
 	bl := boolU32(d.hasBindless)
-	vk12.B[9], vk12.B[14], vk12.B[21], vk12.B[27], vk12.B[29], vk12.B[37] = bl, bl, bl, bl, bl, boolU32(d.hasTimeline)
+	// B[14] (shaderSampledImageArrayNonUniformIndexing) is always enabled for unified.frag.spv;
+	// B[29] (runtimeDescriptorArray) is unused (u_tex[96] is fixed-size) and never enabled.
+	vk12.B[9], vk12.B[14], vk12.B[21], vk12.B[27], vk12.B[37] = boolU32(d.hasDescriptorIndexing), vkTrue, bl, bl, boolU32(d.hasTimeline)
 	var coreFeats vkPhysicalDeviceFeatures
-	coreFeats.B[21], coreFeats.B[26] = boolU32(d.hasStorageExtFmts), boolU32(d.hasDynSampledIdx)
+	coreFeats.B[2], coreFeats.B[21], coreFeats.B[26] = boolU32(d.hasDrawIndirectFirstInstance), boolU32(d.hasStorageExtFmts), boolU32(d.hasDynSampledIdx)
 	dci := vkDeviceCreateInfo{vkStructureTypeDeviceCreateInfo, uint64(uintptr(unsafe.Pointer(&vk12))), u64(0, uint32(len(qcis))), uint64(uintptr(unsafe.Pointer(&qcis[0]))), 0, 0, uint64(len(extPtrs)), 0, uint64(uintptr(unsafe.Pointer(&coreFeats)))}
 	if len(extPtrs) > 0 {
 		dci[7] = uint64(uintptr(unsafe.Pointer(&extPtrs[0])))
@@ -439,6 +477,14 @@ func (d *Device) createLogicalDevice() error {
 	res := vkCall4(d.ip.createDevice, d.pd, uintptr(unsafe.Pointer(&dci)), 0, uintptr(unsafe.Pointer(&dev)))
 	runtime.KeepAlive(qcis)
 	runtime.KeepAlive(&prio)
+	runtime.KeepAlive(keepC)
+	runtime.KeepAlive(extPtrs)
+	runtime.KeepAlive(&sm1Feat)
+	runtime.KeepAlive(&lrFeat)
+	runtime.KeepAlive(&vk13)
+	runtime.KeepAlive(&vk12)
+	runtime.KeepAlive(&coreFeats)
+	runtime.KeepAlive(&dci)
 	if res != vkSuccess || dev == 0 {
 		return vkErr("vkCreateDevice", res)
 	}
@@ -535,7 +581,12 @@ func (d *Device) initPipelineResources() error {
 			bf = vkDescriptorSetLayoutBindingFlagsCreateInfo{vkStructureTypeDescriptorSetLayoutBindingFlagsCreateInfo, 0, uint64(len(s.bfl)), uint64(uintptr(unsafe.Pointer(&s.bfl[0])))}
 			ci[1] = uint64(uintptr(unsafe.Pointer(&bf)))
 		}
-		if err := d.vkErr("vkCreateDescriptorSetLayout", vkCall4(d.dp.createDescriptorSetLayout, d.dev, uintptr(unsafe.Pointer(&ci)), 0, uintptr(unsafe.Pointer(s.dst)))); err != nil {
+		err := d.vkErr("vkCreateDescriptorSetLayout", vkCall4(d.dp.createDescriptorSetLayout, d.dev, uintptr(unsafe.Pointer(&ci)), 0, uintptr(unsafe.Pointer(s.dst))))
+		runtime.KeepAlive(s.b)
+		runtime.KeepAlive(s.bfl)
+		runtime.KeepAlive(&bf)
+		runtime.KeepAlive(&ci)
+		if err != nil {
 			return err
 		}
 	}
@@ -547,9 +598,16 @@ func (d *Device) initPipelineResources() error {
 	}{{&d.plScene, []vkDescriptorSetLayout{d.dslScene, d.dslSceneTex}, allSt, 64}, {&d.plCustom, []vkDescriptorSetLayout{d.dslScene, d.dslCustomTex}, allSt, 64}, {&d.plLayer, []vkDescriptorSetLayout{d.dslLayer}, allVF, 112}, {&d.plLayerTBDR, []vkDescriptorSetLayout{d.dslLayerTBDR}, allVF, 112}, {&d.plBlur, []vkDescriptorSetLayout{d.dslBlur}, csSt, uint32(unsafe.Sizeof(blurParamsGPU{}))}} {
 		pc := vkPushConstantRange{StageFlags: p.st, Size: p.sz}
 		ci := vkPipelineLayoutCreateInfo{vkStructureTypePipelineLayoutCreateInfo, 0, u64(0, uint32(len(p.dsls))), uint64(uintptr(unsafe.Pointer(&p.dsls[0]))), 1, uint64(uintptr(unsafe.Pointer(&pc)))}
-		if err := d.vkErr("vkCreatePipelineLayout", vkCall4(d.dp.createPipelineLayout, d.dev, uintptr(unsafe.Pointer(&ci)), 0, uintptr(unsafe.Pointer(p.dst)))); err != nil {
+		err := d.vkErr("vkCreatePipelineLayout", vkCall4(d.dp.createPipelineLayout, d.dev, uintptr(unsafe.Pointer(&ci)), 0, uintptr(unsafe.Pointer(p.dst))))
+		runtime.KeepAlive(p.dsls)
+		runtime.KeepAlive(&pc)
+		runtime.KeepAlive(&ci)
+		if err != nil {
 			return err
 		}
+	}
+	if !d.hasSubgroupComputeArith {
+		return nil
 	}
 	ep := cstr("main")
 	cullSpecs := [3]struct {
@@ -566,13 +624,15 @@ func (d *Device) initPipelineResources() error {
 		}
 		compCIs[i] = vkComputePipelineCreateInfo{SType: vkStructureTypeComputePipelineCreateInfo, Layout: c.pl, Stage: vkPipelineShaderStageCreateInfo{SType: vkStructureTypePipelineShaderStageCreateInfo, Stage: vkShaderStageComputeBit, Module: mod, PName: &ep[0]}}
 	}
-	if err := d.vkErr("vkCreateComputePipelines(cull)", vkCall6(d.dp.createComputePipelines, d.dev, uintptr(d.pipelineCache), uintptr(len(compCIs)), uintptr(unsafe.Pointer(&compCIs[0])), 0, uintptr(unsafe.Pointer(&compOut[0])))); err != nil {
+	err = d.vkErr("vkCreateComputePipelines(cull)", vkCall6(d.dp.createComputePipelines, d.dev, uintptr(d.pipelineCache), uintptr(len(compCIs)), uintptr(unsafe.Pointer(&compCIs[0])), 0, uintptr(unsafe.Pointer(&compOut[0]))))
+	runtime.KeepAlive(ep)
+	runtime.KeepAlive(&compCIs)
+	if err != nil {
 		return err
 	}
 	for i, c := range cullSpecs {
 		*c.dst = compOut[i]
 	}
-	runtime.KeepAlive(ep)
 	return nil
 }
 
@@ -614,7 +674,10 @@ func (d *Device) loadShaderModule(name string) (vkShaderModule, error) {
 	}
 	ci := vkShaderModuleCreateInfo{vkStructureTypeShaderModuleCreateInfo, 0, 0, uint64(len(spv)), uint64(uintptr(unsafe.Pointer(&spv[0])))}
 	var mod vkShaderModule
-	if err := d.vkErr("vkCreateShaderModule("+name+")", vkCall4(d.dp.createShaderModule, d.dev, uintptr(unsafe.Pointer(&ci)), 0, uintptr(unsafe.Pointer(&mod)))); err != nil {
+	err = d.vkErr("vkCreateShaderModule("+name+")", vkCall4(d.dp.createShaderModule, d.dev, uintptr(unsafe.Pointer(&ci)), 0, uintptr(unsafe.Pointer(&mod))))
+	runtime.KeepAlive(spv)
+	runtime.KeepAlive(&ci)
+	if err != nil {
 		return 0, err
 	}
 	d.shaders[name] = mod
@@ -679,8 +742,22 @@ func (d *Device) buildGraphicsPSOEx(vs, fs vkShaderModule, vsEpName, fsEpName st
 	err := d.vkErr("vkCreateGraphicsPipelines("+label+")", vkCall6(d.dp.createGraphicsPipelines, d.dev, uintptr(d.pipelineCache), 1, uintptr(unsafe.Pointer(&gp)), 0, uintptr(unsafe.Pointer(&out))))
 	runtime.KeepAlive(vsEp)
 	runtime.KeepAlive(fsEp)
+	runtime.KeepAlive(&stages)
+	runtime.KeepAlive(&vi)
+	runtime.KeepAlive(&ia)
+	runtime.KeepAlive(&vp)
+	runtime.KeepAlive(&rs)
+	runtime.KeepAlive(&ms)
+	runtime.KeepAlive(&ds)
+	runtime.KeepAlive(&cbAtts)
+	runtime.KeepAlive(&cb)
+	runtime.KeepAlive(&colorFmts)
+	runtime.KeepAlive(&dyn)
+	runtime.KeepAlive(&dynI)
 	runtime.KeepAlive(&attLocs)
 	runtime.KeepAlive(&attLocInfo)
+	runtime.KeepAlive(&rend)
+	runtime.KeepAlive(&gp)
 	return out, err
 }
 
@@ -826,11 +903,19 @@ func (d *Device) ensurePSOSet(colorFmt uint32) (*corePSOs, error) {
 	err := d.vkErr("vkCreateGraphicsPipelines(core)", vkCall6(d.dp.createGraphicsPipelines, d.dev, uintptr(d.pipelineCache), uintptr(len(gps)), uintptr(unsafe.Pointer(&gps[0])), 0, uintptr(unsafe.Pointer(&outs[0]))))
 	runtime.KeepAlive(ep)
 	runtime.KeepAlive(&stages)
+	runtime.KeepAlive(&vi)
+	runtime.KeepAlive(&ia)
+	runtime.KeepAlive(&vp)
+	runtime.KeepAlive(&rs)
+	runtime.KeepAlive(&ms)
 	runtime.KeepAlive(&ds)
 	runtime.KeepAlive(&cbAtts)
 	runtime.KeepAlive(&cbs)
 	runtime.KeepAlive(&fmts)
+	runtime.KeepAlive(&dyn)
+	runtime.KeepAlive(&dynI)
 	runtime.KeepAlive(&rends)
+	runtime.KeepAlive(&gps)
 	if err != nil {
 		for _, p := range outs {
 			d.destroyHandles(d.dp.destroyPipeline, p)

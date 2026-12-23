@@ -694,8 +694,7 @@ func (d *Device) UploadToTexture2D(dstTex uintptr, pix []byte, stride, w, h int)
 	rowBytes := w * 4
 	rowPitch := (rowBytes + 255) &^ 255
 	totBytes := uint64(rowPitch * h)
-	d.uploadStageBuf.ensure(d.dev, totBytes, 256)
-	if d.uploadStageBuf.res == 0 || d.uploadStageBuf.ptr == nil {
+	if _, ok := d.uploadStageBuf.ensure(d.dev, totBytes, 256); !ok || d.uploadStageBuf.res == 0 || d.uploadStageBuf.ptr == nil || d.uploadStageBuf.capBytes < totBytes {
 		if d.DeviceRemovedReason() != 0 {
 			d.MarkLost()
 			return gpu.ErrDeviceLost

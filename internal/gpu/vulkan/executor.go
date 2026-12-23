@@ -3,6 +3,7 @@
 package vulkan
 
 import (
+	"fmt"
 	"math"
 	"runtime"
 	"time"
@@ -136,7 +137,10 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 		return stats, err
 	}
 	tStart := time.Now()
-	slot.ensureAllStatic(r.dev)
+	if !slot.ensureAllStatic(r.dev) {
+		r.abortFrame()
+		return stats, r.oomError("static buffer allocation")
+	}
 	vkCall3NoPtr(r.dev.dp.resetCommandPool, r.dev.dev, uintptr(slot.cmdPool), 0)
 	r.sc.cbi = vkCommandBufferBeginInfo{vkStructureTypeCommandBufferBeginInfo, 0, vkCommandBufferUsageOneTimeSubmitBit}
 	if err := r.dev.vkErr("vkBeginCommandBuffer", vkCall2(r.dev.dp.beginCommandBuffer, slot.cmd, uintptr(unsafe.Pointer(&r.sc.cbi)))); err != nil {
@@ -179,23 +183,35 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	clear(r.texMetasHost[:])
 	r.resolveSceneTextures(sc, res, seq, slot)
 	activeDirty, partialDirty := r.buildActiveDirty(sc, bufAge, vpW, vpH, scale)
-	r.uploadScenePools(sc, activeDirty, slot, seq, &stats)
-	useCPU := plan.CullMode == scene.CullCPU || r.hasCustomItems
+	if !r.uploadScenePools(sc, activeDirty, slot, seq, &stats) {
+		return stats, r.oomError("scene pool upload")
+	}
+	useCPU := plan.CullMode == scene.CullCPU || r.hasCustomItems || !r.dev.hasDrawIndirectFirstInstance || !r.dev.hasSubgroupComputeArith || r.dev.psoCull == 0
 	nItems, nSpans, dirtyCount := uint32(len(sc.Items)), uint32(len(sc.Spans)), uint32(len(activeDirty))
-	r.prepareSpansAndCull(sc, activeDirty, useCPU, slot, nItems, nSpans, vpW, vpH, &stats)
+	if !r.prepareSpansAndCull(sc, activeDirty, useCPU, slot, nItems, nSpans, vpW, vpH, &stats) {
+		return stats, r.oomError("cull buffer allocation")
+	}
 	r.store.endUploads()
 	if slot.stageOff > 0 {
 		cmdMemBarrier2With(&r.sc.memBar, &r.sc.dep, r.dev, slot.cmd, vkPipelineStage2AllTransferBit, vkAccess2TransferWriteBit, vkPipelineStage2ComputeShaderBit|vkPipelineStage2VertexShaderBit|vkPipelineStage2FragmentShaderBit, vkAccess2ShaderStorageReadBit)
 	}
 	if slot.sceneDirty {
-		r.updateSceneDescriptorSet(slot)
+		if !r.updateSceneDescriptorSet(slot) {
+			return stats, r.oomError("scene descriptor set")
+		}
 		slot.sceneDirty = false
 	}
 	psos, err := r.dev.ensurePSOSet(r.colorFmt)
 	if err != nil {
 		return stats, err
 	}
-	curTexDS := r.updateSceneTexDescriptorSet(whiteTex, zeroTex)
+	curTexDS, err := r.updateSceneTexDescriptorSet(whiteTex, zeroTex)
+	if err != nil || curTexDS == 0 {
+		if err == nil {
+			err = r.oomError("scene texture descriptor set")
+		}
+		return stats, err
+	}
 	nTargets := len(plan.Targets)
 	if cap(r.targetPerGroup) < nTargets {
 		r.targetPerGroup, r.targetSkipped, r.targetROI, r.targetDst = make([]bool, nTargets), make([]bool, nTargets), make([]geom.RectF, nTargets), make([]int32, nTargets)
@@ -391,7 +407,13 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 				}
 			}
 			i--
-			curTexDS = r.updateSceneTexDescriptorSet(whiteTex, zeroTex)
+			curTexDS, err = r.updateSceneTexDescriptorSet(whiteTex, zeroTex)
+			if err != nil || curTexDS == 0 {
+				if err == nil {
+					err = r.oomError("blur texture descriptor set")
+				}
+				return stats, err
+			}
 		case gpu.RDGPassExport:
 			if hasTgt && plan.Targets[p.TargetIdx].ExportID != 0 && plan.Targets[p.TargetIdx].Width > 0 && plan.Targets[p.TargetIdx].Height > 0 {
 				r.closeMainTarget()
@@ -507,6 +529,13 @@ func (r *Renderer) drainAcquireSem() {
 	}
 }
 
+func (r *Renderer) oomError(op string) error {
+	if r != nil && r.dev != nil && r.dev.lost.Load() {
+		return gpu.ErrDeviceLost
+	}
+	return fmt.Errorf("vulkan: %s failed", op)
+}
+
 func (r *Renderer) abortFrame() {
 	if r == nil || (r.activeSlot == nil && r.curAcquireSem == 0) {
 		return
@@ -526,6 +555,7 @@ func (r *Renderer) abortFrame() {
 			}
 		}
 		if r.store != nil {
+			r.store.rollbackPendingAcquires()
 			r.store.activeCmd, r.store.dirtyTransfers = 0, r.store.dirtyTransfers[:0]
 		}
 		r.activeSlot, r.activeDS, r.activeTex, r.waitSems, r.exportDirty, r.needFullFrame = nil, nil, nil, r.waitSems[:0], false, true
@@ -617,9 +647,11 @@ func (r *Renderer) Present() error {
 	}
 	if res == vkSuccess {
 		r.lastSubmittedFence.Store(slot.submitVal)
+		r.store.commitPendingAcquires()
 	} else {
 		slot.submitVal = 0
 		slot.upload.Invalidate()
+		r.store.rollbackPendingAcquires()
 		r.needFullFrame = true
 		if acqSem != 0 {
 			r.swapDirty = true
@@ -673,17 +705,29 @@ func (r *Renderer) transitionTex(t *vkTex, newLayout uint32, dstStage, dstAccess
 	r.barrierTexLayout(t, newLayout, dstStage, dstAccess)
 }
 
+func resolveBarrierSrcSync(isSwapchainTarget bool, curLayout uint32) (vkFlags64, vkFlags64) {
+	if isSwapchainTarget && (curLayout == vkImageLayoutUndefined || curLayout == vkImageLayoutPresentSrcKHR) {
+		// Synchronization2 TOP_OF_PIPE == NONE in the first scope and does not chain with acqSem's
+		// COLOR_ATTACHMENT_OUTPUT wait; chain explicitly at COLOR_ATTACHMENT_OUTPUT instead.
+		return vkPipelineStage2ColorAttOutputBit, vkAccess2None
+	}
+	if curLayout == vkImageLayoutRenderingLocalRead {
+		return vkPipelineStage2ColorAttOutputBit | vkPipelineStage2FragmentShaderBit,
+			vkAccess2ColorAttachmentReadBit | vkAccess2ColorAttachmentWriteBit | vkAccess2InputAttachmentReadBit
+	}
+	if int(curLayout) < len(layoutSync) && layoutSync[curLayout][0] != 0 {
+		return layoutSync[curLayout][0], layoutSync[curLayout][1]
+	}
+	return vkPipelineStage2BottomOfPipeBit, vkAccess2None
+}
+
 func (r *Renderer) barrierTexLayout(t *vkTex, newLayout uint32, dstStage, dstAccess vkFlags64) {
 	if t == nil || t.img == 0 {
 		return
 	}
-	src := [2]vkFlags64{vkPipelineStage2BottomOfPipeBit, vkAccess2None}
-	if t.layout == vkImageLayoutRenderingLocalRead {
-		src = [2]vkFlags64{vkPipelineStage2ColorAttOutputBit | vkPipelineStage2FragmentShaderBit, vkAccess2ColorAttachmentReadBit | vkAccess2ColorAttachmentWriteBit | vkAccess2InputAttachmentReadBit}
-	} else if int(t.layout) < len(layoutSync) && layoutSync[t.layout][0] != 0 {
-		src = layoutSync[t.layout]
-	}
-	cmdImageBarrier2With(&r.sc.imgBar, &r.sc.dep, r.dev, r.activeSlot.cmd, t.img, vkImageAspectColorBit, t.layout, newLayout, src[0], src[1], dstStage, dstAccess)
+	isSwapTarget := !r.isOffscreen && r.activeTex != nil && t == r.activeTex
+	srcStage, srcAccess := resolveBarrierSrcSync(isSwapTarget, t.layout)
+	cmdImageBarrier2With(&r.sc.imgBar, &r.sc.dep, r.dev, r.activeSlot.cmd, t.img, vkImageAspectColorBit, t.layout, newLayout, srcStage, srcAccess, dstStage, dstAccess)
 	t.layout = newLayout
 }
 
@@ -1523,41 +1567,51 @@ func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, s
 	}
 }
 
-func (r *Renderer) uploadSecondaryPools(d *Device, cmd vkCommandBuffer, slot *frameSlot, sc *scene.GPUScene, plan gpu.SceneUploadPlan) (uploaded uint64) {
+func (r *Renderer) uploadSecondaryPools(d *Device, cmd vkCommandBuffer, slot *frameSlot, sc *scene.GPUScene, plan gpu.SceneUploadPlan) (uploaded uint64, ok bool) {
+	ok = true
+	add := func(n uint64, stepOK bool) {
+		uploaded += n
+		if !stepOK {
+			ok = false
+		}
+	}
 	if plan.BrushesFull {
-		uploaded += uploadHostSlice(d, cmd, slot, &slot.brushes, sc.Brushes) + uploadHostSlice(d, cmd, slot, &slot.gradStops, sc.GradStops)
+		add(uploadHostSlice(d, cmd, slot, &slot.brushes, sc.Brushes))
+		add(uploadHostSlice(d, cmd, slot, &slot.gradStops, sc.GradStops))
 	}
 	if plan.CurvesFull {
-		uploaded += uploadHostSlice(d, cmd, slot, &slot.curveShapes, sc.CurveShapes) + uploadHostSlice(d, cmd, slot, &slot.curveSegs, sc.CurveSegs) +
-			uploadHostSlice(d, cmd, slot, &slot.curveBands, sc.CurveBands) + uploadHostSlice(d, cmd, slot, &slot.curveIndices, sc.CurveIndices)
+		add(uploadHostSlice(d, cmd, slot, &slot.curveShapes, sc.CurveShapes))
+		add(uploadHostSlice(d, cmd, slot, &slot.curveSegs, sc.CurveSegs))
+		add(uploadHostSlice(d, cmd, slot, &slot.curveBands, sc.CurveBands))
+		add(uploadHostSlice(d, cmd, slot, &slot.curveIndices, sc.CurveIndices))
 	} else {
 		if plan.CurveShapesTail.Count > 0 {
 			rg := [1]scene.PoolRange{plan.CurveShapesTail}
-			uploaded += uploadHostSliceRanges(d, cmd, slot, &slot.curveShapes, sc.CurveShapes, rg[:])
+			add(uploadHostSliceRanges(d, cmd, slot, &slot.curveShapes, sc.CurveShapes, rg[:]))
 		}
 		if plan.CurveSegsTail.Count > 0 {
 			rg := [1]scene.PoolRange{plan.CurveSegsTail}
-			uploaded += uploadHostSliceRanges(d, cmd, slot, &slot.curveSegs, sc.CurveSegs, rg[:])
+			add(uploadHostSliceRanges(d, cmd, slot, &slot.curveSegs, sc.CurveSegs, rg[:]))
 		}
 		if plan.CurveBandsTail.Count > 0 {
 			rg := [1]scene.PoolRange{plan.CurveBandsTail}
-			uploaded += uploadHostSliceRanges(d, cmd, slot, &slot.curveBands, sc.CurveBands, rg[:])
+			add(uploadHostSliceRanges(d, cmd, slot, &slot.curveBands, sc.CurveBands, rg[:]))
 		}
 		if plan.CurveIndicesTail.Count > 0 {
 			rg := [1]scene.PoolRange{plan.CurveIndicesTail}
-			uploaded += uploadHostSliceRanges(d, cmd, slot, &slot.curveIndices, sc.CurveIndices, rg[:])
+			add(uploadHostSliceRanges(d, cmd, slot, &slot.curveIndices, sc.CurveIndices, rg[:]))
 		}
 	}
 	if plan.MetricsFull {
-		uploaded += uploadHostSlice(d, cmd, slot, &slot.glyphMetrics, sc.GlyphMetrics)
+		add(uploadHostSlice(d, cmd, slot, &slot.glyphMetrics, sc.GlyphMetrics))
 	} else if plan.MetricsTail.Count > 0 {
 		tail := [1]scene.PoolRange{plan.MetricsTail}
-		uploaded += uploadHostSliceRanges(d, cmd, slot, &slot.glyphMetrics, sc.GlyphMetrics, tail[:])
+		add(uploadHostSliceRanges(d, cmd, slot, &slot.glyphMetrics, sc.GlyphMetrics, tail[:]))
 	}
-	return uploaded
+	return uploaded, ok
 }
 
-func (r *Renderer) uploadScenePools(sc *scene.GPUScene, dirtyRects []geom.RectF, slot *frameSlot, seq uint64, stats *gpu.FrameStats) {
+func (r *Renderer) uploadScenePools(sc *scene.GPUScene, dirtyRects []geom.RectF, slot *frameSlot, seq uint64, stats *gpu.FrameStats) bool {
 	r.dirtyHost = gpu.PackDirtyRectsF32(r.dirtyHost, dirtyRects)
 	bufFits := func(b *vkBufferMem, n int, elemBytes uint64) bool {
 		return n == 0 || (b.buf != 0 && b.capBytes >= uint64(n)*elemBytes)
@@ -1581,35 +1635,47 @@ func (r *Renderer) uploadScenePools(sc *scene.GPUScene, dirtyRects []geom.RectF,
 	plan := r.sceneUpload.Plan(r.curSlot, maxInFlight, &slot.upload, sc, seq, fits)
 	d, cmd := r.dev, slot.cmd
 	var uploaded uint64
+	allOK := true
+	add := func(n uint64, ok bool) {
+		uploaded += n
+		if !ok {
+			allOK = false
+		}
+	}
 	switch plan.Mode {
 	case gpu.SceneUploadDelta:
-		uploaded += uploadHostSliceRanges(d, cmd, slot, &slot.items, sc.Items, plan.ItemRanges) +
-			uploadHostSliceRanges(d, cmd, slot, &slot.bounds, sc.Bounds, plan.BoundRanges) +
-			uploadHostSliceRanges(d, cmd, slot, &slot.glyphInsts, sc.Glyphs, plan.GlyphRanges) +
-			patchHostSlice(d, cmd, slot, &slot.items, sc.Items, plan.PatchSlots) +
-			patchHostSlice(d, cmd, slot, &slot.bounds, sc.Bounds, plan.PatchSlots) +
-			r.uploadSecondaryPools(d, cmd, slot, sc, plan)
+		add(uploadHostSliceRanges(d, cmd, slot, &slot.items, sc.Items, plan.ItemRanges))
+		add(uploadHostSliceRanges(d, cmd, slot, &slot.bounds, sc.Bounds, plan.BoundRanges))
+		add(uploadHostSliceRanges(d, cmd, slot, &slot.glyphInsts, sc.Glyphs, plan.GlyphRanges))
+		add(patchHostSlice(d, cmd, slot, &slot.items, sc.Items, plan.PatchSlots))
+		add(patchHostSlice(d, cmd, slot, &slot.bounds, sc.Bounds, plan.PatchSlots))
+		add(r.uploadSecondaryPools(d, cmd, slot, sc, plan))
 	case gpu.SceneUploadPatchOnly:
-		uploaded += patchHostSlice(d, cmd, slot, &slot.items, sc.Items, plan.PatchSlots) +
-			patchHostSlice(d, cmd, slot, &slot.bounds, sc.Bounds, plan.PatchSlots)
+		add(patchHostSlice(d, cmd, slot, &slot.items, sc.Items, plan.PatchSlots))
+		add(patchHostSlice(d, cmd, slot, &slot.bounds, sc.Bounds, plan.PatchSlots))
 	default:
-		uploaded += uploadHostSlice(d, cmd, slot, &slot.items, sc.Items) + uploadHostSlice(d, cmd, slot, &slot.bounds, sc.Bounds) +
-			uploadHostSlice(d, cmd, slot, &slot.glyphInsts, sc.Glyphs) +
-			r.uploadSecondaryPools(d, cmd, slot, sc, plan)
+		add(uploadHostSlice(d, cmd, slot, &slot.items, sc.Items))
+		add(uploadHostSlice(d, cmd, slot, &slot.bounds, sc.Bounds))
+		add(uploadHostSlice(d, cmd, slot, &slot.glyphInsts, sc.Glyphs))
+		add(r.uploadSecondaryPools(d, cmd, slot, sc, plan))
 	}
 	// Transforms / Clips / Params: epoch dirty-range contract (gfx/scene/gpuscene.go).
 	// PatchRec is never uploaded: patched Items/Bounds slots were copied above.
-	uploaded += uploadPool(r, d, cmd, slot, &slot.xforms, sc, gpu.PoolSyncTransforms, sc.Transforms) +
-		uploadPool(r, d, cmd, slot, &slot.clips, sc, gpu.PoolSyncClips, sc.Clips) +
-		uploadPool(r, d, cmd, slot, &slot.params, sc, gpu.PoolSyncParams, sc.Params) +
-		uploadHostSlice(d, cmd, slot, &slot.dirtyRects, r.dirtyHost)
+	add(uploadPool(r, d, cmd, slot, &slot.xforms, sc, gpu.PoolSyncTransforms, sc.Transforms))
+	add(uploadPool(r, d, cmd, slot, &slot.clips, sc, gpu.PoolSyncClips, sc.Clips))
+	add(uploadPool(r, d, cmd, slot, &slot.params, sc, gpu.PoolSyncParams, sc.Params))
+	add(uploadHostSlice(d, cmd, slot, &slot.dirtyRects, r.dirtyHost))
+	if !allOK {
+		return false
+	}
 	r.sceneUpload.Commit(&slot.upload, sc, seq, plan.Mode)
 	stats.UploadedBytes += uploaded
+	return true
 }
 
 // uploadPool uploads one epoch-tracked pool into slot buffer b: only the union of
 // the dirty ranges this slot missed, or the whole pool when PoolSync requires it.
-func uploadPool[T any](r *Renderer, d *Device, cmd vkCommandBuffer, slot *frameSlot, b *vkBufferMem, sc *scene.GPUScene, k gpu.PoolSyncKind, s []T) uint64 {
+func uploadPool[T any](r *Renderer, d *Device, cmd vkCommandBuffer, slot *frameSlot, b *vkBufferMem, sc *scene.GPUScene, k gpu.PoolSyncKind, s []T) (uint64, bool) {
 	var z T
 	bufReset := b.buf == 0 || b.capBytes < uint64(len(s))*uint64(unsafe.Sizeof(z))
 	if full, rgs := r.sceneUpload.Pools.Plan(&slot.upload.Pools, sc, k, bufReset); !full {
@@ -1618,14 +1684,18 @@ func uploadPool[T any](r *Renderer, d *Device, cmd vkCommandBuffer, slot *frameS
 	return uploadHostSlice(d, cmd, slot, b, s)
 }
 
-func (r *Renderer) prepareSpansAndCull(sc *scene.GPUScene, dirtyRects []geom.RectF, useCPU bool, slot *frameSlot, nItems, nSpans uint32, vpW, vpH float32, stats *gpu.FrameStats) {
+func (r *Renderer) prepareSpansAndCull(sc *scene.GPUScene, dirtyRects []geom.RectF, useCPU bool, slot *frameSlot, nItems, nSpans uint32, vpW, vpH float32, stats *gpu.FrameStats) bool {
 	d, cmd := r.dev, slot.cmd
 	if useCPU {
 		r.cpuCull.Build(sc, dirtyRects, geom.RectF{W: float64(vpW), H: float64(vpH)}, &r.drawList)
-		uploadHostSlice(d, cmd, slot, &slot.visAllIds, r.drawList.DrawIndices)
-		uploadHostSlice(d, cmd, slot, &slot.visOpqIds, r.drawList.OpaqueIndices)
+		if _, ok := uploadHostSlice(d, cmd, slot, &slot.visAllIds, r.drawList.DrawIndices); !ok {
+			return false
+		}
+		if _, ok := uploadHostSlice(d, cmd, slot, &slot.visOpqIds, r.drawList.OpaqueIndices); !ok {
+			return false
+		}
 		stats.Instances = uint32(len(r.drawList.DrawIndices))
-		return
+		return true
 	}
 	r.chunksHost, r.spansHost = r.chunksHost[:0], r.spansHost[:0]
 	if nSpans == 0 && nItems > 0 {
@@ -1642,8 +1712,12 @@ func (r *Renderer) prepareSpansAndCull(sc *scene.GPUScene, dirtyRects []geom.Rec
 			r.spansHost = append(r.spansHost, spanDescGPU{sp.FirstItem, sp.ItemCount, c0, uint32(len(r.chunksHost)) - c0})
 		}
 	}
-	uploadHostSlice(d, cmd, slot, &slot.spans, r.spansHost)
-	uploadHostSlice(d, cmd, slot, &slot.chunks, r.chunksHost)
+	if _, ok := uploadHostSlice(d, cmd, slot, &slot.spans, r.spansHost); !ok {
+		return false
+	}
+	if _, ok := uploadHostSlice(d, cmd, slot, &slot.chunks, r.chunksHost); !ok {
+		return false
+	}
 	nChunks := max(uint64(len(r.chunksHost)), 1)
 	var spanSum uint64
 	for i := range r.spansHost {
@@ -1651,15 +1725,19 @@ func (r *Renderer) prepareSpansAndCull(sc *scene.GPUScene, dirtyRects []geom.Rec
 	}
 	visAllCap := max(uint64(len(sc.Items)+len(sc.Glyphs)), spanSum+uint64(len(sc.Glyphs)))
 	visOpqCap := max(uint64(nItems), spanSum)
-	grew := slot.cullCounts.ensureDeviceLocal(d, nChunks*8, vkBufferUsageStorageBufferBit|vkBufferUsageTransferDstBit)
-	grew = slot.cullOffsets.ensureDeviceLocal(d, nChunks*8, vkBufferUsageStorageBufferBit|vkBufferUsageTransferDstBit) || grew
-	grew = slot.visAllIds.ensureDevicePool(d, max(visAllCap*4, 64), vkBufferUsageStorageBufferBit) || grew
-	grew = slot.visOpqIds.ensureDevicePool(d, max(visOpqCap*4, 64), vkBufferUsageStorageBufferBit) || grew
-	grew = slot.indArgs.ensureDeviceLocal(d, max(uint64(max(nSpans, 1))*2*16, 64), vkBufferUsageStorageBufferBit|vkBufferUsageIndirectBufferBit|vkBufferUsageTransferDstBit) || grew
-	if grew {
+	g1, ok1 := slot.cullCounts.ensureDeviceLocal(d, nChunks*8, vkBufferUsageStorageBufferBit|vkBufferUsageTransferDstBit)
+	g2, ok2 := slot.cullOffsets.ensureDeviceLocal(d, nChunks*8, vkBufferUsageStorageBufferBit|vkBufferUsageTransferDstBit)
+	g3, ok3 := slot.visAllIds.ensureDevicePool(d, max(visAllCap*4, 64), vkBufferUsageStorageBufferBit)
+	g4, ok4 := slot.visOpqIds.ensureDevicePool(d, max(visOpqCap*4, 64), vkBufferUsageStorageBufferBit)
+	g5, ok5 := slot.indArgs.ensureDeviceLocal(d, max(uint64(max(nSpans, 1))*2*16, 64), vkBufferUsageStorageBufferBit|vkBufferUsageIndirectBufferBit|vkBufferUsageTransferDstBit)
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
+		return false
+	}
+	if g1 || g2 || g3 || g4 || g5 {
 		slot.sceneDirty = true
 	}
 	stats.Instances = nItems
+	return true
 }
 
 func (r *Renderer) bindAndPush(cmd vkCommandBuffer, bp uint32, pl vkPipelineLayout, pso vkPipeline, nSets, pcStages uint32, pc unsafe.Pointer, pcSize uintptr) {
@@ -2092,16 +2170,20 @@ func vkPlanNeedsDepthPreserve(plan *gpu.RDGPlan, hasCustom bool) bool {
 	return false
 }
 
-func (r *Renderer) updateSceneDescriptorSet(slot *frameSlot) {
+func (r *Renderer) updateSceneDescriptorSet(slot *frameSlot) bool {
 	bufs := slot.allBufs()
 	for i, b := range bufs {
+		if b.buf == 0 {
+			return false
+		}
 		r.scBufInfos[i] = vkDescriptorBufferInfo{b.buf, 0, vkWholeSize}
 		r.scWrites[i] = vkWriteDescriptorSet{vkStructureTypeWriteDescriptorSet, 0, slot.sceneDS, u64(sceneBindings[i], 0), u64(1, vkDescriptorTypeStorageBuffer), 0, uint64(uintptr(unsafe.Pointer(&r.scBufInfos[i])))}
 	}
 	vkCall5(r.dev.dp.updateDescriptorSets, r.dev.dev, uintptr(len(bufs)), uintptr(unsafe.Pointer(&r.scWrites[0])), 0, 0)
+	return true
 }
 
-func (r *Renderer) updateSceneTexDescriptorSet(whiteTex, zeroTex vkTex) vkDescriptorSet {
+func (r *Renderer) updateSceneTexDescriptorSet(whiteTex, zeroTex vkTex) (vkDescriptorSet, error) {
 	kinds := [3]scene.AtlasKind{scene.AtlasMask, scene.AtlasColor, scene.AtlasShape}
 	fbs := [3]vkImageView{whiteTex.view, zeroTex.view, whiteTex.view}
 	var wantViews [maxTexSlots]vkImageView
@@ -2120,7 +2202,7 @@ func (r *Renderer) updateSceneTexDescriptorSet(whiteTex, zeroTex vkTex) vkDescri
 	}
 	if r.activeDS.cachedTexValid && r.activeDS.lastViewGen == r.store.viewGen && r.activeDS.lastTexViews == wantViews {
 		r.activeDS.cachedTexUsedThisFrame = true
-		return r.activeDS.cachedTexDS
+		return r.activeDS.cachedTexDS, nil
 	}
 	var ds vkDescriptorSet
 	cacheIntoSlot0 := !r.activeDS.cachedTexUsedThisFrame && len(r.activeDS.tex.sets) > 0
@@ -2129,8 +2211,11 @@ func (r *Renderer) updateSceneTexDescriptorSet(whiteTex, zeroTex vkTex) vkDescri
 	} else {
 		var err error
 		if ds, err = r.allocDSChunk(r.activeDS, &r.activeDS.tex, r.dev.dslSceneTex, 8, maxTexSlots, 0, 2); err != nil {
-			return 0
+			return 0, err
 		}
+	}
+	if ds == 0 {
+		return 0, r.oomError("scene texture descriptor set")
 	}
 	for i := range maxTexSlots {
 		r.scImgInfos[i] = vkDescriptorImageInfo{ImageView: wantViews[i], ImageLayout: vkImageLayoutShaderReadOnlyOptimal}
@@ -2144,7 +2229,7 @@ func (r *Renderer) updateSceneTexDescriptorSet(whiteTex, zeroTex vkTex) vkDescri
 		r.activeDS.cachedTexValid = true
 		r.activeDS.cachedTexUsedThisFrame = true
 	}
-	return ds
+	return ds, nil
 }
 
 func (r *Renderer) writeImageBindings(ds vkDescriptorSet, n int, views [4]vkImageView, storageMask uint32) {

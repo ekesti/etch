@@ -42,7 +42,7 @@ func u64(lo, hi uint32) uint64 { return uint64(lo) | uint64(hi)<<32 }
 
 const (
 	vkSuccess, vkNotReady, vkTimeout, vkErrorDeviceLost, vkSuboptimalKHR, vkErrorOutOfDateKHR, vkErrorSurfaceLostKHR vkResult = 0, 1, 2, -4, 1000001003, -1000001004, -1000000000
-	vkTrue, vkFalse, vkQueueFamilyIgnored, vkAttachmentUnused                                                        uint32   = 1, 0, ^uint32(0), ^uint32(0)
+	vkTrue, vkFalse, vkQueueFamilyIgnored, vkQueueFamilyExternal, vkQueueFamilyForeignEXT, vkAttachmentUnused uint32 = 1, 0, ^uint32(0), ^uint32(0) - 1, ^uint32(0) - 2, ^uint32(0)
 	vkWholeSize                                                                                                      uint64   = ^uint64(0)
 
 	vkStructureTypeApplicationInfo, vkStructureTypeInstanceCreateInfo, vkStructureTypeDeviceQueueCreateInfo, vkStructureTypeDeviceCreateInfo                                      = 0, 1, 2, 3
@@ -56,8 +56,10 @@ const (
 	vkStructureTypeCommandBufferAllocateInfo, vkStructureTypeCommandBufferBeginInfo, vkStructureTypePhysicalDeviceVulkan12Features, vkStructureTypePhysicalDeviceVulkan13Features = 40, 42, 51, 53
 	vkStructureTypeSwapchainCreateInfoKHR, vkStructureTypePresentInfoKHR, vkStructureTypeXlibSurfaceCreateInfoKHR, vkStructureTypeWaylandSurfaceCreateInfoKHR                     = 1000001000, 1000001001, 1000004000, 1000006000
 	vkStructureTypeRenderingInfo, vkStructureTypeRenderingAttachmentInfo, vkStructureTypePipelineRenderingCreateInfo                                                              = 1000044000, 1000044001, 1000044002
-	vkStructureTypePhysicalDeviceFeatures2, vkStructureTypeExternalMemoryImageCreateInfo, vkStructureTypeImportMemoryFdInfoKHR, vkStructureTypePresentRegionsKHR                 = 1000059000, 1000072001, 1000074000, 1000084000
-	vkStructureTypeDebugUtilsMessengerCreateInfoEXT, vkStructureTypeImageDrmFormatModifierExplicitCreateInfoEXT, vkStructureTypeDescriptorSetLayoutBindingFlagsCreateInfo         = 1000128004, 1000158004, 1000161000
+	vkStructureTypePhysicalDeviceFeatures2, vkStructureTypePhysicalDeviceProperties2, vkStructureTypeExternalMemoryImageCreateInfo, vkStructureTypeImportMemoryFdInfoKHR, vkStructureTypeMemoryFdPropertiesKHR, vkStructureTypePresentRegionsKHR = 1000059000, 1000059001, 1000072001, 1000074000, 1000074001, 1000084000
+	vkStructureTypePhysicalDeviceSubgroupProperties                                                                                                                                                                                                 = 1000094000
+	vkStructureTypeMemoryDedicatedRequirements, vkStructureTypeMemoryDedicatedAllocateInfo                                                                                                                                                          = 1000127000, 1000127001
+	vkStructureTypeDebugUtilsMessengerCreateInfoEXT, vkStructureTypeImageMemoryRequirementsInfo2, vkStructureTypeMemoryRequirements2, vkStructureTypeImageDrmFormatModifierExplicitCreateInfoEXT, vkStructureTypeDescriptorSetLayoutBindingFlagsCreateInfo = 1000128004, 1000146001, 1000146003, 1000158004, 1000161000
 	vkStructureTypeSemaphoreTypeCreateInfo, vkStructureTypeSemaphoreWaitInfo, vkStructureTypeMetalSurfaceCreateInfoEXT                                                            = 1000207002, 1000207004, 1000217000
 	vkStructureTypePhysicalDeviceSwapchainMaintenance1FeaturesEXT                                                                                                                 = 1000275000
 	vkStructureTypeMemoryBarrier2, vkStructureTypeImageMemoryBarrier2, vkStructureTypeDependencyInfo, vkStructureTypeSubmitInfo2                                                  = 1000314000, 1000314002, 1000314003, 1000314004
@@ -80,6 +82,7 @@ const (
 	vkFilterNearest, vkFilterLinear, vkSamplerMipmapModeNearest, vkSamplerMipmapModeLinear, vkSamplerAddressClampEdge, vkPipelineBindPointGraphics, vkPipelineBindPointCompute                                                                                                                       = 0, 1, 0, 1, 2, 0, 1
 	vkCompositeAlphaOpaqueBitKHR, vkCompositeAlphaPreMultipliedBitKHR, vkCompositeAlphaInheritBitKHR, vkPresentModeImmediateKHR, vkPresentModeMailboxKHR, vkPresentModeFIFOKHR = 1, 2, 8, 0, 1, 2
 	vkSwapchainCreateDeferredMemoryAllocationBitEXT                                                                                                                            = 0x00000008
+	vkSubgroupFeatureArithmeticBit                                                                                                                                             = 0x00000004
 
 	vkPipelineStage2TopOfPipeBit, vkPipelineStage2DrawIndirectBit, vkPipelineStage2VertexShaderBit, vkPipelineStage2FragmentShaderBit, vkPipelineStage2EarlyFragmentTestsBit, vkPipelineStage2LateFragmentTestsBit, vkPipelineStage2ColorAttOutputBit, vkPipelineStage2ComputeShaderBit, vkPipelineStage2AllTransferBit, vkPipelineStage2BottomOfPipeBit, vkPipelineStage2AllCommandsBit              vkFlags64 = 1, 2, 8, 0x80, 0x100, 0x200, 0x400, 0x800, 0x1000, 0x2000, 0x10000
 	vkAccess2None, vkAccess2IndirectCommandReadBit, vkAccess2InputAttachmentReadBit, vkAccess2ShaderWriteBit, vkAccess2ColorAttachmentReadBit, vkAccess2ColorAttachmentWriteBit, vkAccess2DepthStencilAttReadBit, vkAccess2DepthStencilAttWriteBit, vkAccess2TransferReadBit, vkAccess2TransferWriteBit, vkAccess2ShaderSampledReadBit, vkAccess2ShaderStorageReadBit, vkAccess2ShaderStorageWriteBit vkFlags64 = 0, 1, 0x10, 0x40, 0x80, 0x100, 0x200, 0x400, 0x800, 0x1000, 0x100000000, 0x200000000, 0x400000000
@@ -312,12 +315,52 @@ type (
 	}
 	vkExternalMemoryImageCreateInfo               [3]uint64
 	vkImportMemoryFdInfoKHR                       [4]uint64
+	vkMemoryFdPropertiesKHR                       struct {
+		SType, _       uint32
+		PNext          uintptr
+		MemoryTypeBits uint32
+		_              uint32
+	}
+	vkMemoryDedicatedRequirements struct {
+		SType, _                    uint32
+		PNext                       uintptr
+		PrefersDedicatedAllocation  vkBool32
+		RequiresDedicatedAllocation vkBool32
+	}
+	vkMemoryDedicatedAllocateInfo struct {
+		SType, _ uint32
+		PNext    uintptr
+		Image    vkImage
+		Buffer   vkBuffer
+	}
+	vkImageMemoryRequirementsInfo2 struct {
+		SType, _ uint32
+		PNext    uintptr
+		Image    vkImage
+	}
+	vkMemoryRequirements2 struct {
+		SType, _           uint32
+		PNext              uintptr
+		MemoryRequirements vkMemoryRequirements
+	}
 	vkImageDrmFormatModifierExplicitCreateInfoEXT [5]uint64
-	vkPhysicalDeviceLimits                        struct {
+	vkPhysicalDeviceSubgroupProperties            struct {
+		SType, _                  uint32
+		PNext                     uintptr
+		SubgroupSize              uint32
+		SupportedStages           vkFlags
+		SupportedOperations       vkFlags
+		QuadOperationsInAllStages vkBool32
+	}
+	vkPhysicalDeviceLimits struct {
 		MaxImageDimension1D, MaxImageDimension2D uint32
 		_a                                       [10]uint32
 		BufferImageGranularity                   uint64
-		_b                                       [34]uint64
+		_b0                                      uint64
+		_b1                                      [4]uint32
+		MaxPerStageDescriptorSampledImages       uint32
+		_b2                                      uint32
+		_b3                                      [30]uint64
 		MinStorageBufferOffsetAlignment          uint64
 		_e0                                      [7]uint64
 		MaxColorAttachments, _e1                 uint32
@@ -333,5 +376,10 @@ type (
 		Limits                                                    vkPhysicalDeviceLimits
 		SparseProperties                                          [5]vkBool32
 		_                                                         uint32
+	}
+	vkPhysicalDeviceProperties2 struct {
+		SType, _   uint32
+		PNext      uintptr
+		Properties vkPhysicalDeviceProperties
 	}
 )

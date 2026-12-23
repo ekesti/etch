@@ -23,7 +23,14 @@ func TestVulkanABILayoutSizes(t *testing.T) {
 		{"VkExtensionProperties", unsafe.Sizeof(vkExtensionProperties{}), 260},
 		{"VkLayerProperties", unsafe.Sizeof(vkLayerProperties{}), 520},
 		{"VkPhysicalDeviceProperties", unsafe.Sizeof(vkPhysicalDeviceProperties{}), 824},
+		{"VkPhysicalDeviceProperties2", unsafe.Sizeof(vkPhysicalDeviceProperties2{}), 840},
+		{"VkPhysicalDeviceSubgroupProperties", unsafe.Sizeof(vkPhysicalDeviceSubgroupProperties{}), 32},
 		{"VkPhysicalDeviceLimits", unsafe.Sizeof(vkPhysicalDeviceLimits{}), 504},
+		{"VkMemoryFdPropertiesKHR", unsafe.Sizeof(vkMemoryFdPropertiesKHR{}), 24},
+		{"VkMemoryDedicatedRequirements", unsafe.Sizeof(vkMemoryDedicatedRequirements{}), 24},
+		{"VkMemoryDedicatedAllocateInfo", unsafe.Sizeof(vkMemoryDedicatedAllocateInfo{}), 32},
+		{"VkImageMemoryRequirementsInfo2", unsafe.Sizeof(vkImageMemoryRequirementsInfo2{}), 24},
+		{"VkMemoryRequirements2", unsafe.Sizeof(vkMemoryRequirements2{}), 40},
 		{"VkPhysicalDeviceMemoryProperties", unsafe.Sizeof(vkPhysicalDeviceMemoryProperties{}), 520},
 		{"VkQueueFamilyProperties", unsafe.Sizeof(vkQueueFamilyProperties{}), 24},
 		{"VkDeviceQueueCreateInfo", unsafe.Sizeof(vkDeviceQueueCreateInfo{}), 40},
@@ -109,6 +116,9 @@ func TestVulkanABILayoutSizes(t *testing.T) {
 	if off := unsafe.Offsetof(p.SparseProperties); off != 800 {
 		t.Errorf("VkPhysicalDeviceProperties.sparseProperties offset = %d, want 800", off)
 	}
+	if off := unsafe.Offsetof(p.Limits.MaxPerStageDescriptorSampledImages); off != 80 {
+		t.Errorf("VkPhysicalDeviceLimits.maxPerStageDescriptorSampledImages offset = %d, want 80", off)
+	}
 	if off := unsafe.Offsetof(p.Limits.MinStorageBufferOffsetAlignment); off != 328 {
 		t.Errorf("VkPhysicalDeviceLimits.minStorageBufferOffsetAlignment offset = %d, want 328", off)
 	}
@@ -122,6 +132,9 @@ func TestVulkanABILayoutSizes(t *testing.T) {
 	var feats vkPhysicalDeviceFeatures
 	if off := unsafe.Offsetof(feats.DualSrcBlend); off != 28 {
 		t.Errorf("VkPhysicalDeviceFeatures.dualSrcBlend offset = %d, want 28", off)
+	}
+	if off := unsafe.Offsetof(feats.B) + 2*4; off != 40 {
+		t.Errorf("VkPhysicalDeviceFeatures.drawIndirectFirstInstance offset = %d, want 40", off)
 	}
 }
 
