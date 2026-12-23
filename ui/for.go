@@ -850,7 +850,7 @@ func (v *Root) deferCrossExtent(ch NodeID, horizontal bool, availCross float32, 
 	return availCross
 }
 
-func (v *Root) deferForItem(fl *forList, k int, horizontal bool, kPos, startCross, availCross float32, hugCross bool) (float32, bool) {
+func (v *Root) deferForItem(fl *forList, k int, horizontal bool, kPos, startCross, availCross float32, hugCross bool, crossAl Align) (float32, bool) {
 	ch := fl.nodes[k]
 	if v.hdr(ch).Dirty&nodeDirtyAnyLayout != 0 {
 		if v.hdr(ch).Flags&nodeFlagCollapsed != 0 || v.isTransparentEmptyScope(ch) {
@@ -887,13 +887,44 @@ func (v *Root) deferForItem(fl *forList, k int, horizontal bool, kPos, startCros
 	if fl.isSkipped(k) {
 		return 0, true
 	}
+	if v.hasStickyInSubtree(ch) {
+		v.clearDeferredLayoutFlag(ch)
+		kExt := fl.itemExtent(k)
+		mainIdx, crossIdx := axisIndices(horizontal)
+		if v.hdr(ch).Dirty&nodeDirtyAnyLayout != 0 {
+			chSt := v.sty(ch)
+			ca := crossAl
+			if chSt.HasAlignSelf {
+				ca = resolveAlign(chSt.AlignSelf, crossAl)
+			}
+			mainAxis, crossAxis := v.linearChildAxes(ch, horizontal)
+			mMin, mMax, cMin, cMax, cAspect, _ := v.axisSizeLimits(ch, horizontal, kExt, availCross)
+			mainSz, fillMain := resolveLinearMainSize(mainAxis, crossAxis, horizontal, kExt, availCross, mMin, mMax, cMin, cMax, cAspect)
+			_, crossFill, pass1CrossAvail := linearCrossParams(crossAxis, ca, hugCross, availCross)
+			v.layoutAxisChild(ch, horizontal, kPos, startCross, mainSz, pass1CrossAvail, fillMain, crossFill, true, v.parentRTL(ch))
+			cr := v.box(ch).Rect
+			cMain, cCross := axisSplit(horizontal, cr[2], cr[3])
+			if !hugCross && ca != AlignStart && ca != AlignStretch {
+				v.box(ch).Rect[crossIdx] = startCross + crossAlignOffset(ca, cCross, availCross)
+			}
+			fl.setMeasured(k, cMain)
+			if scID := v.hdr(ch).OwnedScope; scID != 0 && int(scID) < len(v.scopes) {
+				v.scopes[scID].forExt = cMain
+				v.scopes[scID].forState = forItemMeasured
+			}
+			kExt = cMain
+		} else {
+			v.box(ch).Rect[mainIdx] = kPos
+		}
+		return kExt, false
+	}
 	kExt := fl.itemExtent(k)
 	kCross := v.deferCrossExtent(ch, horizontal, availCross, hugCross, fl.deferCross)
 	v.deferLinearItem(ch, horizontal, kPos, startCross, kExt, kCross)
 	return kExt, false
 }
 
-func (v *Root) deferForRange(fl *forList, lo, hi int, horizontal bool, basePos, gap, startCross, availCross float32, hugCross bool) {
+func (v *Root) deferForRange(fl *forList, lo, hi int, horizontal bool, basePos, gap, startCross, availCross float32, hugCross bool, crossAl Align, stickyOut *[]int32) {
 	if lo > hi {
 		return
 	}
@@ -902,8 +933,11 @@ func (v *Root) deferForRange(fl *forList, lo, hi int, horizontal bool, basePos, 
 		if fl.isSkipped(k) && v.hdr(fl.nodes[k]).Dirty&nodeDirtyAnyLayout == 0 {
 			continue
 		}
-		kExt, skipped := v.deferForItem(fl, k, horizontal, kPos, startCross, availCross, hugCross)
+		kExt, skipped := v.deferForItem(fl, k, horizontal, kPos, startCross, availCross, hugCross, crossAl)
 		if !skipped {
+			if stickyOut != nil && len(v.stickies) > 0 && v.hasStickyInSubtree(fl.nodes[k]) {
+				*stickyOut = append(*stickyOut, int32(k))
+			}
 			kPos += kExt + gap
 		}
 	}
@@ -1022,9 +1056,10 @@ func (v *Root) layoutForListLinear(
 		}
 	}
 
+	var keepSticky []int32
 	if fl.realizedLo <= fl.realizedHi {
-		v.deferForRange(fl, int(fl.realizedLo), min(int(fl.realizedHi), first-1), horizontal, listBase, gap, startCross, availCross, hugCross)
-		v.deferForRange(fl, max(int(fl.realizedLo), actualLast+1), int(fl.realizedHi), horizontal, listBase, gap, startCross, availCross, hugCross)
+		v.deferForRange(fl, int(fl.realizedLo), min(int(fl.realizedHi), first-1), horizontal, listBase, gap, startCross, availCross, hugCross, crossAl, &keepSticky)
+		v.deferForRange(fl, max(int(fl.realizedLo), actualLast+1), int(fl.realizedHi), horizontal, listBase, gap, startCross, availCross, hugCross, crossAl, &keepSticky)
 	}
 	for _, ek := range fl.extraRealized {
 		k := int(ek)
@@ -1034,9 +1069,12 @@ func (v *Root) layoutForListLinear(
 		if fl.realizedLo <= fl.realizedHi && k >= int(fl.realizedLo) && k <= int(fl.realizedHi) {
 			continue
 		}
-		v.deferForItem(fl, k, horizontal, listBase+fl.prefixOffset(k, gap), startCross, availCross, hugCross)
+		_, skipped := v.deferForItem(fl, k, horizontal, listBase+fl.prefixOffset(k, gap), startCross, availCross, hugCross, crossAl)
+		if !skipped && len(v.stickies) > 0 && v.hasStickyInSubtree(fl.nodes[k]) {
+			keepSticky = append(keepSticky, int32(k))
+		}
 	}
-	fl.extraRealized = fl.extraRealized[:0]
+	fl.extraRealized = append(fl.extraRealized[:0], keepSticky...)
 
 	if actualLast >= first {
 		fl.realizedLo, fl.realizedHi = int32(first), int32(actualLast)

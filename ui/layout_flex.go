@@ -114,7 +114,7 @@ func (v *Root) unwrapDeferTarget(ch NodeID) bool {
 	cur := ch
 	for {
 		hdr, st := v.hdr(cur), v.sty(cur)
-		if hdr.Flags&(nodeFlagAnchor|nodeFlagPortal|nodeFlagFloat|nodeFlagCollapsed) != 0 || hasSizeLimits(st) || st.HasOnLayout || v.vis(cur).HasTransform {
+		if hdr.Flags&(nodeFlagAnchor|nodeFlagPortal|nodeFlagFloat|nodeFlagCollapsed) != 0 || hdr.SparseMask&sparseSticky != 0 || v.hasStickyInSubtree(cur) || hasSizeLimits(st) || st.HasOnLayout || v.vis(cur).HasTransform {
 			return false
 		}
 		if hdr.Kind != nodeScope {

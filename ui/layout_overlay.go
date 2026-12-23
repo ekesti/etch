@@ -46,7 +46,7 @@ func (v *Root) layoutFloats(parent NodeID, parentW, parentH float32, rtl bool) {
 		inT, inR, inB, inL := chSt.Inset.Top, chSt.Inset.Right, chSt.Inset.Bottom, chSt.Inset.Left
 
 		boxW, boxH := parentW, parentH
-		if chHdr.Flags&nodeFlagPortal != 0 && (hasT || hasR || hasB || hasL) {
+		if chHdr.Flags&nodeFlagPortal != 0 {
 			boxW, boxH = vpW, vpH
 		}
 		availW, availH := boxW, boxH
@@ -73,7 +73,7 @@ func (v *Root) layoutFloats(parent NodeID, parentW, parentH float32, rtl bool) {
 			if chSt.HasAlignSelf {
 				axH = chSt.AlignSelf
 			}
-			fx = crossAlignOffset(flipRTLAlign(axH, rtl), cw, parentW)
+			fx = crossAlignOffset(flipRTLAlign(axH, rtl), cw, boxW)
 		}
 
 		if hasT {
@@ -87,18 +87,34 @@ func (v *Root) layoutFloats(parent NodeID, parentW, parentH float32, rtl bool) {
 			if chSt.HasAlignSelf {
 				axV = chSt.AlignSelf
 			}
-			fy = crossAlignOffset(axV, chSz, parentH)
+			fy = crossAlignOffset(axV, chSz, boxH)
 		}
 
 		v.box(ch).Rect[0], v.box(ch).Rect[1] = fx, fy
 	}
 }
 
-func (v *Root) resolvePortalFloats(vpW, vpH float32) {
+func (v *Root) resolvePortalsAndAnchors(vpW, vpH float32) {
+	if len(v.portals) > 0 {
+		v.resolvePortalFloats(vpW, vpH)
+	}
+	if len(v.anchors) > 0 && v.resolveAnchors(vpW, vpH) {
+		if len(v.portals) > 0 && v.resolvePortalFloats(vpW, vpH) {
+			v.resolveAnchors(vpW, vpH)
+		}
+	}
+}
+
+func (v *Root) resolvePortalFloats(vpW, vpH float32) bool {
+	if len(v.portals) == 0 {
+		return false
+	}
 	if vpW <= 0 && v.surf != nil {
 		vp := v.surf.DIPViewport()
 		vpW, vpH = float32(vp.W), float32(vp.H)
 	}
+	var idBuf [8]NodeID
+	ids := idBuf[:0]
 	for pid := range v.portals {
 		if pid == 0 || int(pid) >= v.nodeLen() {
 			continue
@@ -108,30 +124,66 @@ func (v *Root) resolvePortalFloats(vpW, vpH float32) {
 			hdr.Flags&(nodeFlagCollapsed|nodeFlagAnchor) != 0 {
 			continue
 		}
+		if v.sty(pid).InsetMask == 0 && hdr.Flags&nodeFlagExplicitPos != 0 {
+			continue
+		}
+		ids = append(ids, pid)
+	}
+	if len(ids) == 0 {
+		return false
+	}
+	if len(ids) > 1 {
+		slices.Sort(ids)
+		v.sortNodesByDepth(ids)
+	}
+	moved := false
+	for _, pid := range ids {
+		hdr := v.hdr(pid)
 		st := v.sty(pid)
 		m := st.InsetMask
 		hasT, hasR, hasB, hasL := m&1 != 0, m&2 != 0, m&4 != 0, m&8 != 0
-		if !hasT && !hasR && !hasB && !hasL {
-			continue
-		}
 		var offX, offY float32
+		var mainAl, crossAl Align
 		if p := hdr.Parent; p != 0 && int(p) < v.nodeLen() {
 			_, _, pwx, pwy, _, _, _, _ := v.resolveAncestorFrame(p, vpW, vpH)
 			offX, offY = -pwx, -pwy
+			pSt := v.sty(p)
+			mainAl, crossAl = pSt.MainAlign, pSt.CrossAlign
 		}
 		b := v.box(pid)
+		nx, ny := b.Rect[0], b.Rect[1]
+		rtl := v.effectiveDir(pid) == DirRTL
 		if hasL {
-			b.Rect[0] = offX + st.Inset.Left
+			nx = offX + st.Inset.Left
 		} else if hasR {
-			b.Rect[0] = offX + vpW - st.Inset.Right - b.Rect[2]
+			nx = offX + vpW - st.Inset.Right - b.Rect[2]
+		} else if hdr.Flags&nodeFlagExplicitPos == 0 {
+			axH := mainAl
+			if st.HasAlignSelf {
+				axH = st.AlignSelf
+			}
+			nx = offX + crossAlignOffset(flipRTLAlign(axH, rtl), b.Rect[2], vpW)
 		}
 		if hasT {
-			b.Rect[1] = offY + st.Inset.Top
+			ny = offY + st.Inset.Top
 		} else if hasB {
-			b.Rect[1] = offY + vpH - st.Inset.Bottom - b.Rect[3]
+			ny = offY + vpH - st.Inset.Bottom - b.Rect[3]
+		} else if hdr.Flags&nodeFlagExplicitPos == 0 {
+			axV := crossAl
+			if st.HasAlignSelf {
+				axV = st.AlignSelf
+			}
+			ny = offY + crossAlignOffset(axV, b.Rect[3], vpH)
 		}
+		oldAbsX, oldAbsY := b.AbsX, b.AbsY
+		changedRect := b.Rect[0] != nx || b.Rect[1] != ny
+		b.Rect[0], b.Rect[1] = nx, ny
 		v.updateNodeSubtreeAbsAndVisible(pid, vpW, vpH)
+		if changedRect || b.AbsX != oldAbsX || b.AbsY != oldAbsY {
+			moved = true
+		}
 	}
+	return moved
 }
 
 func computeAnchorWorldPos(side AnchorSide, align AnchorAlign, tx, ty, tw, th, aw, ah, off, crossOff float32, rtl bool) (wx, wy float32) {
@@ -200,16 +252,25 @@ func oppositeAnchorSide(side AnchorSide) AnchorSide {
 }
 
 func (v *Root) nodeWorldOrigin(id NodeID) (wx, wy float32) {
+	var bank *rt.ChannelBank
+	if v.surf != nil {
+		bank = v.surf.ChannelBank()
+	}
 	for cur := id; cur != 0 && int(cur) < v.nodeLen(); cur = v.hdr(cur).Parent {
-		if v.hdr(cur).Flags&nodeFlagPortal != 0 {
+		hdr := v.hdr(cur)
+		if hdr.SparseMask&sparseSticky != 0 {
+			sdx, sdy := v.stickyLiveOffset(cur, bank)
+			wx, wy = wx+sdx, wy+sdy
+		}
+		if hdr.Flags&nodeFlagPortal != 0 {
 			wx += v.box(cur).AbsX
 			wy += v.box(cur).AbsY
 			return wx, wy
 		}
 		wx += v.box(cur).Rect[0]
 		wy += v.box(cur).Rect[1]
-		if p := v.hdr(cur).Parent; p != 0 && int(p) < v.nodeLen() && v.sty(p).HasScroll {
-			sx, sy := v.scrollOffsetForLayout(p)
+		if p := hdr.Parent; p != 0 && int(p) < v.nodeLen() && v.sty(p).HasScroll {
+			sx, sy := v.liveScrollOffset(p, bank)
 			wx, wy = wx-sx, wy-sy
 		}
 	}
@@ -225,6 +286,9 @@ func (v *Root) nodeTransformedWorldRectFromAbs(id NodeID, cur geom.RectF) geom.R
 		bank = v.surf.ChannelBank()
 	}
 	cur = v.applyDevNodeLocalTransform(id, cur, bank)
+	sdx, sdy := v.stickyLiveOffset(id, bank)
+	cur.X += float64(sdx)
+	cur.Y += float64(sdy)
 	if v.hdr(id).Flags&nodeFlagPortal == 0 {
 		for anc := v.hdr(id).Parent; anc != 0 && int(anc) < v.nodeLen() && v.hdr(anc).isAlive(); anc = v.hdr(anc).Parent {
 			if v.sty(anc).HasScroll {
@@ -245,6 +309,9 @@ func (v *Root) nodeTransformedWorldRectFromAbs(id NodeID, cur geom.RectF) geom.R
 				cur.Y -= float64(sy)
 			}
 			cur = v.applyDevNodeLocalTransform(anc, cur, bank)
+			adx, ady := v.stickyLiveOffset(anc, bank)
+			cur.X += float64(adx)
+			cur.Y += float64(ady)
 			if v.hdr(anc).Flags&nodeFlagPortal != 0 {
 				break
 			}
@@ -388,5 +455,11 @@ func (v *Root) syncAnchoredPortals() bool {
 			vpW, vpH = float32(vp.W), float32(vp.H)
 		}
 	}
-	return v.resolveAnchors(vpW, vpH)
+	moved := v.resolveAnchors(vpW, vpH)
+	if moved && len(v.portals) > 0 {
+		if v.resolvePortalFloats(vpW, vpH) {
+			v.resolveAnchors(vpW, vpH)
+		}
+	}
+	return moved
 }

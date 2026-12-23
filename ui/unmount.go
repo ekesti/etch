@@ -159,6 +159,7 @@ func (v *Root) clearSparseBits(id NodeID, mask uint32) {
 	}
 	if mask&sparsePortal != 0 {
 		delSparse(v.portals, id)
+		v.portalStackDirty = true
 	}
 	if mask&sparseAnchor != 0 {
 		delSparse(v.anchors, id)

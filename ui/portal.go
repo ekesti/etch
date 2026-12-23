@@ -113,7 +113,7 @@ func (v *Root) syncPortalStack() {
 	nextModals := nextBuf[:0]
 	for i := range v.portalStack {
 		pe := &v.portalStack[i]
-		want := pe.opts.Modal && v.isNodeVisibleInTree(pe.node)
+		want := pe.opts.Modal && v.isNodeVisibleInTree(pe.node) && !v.hasExitingAncestor(pe.node)
 		pe.modalActive = want
 		if want {
 			nextModals = append(nextModals, hit.ModalScope{ID: uint64(pe.node), MinZOrder: pe.zOrder, DismissOnOut: pe.opts.DismissOnOutside})
@@ -136,7 +136,7 @@ func (v *Root) isPortalNode(id NodeID) bool {
 }
 func (v *Root) isModalPortalNode(id NodeID) bool { return v.isPortalNode(id) && v.portals[id].Modal }
 func (v *Root) isVisiblePortal(p *portalEntry) bool {
-	return v.isPortalNode(p.node) && v.isNodeVisibleInTree(p.node)
+	return v.isPortalNode(p.node) && v.isNodeVisibleInTree(p.node) && !v.hasExitingAncestor(p.node)
 }
 
 func (v *Root) topModalPortal() *portalEntry {
@@ -180,7 +180,7 @@ func (v *Root) maybeDismissTopPortalOutside(ev input.SurfaceEvent, _ hit.RouterR
 	}
 	for i := len(v.portalStack) - 1; ev.Button == 0 && i >= 0; i-- {
 		if p := &v.portalStack[i]; v.isVisiblePortal(p) {
-			if target != 0 && v.isDescendantOrEqual(target, p.node) {
+			if target != 0 && v.isLogicalDescendantOrEqual(target, p.node) {
 				if p.opts.Modal || p.opts.ModalExempt {
 					return false
 				}
@@ -202,7 +202,7 @@ func (v *Root) dismissTopPortalAboveTargetOnEscape(target NodeID) bool {
 	v.syncPortalStack()
 	for i := len(v.portalStack) - 1; i >= 0; i-- {
 		if p := &v.portalStack[i]; v.isVisiblePortal(p) {
-			if target != 0 && (v.isDescendantOrEqual(target, p.node) || (p.opts.AnchorRef != nil && p.opts.AnchorRef.nodeID() == target)) {
+			if target != 0 && (v.isLogicalDescendantOrEqual(target, p.node) || (p.opts.AnchorRef != nil && p.opts.AnchorRef.nodeID() == target)) {
 				return false
 			}
 			if p.opts.DismissOnEscape && p.opts.OnDismiss != nil {

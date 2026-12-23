@@ -157,11 +157,15 @@ func (h Node) Input(inp Input) Node {
 
 func (h Node) Cursor(cur input.Cursor) Node {
 	if h.ok() {
-		h.c.v.hdr(h.id).Cursor = cur
+		v := h.c.v
+		hdr := v.hdr(h.id)
+		hdr.Cursor = cur
 		if cur != 0 {
-			h.c.v.hdr(h.id).HitFlags |= uint16(hit.FlagHoverable)
+			hdr.HitFlags |= uint16(hit.FlagHoverable)
 		}
-		h.c.v.markSemanticEmitDirty(h.id)
+		if !v.inScopeBuild || hdr.Flags&nodeFlagReusedBuild == 0 {
+			v.markSemanticEmitDirty(h.id)
+		}
 	}
 	return h
 }
@@ -292,15 +296,17 @@ func (h Node) PreserveFocus() Node { return h.setHitFlag(hit.FlagPreserveFocus) 
 func (h Node) PassThroughSubtree(enabled ...bool) Node {
 	if h.ok() {
 		on := len(enabled) == 0 || enabled[0]
-		hdr := h.c.v.hdr(h.id)
+		v := h.c.v
+		hdr := v.hdr(h.id)
 		was := hdr.Flags&nodeFlagPassThroughSubtree != 0
 		if on {
 			hdr.Flags |= nodeFlagPassThroughSubtree
 		} else {
 			hdr.Flags &^= nodeFlagPassThroughSubtree
 		}
-		if was != on {
-			h.c.v.markSemanticEmitDirty(h.id)
+		if was != on && (!v.inScopeBuild || hdr.Flags&nodeFlagReusedBuild == 0) {
+			v.orderEmitDirty = true
+			v.markSemanticEmitDirty(h.id)
 		}
 	}
 	return h

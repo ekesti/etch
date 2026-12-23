@@ -2,15 +2,60 @@ package ui
 
 import (
 	"ekesti.dev/etch/internal/os/input"
+	"ekesti.dev/etch/internal/rt"
 	"ekesti.dev/etch/internal/rt/hit"
 )
 
 func (v *Root) hitTargetNode(reg hit.Region) NodeID { return v.resolveLiveNode(reg.NodeID, reg.Gen) }
 
+func (v *Root) liveScrollOffset(id NodeID, bank *rt.ChannelBank) (sx, sy float32) {
+	sx, sy = v.scrollOffsetForLayout(id)
+	if sn := v.scrolls[id]; sn != nil && bank != nil {
+		if sn.chX.Valid() {
+			if val, ok := bank.Value(sn.chX); ok {
+				sx = val
+			}
+		}
+		if sn.chY.Valid() {
+			if val, ok := bank.Value(sn.chY); ok {
+				sy = val
+			}
+		}
+	}
+	return sx, sy
+}
+
 func (v *Root) nodeLocalCoords(id NodeID, wx, wy float32) (float32, float32) {
-	if v.surf != nil {
+	if v.surf != nil && id != 0 && v.nodeAlive(id) {
 		if lx, ly, ok := v.surf.WorldToLocalNode(uint64(id), float64(wx), float64(wy)); ok {
 			return float32(lx), float32(ly)
+		}
+		bank := v.surf.ChannelBank()
+		var dx, dy float32
+		for cur := id; cur != 0 && v.nodeAlive(cur); {
+			if cur != id {
+				if alx, aly, ok := v.surf.WorldToLocalNode(uint64(cur), float64(wx), float64(wy)); ok {
+					return float32(alx) - dx, float32(aly) - dy
+				}
+			}
+			hdr := v.hdr(cur)
+			if v.vis(cur).HasTransform || hdr.Flags&nodeFlagPortal != 0 {
+				break
+			}
+			dx += v.box(cur).Rect[0]
+			dy += v.box(cur).Rect[1]
+			if hdr.SparseMask&sparseSticky != 0 {
+				sdx, sdy := v.stickyLiveOffset(cur, bank)
+				dx += sdx
+				dy += sdy
+			}
+			p := hdr.Parent
+			if p != 0 && v.nodeAlive(p) && v.sty(p).HasScroll {
+				sx, sy := v.liveScrollOffset(p, bank)
+				dx -= sx
+				dy -= sy
+			}
+			cur = p
 		}
 	}
 	ox, oy := v.nodeWorldOrigin(id)
@@ -84,6 +129,9 @@ func (v *Root) updatePointerHover(hitID NodeID, ev input.SurfaceEvent) bool {
 	next := nextBuf[:0]
 	for cur := hitID; cur != 0 && v.nodeAlive(cur); cur = v.hdr(cur).Parent {
 		next = append(next, cur)
+		if v.isModalPortalNode(cur) {
+			break
+		}
 	}
 	prev := append(prevBuf[:0], v.hoverChain...)
 	v.hoverChain = append(v.hoverChain[:0], next...)

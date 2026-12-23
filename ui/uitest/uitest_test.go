@@ -702,5 +702,15 @@ func TestUITestInputButtonsPressKeyTypeTextAndMockFlyoutFidelity(t *testing.T) {
 	if after-before < 50*time.Millisecond {
 		t.Fatalf("expected MockFlyout.StepFrame to advance c.Now() by >=50ms, got before=%v after=%v", before, after)
 	}
+	// Simulate slow -race CI wall pause between Invalidate and a second StepFrame(50ms).
+	time.Sleep(25 * time.Millisecond)
+	f.Invalidate()
+	before2 := flyoutNow[len(flyoutNow)-1]
+	f.StepFrame(50 * time.Millisecond)
+	f.Invalidate()
+	after2 := flyoutNow[len(flyoutNow)-1]
+	if after2-before2 < 50*time.Millisecond {
+		t.Fatalf("expected MockFlyout.StepFrame after wall delay to advance c.Now() by >=50ms, got before=%v after=%v", before2, after2)
+	}
 	_ = flyoutFocusedEvents
 }

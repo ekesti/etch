@@ -45,7 +45,6 @@ func (h Node) Portal(opts PortalOpts) Node {
 			h = h.anchorTo(opts.AnchorRef, opts.Anchor)
 		}
 		v.upsertPortalStack(h.id, opts)
-		v.syncPortalStack()
 	}
 	return h
 }
@@ -92,6 +91,20 @@ func (h Node) setColorFacet(col Color, isBg bool) Node {
 			cb.fg = col
 		}
 		setNodeSparse(v, h.id, sparseColorBind, &v.colorBinds, cb)
+	} else if v.hdr(h.id).SparseMask&sparseColorBind != 0 {
+		cb := v.colorBinds[h.id]
+		if isBg {
+			cb.bg = Color{}
+		} else {
+			cb.fg = Color{}
+		}
+		hasBorderBind := v.hdr(h.id).SparseMask&sparseBorder != 0 && v.borders[h.id].Color.exprHandle() != 0
+		if cb.bg.exprHandle() == 0 && cb.fg.exprHandle() == 0 && !hasBorderBind {
+			delSparse(v.colorBinds, h.id)
+			v.hdr(h.id).SparseMask &^= sparseColorBind
+		} else {
+			v.colorBinds[h.id] = cb
+		}
 	}
 	v.markVisualFacetDirty(h.id)
 	return h
@@ -101,9 +114,15 @@ func (h Node) Fg(col Color) Node { return h.setColorFacet(col, false) }
 
 func (h Node) Opacity(alpha float32) Node {
 	if h.ok() {
-		h.c.v.vis(h.id).Opacity = clamp01(alpha)
-		h.c.v.vis(h.id).HasOpacity = true
-		h.c.v.markVisualFacetDirty(h.id)
+		v := h.c.v
+		v.vis(h.id).Opacity = clamp01(alpha)
+		v.vis(h.id).HasOpacity = true
+		if v.hdr(h.id).SparseMask&sparseTransform != 0 {
+			if tr := v.transforms[h.id]; tr != nil {
+				tr.chOpacity = Channel{}
+			}
+		}
+		v.markVisualFacetDirty(h.id)
 	}
 	return h
 }
@@ -112,8 +131,14 @@ func (h Node) Radius(r float32) Node { return h.Corners(r, r, r, r) }
 
 func (h Node) Corners(tl, tr, br, bl float32) Node {
 	if h.ok() {
-		h.c.v.vis(h.id).Radii = [4]float32{max(tl, 0), max(tr, 0), max(br, 0), max(bl, 0)}
-		h.c.v.markVisualFacetDirty(h.id)
+		v := h.c.v
+		v.vis(h.id).Radii = [4]float32{max(tl, 0), max(tr, 0), max(br, 0), max(bl, 0)}
+		if v.hdr(h.id).SparseMask&sparseTransform != 0 {
+			if xf := v.transforms[h.id]; xf != nil {
+				xf.chRadius = Channel{}
+			}
+		}
+		v.markVisualFacetDirty(h.id)
 	}
 	return h
 }
@@ -150,6 +175,12 @@ func (h Node) Border(b Border) Node {
 		setNodeSparse(v, h.id, sparseBorder, &v.borders, b)
 		if b.Color.exprHandle() != 0 {
 			setNodeSparse(v, h.id, sparseColorBind, &v.colorBinds, v.colorBinds[h.id])
+		} else if v.hdr(h.id).SparseMask&sparseColorBind != 0 {
+			cb := v.colorBinds[h.id]
+			if cb.bg.exprHandle() == 0 && cb.fg.exprHandle() == 0 {
+				delSparse(v.colorBinds, h.id)
+				v.hdr(h.id).SparseMask &^= sparseColorBind
+			}
 		}
 		v.vis(h.id).HasBorder = b.active()
 		dirty := nodeDirtySubtreeEmit
@@ -240,20 +271,20 @@ func (h Node) setXF(fn func(*transformNodeState)) Node {
 	return h
 }
 func (h Node) Translate(x, y float32) Node {
-	return h.setXF(func(t *transformNodeState) { t.tx, t.ty = x, y })
+	return h.setXF(func(t *transformNodeState) { t.tx, t.ty, t.chX, t.chY = x, y, Channel{}, Channel{} })
 }
 func (h Node) TranslateX(x float32) Node {
-	return h.setXF(func(t *transformNodeState) { t.tx = x })
+	return h.setXF(func(t *transformNodeState) { t.tx, t.chX = x, Channel{} })
 }
 func (h Node) TranslateY(y float32) Node {
-	return h.setXF(func(t *transformNodeState) { t.ty = y })
+	return h.setXF(func(t *transformNodeState) { t.ty, t.chY = y, Channel{} })
 }
 func (h Node) Scale(s float32) Node { return h.ScaleXY(s, s) }
 func (h Node) ScaleXY(sx, sy float32) Node {
-	return h.setXF(func(t *transformNodeState) { t.sx, t.sy, t.hasScale = sx, sy, true })
+	return h.setXF(func(t *transformNodeState) { t.sx, t.sy, t.hasScale, t.chSX, t.chSY = sx, sy, true, Channel{}, Channel{} })
 }
 func (h Node) Rotate(rad float32) Node {
-	return h.setXF(func(t *transformNodeState) { t.rot, t.hasRot = rad, true })
+	return h.setXF(func(t *transformNodeState) { t.rot, t.hasRot, t.chRot = rad, true, Channel{} })
 }
 func (h Node) TransformOrigin(ox, oy float32) Node {
 	return h.setXF(func(t *transformNodeState) { t.ox, t.oy, t.hasOrigin = ox, oy, true })

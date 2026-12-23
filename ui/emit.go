@@ -296,8 +296,13 @@ func (v *Root) emitSnapshot() {
 		}
 	}
 
+	v.refreshStickyAncestors()
 	if len(v.anchors) > 0 {
-		v.resolveAnchors(w, h)
+		if v.resolveAnchors(w, h) && len(v.portals) > 0 {
+			if v.resolvePortalFloats(w, h) {
+				v.resolveAnchors(w, h)
+			}
+		}
 	}
 
 	fullDamage := !v.hasEmittedOnce || v.pendingFullDamage || atlasRepacked || vp != v.lastEmitVP || scale != v.lastEmitScale || clearCol != v.lastEmitClear || accessOn != v.lastEmitAccess

@@ -35,8 +35,9 @@ type MockFlyout struct {
 	Height  float64
 	Shown   bool
 	Focused bool
-	Closed  bool
-	now     time.Duration
+	Closed   bool
+	now      time.Duration
+	lastWall time.Time
 
 	fit           func() bool
 	changed       func()
@@ -96,7 +97,6 @@ func (tv *TestRoot) EnableFlyouts() *MockFlyoutHost {
 			surface: child,
 			Width:   360,
 			Height:  320,
-			now:     max(tv.harness.now, time.Millisecond),
 		}
 		childEnv := env
 		childEnv.ShowsMaterial = spec.Material
@@ -108,6 +108,8 @@ func (tv *TestRoot) EnableFlyouts() *MockFlyoutHost {
 				func(w, h float64) { f.Width, f.Height = w, h },
 			)
 		}
+		f.lastWall = time.Now()
+		f.now = max(time.Since(osinput.FrameEpoch), time.Millisecond)
 		host.Opened = append(host.Opened, f)
 		return &mockFlyoutAdapter{f: f}
 	})
@@ -217,6 +219,16 @@ func (f *MockFlyout) stepFrame(dt time.Duration) {
 	}
 	if dt < 0 {
 		dt = 0
+	}
+	nowWall := time.Now()
+	if !f.lastWall.IsZero() {
+		if elapsed := nowWall.Sub(f.lastWall); elapsed > 0 {
+			f.now += elapsed
+		}
+	}
+	f.lastWall = nowWall
+	if wall := time.Since(osinput.FrameEpoch); wall > f.now {
+		f.now = wall
 	}
 	f.now += dt
 	if f.Width > 0 && f.Height > 0 {

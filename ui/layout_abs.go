@@ -147,6 +147,10 @@ func (v *Root) resolveAncestorFrame(p NodeID, vpW, vpH float32) (pAbsX, pAbsY, p
 			pAbsX, pAbsY = pAbsX+r[0], pAbsY+r[1]
 			pWorldX, pWorldY = pWorldX+r[0], pWorldY+r[1]
 		}
+		if hdr.SparseMask&sparseSticky != 0 {
+			sdx, sdy := v.stickyLiveOffset(anc, nil)
+			pWorldX, pWorldY = pWorldX+sdx, pWorldY+sdy
+		}
 		if hdr.ClipMode != ClipNone || v.sty(anc).HasScroll {
 			clipX0, clipY0 = max(clipX0, pWorldX), max(clipY0, pWorldY)
 			clipX1, clipY1 = min(clipX1, pWorldX+r[2]), min(clipY1, pWorldY+r[3])
@@ -192,6 +196,10 @@ func (v *Root) walkAbsAndVisible(id NodeID, pAbsX, pAbsY, pWorldX, pWorldY, clip
 		}
 	}
 	box.AbsX, box.AbsY = absX, absY
+	if hdr.SparseMask&sparseSticky != 0 {
+		sdx, sdy := v.stickyLiveOffset(id, nil)
+		worldX, worldY = worldX+sdx, worldY+sdy
+	}
 
 	vx0, vy0 := max(worldX, clipX0), max(worldY, clipY0)
 	vx1, vy1 := min(worldX+r[2], clipX1), min(worldY+r[3], clipY1)
@@ -227,10 +235,18 @@ func (v *Root) computeNodeVisibleRect(id NodeID) geom.RectF {
 	r := v.box(id).Rect
 	var pWorldX, pWorldY float32
 	clipX0, clipY0, clipX1, clipY1 := initialVPClipBounds(vpW, vpH)
-	if v.hdr(id).Flags&nodeFlagPortal == 0 && v.hdr(id).Parent != 0 {
-		_, _, pWorldX, pWorldY, clipX0, clipY0, clipX1, clipY1 = v.resolveAncestorFrame(v.hdr(id).Parent, vpW, vpH)
+	if v.hdr(id).Parent != 0 {
+		if v.hdr(id).Flags&nodeFlagPortal != 0 {
+			_, _, pWorldX, pWorldY, _, _, _, _ = v.resolveAncestorFrame(v.hdr(id).Parent, vpW, vpH)
+		} else {
+			_, _, pWorldX, pWorldY, clipX0, clipY0, clipX1, clipY1 = v.resolveAncestorFrame(v.hdr(id).Parent, vpW, vpH)
+		}
 	}
 	worldX, worldY := pWorldX+r[0], pWorldY+r[1]
+	if v.hdr(id).SparseMask&sparseSticky != 0 {
+		sdx, sdy := v.stickyLiveOffset(id, nil)
+		worldX, worldY = worldX+sdx, worldY+sdy
+	}
 	vx0, vy0 := max(worldX, clipX0), max(worldY, clipY0)
 	vx1, vy1 := min(worldX+r[2], clipX1), min(worldY+r[3], clipY1)
 	if vx1 <= vx0 || vy1 <= vy0 {

@@ -24,6 +24,7 @@ func (v *Root) layoutAll() {
 	if v.layoutGen == 0 {
 		v.layoutGen = 1
 	}
+	v.refreshStickyAncestors()
 
 	vpChanged := v.viewportResized || v.lastResizeVP.W != float64(w) || v.lastResizeVP.H != float64(h)
 	ts := v.textScale()
@@ -77,12 +78,7 @@ func (v *Root) layoutAll() {
 	v.layoutNodeAt(v.rootNode, 0, 0, w, h, true, true, true, rootRTL)
 	v.deferClipActive = false
 	v.walkAbsAndVisible(v.rootNode, 0, 0, 0, 0, 0, 0, w, h, w, h)
-	if len(v.portals) > 0 {
-		v.resolvePortalFloats(w, h)
-	}
-	if len(v.anchors) > 0 {
-		v.resolveAnchors(w, h)
-	}
+	v.resolvePortalsAndAnchors(w, h)
 	v.refreshOnLayoutNodes()
 	v.needsLayout.Store(false)
 	v.nonScopeLayoutDirty = false
@@ -90,12 +86,7 @@ func (v *Root) layoutAll() {
 }
 
 func (v *Root) finishLayoutPass(w, h float32) {
-	if len(v.portals) > 0 {
-		v.resolvePortalFloats(w, h)
-	}
-	if len(v.anchors) > 0 {
-		v.resolveAnchors(w, h)
-	}
+	v.resolvePortalsAndAnchors(w, h)
 	v.refreshOnLayoutNodes()
 	v.needsLayout.Store(false)
 	v.nonScopeLayoutDirty = false
@@ -242,18 +233,17 @@ func (v *Root) computeDeferWindowForNode(id NodeID, vpW, vpH float32) deferWindo
 	if v == nil {
 		return deferWindowState{}
 	}
-	var chain [32]NodeID
-	n := 0
-	for cur := v.hdr(id).Parent; cur != 0 && int(cur) < v.nodeLen() && n < len(chain); cur = v.hdr(cur).Parent {
-		chain[n] = cur
-		n++
+	var chainBuf [32]NodeID
+	chain := chainBuf[:0]
+	for cur := v.hdr(id).Parent; cur != 0 && int(cur) < v.nodeLen(); cur = v.hdr(cur).Parent {
+		chain = append(chain, cur)
 	}
 	ovX, ovY := max(vpW*2, 1024), max(vpH*2, 1024)
 	win := deferWindowState{active: true, left: -ovX, top: -ovY, right: vpW + ovX, bot: vpH + ovY}
-	for i := n - 1; i >= 0; i-- {
+	for i := len(chain) - 1; i >= 0; i-- {
 		anc := chain[i]
 		hdr, box := v.hdr(anc), v.box(anc)
-		if hdr.Flags&(nodeFlagPortal|nodeFlagFloat) != 0 || v.vis(anc).HasTransform {
+		if hdr.Flags&(nodeFlagPortal|nodeFlagFloat) != 0 || hdr.SparseMask&sparseSticky != 0 || v.vis(anc).HasTransform {
 			win.active = false
 		}
 		win.left -= box.Rect[0]
@@ -268,6 +258,10 @@ func (v *Root) computeDeferWindowForNode(id NodeID, vpW, vpH float32) deferWindo
 			}
 			if axes == ScrollNone {
 				axes = ScrollVertical
+			}
+			if !win.active {
+				win.left, win.right = -1e6, 1e6
+				win.top, win.bot = -1e6, 1e6
 			}
 			win.active, win.scrollNode = true, anc
 			if axes&ScrollHorizontal != 0 && box.Rect[2] > 0 {

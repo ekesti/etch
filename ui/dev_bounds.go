@@ -71,8 +71,8 @@ func (v *Root) buildLiveLocalTransform2D(tr *transformNodeState, box *layoutBox,
 		c, s = float32(math.Cos(float64(rot))), float32(math.Sin(float64(rot)))
 	}
 	t2 := scene.Transform2D{c * sx, s * sx, -s * sy, c * sy, tx, ty}
-	if tr.hasOrigin && (hasScale || hasRot) {
-		ox, oy := box.AbsX+box.Rect[2]*tr.ox, box.AbsY+box.Rect[3]*tr.oy
+	if hasScale || hasRot {
+		ox, oy := transformOriginXY(tr, box)
 		t2[4] += ox - (t2[0]*ox + t2[2]*oy)
 		t2[5] += oy - (t2[1]*ox + t2[3]*oy)
 	}
@@ -116,6 +116,9 @@ func (v *Root) resolveDevNodeBounds(id NodeID, local geom.RectF) geom.RectF {
 	}
 	if v.surf == nil {
 		cur := v.applyDevNodeLocalTransform(id, local, nil)
+		sdx, sdy := v.stickyLiveOffset(id, nil)
+		cur.X += float64(sdx)
+		cur.Y += float64(sdy)
 		if v.hdr(id).Flags&nodeFlagPortal == 0 {
 			for anc := v.hdr(id).Parent; anc != 0 && v.nodeAlive(anc); anc = v.hdr(anc).Parent {
 				if v.sty(anc).HasScroll {
@@ -124,6 +127,9 @@ func (v *Root) resolveDevNodeBounds(id NodeID, local geom.RectF) geom.RectF {
 					cur.Y -= float64(sy)
 				}
 				cur = v.applyDevNodeLocalTransform(anc, cur, nil)
+				adx, ady := v.stickyLiveOffset(anc, nil)
+				cur.X += float64(adx)
+				cur.Y += float64(ady)
 				if v.hdr(anc).Flags&nodeFlagPortal != 0 {
 					break
 				}
@@ -140,6 +146,9 @@ func (v *Root) resolveDevNodeBounds(id NodeID, local geom.RectF) geom.RectF {
 	}
 	bank := v.surf.ChannelBank()
 	cur := v.applyDevNodeLocalTransform(id, local, bank)
+	sdx, sdy := v.stickyLiveOffset(id, bank)
+	cur.X += float64(sdx)
+	cur.Y += float64(sdy)
 	if h.Flags&nodeFlagPortal == 0 {
 		for anc := h.Parent; anc != 0 && v.nodeAlive(anc); anc = v.hdr(anc).Parent {
 			if v.sty(anc).HasScroll {
@@ -166,6 +175,9 @@ func (v *Root) resolveDevNodeBounds(id NodeID, local geom.RectF) geom.RectF {
 				return r
 			}
 			cur = v.applyDevNodeLocalTransform(anc, cur, bank)
+			adx, ady := v.stickyLiveOffset(anc, bank)
+			cur.X += float64(adx)
+			cur.Y += float64(ady)
 			if ah.Flags&nodeFlagPortal != 0 {
 				break
 			}

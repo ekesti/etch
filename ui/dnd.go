@@ -298,7 +298,7 @@ func (v *Root) negotiateDrop(hoverNode *liveNode, next NodeID, de *DragEvent, is
 }
 
 func (v *Root) stepInternalDrag(ev input.SurfaceEvent, isDrop bool, dropHits []rt.DropHit) {
-	if !v.activeDrag.state.Active || (!isDrop && v.activeDrag.state.Payload.Native) {
+	if !v.activeDrag.state.Active || v.activeDrag.state.Payload.Native {
 		return
 	}
 	wx, wy, p := float32(ev.X), float32(ev.Y), &v.activeDrag.state.Payload

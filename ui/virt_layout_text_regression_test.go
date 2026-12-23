@@ -795,5 +795,54 @@ func TestScrollProgressSwapAndScrollIntoViewDeferredLayout18(t *testing.T) {
 	}
 }
 
+// UIEMIT-20 + LAYOUT-19: nodeLocalCoords inverts ancestor transforms for non-hit Selectable Text children,
+// and nodeWorldOrigin/nodeLocalCoords include live sticky offset.
+func TestSelectableTextUnderScaleScrollAndStickyLocalCoords(t *testing.T) {
+	surf := rt.NewSurface(nil, 400, 300, 1)
+	var scrollSt ScrollState
+	var scaledTextID, stickyTextID NodeID
+
+	v := newView(surf, func(c *Ctx) {
+		Box(c).Size(Px(400), Px(300)).Body(func() {
+			// Scaled Selectable wrapper: Pos(100, 50), Size(100, 40), Scale(2) around center (150, 70)
+			// -> screen bounds [50, 30, 200, 80]. Child Text is at local (10, 5) inside wrapper.
+			Box(c).Pos(100, 50).Absolute().Size(Px(100), Px(40)).Pad(Edge{Left: 10, Top: 5}).Scale(2).Selectable().Body(func() {
+				scaledTextID = Text(c, "hello world").id
+			})
+
+			// Sticky header inside Scroll container with Text child.
+			Col(c).Pos(0, 140).Absolute().Size(Px(200), Px(120)).Scroll(ScrollOpts{State: &scrollSt, Axes: ScrollVertical}).Body(func() {
+				Box(c).Size(Fill, Px(30)).Pad(Edge{Left: 8, Top: 4}).Sticky(StickyTop(0)).Body(func() {
+					stickyTextID = Text(c, "sticky title").id
+				})
+				Box(c).Size(Fill, Px(500))
+			})
+		})
+	}, RootOpts{DisableTasks: true})
+	defer v.Detach()
+
+	_, _ = v.stepFrame(16*time.Millisecond, 16*time.Millisecond)
+
+	// Screen point (90, 50) maps through inverse Scale(2) around (150, 70):
+	// wrapper layout X = 150 + (90 - 150)/2 = 120 -> wrapper local X = 20 -> text local X = 20 - 10 = 10.
+	// wrapper layout Y = 70 + (50 - 70)/2 = 60 -> wrapper local Y = 10 -> text local Y = 10 - 5 = 5.
+	lx, ly := v.nodeLocalCoords(scaledTextID, 90, 50)
+	if math.Abs(float64(lx-10)) > 0.5 || math.Abs(float64(ly-5)) > 0.5 {
+		t.Fatalf("nodeLocalCoords on non-hit Text under Scale(2) = (%v, %v), want (10, 5)", lx, ly)
+	}
+
+	// Scroll sticky container to y=100 on L1: stickyTextID must stay pinned at world (8, 144).
+	scrollSt.ScrollTo(0, 100)
+	_, _ = v.stepFrame(16*time.Millisecond, 32*time.Millisecond)
+	wx, wy := v.nodeWorldOrigin(stickyTextID)
+	if math.Abs(float64(wx-8)) > 0.5 || math.Abs(float64(wy-144)) > 0.5 {
+		t.Fatalf("nodeWorldOrigin(stickyTextID) at scroll=100 = (%v, %v), want (8, 144)", wx, wy)
+	}
+	slx, sly := v.nodeLocalCoords(stickyTextID, 18, 150)
+	if math.Abs(float64(slx-10)) > 0.5 || math.Abs(float64(sly-6)) > 0.5 {
+		t.Fatalf("nodeLocalCoords(stickyTextID) at scroll=100 = (%v, %v), want (10, 6)", slx, sly)
+	}
+}
+
 // Sanity check for geom import usage in test file if needed.
 var _ = geom.RectF{}

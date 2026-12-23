@@ -174,6 +174,9 @@ func (v *Root) setNodeExiting(id NodeID, exiting bool) {
 	} else {
 		hdr.Flags &^= nodeFlagExiting
 	}
+	if len(v.portals) > 0 {
+		v.portalStackDirty = true
+	}
 	v.orderEmitDirty = true
 	v.markSemanticEmitDirty(id)
 	v.markFocusNode(id)

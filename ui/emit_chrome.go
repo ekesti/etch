@@ -215,9 +215,32 @@ func (v *Root) emitBoxShadows(id NodeID, hdr *nodeHeader, vis *visualFacet, rect
 	}
 }
 
+func (v *Root) resolveLiveBorderOpacity(id NodeID) (float32, bool) {
+	if v.hdr(id).SparseMask&sparseTransform == 0 {
+		return 1, false
+	}
+	tr := v.transforms[id]
+	if tr == nil || (!tr.hasBorderOp && !tr.chBorderOp.ch.Valid() && tr.chBorderOp.handle == 0) {
+		return 1, false
+	}
+	op := clamp01(tr.chBorderOp.val)
+	if _, liveVal, ok := v.resolveLiveChannel(tr.chBorderOp, &v.ctx); ok {
+		op = clamp01(liveVal)
+	}
+	return op, true
+}
+
 func (v *Root) emitBoxSurface(id NodeID, hdr *nodeHeader, vis *visualFacet, rect geom.RectF, leafOp bool, opVal float32, hoverBorder *Border, devOn bool) (bgItem, borderItem rt.ItemHandle) {
-	dynRad := (hdr.SparseMask&sparseTransform != 0 && v.transforms[id] != nil && v.transforms[id].chRadius.handle != 0) ||
+	var tr *transformNodeState
+	if hdr.SparseMask&sparseTransform != 0 {
+		tr = v.transforms[id]
+	}
+	dynRad := (tr != nil && tr.chRadius.handle != 0) ||
 		(vis.HasAnim && v.anims[id].flags&rt.AnimFlagRadius != 0)
+	hasDynBorderW := tr != nil && tr.chBorderW.handle != 0
+	hasAnimBorder := vis.HasAnim && v.anims[id].flags&rt.AnimFlagBorder != 0
+	hasDynSize := (tr != nil && (tr.chW.handle != 0 || tr.chH.handle != 0)) ||
+		(vis.HasAnim && v.anims[id].flags&rt.AnimFlagSize != 0)
 	cornerFlags := v.cornerStyleFlagsFor(hdr.CornerStyle, vis.Radii, dynRad)
 	var border Border
 	hasBaseBorder := false
@@ -250,8 +273,7 @@ func (v *Root) emitBoxSurface(id NodeID, hdr *nodeHeader, vis *visualFacet, rect
 		}
 	}
 	borderCol := border.Color.Premul()
-	if tr := v.transforms[id]; tr != nil && (tr.hasBorderOp || tr.chBorderOp.handle != 0) {
-		a := clamp01(tr.chBorderOp.val)
+	if a, ok := v.resolveLiveBorderOpacity(id); ok {
 		borderCol = [4]float32{borderCol[0] * a, borderCol[1] * a, borderCol[2] * a, borderCol[3] * a}
 	}
 	if hasBorder && border.Position == BorderOverlay && hdr.FirstChild != 0 {
@@ -306,7 +328,8 @@ func (v *Root) emitBoxSurface(id NodeID, hdr *nodeHeader, vis *visualFacet, rect
 	}
 
 	if hasBorder && rect.W > 0 && rect.H > 0 {
-		borderItem = v.emitBorderStroke(id, rect, vis.Radii, border, borderCol, cornerFlags, borderFlags, sides, uniform, !needHoverBorder, devOn)
+		allowStrip := !needHoverBorder && !hasDynBorderW && !hasAnimBorder && !dynRad && !hasDynSize
+		borderItem = v.emitBorderStroke(id, rect, vis.Radii, border, borderCol, cornerFlags, borderFlags, sides, uniform, allowStrip, devOn)
 	}
 	return bgItem, borderItem
 }
@@ -368,25 +391,64 @@ func (v *Root) emitBorderStroke(
 		sr, sRad := borderExpandedRectAndRadii(rect, radii, sides[0], border.Position)
 		return emitStrokeShape(sr, sRad, sides[0])
 	}
+	var exp [4]float32
+	switch border.Position {
+	case BorderOutside:
+		exp = sides
+	case BorderCenter:
+		exp = [4]float32{sides[0] * 0.5, sides[1] * 0.5, sides[2] * 0.5, sides[3] * 0.5}
+	}
+	outer := geom.RectF{
+		X: rect.X - float64(exp[3]),
+		Y: rect.Y - float64(exp[0]),
+		W: rect.W + float64(exp[3]+exp[1]),
+		H: rect.H + float64(exp[0]+exp[2]),
+	}
+	var outerRad [4]float32
+	if radii[0] > 0 {
+		outerRad[0] = radii[0] + max(exp[0], exp[3])
+	}
+	if radii[1] > 0 {
+		outerRad[1] = radii[1] + max(exp[0], exp[1])
+	}
+	if radii[2] > 0 {
+		outerRad[2] = radii[2] + max(exp[2], exp[1])
+	}
+	if radii[3] > 0 {
+		outerRad[3] = radii[3] + max(exp[2], exp[3])
+	}
+	topH := min(float64(sides[0]), outer.H)
+	botH := min(float64(sides[2]), max(outer.H-topH, 0))
+	leftW := min(float64(sides[3]), outer.W)
+	rightW := min(float64(sides[1]), max(outer.W-leftW, 0))
+	innerY := outer.Y + topH
+	innerH := max(outer.H-topH-botH, 0)
+	sharpCorners := radii == ([4]float32{})
+
 	var borderItem rt.ItemHandle
 	for sideIdx, w := range sides {
 		if w <= 0 {
 			continue
 		}
-		sr, sRad := borderExpandedRectAndRadii(rect, radii, w, border.Position)
-		if allowStripFastPath && !border.Brush.Active() && radii == ([4]float32{}) && cornerFlags == 0 && borderFlags == 0 {
+		if allowStripFastPath && !border.Brush.Active() && sharpCorners && cornerFlags == 0 && borderFlags == 0 {
 			var strip geom.RectF
 			switch sideIdx {
 			case 0:
-				strip = geom.RectF{X: sr.X, Y: sr.Y, W: sr.W, H: min(float64(w), sr.H)}
+				strip = geom.RectF{X: outer.X, Y: outer.Y, W: outer.W, H: topH}
 			case 1:
-				strip = geom.RectF{X: sr.X + sr.W - min(float64(w), sr.W), Y: sr.Y, W: min(float64(w), sr.W), H: sr.H}
+				strip = geom.RectF{X: outer.X + outer.W - rightW, Y: innerY, W: rightW, H: innerH}
 			case 2:
-				strip = geom.RectF{X: sr.X, Y: sr.Y + sr.H - min(float64(w), sr.H), W: sr.W, H: min(float64(w), sr.H)}
+				strip = geom.RectF{X: outer.X, Y: outer.Y + outer.H - botH, W: outer.W, H: botH}
 			case 3:
-				strip = geom.RectF{X: sr.X, Y: sr.Y, W: min(float64(w), sr.W), H: sr.H}
+				strip = geom.RectF{X: outer.X, Y: innerY, W: leftW, H: innerH}
+			}
+			if strip.W <= 0 || strip.H <= 0 {
+				continue
 			}
 			it := v.enc.FillRectBorderFlags(strip, [4]float32{}, borderCol, 0, [4]float32{}, 0, scene.KindRect, 0, scene.BucketUnified)
+			if devOn && it.Gen != 0 {
+				v.enc.TagDevItem(it.Slot, uint64(id))
+			}
 			if borderItem.Gen == 0 {
 				borderItem = it
 			}
@@ -395,16 +457,27 @@ func (v *Root) emitBorderStroke(
 		var clipR geom.RectF
 		switch sideIdx {
 		case 0:
-			clipR = geom.RectF{X: sr.X, Y: sr.Y, W: sr.W, H: float64(w)}
+			clipR = geom.RectF{X: outer.X, Y: outer.Y, W: outer.W, H: topH}
 		case 1:
-			clipR = geom.RectF{X: sr.X + sr.W - float64(w), Y: sr.Y, W: float64(w), H: sr.H}
+			if sharpCorners {
+				clipR = geom.RectF{X: outer.X + outer.W - rightW, Y: innerY, W: rightW, H: innerH}
+			} else {
+				clipR = geom.RectF{X: outer.X + outer.W - rightW, Y: outer.Y, W: rightW, H: outer.H}
+			}
 		case 2:
-			clipR = geom.RectF{X: sr.X, Y: sr.Y + sr.H - float64(w), W: sr.W, H: float64(w)}
+			clipR = geom.RectF{X: outer.X, Y: outer.Y + outer.H - botH, W: outer.W, H: botH}
 		case 3:
-			clipR = geom.RectF{X: sr.X, Y: sr.Y, W: float64(w), H: sr.H}
+			if sharpCorners {
+				clipR = geom.RectF{X: outer.X, Y: innerY, W: leftW, H: innerH}
+			} else {
+				clipR = geom.RectF{X: outer.X, Y: outer.Y, W: leftW, H: outer.H}
+			}
+		}
+		if clipR.W <= 0 || clipR.H <= 0 {
+			continue
 		}
 		v.enc.PushClipRect([4]float32{float32(clipR.X), float32(clipR.Y), float32(clipR.W), float32(clipR.H)}, [4]float32{}, 0)
-		it := emitStrokeShape(sr, sRad, w)
+		it := emitStrokeShape(outer, outerRad, w)
 		v.enc.PopClip()
 		if borderItem.Gen == 0 {
 			borderItem = it
@@ -440,13 +513,21 @@ func (v *Root) emitBoxOverlayBorder(id NodeID, hdr *nodeHeader, vis *visualFacet
 		borderFlags |= scene.FlagBorderDashed
 	}
 	borderCol := border.Color.Premul()
-	if tr := v.transforms[id]; tr != nil && (tr.hasBorderOp || tr.chBorderOp.handle != 0) {
-		a := clamp01(tr.chBorderOp.val)
+	if a, ok := v.resolveLiveBorderOpacity(id); ok {
 		borderCol = [4]float32{borderCol[0] * a, borderCol[1] * a, borderCol[2] * a, borderCol[3] * a}
 	}
-	dynRad := (hdr.SparseMask&sparseTransform != 0 && v.transforms[id] != nil && v.transforms[id].chRadius.handle != 0) ||
+	var tr *transformNodeState
+	if hdr.SparseMask&sparseTransform != 0 {
+		tr = v.transforms[id]
+	}
+	dynRad := (tr != nil && tr.chRadius.handle != 0) ||
 		(vis.HasAnim && v.anims[id].flags&rt.AnimFlagRadius != 0)
-	return v.emitBorderStroke(id, rect, vis.Radii, border, borderCol, v.cornerStyleFlagsFor(hdr.CornerStyle, vis.Radii, dynRad), borderFlags, sides, uniform, !needHoverBorder, devOn)
+	hasDynBorderW := tr != nil && tr.chBorderW.handle != 0
+	hasAnimBorder := vis.HasAnim && v.anims[id].flags&rt.AnimFlagBorder != 0
+	hasDynSize := (tr != nil && (tr.chW.handle != 0 || tr.chH.handle != 0)) ||
+		(vis.HasAnim && v.anims[id].flags&rt.AnimFlagSize != 0)
+	allowStrip := !needHoverBorder && !hasDynBorderW && !hasAnimBorder && !dynRad && !hasDynSize
+	return v.emitBorderStroke(id, rect, vis.Radii, border, borderCol, v.cornerStyleFlagsFor(hdr.CornerStyle, vis.Radii, dynRad), borderFlags, sides, uniform, allowStrip, devOn)
 }
 
 func (v *Root) expandVisualDamageBounds(id NodeID, vis *visualFacet, rect geom.RectF) geom.RectF {

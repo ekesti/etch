@@ -6,6 +6,7 @@ import (
 
 	igpu "ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/rt/hit"
+	"ekesti.dev/etch/sys/input"
 )
 
 const sparseVisualCheckMask = sparseBrush | sparseShadow | sparseFilter | sparseTransform | sparseAnim | sparseMaterial
@@ -220,6 +221,7 @@ type reusedVisCheck struct {
 	hitSlop          [4]float32
 	clip             ClipMode
 	corner           CornerStyle
+	cursor           input.Cursor
 	dir              Dir
 	zorder           int32
 	visFlags         uint32
@@ -439,7 +441,7 @@ func (v *Root) popParent(c *Ctx) {
 		if curSparse&sparseColorBind != 0 {
 			curCB = v.colorBinds[rc.id]
 		}
-		curFlags := rn.Flags & (nodeFlagCollapsed | nodeFlagHidden | nodeFlagDisabled | nodeFlagFloat | nodeFlagPortal | nodeFlagAnchor)
+		curFlags := rn.Flags & (nodeFlagCollapsed | nodeFlagHidden | nodeFlagDisabled | nodeFlagFloat | nodeFlagPortal | nodeFlagAnchor | nodeFlagPassThroughSubtree)
 		curLayoutFlags := rn.Flags & (nodeFlagCollapsed | nodeFlagFloat | nodeFlagExplicitPos | nodeFlagPortal | nodeFlagAnchor)
 		curInteract := rn.InteractIdx != 0
 		borderChanged := curVis.HasBorder != rc.vis.HasBorder ||
@@ -452,18 +454,24 @@ func (v *Root) popParent(c *Ctx) {
 		sparseVisChanged := (curSparse^rc.prevSparse)&sparseVisualCheckMask != 0 ||
 			(curSparse&sparseVisualCheckMask != 0 && v.hashSparseVisuals(rc.id, curSparse) != rc.sparseVisHash)
 		hitSlopChanged := v.box(rc.id).HitSlop != rc.hitSlop
-		if *curVis != rc.vis || curCB != rc.colorBind || borderChanged || sparseVisChanged || hitSlopChanged ||
+		cursorChanged := rn.Cursor != rc.cursor
+		if *curVis != rc.vis || curCB != rc.colorBind || borderChanged || sparseVisChanged || hitSlopChanged || cursorChanged ||
 			rn.ClipMode != rc.clip || rn.CornerStyle != rc.corner || rn.ZOrder != rc.zorder || curFlags != rc.visFlags ||
 			curInteract != rc.hadInteract || rn.HitFlags != rc.hitFlags ||
 			rc.hadImage != (rn.SparseMask&sparseImage != 0) || rc.hadSVG != (rn.SparseMask&sparseSVG != 0) || rc.hadDraw != (rn.SparseMask&sparseDraw != 0) {
 			v.markNodeDirty(rc.id, nodeDirtySubtreeEmit)
 		}
-		if curInteract != rc.hadInteract || rn.HitFlags != rc.hitFlags || rn.ZOrder != rc.zorder || curFlags != rc.visFlags || hitSlopChanged {
+		if curInteract != rc.hadInteract || rn.HitFlags != rc.hitFlags || rn.ZOrder != rc.zorder || curFlags != rc.visFlags || hitSlopChanged || cursorChanged {
 			v.hitOrderDirty = true
-			v.markFocusNode(rc.id)
+			if !cursorChanged || curInteract != rc.hadInteract || rn.HitFlags != rc.hitFlags || rn.ZOrder != rc.zorder || curFlags != rc.visFlags || hitSlopChanged {
+				v.markFocusNode(rc.id)
+			}
 		}
 		if curFlags != rc.visFlags || rn.ZOrder != rc.zorder {
 			v.orderEmitDirty = true
+			if curFlags != rc.visFlags && len(v.portals) > 0 {
+				v.portalStackDirty = true
+			}
 		}
 	}
 	c.reusedChecks = c.reusedChecks[:fr.reusedCheckStart]
@@ -588,9 +596,10 @@ func (v *Root) reconcileChild(parent NodeID, key NodeKey, kind nodeKind) (NodeID
 					hitSlop:          v.box(id).HitSlop,
 					clip:             n.ClipMode,
 					corner:           n.CornerStyle,
+					cursor:           n.Cursor,
 					dir:              n.Dir,
 					zorder:           n.ZOrder,
-					visFlags:         prevFlags & (nodeFlagCollapsed | nodeFlagHidden | nodeFlagDisabled | nodeFlagFloat | nodeFlagPortal | nodeFlagAnchor),
+					visFlags:         prevFlags & (nodeFlagCollapsed | nodeFlagHidden | nodeFlagDisabled | nodeFlagFloat | nodeFlagPortal | nodeFlagAnchor | nodeFlagPassThroughSubtree),
 					layoutFlags:      prevFlags & (nodeFlagCollapsed | nodeFlagFloat | nodeFlagExplicitPos | nodeFlagPortal | nodeFlagAnchor),
 					prevSparse:       prevSparse,
 					hitFlags:         n.HitFlags,

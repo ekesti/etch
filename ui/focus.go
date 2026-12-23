@@ -491,7 +491,7 @@ func (v *Root) handlePointerDownFocus(target NodeID) bool {
 }
 
 func (v *Root) isTrapNode(id NodeID) (trap, restore bool) {
-	if !v.nodeAlive(id) || !v.isNodeVisibleInTree(id) {
+	if !v.nodeAlive(id) || !v.isNodeVisibleInTree(id) || v.hasExitingAncestor(id) {
 		return false, false
 	}
 	in := v.nodeInteractIf(id)
@@ -623,11 +623,10 @@ func (v *Root) isShortcutCaptureActive() bool {
 		return in != nil && in.hasFocusNode && in.focusNode.CaptureShortcuts
 	}
 	for cur := v.focusedID(); cur != 0 && v.nodeAlive(cur); cur = v.hdr(cur).Parent {
-		if v.hdr(cur).Flags&nodeFlagHidden == 0 && hasCap(v.nodeInteractIf(cur)) {
+		if v.hdr(cur).Flags&(nodeFlagHidden|nodeFlagCollapsed) == 0 && !v.isNodeDisabled(cur) && !v.hasExitingAncestor(cur) && hasCap(v.nodeInteractIf(cur)) {
 			return true
 		}
 	}
-	active := false
 	outCaps := v.shortcutCaptureNodes[:0]
 	for _, id := range v.shortcutCaptureNodes {
 		if !v.nodeAlive(id) || v.hdr(id).InteractIdx == 0 {
@@ -637,13 +636,10 @@ func (v *Root) isShortcutCaptureActive() bool {
 			continue
 		}
 		outCaps = append(outCaps, id)
-		if !active && v.isNodeVisibleInTree(id) && !v.isNodeFocusable(id) {
-			active = true
-		}
 	}
 	v.shortcutCaptureNodes = outCaps
 	v.shortcutCapCount = len(outCaps)
-	return active
+	return false
 }
 
 func (v *Root) syncShortcutCapture() {

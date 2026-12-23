@@ -278,7 +278,7 @@ func (v *Root) layoutNodeAt(id NodeID, x, y, availW, availH float32, forceW, for
 	hdr.Flags &^= nodeFlagSubtreeDeferred
 
 	prevDef := v.saveDeferWindow()
-	if hdr.Flags&(nodeFlagPortal|nodeFlagFloat) != 0 || v.vis(id).HasTransform {
+	if hdr.Flags&(nodeFlagPortal|nodeFlagFloat) != 0 || hdr.SparseMask&sparseSticky != 0 || v.vis(id).HasTransform {
 		v.deferClipActive = false
 	}
 	var insets Edge

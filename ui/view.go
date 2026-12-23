@@ -68,6 +68,7 @@ type Root struct {
 	svgs                                                                                                                           map[NodeID]*svgNodeState
 	scrolls                                                                                                                        map[NodeID]*scrollNodeState
 	stickies                                                                                                                       map[NodeID]StickyOpts
+	stickyAncestors                                                                                                                map[NodeID]struct{}
 	accesses                                                                                                                       map[NodeID]Access
 	accessProviders                                                                                                                map[NodeID]AccessProvider
 	testIDs                                                                                                                        map[NodeID]string

@@ -151,6 +151,9 @@ func (v *Root) applyOverrideToNode(id NodeID, ov *devNodeOverride) {
 		} else {
 			hdr.Flags &^= nodeFlagHidden
 		}
+		if len(v.portals) > 0 {
+			v.portalStackDirty = true
+		}
 	}
 }
 
@@ -185,6 +188,9 @@ func (v *Root) restoreOverrideToNode(id NodeID, ov *devNodeOverride) {
 			hdr.Flags |= nodeFlagHidden
 		} else {
 			hdr.Flags &^= nodeFlagHidden
+		}
+		if len(v.portals) > 0 {
+			v.portalStackDirty = true
 		}
 	}
 }

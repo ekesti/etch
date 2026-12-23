@@ -30,6 +30,9 @@ func (v *Root) dispatchInputPathStopped(target, stopBefore NodeID, ev input.Surf
 			break
 		}
 		path = append(path, cur)
+		if v.isModalPortalNode(cur) {
+			break
+		}
 	}
 	if len(path) == 0 {
 		return false, false, 0, false
@@ -268,6 +271,9 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 		v.pressedChain = v.pressedChain[:0]
 		for cur := target; ev.Button == 0 && cur != 0 && v.nodeAlive(cur); cur = v.hdr(cur).Parent {
 			v.pressedChain = append(v.pressedChain, v.liveHandle(cur))
+			if v.isModalPortalNode(cur) {
+				break
+			}
 		}
 		handled, prevented := v.dispatchInputPath(target, ev, false)
 		if ev.Button == 0 && !prevented {
@@ -426,6 +432,9 @@ func (v *Root) isDragRegionAt(x, y float64) bool {
 			(in.hasInput && (in.input.OnClick != nil || in.input.OnPointerDown != nil || in.input.OnPointerUp != nil)))) {
 			return false
 		}
+		if v.isPortalNode(cur) {
+			break
+		}
 	}
 	return false
 }
@@ -448,6 +457,9 @@ func (v *Root) tryWindowDragOnPointerDown(target NodeID, clicks int) bool {
 			(in.hasInput && (in.input.OnClick != nil || in.input.OnPointerDown != nil || in.input.OnPointerUp != nil)))) {
 			return false
 		}
+		if v.isPortalNode(cur) {
+			break
+		}
 	}
 	return false
 }
@@ -468,7 +480,9 @@ func (v *Root) handlePointerUpEvent(ev input.SurfaceEvent, lh hit.RouterResult, 
 		}
 		v.pressedChain = v.pressedChain[:0]
 		if v.activeDrag.state.Active {
-			v.stepInternalDrag(ev, true, dropHits)
+			if !v.activeDrag.state.Payload.Native {
+				v.stepInternalDrag(ev, true, dropHits)
+			}
 			return
 		}
 	}

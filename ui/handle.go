@@ -345,9 +345,13 @@ func (h Node) Span(cols, rows int) Node {
 }
 func (h Node) Collapsed() Node {
 	if h.ok() {
-		h.c.v.hdr(h.id).Flags |= nodeFlagCollapsed
-		h.c.v.markFocusNode(h.id)
-		h.c.v.markLayoutFacetDirty(h.id)
+		v := h.c.v
+		v.hdr(h.id).Flags |= nodeFlagCollapsed
+		if len(v.portals) > 0 {
+			v.portalStackDirty = true
+		}
+		v.markFocusNode(h.id)
+		v.markLayoutFacetDirty(h.id)
 	}
 	return h
 }
