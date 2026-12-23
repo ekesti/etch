@@ -85,9 +85,14 @@ type mountManager struct {
 	liveInterval          time.Duration
 	lastLiveRefresh       time.Time
 	liveTimer             *time.Timer
-	probeEnabledAddr      string
 	lastSyncedOverlay     string
 	lastSyncedOverlayAddr string
+
+	// Upstream probe delta mask tracking — strictly runWorker-owned (FIFO serialized via asyncQueue).
+	workerProbeAddr        string
+	workerDevToolsOpen     bool
+	workerOverlayNeedsAttr bool
+	workerAddedMask        probe.Mask
 
 	// External DevTools window state — strictly OS main-thread owned (zero mainMu locks).
 	winGen  atomic.Uint64
@@ -264,11 +269,15 @@ func (m *mountManager) syncOverlayUpstreamAsync() {
 		return
 	}
 	mode := m.st.OverlayMaskSnapshot()
+	needAttr := mode == "rebuilds" || mode == "all"
 	var addr string
 	if m.h != nil && m.h.bridge != nil {
 		addr = m.h.bridge.upstreamAddr()
 	}
 	if addr == "" {
+		m.enqueueAsync(func() {
+			m.workerOverlayNeedsAttr = needAttr
+		}, nil)
 		return
 	}
 	m.liveMu.Lock()
@@ -280,6 +289,9 @@ func (m *mountManager) syncOverlayUpstreamAsync() {
 		m.lastSyncedOverlay = mode
 		m.lastSyncedOverlayAddr = addr
 		m.liveMu.Unlock()
+		m.enqueueAsync(func() {
+			m.workerOverlayNeedsAttr = false
+		}, nil)
 		return
 	}
 	m.lastSyncedOverlay = mode
@@ -287,9 +299,14 @@ func (m *mountManager) syncOverlayUpstreamAsync() {
 	m.liveMu.Unlock()
 	m.enqueueAsync(func() {
 		_, _ = m.h.bridge.upstreamCommand(ctl.CmdProbe + " overlay " + mode)
-		if mode == "rebuilds" || mode == "all" {
-			_, _ = m.h.bridge.upstreamCommand(ctl.CmdProbe + " mask add attr")
+		curAddr := addr
+		if m.h != nil && m.h.bridge != nil {
+			if a := m.h.bridge.upstreamAddr(); a != "" {
+				curAddr = a
+			}
 		}
+		m.workerOverlayNeedsAttr = needAttr
+		m.reconcileUpstreamProbeOnWorker(curAddr)
 	}, nil)
 }
 
@@ -385,35 +402,102 @@ func (m *mountManager) syncUpstreamProbeAsync(open bool) {
 	if m == nil || m.h == nil || m.h.bridge == nil || m.closedAtomic.Load() {
 		return
 	}
-	addr := m.h.bridge.upstreamAddr()
-	if !open {
-		m.liveMu.Lock()
-		prevAddr := m.probeEnabledAddr
-		m.probeEnabledAddr = ""
-		m.liveMu.Unlock()
-		if prevAddr == "" || addr == "" {
+	m.enqueueAsync(func() {
+		m.workerDevToolsOpen = open
+		curAddr := m.h.bridge.upstreamAddr()
+		if curAddr == "" {
 			return
 		}
-		m.enqueueAsync(func() {
-			_, _ = m.h.bridge.upstreamCommand("probe mask clear frame,jank,input")
-		}, nil)
-		return
-	}
-	if addr == "" {
-		return
-	}
-	m.liveMu.Lock()
-	already := m.probeEnabledAddr == addr
-	if !already {
-		m.probeEnabledAddr = addr
-	}
-	m.liveMu.Unlock()
-	if already {
-		return
-	}
-	m.enqueueAsync(func() {
-		_, _ = m.h.bridge.upstreamCommand("probe mask add frame,jank,input")
+		m.reconcileUpstreamProbeOnWorker(curAddr)
 	}, nil)
+}
+
+func (m *mountManager) queryUpstreamProbeMask() (probe.Mask, bool) {
+	if m == nil || m.h == nil || m.h.bridge == nil {
+		return probe.MaskOff, false
+	}
+	resp, err := m.h.bridge.upstreamCommand(ctl.CmdProbe + " status")
+	if err != nil || !resp.OK || len(resp.Data) == 0 {
+		return probe.MaskOff, false
+	}
+	var st struct {
+		Mask uint32 `json:"mask"`
+	}
+	if err := json.Unmarshal(resp.Data, &st); err != nil {
+		return probe.MaskOff, false
+	}
+	return probe.Mask(st.Mask), true
+}
+
+func probeMaskCommandSpec(bits probe.Mask) string {
+	var parts []string
+	if bits&probe.MaskFrame != 0 {
+		parts = append(parts, "frame")
+	}
+	if bits&probe.MaskPhases != 0 {
+		parts = append(parts, "phases")
+	}
+	if bits&probe.MaskJank != 0 {
+		parts = append(parts, "jank")
+	}
+	if bits&probe.MaskAttribution != 0 {
+		parts = append(parts, "attr")
+	}
+	if bits&probe.MaskGPU != 0 {
+		parts = append(parts, "gpu")
+	}
+	if bits&probe.MaskMemory != 0 {
+		parts = append(parts, "mem")
+	}
+	if bits&probe.MaskInput != 0 {
+		parts = append(parts, "input")
+	}
+	if bits&probe.MaskSpans != 0 {
+		parts = append(parts, "spans")
+	}
+	return strings.Join(parts, ",")
+}
+
+// reconcileUpstreamProbeOnWorker updates upstream probe mask deltas strictly on runWorker,
+// adding only bits not already enabled by the user and clearing only bits DevTools added.
+func (m *mountManager) reconcileUpstreamProbeOnWorker(addr string) {
+	if addr == "" || m.h == nil || m.h.bridge == nil {
+		return
+	}
+	if m.workerProbeAddr != addr {
+		m.workerProbeAddr = addr
+		m.workerAddedMask = probe.MaskOff
+	}
+	var desired probe.Mask
+	if m.workerDevToolsOpen {
+		desired |= probe.MaskFrame | probe.MaskJank | probe.MaskInput
+	}
+	if m.workerOverlayNeedsAttr {
+		desired |= probe.MaskFrame | probe.MaskAttribution
+	}
+
+	missing := desired &^ m.workerAddedMask
+	if missing != probe.MaskOff {
+		if cur, ok := m.queryUpstreamProbeMask(); ok {
+			toAdd := missing &^ cur
+			if toAdd != probe.MaskOff {
+				if spec := probeMaskCommandSpec(toAdd); spec != "" {
+					if resp, err := m.h.bridge.upstreamCommand(ctl.CmdProbe + " mask add " + spec); err == nil && resp.OK {
+						m.workerAddedMask |= probe.ParseMask(spec) &^ cur
+					}
+				}
+			}
+		}
+	}
+
+	toClear := m.workerAddedMask &^ desired
+	if toClear != probe.MaskOff {
+		if spec := probeMaskCommandSpec(toClear); spec != "" {
+			if resp, err := m.h.bridge.upstreamCommand(ctl.CmdProbe + " mask clear " + spec); err == nil && resp.OK {
+				m.workerAddedMask &^= toClear
+			}
+		}
+	}
 }
 
 func (m *mountManager) runWorker() {

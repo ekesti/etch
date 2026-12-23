@@ -92,6 +92,7 @@ func (h *Host) handleFrameAsync(cc *clientConn, ready proto.FrameReady, inline [
 	}
 	if ready.WinID <= 1 {
 		h.primaryFrameForwardedNS.Store(0)
+		h.cancelDeferredRetryTimer()
 	}
 	stagedBuf, stagedOK := h.stageFrameBytes(ready, inline)
 	if !stagedOK {
@@ -257,14 +258,23 @@ func (h *Host) processStagedFrameOnMain(cc *clientConn, ready proto.FrameReady, 
 	}
 
 	activeScene := &h.curPkt.Scene
+	cullMode := h.curPkt.Telemetry.CullMode
 	if h.scrubActive {
 		h.sliceSceneForScrub(&h.scrubScene, &h.scrubPkt.Scene, h.scrubMaxItem, h.scrubMaxSpan)
 		activeScene = &h.scrubScene
-	} else if h.overlay != nil {
-		h.overlay.RecordFrameDamage(activeScene.DirtyRects, float64(activeScene.LayoutWidth), float64(activeScene.LayoutHeight), h.nowFn())
+		cullMode = h.scrubPkt.Telemetry.CullMode
+	} else {
+		if h.forceFullAfterScrub {
+			h.forceFullAfterScrub = false
+			activeScene.FullPoolDirty = true
+			activeScene.DirtyRects = nil
+		}
+		if h.overlay != nil {
+			h.overlay.RecordFrameDamage(activeScene.DirtyRects, float64(activeScene.LayoutWidth), float64(activeScene.LayoutHeight), h.nowFn())
+		}
 	}
 
-	stats, renderNS, presentNS, bufAge, nextBufAge, rerr := h.renderSceneOnMain(activeScene, h.curPkt.Telemetry.CullMode)
+	stats, renderNS, presentNS, bufAge, nextBufAge, rerr := h.renderSceneOnMain(activeScene, cullMode)
 	if rerr != nil {
 		if !errors.Is(rerr, gpu.ErrFrameSkipped) {
 			h.renderErrors.Add(1)
@@ -677,20 +687,28 @@ func (h *Host) renderSceneOnMain(sc *scene.GPUScene, cullMode uint8) (stats gpu.
 				}
 			}
 		}
-	} else if len(sc.DirtyRects) > 0 && h.hasOverlayHistory() {
-		// Overlay just disappeared on a partial-damage frame: union up to 3 prior swapchain overlay frames.
-		h.compositeScene = *sc
-		h.compDirtyRects = append(h.compDirtyRects[:0], sc.DirtyRects...)
-		h.compDirtyRects = h.appendOverlayHistoryDamage(h.compDirtyRects, bufAge)
-		h.compositeScene.DirtyRects = h.compDirtyRects
-		h.compositeScene.FullPoolDirty = sc.FullPoolDirty
-		h.lastCompAppItems = 0
-		h.lastCompAppTransforms = 0
-		h.lastCompOverlayID = 0
-		for i := range h.ovBoundsRing {
-			h.ovBoundsRing[i] = h.ovBoundsRing[i][:0]
+	}
+	pendingOvAdvance := overlayCompositedGPU
+	if !overlayCompositedGPU && h.hasOverlayHistory() {
+		pendingOvAdvance = true
+		h.pendingOvBounds = h.pendingOvBounds[:0]
+		if len(sc.DirtyRects) > 0 {
+			// Overlay disappeared on a partial-damage frame: union prior swapchain overlay bounds
+			// (or fall back to full damage if swapchain bufAge exceeds ring history depth).
+			h.compositeScene = *sc
+			if int(bufAge) > len(h.ovBoundsRing) {
+				h.compositeScene.DirtyRects = nil
+			} else {
+				h.compDirtyRects = append(h.compDirtyRects[:0], sc.DirtyRects...)
+				h.compDirtyRects = h.appendOverlayHistoryDamage(h.compDirtyRects, bufAge)
+				h.compositeScene.DirtyRects = h.compDirtyRects
+			}
+			h.compositeScene.FullPoolDirty = sc.FullPoolDirty
+			h.lastCompAppItems = 0
+			h.lastCompAppTransforms = 0
+			h.lastCompOverlayID = 0
+			renderScene = &h.compositeScene
 		}
-		renderScene = &h.compositeScene
 	}
 
 	if len(renderScene.DirtyRects) > 0 && bufAge > 0 && h.curPkt.Telemetry.BufferAge < bufAge {
@@ -762,6 +780,10 @@ func (h *Host) renderSceneOnMain(sc *scene.GPUScene, cullMode uint8) (stats gpu.
 			_ = fw.Ready(h.wakeDrawableForPrimary)
 		}
 		return stats, renderNS, presentNS, bufAge, h.renderer.BufferAge(), presErr
+	}
+	if pendingOvAdvance && presErr == nil {
+		h.ovBoundsRing[h.ovBoundsCursor] = append(h.ovBoundsRing[h.ovBoundsCursor][:0], h.pendingOvBounds...)
+		h.ovBoundsCursor = (h.ovBoundsCursor + 1) % len(h.ovBoundsRing)
 	}
 	nextBufAge = h.renderer.BufferAge()
 	h.syncOverlayAnimTimerOnMain()
@@ -867,17 +889,20 @@ func (h *Host) buildCompositeSceneOnMain(sc *scene.GPUScene, lw, lh int, scale f
 
 	// Preserve Process B partial damage (DirtyRects) and StoreVersion incremental ranges!
 	ovChanged := h.overlay != nil && h.overlay.LastRenderChanged()
-	curOvBounds := h.overlay.AppendContentBounds(nil)
+	curOvBounds := h.overlay.AppendContentBounds(h.pendingOvBounds[:0])
+	h.pendingOvBounds = curOvBounds
 	if len(sc.DirtyRects) > 0 {
-		h.compDirtyRects = append(h.compDirtyRects[:0], sc.DirtyRects...)
-		if ovChanged || (h.hasOverlayHistory() && h.lastCompOverlayID != ovTexID) {
-			h.compDirtyRects = h.appendOverlayHistoryDamage(h.compDirtyRects, bufAge)
-			h.compDirtyRects = append(h.compDirtyRects, curOvBounds...)
+		if int(bufAge) > len(h.ovBoundsRing) && h.hasOverlayHistory() {
+			h.compositeScene.DirtyRects = nil
+		} else {
+			h.compDirtyRects = append(h.compDirtyRects[:0], sc.DirtyRects...)
+			if ovChanged || (h.hasOverlayHistory() && h.lastCompOverlayID != ovTexID) {
+				h.compDirtyRects = h.appendOverlayHistoryDamage(h.compDirtyRects, bufAge)
+				h.compDirtyRects = append(h.compDirtyRects, curOvBounds...)
+			}
+			h.compositeScene.DirtyRects = h.compDirtyRects
 		}
-		h.compositeScene.DirtyRects = h.compDirtyRects
 	}
-	h.ovBoundsRing[h.ovBoundsCursor] = append(h.ovBoundsRing[h.ovBoundsCursor][:0], curOvBounds...)
-	h.ovBoundsCursor = (h.ovBoundsCursor + 1) % len(h.ovBoundsRing)
 
 	if sc.StoreVersion != 0 && !sc.FullPoolDirty {
 		h.compDirtyItemRange = append(h.compDirtyItemRange[:0], sc.DirtyItemRanges...)

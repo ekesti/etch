@@ -28,7 +28,20 @@ func sessionRegistryPath() string {
 	if p := strings.TrimSpace(os.Getenv("ETCH_DEV_SESSIONS_FILE")); p != "" {
 		return p
 	}
-	return filepath.Join(os.TempDir(), "etch-dev-sessions.json")
+	return defaultSessionRegistryPath()
+}
+
+func acquireSessionLock(path string) (func(), error) {
+	sessionFileMu.Lock()
+	unlockOS, err := lockSessionFileOS(path)
+	if err != nil {
+		sessionFileMu.Unlock()
+		return nil, err
+	}
+	return func() {
+		unlockOS()
+		sessionFileMu.Unlock()
+	}, nil
 }
 
 // ShouldAutoRegisterSession reports whether the current process should auto-register
@@ -158,8 +171,11 @@ func RegisterSession(rec SessionRecord) error {
 	}
 
 	path := sessionRegistryPath()
-	sessionFileMu.Lock()
-	defer sessionFileMu.Unlock()
+	unlock, err := acquireSessionLock(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	live, _, err := loadSessionsLocked(path)
 	if err != nil {
@@ -186,8 +202,11 @@ func RegisterSession(rec SessionRecord) error {
 // UnregisterSession removes matching session records for pid/addr (zero values act as wildcards) and prunes dead PIDs.
 func UnregisterSession(pid int, addr string) error {
 	path := sessionRegistryPath()
-	sessionFileMu.Lock()
-	defer sessionFileMu.Unlock()
+	unlock, err := acquireSessionLock(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	live, pruned, err := loadSessionsLocked(path)
 	if err != nil {
@@ -216,8 +235,11 @@ func UnregisterSession(pid int, addr string) error {
 // ListSessions returns live registered Etch dev/app sessions after pruning exited PIDs.
 func ListSessions() ([]SessionRecord, error) {
 	path := sessionRegistryPath()
-	sessionFileMu.Lock()
-	defer sessionFileMu.Unlock()
+	unlock, err := acquireSessionLock(path)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	live, pruned, err := loadSessionsLocked(path)
 	if err != nil {

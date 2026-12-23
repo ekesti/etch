@@ -143,6 +143,8 @@ type Host struct {
 	lastSurfaceBG           driver.Color
 	hasSurfaceBG            bool
 	ovBoundsRing            [3][]geom.RectF
+	pendingOvBounds         []geom.RectF
+	forceFullAfterScrub     bool
 
 	menuMu   sync.RWMutex
 	appMenu  *driver.Menu
@@ -170,6 +172,9 @@ type Host struct {
 	frameNowPosted          atomic.Bool
 	deferredFrameRetry      atomic.Bool
 	primaryFrameForwardedNS atomic.Int64
+	deferredRetryMu         sync.Mutex
+	deferredRetryTimer      *time.Timer
+	deferredRetryGen        uint64
 	lastBufferAge           atomic.Uint32
 	lastPresentNS        atomic.Int64
 	lastCullMode         atomic.Uint32
@@ -924,6 +929,7 @@ func (h *Host) teardownOnMain() {
 	if h == nil {
 		return
 	}
+	h.cancelDeferredRetryTimer()
 	h.stopOverlayAnimTimerOnMain()
 	if h.mount != nil {
 		h.mount.destroyOnMain()
@@ -1163,6 +1169,7 @@ func (h *Host) sliceSceneForScrub(dst, src *scene.GPUScene, maxItems, maxSpans i
 		}
 	}
 	dst.DirtyRects = nil
+	dst.FullPoolDirty = true
 }
 
 // SetScrubState freezes presentation on captured frame captureID sliced to maxItems/maxSpans (-1 for all).
@@ -1206,9 +1213,12 @@ func (h *Host) ExitScrub() {
 		h.scrubMaxItem = -1
 		h.scrubMaxSpan = -1
 		if h.hasPkt && h.primaryWindowOnMain() != nil {
+			h.forceFullAfterScrub = false
 			h.curPkt.Scene.FullPoolDirty = true
 			h.curPkt.Scene.DirtyRects = nil
 			_, _, _, _, _, _ = h.renderSceneOnMain(&h.curPkt.Scene, h.curPkt.Telemetry.CullMode)
+		} else {
+			h.forceFullAfterScrub = true
 		}
 	})
 	if h.overlay != nil {

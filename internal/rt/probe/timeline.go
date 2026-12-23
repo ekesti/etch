@@ -32,7 +32,6 @@ type SecondBucket struct {
 	UploadBytes   uint64
 	MaxDraws      uint32
 	MaxInstances  uint32
-	MaxAtlasBytes uint64
 	MaxImageBytes uint64
 }
 
@@ -339,8 +338,19 @@ func (r *Recorder) stepTriggerLocked(st *probeStore, rec *FrameRecord, isJank bo
 		var reason TriggerMask
 		if r.trigSpec.Mask&TriggerJank != 0 {
 			triggeredJank := isJank
-			if !triggeredJank && r.trigSpec.Budget > 0 {
-				triggeredJank = rec.Total > r.trigSpec.Budget || rec.Skipped
+			if !triggeredJank {
+				if r.trigSpec.Budget > 0 {
+					triggeredJank = rec.Total > r.trigSpec.Budget || rec.Skipped
+				} else if rec.Flags&FrameFlagOverlayActive == 0 {
+					budget := time.Duration(r.jankBudgetNS.Load())
+					if budget <= 0 {
+						budget = rec.FrameBudget
+					}
+					if budget <= 0 {
+						budget = defaultJankBudget
+					}
+					triggeredJank = rec.Total > budget || rec.Skipped
+				}
 			}
 			if triggeredJank {
 				reason |= TriggerJank

@@ -1421,13 +1421,21 @@ func (h *Host) forwardSurfaceEventMode(winID uint32, ev driver.SurfaceEvent, for
 		}
 		if ev.Paced {
 			if fwdNS := h.primaryFrameForwardedNS.Load(); fwdNS > 0 {
-				guard := ev.RefreshPeriod
-				if guard <= 0 {
-					guard = 16 * time.Millisecond
+				period := ev.RefreshPeriod
+				if period <= 0 {
+					period = 16 * time.Millisecond
 				}
-				guard = min(max(guard, 2*time.Millisecond), 16*time.Millisecond)
-				if int64(driver.MonotonicNow())-fwdNS < int64(guard) {
+				guard := min(max(period/2, 2*time.Millisecond), 6*time.Millisecond)
+				elapsed := time.Duration(int64(driver.MonotonicNow()) - fwdNS)
+				if elapsed < guard {
 					h.deferredFrameRetry.Store(true)
+					if h.pendingFrames.Load() == 0 {
+						rem := guard - elapsed
+						if rem > guard {
+							rem = guard
+						}
+						h.armDeferredRetryTimer(rem)
+					}
 					return driver.OutcomeDeferred
 				}
 			}
@@ -1483,6 +1491,8 @@ func (h *Host) forwardSurfaceEventMode(winID uint32, ev driver.SurfaceEvent, for
 	raw := proto.AppendSurfaceEvent(nil, msg)
 	if isPrimaryFrame {
 		h.primaryFrameForwardedNS.Store(int64(driver.MonotonicNow()))
+		h.deferredFrameRetry.Store(false)
+		h.cancelDeferredRetryTimer()
 	}
 	if err := c.sendMsg(proto.MsgSurfaceEvent, raw); err != nil {
 		if isPrimaryFrame {
@@ -1508,6 +1518,63 @@ func (h *Host) forwardSurfaceEventMode(winID uint32, ev driver.SurfaceEvent, for
 		ev.Drag.Operation = rep.DragOp
 	}
 	return rep.Outcome
+}
+
+func (h *Host) cancelDeferredRetryTimer() {
+	if h == nil {
+		return
+	}
+	h.deferredRetryMu.Lock()
+	h.deferredRetryGen++
+	if h.deferredRetryTimer != nil {
+		h.deferredRetryTimer.Stop()
+		h.deferredRetryTimer = nil
+	}
+	h.deferredRetryMu.Unlock()
+}
+
+func (h *Host) armDeferredRetryTimer(delay time.Duration) {
+	if h == nil || h.closedOrQuitting() {
+		return
+	}
+	if delay < time.Millisecond {
+		delay = time.Millisecond
+	}
+	h.deferredRetryMu.Lock()
+	if h.deferredRetryTimer != nil {
+		h.deferredRetryTimer.Stop()
+	}
+	h.deferredRetryGen++
+	gen := h.deferredRetryGen
+	h.deferredRetryTimer = time.AfterFunc(delay, func() {
+		h.deferredRetryMu.Lock()
+		if h.deferredRetryGen != gen {
+			h.deferredRetryMu.Unlock()
+			return
+		}
+		h.deferredRetryTimer = nil
+		h.deferredRetryMu.Unlock()
+		if h.closedOrQuitting() || h.pendingFrames.Load() > 0 {
+			return
+		}
+		h.postMain(func() {
+			h.deferredRetryMu.Lock()
+			stale := h.deferredRetryGen != gen
+			h.deferredRetryMu.Unlock()
+			if stale || h.closedOrQuitting() || h.pendingFrames.Load() > 0 {
+				return
+			}
+			if !h.deferredFrameRetry.Swap(false) {
+				return
+			}
+			if win := h.primaryWindowOnMain(); win != nil {
+				if surf := win.Surface(); surf != nil {
+					surf.FrameNow()
+				}
+			}
+		})
+	})
+	h.deferredRetryMu.Unlock()
 }
 
 func (h *Host) setCachedAppMenu(m *driver.Menu) {

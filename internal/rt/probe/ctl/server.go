@@ -812,14 +812,21 @@ func (s *Server) execProbe(args []string) (any, error) {
 			return nil, errors.New("usage: probe mask [get|set <spec>|add <spec>|clear <spec>]")
 		}
 		spec := strings.Join(rest[1:], ",")
-		m := probe.ParseMask(spec)
 		switch op {
 		case "set":
+			m := probe.ParseMask(spec)
 			s.rec.SetMask(m)
+			if s.rec == probe.Default() {
+				probe.ClearGlobalMask(^m)
+			}
 		case "add":
-			s.rec.EnableMask(m)
+			s.rec.EnableMask(probe.ParseMask(spec))
 		case "clear":
+			m := probe.ParseMaskExact(spec)
 			s.rec.DisableMask(m)
+			if s.rec == probe.Default() {
+				probe.ClearGlobalMask(m)
+			}
 		default:
 			return nil, fmt.Errorf("unknown probe mask op %q", op)
 		}
@@ -1006,64 +1013,33 @@ func (s *Server) handleStream(conn net.Conn, enc *jsontext.Encoder, args []strin
 	}()
 
 	var (
-		framesBuf  []probe.FrameRecord
-		jankBuf    []probe.FrameRecord
-		bucketBuf  []probe.SecondBucket
-		inputBuf   []probe.InputRecord
-		scopeBuf   []probe.ScopeAttribution
-		spanBuf    []probe.SpanRecord
-		memBuf     []probe.MemSample
+		snap       probe.StreamSnapshot
 		lastMemSeq uint64
 	)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {
-		framesBuf = s.rec.RecentSince(framesBuf[:0], sinceSeq)
-		jankBuf = s.rec.RecentJank(jankBuf[:0], sinceSeq)
-		bucketBuf = s.rec.RecentBuckets(bucketBuf[:0], sinceBucket)
-		inputBuf = s.rec.RecentInputs(inputBuf[:0], sinceSeq)
-		scopeBuf = s.rec.RecentAttributionsSince(scopeBuf[:0], sinceSeq)
-		spanBuf = s.rec.RecentSpans(spanBuf[:0], sinceSeq)
-		memBuf = s.rec.RecentMemory(memBuf[:0], lastMemSeq)
-
-		nextSeq := sinceSeq
-		for i := range framesBuf {
-			nextSeq = max(nextSeq, framesBuf[i].Seq)
-		}
-		for i := range jankBuf {
-			nextSeq = max(nextSeq, jankBuf[i].Seq)
-		}
-		for i := range inputBuf {
-			nextSeq = max(nextSeq, inputBuf[i].Seq)
-		}
-		for i := range scopeBuf {
-			nextSeq = max(nextSeq, scopeBuf[i].Seq)
-		}
-		for i := range spanBuf {
-			nextSeq = max(nextSeq, spanBuf[i].Seq)
-		}
-		for i := range memBuf {
-			lastMemSeq = max(lastMemSeq, memBuf[i].Seq)
-		}
-		if n := len(bucketBuf); n > 1 {
+		s.rec.SnapshotSince(&snap, sinceSeq, lastMemSeq, sinceBucket)
+		lastMemSeq = snap.LastMemSeq
+		if n := len(snap.Buckets); n > 1 {
 			// Keep the currently open second bucket re-readable on the next tick.
-			sinceBucket = bucketBuf[n-2].SecIndex
+			sinceBucket = snap.Buckets[n-2].SecIndex
 		}
 
 		tick := streamTick{
-			Epoch:   s.rec.Epoch(),
-			LastSeq: nextSeq,
-			Summary: s.rec.Summary(),
-			Frames:  framesBuf,
-			Janks:   jankBuf,
-			Buckets: bucketBuf,
-			Inputs:  inputBuf,
-			Scopes:  scopeBuf,
-			Spans:   spanBuf,
-			Memory:  memBuf,
+			Epoch:   snap.Epoch,
+			LastSeq: snap.LastSeq,
+			Summary: snap.Summary,
+			Frames:  snap.Frames,
+			Janks:   snap.Janks,
+			Buckets: snap.Buckets,
+			Inputs:  snap.Inputs,
+			Scopes:  snap.Scopes,
+			Spans:   snap.Spans,
+			Memory:  snap.Memory,
 		}
-		sinceSeq = nextSeq
+		sinceSeq = snap.LastSeq
 
 		if err := json.MarshalEncode(enc, Response{OK: true, Data: mustMarshalRaw(tick)}, ctlJSONOptions); err != nil {
 			return
@@ -1136,8 +1112,8 @@ func (s *Server) buildStatus() statusView {
 		rtPtr = &ri
 	}
 	var telPtr *RenderTelemetry
-	if recs := s.rec.Recent(nil); len(recs) > 0 {
-		t := RenderTelemetryFromFrame(recs[len(recs)-1])
+	if last, ok := s.rec.LastFrame(); ok {
+		t := RenderTelemetryFromFrame(last)
 		telPtr = &t
 	}
 	return statusView{
@@ -1175,8 +1151,7 @@ func (s *Server) buildStatus() statusView {
 func (s *Server) buildL1Bundle() L1Bundle {
 	var telPtr *RenderTelemetry
 	var lastFrame uint64
-	if recs := s.rec.Recent(nil); len(recs) > 0 {
-		last := recs[len(recs)-1]
+	if last, ok := s.rec.LastFrame(); ok {
 		t := RenderTelemetryFromFrame(last)
 		telPtr = &t
 		lastFrame = last.Seq
@@ -1212,8 +1187,8 @@ func (s *Server) buildXrayBundle() XrayBundle {
 		xb.Backend = ri.Backend
 		xb.Surfaces = ri.Surfaces
 	}
-	if recs := s.rec.Recent(nil); len(recs) > 0 {
-		xb.Telemetry = RenderTelemetryFromFrame(recs[len(recs)-1])
+	if last, ok := s.rec.LastFrame(); ok {
+		xb.Telemetry = RenderTelemetryFromFrame(last)
 	}
 	for _, r := range tailSlice(s.rec.RecentInputs(nil, 0), 16) {
 		xb.RecentInputs = append(xb.RecentInputs, InputEventRecordFromProbe(r))
@@ -1343,7 +1318,7 @@ func (s *Server) buildJankBundle(sinceSeq uint64, limit int) JankBundleResult {
 			RenderNS:      (f.Phases[probe.PhaseGPUEncode] + f.Phases[probe.PhaseGPUPresent]).Nanoseconds(),
 			AccessNS:      f.Phases[probe.PhaseAccess].Nanoseconds(),
 			WakeReason:    f.Wake.String(),
-			WakeSource:    f.WakeSource,
+			WakeSource:    probe.SpanTagName(f.WakeSourceTag),
 			RebuiltScopes: f.RebuiltScopes,
 			RootRebuild:   f.RootRebuild,
 			UploadedBytes: f.UploadedBytes,

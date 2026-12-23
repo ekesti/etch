@@ -7,7 +7,7 @@ package probe
 
 import (
 	"os"
-	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -68,6 +68,48 @@ func ParseMask(v string) Mask {
 			m |= MaskAttribution | MaskFrame
 		case "gpu", "clips", "clip":
 			m |= MaskGPU | MaskFrame
+		case "mem", "memory":
+			m |= MaskMemory
+		case "input", "hit":
+			m |= MaskInput
+		case "span", "spans":
+			m |= MaskSpans
+		case "default":
+			m |= MaskDefault
+		case "all":
+			m |= MaskAll
+		}
+	}
+	return m
+}
+
+// ParseMaskExact parses comma-separated feature names into their exact Mask bits
+// without adding implied companion bits (e.g. "jank" parses to MaskJank only, not
+// MaskJank|MaskFrame). Used by `probe mask clear` so clearing one subsystem never
+// clobbers unrelated bits such as MaskFrame.
+func ParseMaskExact(v string) Mask {
+	s := strings.ToLower(strings.TrimSpace(v))
+	switch s {
+	case "", "0", "false", "off", "no", "none":
+		return MaskOff
+	case "1", "true", "on", "yes", "default":
+		return MaskDefault
+	case "all":
+		return MaskAll
+	}
+	var m Mask
+	for part := range strings.SplitSeq(s, ",") {
+		switch strings.TrimSpace(part) {
+		case "frame", "frames":
+			m |= MaskFrame
+		case "phase", "phases":
+			m |= MaskPhases
+		case "jank", "slow":
+			m |= MaskJank
+		case "attr", "attribution", "scope", "scopes":
+			m |= MaskAttribution
+		case "gpu", "clips", "clip":
+			m |= MaskGPU
 		case "mem", "memory":
 			m |= MaskMemory
 		case "input", "hit":
@@ -236,7 +278,7 @@ type FrameRecord struct {
 	Phases             [PhaseCount]time.Duration
 	DirtyMask          uint8
 	Wake               WakeReason
-	WakeSource         string `json:"wake_source,omitempty"`
+	WakeSourceTag      SpanTag `json:"-"`
 	Flags              FrameFlags
 	ResidencyTier      uint8
 	RebuiltScopes      uint32
@@ -346,24 +388,24 @@ var (
 )
 
 func init() {
-	if m := ParseMask(os.Getenv("ETCH_PROBE")); m != MaskOff {
-		globalMask.Store(uint32(m))
-	}
 	if mode := ParseOverlayMode(os.Getenv("ETCH_PROBE_OVERLAY")); mode != OverlayOff {
 		defaultRec.SetOverlay(mode)
 	}
 }
 
-// Enabled reports whether global probe recording has any telemetry mask bit active.
-func Enabled() bool { return globalMask.Load() != 0 }
+// Enabled reports whether global probe recording or the default recorder is active.
+func Enabled() bool { return globalMask.Load() != 0 || defaultRec.Enabled() }
 
 // SetEnabled enables (MaskDefault) or disables (MaskOff) global probe recording.
+// Passing false clears both globalMask and the default recorder's local mask so
+// ETCH_PROBE-initialized sessions can always be disabled cleanly at runtime.
 func SetEnabled(v bool) {
 	if v {
 		globalMask.Store(uint32(MaskDefault))
 		return
 	}
 	globalMask.Store(uint32(MaskOff))
+	defaultRec.SetMask(MaskOff)
 }
 
 // GlobalMask returns the process-wide probe Mask.
@@ -371,6 +413,21 @@ func GlobalMask() Mask { return Mask(globalMask.Load()) }
 
 // SetGlobalMask updates the process-wide probe Mask.
 func SetGlobalMask(m Mask) { globalMask.Store(uint32(m)) }
+
+// ClearGlobalMask clears the specified bits from the process-wide probe Mask
+// without setting any new bits on non-default Recorder instances.
+func ClearGlobalMask(bits Mask) {
+	if bits == MaskOff {
+		return
+	}
+	for {
+		old := globalMask.Load()
+		next := old &^ uint32(bits)
+		if next == old || globalMask.CompareAndSwap(old, next) {
+			return
+		}
+	}
+}
 
 // Default returns the process-wide default probe Recorder.
 func Default() *Recorder { return defaultRec }
@@ -422,10 +479,12 @@ type Recorder struct {
 	captureCount  int
 	captureWrap   bool
 
-	// GC pause attribution baseline (populated lazily only when jank frames fire).
-	hasJankGCBase        bool
-	lastJankNumGC        uint32
-	lastJankPauseTotalNS uint64
+	// GC pause attribution state (protected strictly by gcMu, NEVER nested with r.mu).
+	gcMu               sync.Mutex
+	gcStats            debug.GCStats
+	hasJankGCWatermark bool
+	lastJankNumGC      int64
+	lastJankPauseEnd   time.Time
 }
 
 // NewRecorder creates a Recorder initialized to MaskDefault when enabled is true.
@@ -456,9 +515,31 @@ func (r *Recorder) Has(bits Mask) bool {
 	return r.Mask()&bits != 0
 }
 
-// Enabled reports whether any probe telemetry bit is enabled locally or globally.
+func (r *Recorder) triggerActive() bool {
+	if r == nil {
+		return false
+	}
+	st := TriggerState(r.trigState.Load())
+	return st == TriggerArmed || st == TriggerCollecting
+}
+
+// Enabled reports whether frame telemetry, deep capture, an active Dashcam
+// trigger (armed or collecting), or a frame observer is active on r.
 func (r *Recorder) Enabled() bool {
-	return r.Mask() != MaskOff
+	if r == nil {
+		return false
+	}
+	return r.Mask() != MaskOff || r.captureActive.Load() || r.triggerActive() || r.hasFrameObservers()
+}
+
+// WantInput reports whether input telemetry should be recorded or observed.
+func (r *Recorder) WantInput() bool {
+	return r != nil && (r.Has(MaskInput) || r.hasInputObservers())
+}
+
+// WantScope reports whether scope attribution should be recorded or observed.
+func (r *Recorder) WantScope() bool {
+	return r != nil && (r.Has(MaskAttribution) || r.hasScopeObservers())
 }
 
 // SetEnabled toggles r's local mask between MaskDefault and MaskOff.
@@ -673,15 +754,39 @@ func (r *Recorder) ensureStoreLocked() *probeStore {
 func (r *Recorder) Record(rec FrameRecord) {
 	m := r.Mask()
 	capturing := r != nil && r.captureActive.Load()
+	trigActive := r.triggerActive()
 	hasObs := r.hasFrameObservers()
-	if m&(MaskFrame|MaskPhases|MaskJank|MaskAttribution|MaskGPU|MaskMemory) == 0 && !capturing && !hasObs {
+	if m&(MaskFrame|MaskPhases|MaskJank|MaskAttribution|MaskGPU|MaskMemory) == 0 && !capturing && !trigActive && !hasObs {
 		return
 	}
+
+	// Sample GC pause stats OUTSIDE r.mu (and using STW-free debug.ReadGCStats)
+	// only when this frame qualifies as a non-cold, non-overlay jank outlier.
+	var (
+		sampledGC bool
+		gcCycles  uint32
+		gcPauseNS uint64
+	)
+	if m&MaskJank != 0 && r.Overlay() == OverlayOff && rec.Flags&(FrameFlagColdResume|FrameFlagOverlayActive) == 0 {
+		budget := time.Duration(r.jankBudgetNS.Load())
+		if budget <= 0 {
+			budget = rec.FrameBudget
+		}
+		if budget <= 0 {
+			budget = defaultJankBudget
+		}
+		if rec.Total > budget || rec.Skipped {
+			gcCycles, gcPauseNS = r.sampleJankGC(rec.Total)
+			sampledGC = true
+		}
+	}
+
 	r.mu.Lock()
 	m = r.Mask()
 	capturing = r.captureActive.Load()
+	trigActive = r.triggerActive()
 	hasObs = r.hasFrameObservers()
-	wantRing := m&(MaskFrame|MaskPhases|MaskJank|MaskAttribution|MaskGPU|MaskMemory) != 0 || capturing
+	wantRing := m&(MaskFrame|MaskPhases|MaskJank|MaskAttribution|MaskGPU|MaskMemory) != 0 || capturing || trigActive
 	if !wantRing && !hasObs {
 		r.mu.Unlock()
 		return
@@ -718,7 +823,10 @@ func (r *Recorder) Record(rec FrameRecord) {
 			if rec.Total > budget || rec.Skipped {
 				isJank = true
 				rec.Flags |= FrameFlagJank
-				r.attributeJankGCLocked(&rec)
+				if sampledGC {
+					rec.GCCycles = gcCycles
+					rec.GCPauseNS = gcPauseNS
+				}
 				r.jankTotal.Add(1)
 				st.jankRing[st.jankHead] = rec
 				st.jankHead = (st.jankHead + 1) & (jankRingCap - 1)
@@ -736,7 +844,7 @@ func (r *Recorder) Record(rec FrameRecord) {
 		if capturing {
 			r.recordCaptureLocked(rec)
 		}
-		if r.trigState.Load() != uint32(TriggerDisarmed) {
+		if trigActive {
 			r.stepTriggerLocked(st, &rec, isJank)
 		}
 	}
@@ -746,41 +854,76 @@ func (r *Recorder) Record(rec FrameRecord) {
 	}
 }
 
-func (r *Recorder) attributeJankGCLocked(rec *FrameRecord) {
-	if r == nil || rec == nil {
-		return
+const gcStatsRingBufCap = 520 // >= 2*256+3 (515) avoids stdlib ReadGCStats slice reallocation
+
+// sampleJankGC reads GC pause history via STW-free debug.ReadGCStats under gcMu
+// (strictly outside r.mu) and attributes only pauses falling within this frame's
+// recency window that have not already been attributed to a prior jank frame.
+func (r *Recorder) sampleJankGC(frameTotal time.Duration) (cycles uint32, pauseNS uint64) {
+	if r == nil {
+		return 0, 0
 	}
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	if r.hasJankGCBase {
-		if ms.NumGC > r.lastJankNumGC {
-			rec.GCCycles = ms.NumGC - r.lastJankNumGC
-			if ms.PauseTotalNs >= r.lastJankPauseTotalNS {
-				rec.GCPauseNS = ms.PauseTotalNs - r.lastJankPauseTotalNS
-			}
-		}
-	} else if ms.NumGC > 0 {
-		// On the first observed jank frame, attribute any recent GC pauses within the frame window (+50ms slack).
-		nowNS := uint64(time.Now().UnixNano())
-		winNS := uint64(max(rec.Total.Nanoseconds(), int64(50*time.Millisecond)))
-		n := min(int(ms.NumGC), len(ms.PauseNs))
-		var cycles uint32
-		var pauseSum uint64
-		for i := range n {
-			idx := (int(ms.NumGC) - 1 - i) & 255
-			endNS := ms.PauseEnd[idx]
-			if endNS == 0 || endNS > nowNS || nowNS-endNS > winNS {
-				break
-			}
-			cycles++
-			pauseSum += ms.PauseNs[idx]
-		}
-		rec.GCCycles = cycles
-		rec.GCPauseNS = pauseSum
+	r.gcMu.Lock()
+	defer r.gcMu.Unlock()
+
+	if cap(r.gcStats.Pause) < gcStatsRingBufCap {
+		r.gcStats.Pause = make([]time.Duration, 0, gcStatsRingBufCap)
 	}
-	r.hasJankGCBase = true
-	r.lastJankNumGC = ms.NumGC
-	r.lastJankPauseTotalNS = ms.PauseTotalNs
+	if cap(r.gcStats.PauseEnd) < gcStatsRingBufCap {
+		r.gcStats.PauseEnd = make([]time.Time, 0, gcStatsRingBufCap)
+	}
+	r.gcStats.PauseQuantiles = nil
+
+	now := time.Now()
+	debug.ReadGCStats(&r.gcStats)
+
+	if r.gcStats.NumGC <= 0 {
+		r.hasJankGCWatermark = true
+		r.lastJankNumGC = 0
+		return 0, 0
+	}
+
+	n := min(len(r.gcStats.Pause), len(r.gcStats.PauseEnd))
+	maxNew := n
+	if r.hasJankGCWatermark {
+		if r.gcStats.NumGC <= r.lastJankNumGC {
+			return 0, 0
+		}
+		if diff := r.gcStats.NumGC - r.lastJankNumGC; diff < int64(maxNew) {
+			maxNew = int(diff)
+		}
+	}
+
+	win := max(frameTotal+25*time.Millisecond, 50*time.Millisecond)
+	cutoff := now.Add(-win)
+
+	for i := range maxNew {
+		end := r.gcStats.PauseEnd[i]
+		if end.IsZero() {
+			break
+		}
+		if end.Before(cutoff) {
+			break
+		}
+		// Tolerate minor backward wall-clock skew; skip only implausibly future timestamps.
+		if end.Sub(now) > time.Second {
+			continue
+		}
+		if r.hasJankGCWatermark && !r.lastJankPauseEnd.IsZero() && end.Before(r.lastJankPauseEnd) {
+			break
+		}
+		cycles++
+		if p := r.gcStats.Pause[i]; p > 0 {
+			pauseNS += uint64(p)
+		}
+	}
+
+	r.hasJankGCWatermark = true
+	r.lastJankNumGC = r.gcStats.NumGC
+	if len(r.gcStats.PauseEnd) > 0 {
+		r.lastJankPauseEnd = r.gcStats.PauseEnd[0]
+	}
+	return cycles, pauseNS
 }
 
 // RecordScope pushes a scope rebuild attribution event if MaskAttribution is enabled.
@@ -847,6 +990,20 @@ func (r *Recorder) Reset() {
 	}
 	r.epoch.Add(1)
 	r.mu.Unlock()
+	r.resetJankGCWatermark(false)
+}
+
+func (r *Recorder) resetJankGCWatermark(releaseBuf bool) {
+	r.gcMu.Lock()
+	r.hasJankGCWatermark = false
+	r.lastJankNumGC = 0
+	r.lastJankPauseEnd = time.Time{}
+	if releaseBuf {
+		r.gcStats.Pause = nil
+		r.gcStats.PauseEnd = nil
+		r.gcStats.PauseQuantiles = nil
+	}
+	r.gcMu.Unlock()
 }
 
 // Release clears all telemetry and drops the lazy probeStore, incident, and capture slice
@@ -878,6 +1035,159 @@ func (r *Recorder) Release() {
 	}
 	r.epoch.Add(1)
 	r.mu.Unlock()
+	r.resetJankGCWatermark(true)
+}
+
+// LastFrame returns the most recently buffered FrameRecord without copying the ring.
+func (r *Recorder) LastFrame() (FrameRecord, bool) {
+	if r == nil {
+		return FrameRecord{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st := r.store.Load()
+	if st == nil || st.count == 0 {
+		return FrameRecord{}, false
+	}
+	return st.ring[(st.head-1)&(ringCap-1)], true
+}
+
+// StreamSnapshot holds an atomic cross-ring delta cut captured under a single r.mu acquisition.
+type StreamSnapshot struct {
+	Epoch      uint64
+	LastSeq    uint64
+	LastMemSeq uint64
+	Summary    Summary
+	Frames     []FrameRecord
+	Janks      []FrameRecord
+	Buckets    []SecondBucket
+	Inputs     []InputRecord
+	Scopes     []ScopeAttribution
+	Spans      []SpanRecord
+	Memory     []MemSample
+}
+
+// SnapshotSince captures all rings and summary inputs atomically under a single r.mu lock,
+// then releases r.mu before computing summary percentiles so no records are dropped across
+// shared sequence numbers and r.mu is never held during sorting or I/O.
+func (r *Recorder) SnapshotSince(dst *StreamSnapshot, sinceSeq, sinceMemSeq uint64, sinceBucket int64) {
+	if dst == nil {
+		return
+	}
+	dst.Frames = dst.Frames[:0]
+	dst.Janks = dst.Janks[:0]
+	dst.Buckets = dst.Buckets[:0]
+	dst.Inputs = dst.Inputs[:0]
+	dst.Scopes = dst.Scopes[:0]
+	dst.Spans = dst.Spans[:0]
+	dst.Memory = dst.Memory[:0]
+	dst.LastSeq = sinceSeq
+	dst.LastMemSeq = sinceMemSeq
+	dst.Summary = Summary{}
+	if r == nil {
+		dst.Epoch = 0
+		return
+	}
+
+	var snap [ringCap]FrameRecord
+	r.mu.Lock()
+	dst.Epoch = r.epoch.Load()
+	dst.Summary.Epoch = dst.Epoch
+	dst.Summary.TotalFrames = r.frames.Load()
+	dst.Summary.Wakeups = r.wakeups.Load()
+	dst.Summary.RootRebuilds = r.rootRebuilds.Load()
+	dst.Summary.JankCount = r.jankTotal.Load()
+	for i := range dst.Summary.WakeHist {
+		dst.Summary.WakeHist[i] = r.wakeHist[i].Load()
+	}
+	for i := range dst.Summary.DirtyHist {
+		dst.Summary.DirtyHist[i] = r.dirtyHist[i].Load()
+	}
+
+	n := 0
+	if st := r.store.Load(); st != nil {
+		n = st.count
+		if n > 0 {
+			start := (st.head - n) & (ringCap - 1)
+			for i := range n {
+				rec := st.ring[(start+i)&(ringCap-1)]
+				snap[i] = rec
+				if rec.Seq > sinceSeq {
+					dst.Frames = append(dst.Frames, rec)
+					dst.LastSeq = max(dst.LastSeq, rec.Seq)
+				}
+			}
+		}
+		if st.jankCount > 0 {
+			start := (st.jankHead - st.jankCount) & (jankRingCap - 1)
+			for i := range st.jankCount {
+				rec := st.jankRing[(start+i)&(jankRingCap-1)]
+				if rec.Seq > sinceSeq {
+					dst.Janks = append(dst.Janks, rec)
+					dst.LastSeq = max(dst.LastSeq, rec.Seq)
+				}
+			}
+		}
+		if st.bucketCount > 0 {
+			start := st.bucketHead - st.bucketCount + 1
+			if start < 0 {
+				start += bucketCap
+			}
+			for i := range st.bucketCount {
+				idx := start + i
+				if idx >= bucketCap {
+					idx -= bucketCap
+				}
+				b := st.buckets[idx]
+				if sinceBucket < 0 || b.SecIndex > sinceBucket {
+					dst.Buckets = append(dst.Buckets, b)
+				}
+			}
+		}
+		if st.inputCount > 0 {
+			start := (st.inputHead - st.inputCount) & (inputRingCap - 1)
+			for i := range st.inputCount {
+				rec := st.inputRing[(start+i)&(inputRingCap-1)]
+				if rec.Seq > sinceSeq {
+					dst.Inputs = append(dst.Inputs, rec)
+					dst.LastSeq = max(dst.LastSeq, rec.Seq)
+				}
+			}
+		}
+		if st.attrCount > 0 {
+			start := (st.attrHead - st.attrCount) & (ringCap - 1)
+			for i := range st.attrCount {
+				rec := st.attrRing[(start+i)&(ringCap-1)]
+				if rec.Seq > sinceSeq {
+					dst.Scopes = append(dst.Scopes, rec)
+					dst.LastSeq = max(dst.LastSeq, rec.Seq)
+				}
+			}
+		}
+		if st.spanCount > 0 {
+			start := (st.spanHead - st.spanCount) & (spanRingCap - 1)
+			for i := range st.spanCount {
+				rec := st.spanRing[(start+i)&(spanRingCap-1)]
+				if rec.Seq > sinceSeq {
+					dst.Spans = append(dst.Spans, rec)
+					dst.LastSeq = max(dst.LastSeq, rec.Seq)
+				}
+			}
+		}
+		if st.memCount > 0 {
+			start := (st.memHead - st.memCount) & (memRingCap - 1)
+			for i := range st.memCount {
+				rec := st.memRing[(start+i)&(memRingCap-1)]
+				if rec.Seq > sinceMemSeq {
+					dst.Memory = append(dst.Memory, rec)
+					dst.LastMemSeq = max(dst.LastMemSeq, rec.Seq)
+				}
+			}
+		}
+	}
+	r.mu.Unlock()
+
+	computeSummary(&dst.Summary, &snap, n)
 }
 
 // Recent appends buffered FrameRecords in chronological order to dst[:0].
@@ -963,6 +1273,9 @@ func (r *Recorder) Summary() Summary {
 	if r == nil {
 		return s
 	}
+
+	var snap [ringCap]FrameRecord
+	r.mu.Lock()
 	s.Epoch = r.epoch.Load()
 	s.TotalFrames = r.frames.Load()
 	s.Wakeups = r.wakeups.Load()
@@ -974,9 +1287,6 @@ func (r *Recorder) Summary() Summary {
 	for i := range s.DirtyHist {
 		s.DirtyHist[i] = r.dirtyHist[i].Load()
 	}
-
-	var snap [ringCap]FrameRecord
-	r.mu.Lock()
 	st := r.store.Load()
 	n := 0
 	if st != nil {
@@ -990,9 +1300,14 @@ func (r *Recorder) Summary() Summary {
 	}
 	r.mu.Unlock()
 
+	computeSummary(&s, &snap, n)
+	return s
+}
+
+func computeSummary(s *Summary, snap *[ringCap]FrameRecord, n int) {
 	s.Buffered = n
 	if n == 0 {
-		return s
+		return
 	}
 
 	var buf [ringCap]time.Duration
@@ -1074,5 +1389,4 @@ func (r *Recorder) Summary() Summary {
 			s.EffectiveFPS = 1e9 / avgNS
 		}
 	}
-	return s
 }

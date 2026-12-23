@@ -217,12 +217,18 @@ func deepCopyScene(dst, src *scene.GPUScene) {
 	}
 	dst.SnapGen = src.SnapGen
 	dst.StoreVersion = src.StoreVersion
+	dst.CurveVersion = src.CurveVersion
+	dst.CurveCompactEpoch = src.CurveCompactEpoch
+	dst.MetricVersion = src.MetricVersion
+	dst.BrushVersion = src.BrushVersion
 	dst.LayoutWidth = src.LayoutWidth
 	dst.LayoutHeight = src.LayoutHeight
 	dst.Scale = src.Scale
 	dst.ClearColor = src.ClearColor
 	dst.SceneFlags = src.SceneFlags
 	dst.FullPoolDirty = src.FullPoolDirty
+	dst.DirtyTracked = src.DirtyTracked
+	dst.PoolEpoch = src.PoolEpoch
 
 	dst.Items = append(dst.Items[:0], src.Items...)
 	dst.Bounds = append(dst.Bounds[:0], src.Bounds...)
@@ -242,6 +248,8 @@ func deepCopyScene(dst, src *scene.GPUScene) {
 	dst.DirtyItemRanges = append(dst.DirtyItemRanges[:0], src.DirtyItemRanges...)
 	dst.DirtyGlyphRanges = append(dst.DirtyGlyphRanges[:0], src.DirtyGlyphRanges...)
 	dst.DirtyParamRanges = append(dst.DirtyParamRanges[:0], src.DirtyParamRanges...)
+	dst.DirtyTransformRanges = append(dst.DirtyTransformRanges[:0], src.DirtyTransformRanges...)
+	dst.DirtyClipRanges = append(dst.DirtyClipRanges[:0], src.DirtyClipRanges...)
 	dst.Spans = append(dst.Spans[:0], src.Spans...)
 	dst.LayerOps = append(dst.LayerOps[:0], src.LayerOps...)
 	dst.DirtyRects = append(dst.DirtyRects[:0], src.DirtyRects...)

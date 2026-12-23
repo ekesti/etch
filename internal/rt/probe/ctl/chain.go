@@ -387,7 +387,7 @@ func (s *Server) waitForFrames(target int, deadline time.Time) (int, error) {
 		doneCh := make(chan struct{})
 		var closeOnce sync.Once
 		unsub := s.rec.Observe(probe.EventObserver{
-			Mask: probe.MaskFrame,
+			Mask: probe.MaskOff,
 			OnFrame: func(_ probe.FrameRecord) {
 				if int(seen.Add(1)) >= target {
 					closeOnce.Do(func() { close(doneCh) })
@@ -428,14 +428,14 @@ func (s *Server) waitForFrames(target int, deadline time.Time) (int, error) {
 		if curSeq >= goalSeq {
 			return target, nil
 		}
-		if hasUp {
-			if curUp, ok := s.pollUpstreamFrames(); ok && curUp >= startUpFrames+uint64(target) {
-				return target, nil
-			}
-		}
 		select {
 		case <-wakeCh:
 		case <-ticker.C:
+			if hasUp {
+				if curUp, ok := s.pollUpstreamFrames(); ok && curUp >= startUpFrames+uint64(target) {
+					return target, nil
+				}
+			}
 		case <-s.done:
 			return int(s.hostFrameSeq.Load() - startSeq), errors.New("wait_frames: server closed")
 		case <-timer.C:

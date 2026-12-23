@@ -397,6 +397,10 @@ func (w *devToolsWinHandler) Closed() {
 		w.m.h.overlay.SetDevToolsOpen(false)
 		w.m.h.overlay.SetInWindowDrawer(false, cfg)
 	}
+	if w.m.activeOverlayRefreshMask() == devtools.RefreshMaskNone {
+		w.m.stopLiveTimer()
+	}
+	w.m.syncUpstreamProbeAsync(false)
 }
 func (w *devToolsWinHandler) Focused() {
 	if !w.active() || w.m.devConn == nil {
