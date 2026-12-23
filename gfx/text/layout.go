@@ -396,6 +396,7 @@ func (s *System) Measure(p Params) (width, height, baseline float32, singleLine 
 			style.Lang = s.lang
 		}
 		m := metricsOf(s.font(p.Style), p.Style)
+		eng.resetScratch()
 		if w, h, base, single, fastOK := fm.measureFast(p, style, m); fastOK {
 			s.mu.Unlock()
 			return w, h, base, single

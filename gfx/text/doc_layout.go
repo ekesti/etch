@@ -69,9 +69,6 @@ func NewDocLayout(sys *System, params Params, src *Source) *DocLayout {
 	if src == nil {
 		src = NewSource(params.Text)
 		owns = true
-	} else {
-		// Align dirty tracking with the snapshot we initialize from.
-		src.ConsumeDirtyRange()
 	}
 	storedParams := params
 	storedParams.Text = ""
@@ -101,15 +98,14 @@ func (d *DocLayout) SetSource(src *Source) {
 	if d == nil {
 		return
 	}
+	if src != nil && d.src == src {
+		return
+	}
 	if src == nil {
 		src = NewSource("")
 		d.ownsSource = true
 	} else {
 		d.ownsSource = false
-		src.ConsumeDirtyRange()
-	}
-	if d.src == src {
-		return
 	}
 	d.src = src
 	d.materialized = nil
@@ -199,12 +195,15 @@ func (d *DocLayout) Width() float32 {
 }
 
 // CachedSize returns the currently cached width and Fenwick total height in DIPs
-// without consuming pending Source edits or shaping additional paragraphs.
+// without syncing pending Source edits or shaping additional paragraphs.
 func (d *DocLayout) CachedSize() (w, h float32) {
 	if d == nil {
 		return 0, 0
 	}
-	return d.width, d.TotalHeight()
+	if len(d.paras) == 0 {
+		return d.width, 0
+	}
+	return d.width, float32(d.fenwickSum(len(d.paras)))
 }
 
 // TotalHeight returns the total document height in DIPs in O(log P).
@@ -428,18 +427,25 @@ func (d *DocLayout) fenwickSum(count int) float64 {
 	return sum
 }
 
+func (d *DocLayout) syncIfNeeded() {
+	if d == nil || d.src == nil {
+		return
+	}
+	if d.src.Version() != d.srcVersion {
+		d.SyncSource()
+	}
+	if d.sys != nil && d.sys.Generation() != d.gen {
+		d.refreshMetrics()
+		d.reestimateAll()
+	}
+}
+
 // EnsureWindow shapes only unshaped or dirty paragraphs whose Y bounds overlap [y0, y1).
 func (d *DocLayout) EnsureWindow(y0, y1 float32) {
 	if d == nil || d.sys == nil || d.src == nil {
 		return
 	}
-	if d.src.Version() != d.srcVersion || d.src.hasDirty {
-		d.SyncSource()
-	}
-	if d.sys.Generation() != d.gen {
-		d.refreshMetrics()
-		d.reestimateAll()
-	}
+	d.syncIfNeeded()
 	if len(d.paras) == 0 || y1 <= y0 || y1 <= 0 {
 		return
 	}
@@ -555,16 +561,10 @@ func (d *DocLayout) EnsureWindow(y0, y1 float32) {
 }
 
 func (d *DocLayout) ensurePara(p int) {
-	if d == nil || d.sys == nil || d.src == nil || p < 0 || p >= len(d.paras) || d.sys.closed.Load() {
+	if d == nil || d.sys == nil || d.src == nil || p < 0 || d.sys.closed.Load() {
 		return
 	}
-	if d.src.Version() != d.srcVersion || d.src.hasDirty {
-		d.SyncSource()
-	}
-	if d.sys.Generation() != d.gen {
-		d.refreshMetrics()
-		d.reestimateAll()
-	}
+	d.syncIfNeeded()
 	if p >= len(d.paras) {
 		return
 	}
@@ -572,14 +572,24 @@ func (d *DocLayout) ensurePara(p int) {
 	if pl.shaped && !pl.dirty {
 		return
 	}
+	srcVer := d.srcVersion
 	paraText := d.src.Paragraph(p)
 	var ps ParagraphStyle
 	hasStyler := d.styler != nil
 	if hasStyler {
 		ps = d.styler(p, paraText)
+		if d.src.Version() != srcVer {
+			d.syncIfNeeded()
+		}
+		if p >= len(d.paras) {
+			return
+		}
+		if d.srcVersion != srcVer {
+			paraText = d.src.Paragraph(p)
+		}
 	}
 	d.sys.mu.Lock()
-	if d.sys.closed.Load() {
+	if d.sys.closed.Load() || p >= len(d.paras) {
 		d.sys.mu.Unlock()
 		return
 	}
@@ -893,10 +903,13 @@ func (d *DocLayout) maybeRealignPara(p int) {
 // ForEachVisibleParagraph ensures paragraphs intersecting [y0, y1) are shaped
 // and invokes fn with each paragraph's document-local Y offset and height in DIPs.
 func (d *DocLayout) ForEachVisibleParagraph(y0, y1 float32, fn func(paraIdx int, paraY, paraH float32) bool) {
-	if d == nil || fn == nil || len(d.paras) == 0 || y1 <= y0 || y1 <= 0 {
+	if d == nil || fn == nil || d.src == nil || y1 <= y0 || y1 <= 0 {
 		return
 	}
 	d.EnsureWindow(y0, y1)
+	if len(d.paras) == 0 {
+		return
+	}
 	totalH := d.TotalHeight()
 	if totalH > 0 && y0 >= totalH {
 		return
@@ -924,10 +937,13 @@ func (d *DocLayout) ForEachVisibleParagraph(y0, y1 float32, fn func(paraIdx int,
 // lineIdx is the paragraph-local line index within paraIdx, and paraY is the
 // paragraph's document-local Y offset in DIPs.
 func (d *DocLayout) ForEachVisibleLine(y0, y1 float32, fn func(lineIdx int, paraIdx int, paraY float32, line *Line) bool) {
-	if d == nil || fn == nil || len(d.paras) == 0 || y1 <= y0 || y1 <= 0 {
+	if d == nil || fn == nil || d.src == nil || y1 <= y0 || y1 <= 0 {
 		return
 	}
 	d.EnsureWindow(y0, y1)
+	if len(d.paras) == 0 {
+		return
+	}
 	totalH := d.TotalHeight()
 	if totalH > 0 && y0 >= totalH {
 		return
@@ -963,10 +979,17 @@ func (d *DocLayout) ForEachVisibleLine(y0, y1 float32, fn func(lineIdx int, para
 
 // ParagraphLines ensures paragraph paraIdx is shaped and returns its paragraph-local lines.
 func (d *DocLayout) ParagraphLines(paraIdx int) []Line {
-	if d == nil || paraIdx < 0 || paraIdx >= len(d.paras) {
+	if d == nil || d.src == nil || paraIdx < 0 {
+		return nil
+	}
+	d.syncIfNeeded()
+	if paraIdx >= len(d.paras) {
 		return nil
 	}
 	d.ensurePara(paraIdx)
+	if paraIdx >= len(d.paras) {
+		return nil
+	}
 	d.maybeRealignPara(paraIdx)
 	return d.paras[paraIdx].lines
 }

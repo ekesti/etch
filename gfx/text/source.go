@@ -6,9 +6,18 @@ import (
 )
 
 const (
-	sourceNodeMax = 64
-	sourceNodeMin = sourceNodeMax / 2
+	sourceNodeMax      = 64
+	sourceNodeMin      = sourceNodeMax / 2
+	sourceEditRingSize = 128
+	sourceEditRingMask = sourceEditRingSize - 1
 )
+
+type sourceEditEntry struct {
+	version    uint64
+	startPara  int
+	oldEndPara int
+	newEndPara int
+}
 
 type paraEntry struct {
 	text     string
@@ -97,6 +106,7 @@ func (n *sourceNode) len() int {
 type Source struct {
 	root        *sourceNode
 	version     uint64
+	edits       *[sourceEditRingSize]sourceEditEntry
 	hasDirty    bool
 	dirtyStart  int
 	dirtyOldEnd int
@@ -415,8 +425,42 @@ func (s *Source) String() string {
 	return b.String()
 }
 
+// DirtyRangeSince returns the coalesced paragraph range [startPara, oldEndPara)
+// replaced by [startPara, newEndPara) across all edits in (fromVer, s.Version()],
+// without mutating s so multiple consumers (such as multiple DocLayout instances)
+// can observe one Source independently.
+// Returns ok=false when fromVer == s.Version() (no edits) or when fromVer is
+// invalid or older than the retained edit ring (in which case callers observing
+// fromVer != s.Version() should rebuild from Source).
+func (s *Source) DirtyRangeSince(fromVer uint64) (startPara, oldEndPara, newEndPara int, ok bool) {
+	if s == nil || fromVer == 0 || fromVer >= s.version {
+		return 0, 0, 0, false
+	}
+	if s.edits == nil || s.version-fromVer > sourceEditRingSize {
+		return 0, 0, 0, false
+	}
+	first := s.edits[(fromVer-1)&sourceEditRingMask]
+	if first.version != fromVer+1 {
+		return 0, 0, 0, false
+	}
+	startPara, oldEndPara, newEndPara = first.startPara, first.oldEndPara, first.newEndPara
+	for v := fromVer + 2; v <= s.version; v++ {
+		e := s.edits[(v-2)&sourceEditRingMask]
+		if e.version != v {
+			return 0, 0, 0, false
+		}
+		d1 := newEndPara - oldEndPara
+		d2 := e.newEndPara - e.oldEndPara
+		startPara = min(startPara, e.startPara)
+		oldEndPara = max(oldEndPara, e.oldEndPara-d1)
+		newEndPara = max(e.newEndPara, newEndPara+d2)
+	}
+	return startPara, oldEndPara, newEndPara, true
+}
+
 // ConsumeDirtyRange returns the coalesced paragraph range [startPara, oldEndPara)
 // replaced by [startPara, newEndPara) since the previous ConsumeDirtyRange call.
+// Single-consumer compatibility helper; multi-consumer callers should prefer DirtyRangeSince.
 func (s *Source) ConsumeDirtyRange() (startPara, oldEndPara, newEndPara int, ok bool) {
 	if s == nil || !s.hasDirty {
 		return 0, 0, 0, false
@@ -428,6 +472,15 @@ func (s *Source) ConsumeDirtyRange() (startPara, oldEndPara, newEndPara int, ok 
 }
 
 func (s *Source) recordDirty(startPara, oldEndPara, newEndPara int) {
+	if s.edits == nil {
+		s.edits = new([sourceEditRingSize]sourceEditEntry)
+	}
+	s.edits[(s.version-2)&sourceEditRingMask] = sourceEditEntry{
+		version:    s.version,
+		startPara:  startPara,
+		oldEndPara: oldEndPara,
+		newEndPara: newEndPara,
+	}
 	if !s.hasDirty {
 		s.dirtyStart = startPara
 		s.dirtyOldEnd = oldEndPara

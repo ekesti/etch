@@ -83,9 +83,11 @@ func (d *DocLayout) ApplyStringDiff(oldText, newText string) bool {
 	return true
 }
 
-// SyncSourceDelta consumes any pending dirty paragraph range from Source, updates
-// estimates and the Fenwick tree in O(delta + log P) for same-paragraph-count edits
-// (or splices on splits/merges), and returns the affected paragraph range.
+// SyncSourceDelta queries any pending dirty paragraph range since d's last synced
+// Source version via Source.DirtyRangeSince (non-destructive, safe for multiple
+// DocLayout consumers), updates estimates and the Fenwick tree in O(delta + log P)
+// for same-paragraph-count edits (or splices on splits/merges), and returns the
+// affected paragraph range.
 func (d *DocLayout) SyncSourceDelta() (startPara, oldEndPara, newEndPara int, changed bool) {
 	if d == nil || d.src == nil {
 		return 0, 0, 0, false
@@ -94,26 +96,27 @@ func (d *DocLayout) SyncSourceDelta() (startPara, oldEndPara, newEndPara int, ch
 		oldLen := len(d.paras)
 		d.refreshMetrics()
 		d.reestimateAll()
-		d.src.ConsumeDirtyRange()
 		d.materialized = nil
 		return 0, oldLen, len(d.paras), true
 	}
-	startPara, oldEndPara, newEndPara, ok := d.src.ConsumeDirtyRange()
-	if !ok {
-		if d.srcVersion != d.src.Version() {
-			oldLen := len(d.paras)
-			d.materialized = nil
-			d.initFromSource()
-			return 0, oldLen, len(d.paras), true
-		}
+	if d.srcVersion == d.src.Version() {
 		return 0, 0, 0, false
+	}
+	startPara, oldEndPara, newEndPara, ok := d.src.DirtyRangeSince(d.srcVersion)
+	if !ok {
+		oldLen := len(d.paras)
+		d.materialized = nil
+		d.initFromSource()
+		return 0, oldLen, len(d.paras), true
 	}
 	d.srcVersion = d.src.Version()
 	d.materialized = nil
 
 	oldCount := oldEndPara - startPara
 	newCount := newEndPara - startPara
-	if startPara < 0 || oldEndPara > len(d.paras) || newEndPara > d.src.ParagraphCount() {
+	if startPara < 0 || oldCount < 0 || newCount < 0 ||
+		oldEndPara > len(d.paras) || newEndPara > d.src.ParagraphCount() ||
+		len(d.paras)-oldCount+newCount != d.src.ParagraphCount() {
 		oldLen := len(d.paras)
 		d.initFromSource()
 		return 0, oldLen, len(d.paras), true
@@ -220,12 +223,22 @@ func (d *DocLayout) paraShim(paraIdx int) *Layout {
 
 // LineAt returns the (paraIdx, lineIdx) holding document rune index runeIdx.
 func (d *DocLayout) LineAt(runeIdx int) (paraIdx, lineIdx int) {
-	if d == nil || d.src == nil || len(d.paras) == 0 {
+	if d == nil || d.src == nil {
+		return -1, -1
+	}
+	d.syncIfNeeded()
+	if len(d.paras) == 0 {
 		return -1, -1
 	}
 	runeIdx = max(0, min(runeIdx, d.src.RuneLen()))
 	paraIdx = d.src.ParagraphAtRune(runeIdx)
+	if paraIdx < 0 || paraIdx >= len(d.paras) {
+		return -1, -1
+	}
 	d.ensurePara(paraIdx)
+	if paraIdx >= len(d.paras) {
+		return -1, -1
+	}
 	rStart, _ := d.src.ParagraphRuneRange(paraIdx)
 	shim := d.paraShim(paraIdx)
 	return paraIdx, shim.LineAt(runeIdx - rStart)
@@ -234,12 +247,22 @@ func (d *DocLayout) LineAt(runeIdx int) (paraIdx, lineIdx int) {
 // CaretAt computes caret geometry (x, y, h) in document-local DIPs while shaping
 // only the single paragraph containing pos.Index.
 func (d *DocLayout) CaretAt(pos CaretPosition) (x, y, h float32) {
-	if d == nil || d.src == nil || len(d.paras) == 0 {
+	if d == nil || d.src == nil {
+		return 0, 0, 0
+	}
+	d.syncIfNeeded()
+	if len(d.paras) == 0 {
 		return 0, 0, 0
 	}
 	pos.Index = max(0, min(pos.Index, d.src.RuneLen()))
 	paraIdx := d.src.ParagraphAtRune(pos.Index)
+	if paraIdx < 0 || paraIdx >= len(d.paras) {
+		return 0, 0, 0
+	}
 	d.ensurePara(paraIdx)
+	if paraIdx >= len(d.paras) {
+		return 0, 0, 0
+	}
 	d.maybeRealignPara(paraIdx)
 	rStart, _ := d.src.ParagraphRuneRange(paraIdx)
 	shim := d.paraShim(paraIdx)
@@ -249,11 +272,21 @@ func (d *DocLayout) CaretAt(pos CaretPosition) (x, y, h float32) {
 
 // PositionAt hit-tests document coordinates (x, y) while shaping only the hit paragraph.
 func (d *DocLayout) PositionAt(x, y float32) CaretPosition {
-	if d == nil || d.src == nil || len(d.paras) == 0 {
+	if d == nil || d.src == nil {
+		return CaretPosition{}
+	}
+	d.syncIfNeeded()
+	if len(d.paras) == 0 {
 		return CaretPosition{}
 	}
 	paraIdx := d.ParagraphAtY(y)
+	if paraIdx < 0 || paraIdx >= len(d.paras) {
+		return CaretPosition{}
+	}
 	d.ensurePara(paraIdx)
+	if paraIdx >= len(d.paras) {
+		return CaretPosition{}
+	}
 	d.maybeRealignPara(paraIdx)
 	paraY := d.ParagraphY(paraIdx)
 	shim := d.paraShim(paraIdx)
@@ -287,7 +320,7 @@ func (d *DocLayout) AppendLineRangeRects(dst []Rect, paraIdx, lineIdx int, paraY
 // AppendSelection appends visual selection rectangles for document rune range [start, end)
 // restricted to paragraphs intersecting [y0, y1) (or all selected paragraphs when y1 <= y0).
 func (d *DocLayout) AppendSelection(dst []Rect, start, end int, y0, y1 float32) []Rect {
-	if d == nil || d.src == nil || len(d.paras) == 0 {
+	if d == nil || d.src == nil {
 		return dst
 	}
 	if start > end {
@@ -296,25 +329,40 @@ func (d *DocLayout) AppendSelection(dst []Rect, start, end int, y0, y1 float32) 
 	if start == end {
 		return dst
 	}
+	d.syncIfNeeded()
+	if len(d.paras) == 0 {
+		return dst
+	}
 	pStart := d.src.ParagraphAtRune(start)
 	pEnd := d.src.ParagraphAtRune(end)
 	if y1 > y0 {
 		d.EnsureWindow(y0, y1)
+		if len(d.paras) == 0 {
+			return dst
+		}
 		wy0 := d.ParagraphAtY(y0)
 		wy1 := d.ParagraphAtY(y1)
 		pStart = max(pStart, wy0)
 		pEnd = min(pEnd, wy1)
 	}
+	pStart = max(pStart, 0)
+	pEnd = min(pEnd, len(d.paras)-1)
 	if pStart > pEnd {
 		return dst
 	}
 	curY := d.fenwickSum(pStart)
 	for p := pStart; p <= pEnd; p++ {
+		if p >= len(d.paras) {
+			break
+		}
 		paraY := float32(curY)
 		if y1 > y0 && paraY >= y1 {
 			break
 		}
 		d.ensurePara(p)
+		if p >= len(d.paras) {
+			break
+		}
 		d.maybeRealignPara(p)
 		pl := &d.paras[p]
 		if y1 <= y0 || curY+pl.height > float64(y0) {
@@ -342,7 +390,7 @@ func (d *DocLayout) MaterializeLayout() *Layout {
 	if d == nil || d.src == nil {
 		return nil
 	}
-	if d.src.Version() != d.srcVersion || d.src.hasDirty {
+	if d.src.Version() != d.srcVersion {
 		d.SyncSource()
 	}
 	curGen := uint64(0)

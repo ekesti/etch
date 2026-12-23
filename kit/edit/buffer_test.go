@@ -472,3 +472,217 @@ func TestTextBufferDocLayoutMoveBoundsAndLineBoxes(t *testing.T) {
 		t.Fatalf("MoveRight collapse = %+v, want caret at 13", buf.Selection().Range)
 	}
 }
+
+func TestTextBufferUndoRedoAfterExternalSyncAndOpenTx(t *testing.T) {
+	t.Parallel()
+
+	// KITEDIT-01: SyncFromState shortening buffer must clear history (no slices.Replace panic).
+	st := ui.NewState("hello world")
+	b := edit.NewTextBuffer("hello world")
+	b.BindState(st)
+	b.SyncFromState("")
+	b.Insert(" extra")
+	if !b.CanUndo() {
+		t.Fatal("expected undo history after Insert")
+	}
+	// No-op SyncFromState must keep undo history intact.
+	b.SyncFromState("")
+	if !b.CanUndo() {
+		t.Fatal("no-op SyncFromState unexpectedly cleared undo history")
+	}
+	// External shrink clears history so Undo/Redo never panic.
+	st.Set("hi")
+	b.SyncFromState("")
+	if b.Text() != "hi" || b.CanUndo() || b.CanRedo() {
+		t.Fatalf("after external shrink: text=%q undo=%v redo=%v", b.Text(), b.CanUndo(), b.CanRedo())
+	}
+	if b.Undo() || b.Redo() {
+		t.Fatal("Undo/Redo must return false after external SyncFromState")
+	}
+
+	// SetTextSilent shortening buffer must clear history; no-op preserves history.
+	b.Insert(" there")
+	b.SetTextSilent("hi there")
+	if !b.CanUndo() {
+		t.Fatal("no-op SetTextSilent unexpectedly cleared undo history")
+	}
+	b.SetTextSilent("x")
+	if b.CanUndo() || b.Undo() || b.Redo() || b.Text() != "x" {
+		t.Fatalf("after SetTextSilent shrink: text=%q undo=%v", b.Text(), b.CanUndo())
+	}
+
+	// Open transaction edit must invalidate stale redoStack (preventing Redo panic/corruption).
+	b2 := edit.NewTextBuffer("abcdef")
+	b2.Insert("12345")
+	if !b2.Undo() || !b2.CanRedo() {
+		t.Fatal("expected redo available before open transaction")
+	}
+	b2.BeginTransaction()
+	b2.SetSelection(0, b2.Len())
+	b2.Backspace() // empties buffer inside open tx
+	if b2.CanRedo() {
+		t.Fatal("edit inside open transaction must clear redoStack")
+	}
+	if b2.Redo() {
+		t.Fatal("Redo must return false after edit inside open transaction")
+	}
+	b2.CommitHistory()
+	if !b2.Undo() || b2.Text() != "abcdef" {
+		t.Fatalf("Undo after tx: text=%q, want abcdef", b2.Text())
+	}
+
+	// Fresh buffer with open transaction: CanUndo remains false (ime_bidi_test contract),
+	// yet Undo() flushes pending transaction and reverts cleanly.
+	b3 := edit.NewTextBuffer("start")
+	b3.BeginTransaction()
+	b3.Insert("!")
+	if b3.CanUndo() {
+		t.Fatal("expected CanUndo==false while transaction is still open")
+	}
+	if !b3.Undo() || b3.Text() != "start" {
+		t.Fatalf("Undo inside open tx on fresh buffer -> %q, want start", b3.Text())
+	}
+}
+
+func TestTextBufferUndoAtomicTxTrimAndByteBudget(t *testing.T) {
+	t.Parallel()
+
+	// KITEDIT-03: MaxUndo counts logical txGroups and never splits a transaction.
+	b := edit.NewTextBuffer("")
+	b.MaxUndo = 2
+
+	commitGroup := func(prefix string) {
+		b.BeginTransaction()
+		for i := range 5 {
+			b.Insert(prefix)
+			if i%2 == 0 {
+				b.MoveLeft(false)
+				b.MoveRight(false)
+			}
+		}
+		b.CommitHistory()
+	}
+	commitGroup("a") // step 1: "aaaaa"
+	commitGroup("b") // step 2: "aaaaabbbbb"
+	commitGroup("c") // step 3: "aaaaabbbbbccccc" -> evicts ALL of step 1!
+
+	if !b.Undo() || b.Text() != "aaaaabbbbb" {
+		t.Fatalf("Undo step 3 -> %q, want aaaaabbbbb", b.Text())
+	}
+	if !b.Undo() || b.Text() != "aaaaa" {
+		t.Fatalf("Undo step 2 -> %q, want aaaaa", b.Text())
+	}
+	if b.CanUndo() || b.Undo() {
+		t.Fatalf("expected evicted step 1 to leave no partial txGroup; text=%q", b.Text())
+	}
+
+	// Transaction with more individual deltas than MaxUndo counts as 1 logical step
+	// and survives both CommitHistory and Redo without mid-loop truncation.
+	b2 := edit.NewTextBuffer("base")
+	b2.MaxUndo = 3
+	b2.BeginTransaction()
+	for range 10 {
+		b2.Insert("x")
+		b2.MoveLeft(false)
+		b2.MoveRight(false)
+	}
+	b2.CommitHistory()
+	if !b2.Undo() || b2.Text() != "base" {
+		t.Fatalf("Undo >MaxUndo-delta tx -> %q, want base", b2.Text())
+	}
+	if !b2.Redo() || b2.Text() != "basexxxxxxxxxx" {
+		t.Fatalf("Redo >MaxUndo-delta tx -> %q, want basexxxxxxxxxx", b2.Text())
+	}
+	if !b2.Undo() || b2.Text() != "base" {
+		t.Fatalf("2nd Undo after Redo of >MaxUndo-delta tx -> %q, want base", b2.Text())
+	}
+
+	// MaxUndoBytes bounds coalesced typing and multi-step history.
+	b3 := edit.NewTextBuffer("")
+	b3.MaxUndo = 100
+	b3.MaxUndoBytes = 64 // 32 UTF-16 units
+	for range 80 {
+		b3.Insert("z")
+	}
+	undoneSteps := 0
+	for b3.Undo() {
+		undoneSteps++
+		if undoneSteps > 100 {
+			t.Fatal("unexpected infinite undo loop")
+		}
+	}
+	if undoneSteps == 0 {
+		t.Fatal("expected recent edits within byte budget to remain undoable")
+	}
+	if b3.Text() == "" {
+		t.Fatal("expected oldest typing chunks to be evicted by MaxUndoBytes budget")
+	}
+}
+
+func TestTextBufferReplaceTextExplicitRangeWithMarkedText(t *testing.T) {
+	t.Parallel()
+
+	// KITEDIT-MISSED-01: macOS insertText:replacementRange: / Windows reconversion passes r != nil
+	// covering b.marked; preMarkOld must be preserved so Undo restores original text, not raw preedit.
+	b := edit.NewTextBuffer("hello world")
+	b.SetSelection(6, 11) // select "world"
+	b.SetMarkedText(nil, "ni", input.TextRange{Start: 2, End: 2})
+	if b.Text() != "hello ni" {
+		t.Fatalf("during preedit Text=%q, want hello ni", b.Text())
+	}
+	b.ReplaceText(&input.TextRange{Start: 6, End: 8}, "你")
+	if b.Text() != "hello 你" {
+		t.Fatalf("after explicit-range commit Text=%q, want hello 你", b.Text())
+	}
+	if _, has := b.MarkedRange(); has {
+		t.Fatal("expected marked range cleared after full commit")
+	}
+	if !b.Undo() {
+		t.Fatal("expected Undo to succeed after explicit-range marked commit")
+	}
+	if b.Text() != "hello world" || b.Selection().Range != (input.TextRange{Start: 6, End: 11}) {
+		t.Fatalf("Undo resurrected preedit or lost selection: Text=%q Sel=%+v, want hello world / 6..11",
+			b.Text(), b.Selection().Range)
+	}
+	if b.CanUndo() {
+		t.Fatal("expected single undo step for marked composition")
+	}
+
+	// Partial clause commit inside marked range preserves remaining marked tail and preMarkOld.
+	b2 := edit.NewTextBuffer("hello world")
+	b2.SetSelection(6, 11)
+	b2.SetMarkedText(nil, "niho", input.TextRange{Start: 4, End: 4})
+	b2.ReplaceText(&input.TextRange{Start: 6, End: 8}, "你")
+	if b2.Text() != "hello 你ho" {
+		t.Fatalf("after partial clause commit Text=%q, want hello 你ho", b2.Text())
+	}
+	mr, has := b2.MarkedRange()
+	if !has || mr != (input.TextRange{Start: 7, End: 9}) {
+		t.Fatalf("after partial clause commit MarkedRange=(%+v, %v), want (7..9, true)", mr, has)
+	}
+	b2.ReplaceText(&input.TextRange{Start: 7, End: 9}, "好")
+	if b2.Text() != "hello 你好" {
+		t.Fatalf("after final clause commit Text=%q, want hello 你好", b2.Text())
+	}
+	if _, has := b2.MarkedRange(); has {
+		t.Fatal("expected marked range cleared after final clause commit")
+	}
+	if !b2.Undo() || b2.Text() != "hello world" || b2.Selection().Range != (input.TextRange{Start: 6, End: 11}) {
+		t.Fatalf("after two-clause Undo: Text=%q Sel=%+v, want hello world / 6..11", b2.Text(), b2.Selection().Range)
+	}
+
+	// Disjoint explicit ReplaceText during active composition preserves both edits in undo history.
+	b3 := edit.NewTextBuffer("hello world")
+	b3.SetSelection(6, 11)
+	b3.SetMarkedText(nil, "ni", input.TextRange{Start: 2, End: 2})
+	b3.ReplaceText(&input.TextRange{Start: 0, End: 5}, "hi")
+	if b3.Text() != "hi ni" {
+		t.Fatalf("after disjoint ReplaceText: Text=%q, want hi ni", b3.Text())
+	}
+	if !b3.Undo() || b3.Text() != "hello ni" {
+		t.Fatalf("1st Undo after disjoint ReplaceText: Text=%q, want hello ni", b3.Text())
+	}
+	if !b3.Undo() || b3.Text() != "hello world" {
+		t.Fatalf("2nd Undo after disjoint ReplaceText: Text=%q, want hello world", b3.Text())
+	}
+}

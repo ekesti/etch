@@ -382,9 +382,14 @@ func (d *DocLayout) preShapeParagraphs(todo []int) {
 	d.sys.takeAppFonts()
 	d.sys.mu.Unlock()
 
-	jobs := make([]docParaJob, len(todo))
+	startSrcVer := d.srcVersion
+	startGen := d.gen
+	jobs := make([]docParaJob, 0, len(todo))
 	hasStyler := d.styler != nil
-	for i, p := range todo {
+	for _, p := range todo {
+		if p < 0 || p >= len(d.paras) || d.src.Version() != startSrcVer {
+			break
+		}
 		paraText := d.src.Paragraph(p)
 		var (
 			ps        ParagraphStyle
@@ -392,20 +397,26 @@ func (d *DocLayout) preShapeParagraphs(todo []int) {
 		)
 		if hasStyler {
 			ps = d.styler(p, paraText)
+			if d.src.Version() != startSrcVer || d.srcVersion != startSrcVer || d.gen != startGen {
+				return
+			}
 			paraSpans = ps.Spans
 		}
 		if paraSpans == nil && len(d.spans) > 0 {
 			rStart, rEnd := d.src.ParagraphRuneRange(p)
 			paraSpans = spansIn(d.spans, rStart, rEnd)
 		}
-		jobs[i] = docParaJob{
+		jobs = append(jobs, docParaJob{
 			idx:       p,
 			text:      paraText,
 			spans:     paraSpans,
 			style:     ps,
 			hasStyle:  hasStyler,
 			continues: p < len(d.paras)-1,
-		}
+		})
+	}
+	if len(jobs) < docParaMinBatch || d.src.Version() != startSrcVer || d.srcVersion != startSrcVer || d.gen != startGen {
+		return
 	}
 
 	d.sys.batchRunMu.Lock()
@@ -530,7 +541,13 @@ func (d *DocLayout) preShapeParagraphs(todo []int) {
 	}
 	wg.Wait()
 
+	if d.src.Version() != startSrcVer || d.srcVersion != startSrcVer || d.gen != startGen {
+		return
+	}
 	for ji, jb := range jobs {
+		if jb.idx < 0 || jb.idx >= len(d.paras) {
+			continue
+		}
 		r := res[ji]
 		pl := &d.paras[jb.idx]
 		oldEst := pl.lineEst

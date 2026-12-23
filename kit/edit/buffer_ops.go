@@ -697,10 +697,6 @@ func (b *TextBuffer) ReplaceText(r *input.TextRange, txt string) {
 	if b.ReadOnly {
 		return
 	}
-	fromMarkedCommit := b.hasMarked && r == nil
-	if b.hasMarked && !fromMarkedCommit {
-		b.clearPreMark()
-	}
 	rep := b.Selection().Range
 	if r != nil {
 		rep = *r
@@ -709,6 +705,16 @@ func (b *TextBuffer) ReplaceText(r *input.TextRange, txt string) {
 	}
 	a := snapUTF16Down(b.units, b.clamp(min(rep.Start, rep.End)))
 	e := snapUTF16Up(b.units, b.clamp(max(rep.Start, rep.End)))
+
+	fullMarkedCommit := b.hasMarked && (r == nil || (a <= b.marked.Start && e >= b.marked.End))
+	partialMarked := b.hasMarked && !fullMarkedCommit &&
+		((a < b.marked.End && e > b.marked.Start) || (a == e && a >= b.marked.Start && a <= b.marked.End))
+	disjointMarked := b.hasMarked && !fullMarkedCommit && !partialMarked
+	if disjointMarked {
+		b.hasMarked = false
+		b.marked = input.TextRange{}
+		b.commitPreMarkUndo()
+	}
 
 	txt = b.normalizeInput(txt)
 	if b.MaxLength > 0 {
@@ -727,12 +733,12 @@ func (b *TextBuffer) ReplaceText(r *input.TextRange, txt string) {
 	}
 
 	if a == e && txt == "" {
-		if b.hasMarked {
+		if fullMarkedCommit {
 			b.hasMarked = false
 			b.marked = input.TextRange{}
-			if fromMarkedCommit {
-				b.commitPreMarkUndo()
-			}
+			b.commitPreMarkUndo()
+			b.bumpRev()
+		} else if disjointMarked {
 			b.bumpRev()
 		}
 		return
@@ -746,21 +752,51 @@ func (b *TextBuffer) ReplaceText(r *input.TextRange, txt string) {
 	var uScratch [4]uint16
 	insRunes, ins := encodeStringParts(txt, &rScratch, &uScratch)
 	caret := a + len(ins)
-	if !fromMarkedCommit {
+	delta := len(ins) - (e - a)
+	usePreMark := (fullMarkedCommit || partialMarked) && b.hasPreMark
+	if !usePreMark {
 		b.recordEditDelta(a, e, ins, caret, caret, text.Downstream, kind)
 	} else {
 		b.widenPreMarkRange(a, e)
-		b.preMarkCurLen += len(ins) - (e - a)
+		b.preMarkCurLen += delta
 	}
 
+	oldMarked := b.marked
 	b.applySplice(a, e, ins, insRunes, txt)
 	b.anchor, b.caret = caret, caret
 	b.lastEditCaret = caret
 	b.affinity = text.Downstream
-	b.hasMarked = false
-	b.marked = input.TextRange{}
-	if fromMarkedCommit {
-		b.commitPreMarkUndo()
+	if partialMarked {
+		var newStart, newEnd int
+		switch {
+		case a <= oldMarked.Start:
+			newStart = a + len(ins)
+			newEnd = oldMarked.End + delta
+		case e >= oldMarked.End:
+			newStart = oldMarked.Start
+			newEnd = a
+		default:
+			newStart = oldMarked.Start
+			newEnd = oldMarked.End + delta
+		}
+		newStart = b.clamp(newStart)
+		newEnd = b.clamp(newEnd)
+		if newEnd > newStart {
+			b.hasMarked = true
+			b.marked = input.TextRange{Start: newStart, End: newEnd}
+		} else {
+			b.hasMarked = false
+			b.marked = input.TextRange{}
+			if usePreMark {
+				b.commitPreMarkUndo()
+			}
+		}
+	} else {
+		b.hasMarked = false
+		b.marked = input.TextRange{}
+		if fullMarkedCommit && usePreMark {
+			b.commitPreMarkUndo()
+		}
 	}
 	b.hasPreferredX = false
 	b.preferredCol = -1

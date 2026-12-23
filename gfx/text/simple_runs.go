@@ -332,7 +332,7 @@ func isPlainASCIIWord(word string) bool {
 }
 
 func canFastMeasureParams(p Params, style Style) bool {
-	if len(p.Spans) > 0 || p.RTL || style.LetterSpacing != 0 || style.Features != "" ||
+	if len(p.Spans) > 0 || p.RTL || p.Justify || style.LetterSpacing != 0 || style.Features != "" ||
 		p.KeepSpaces || p.Balance || p.Pretty || p.Indent > 0 || p.TruncateStart || p.TruncateMiddle {
 		return false
 	}
@@ -449,7 +449,7 @@ func (f *simpleRunFont) measureText(p Params, style Style, m lineMetrics, shape 
 					trimmedW = pen + float64(curG.advance)
 				} else if prevNonSpaceR >= 0 && prevR == prevNonSpaceR {
 					// Keep trailing-glyph pair advance toward the hanging space, matching line()/put().
-					trimmedW = prevNonSpacePenBefore + float64(curG.advance)
+					trimmedW = prevNonSpacePenBefore + float64(prevG.advance)
 					if isSimpleASCIIRune(prevNonSpaceR) && prevG.font == curG.font {
 						if pairAdv, pOk := f.asciiPairAdvance(prevNonSpaceR, ' ', prevG, curG, style, shape); pOk {
 							trimmedW = prevNonSpacePenBefore + float64(pairAdv)
@@ -647,6 +647,16 @@ func (f *simpleRunFont) measureText(p Params, style Style, m lineMetrics, shape 
 		if !hasWord && pendingSpaces > 0 {
 			// Paragraph of only spaces: line is trimmed to 0 width, keeps font metrics.
 			trimmedW = 0
+			if spG.font.Ascent > lineAsc {
+				lineAsc = spG.font.Ascent
+			}
+			if spG.font.Descent > lineDesc {
+				lineDesc = spG.font.Descent
+			}
+		} else if hasWord && pendingSpaces > 0 && prevR >= 0 && isSimpleASCIIRune(prevR) && prevG.font == spG.font {
+			if pairAdv, pOk := f.asciiPairAdvance(prevR, ' ', prevG, spG, style, shape); pOk {
+				trimmedW = pen + float64(pairAdv)
+			}
 		}
 		if !emitLine(trimmedW, lineAsc, lineDesc) {
 			return 0, 0, 0, false, false
@@ -654,7 +664,105 @@ func (f *simpleRunFont) measureText(p Params, style Style, m lineMetrics, shape 
 		start = end + 1
 	}
 
-	return float32(maxW), totalH, firstBase, lineCount <= 1, true
+	w := float32(maxW)
+	single := lineCount <= 1
+	f.lines++
+	if f.checked < simpleCheckedFirst {
+		if !f.verifyMeasure(p, style, m, w, totalH, firstBase, single, lineCount, shape) {
+			f.disagreed = true
+			return 0, 0, 0, false, false
+		}
+		f.checked++
+		if f.checked < simpleCheckedFirst {
+			return 0, 0, 0, false, false
+		}
+	} else if f.lines%simpleCheckedEvery == 0 {
+		if !f.verifyMeasure(p, style, m, w, totalH, firstBase, single, lineCount, shape) {
+			f.disagreed = true
+			return 0, 0, 0, false, false
+		}
+	}
+	return w, totalH, firstBase, single, true
+}
+
+const measureVerifyTolerance = 5e-3
+
+func (f *simpleRunFont) verifyMeasure(p Params, style Style, m lineMetrics, gotW, gotH, gotBase float32, gotSingle bool, gotLines int, shape shapePlain) bool {
+	wrapWidth := float32(0)
+	if !p.NoWrap && p.Width > 0 {
+		wrapWidth = p.Width
+	}
+	var wantW, wantH, wantBase float32
+	wantLines := 0
+	s := p.Text
+	for start := 0; start <= len(s); {
+		relEnd := strings.IndexByte(s[start:], '\n')
+		var end int
+		if relEnd < 0 {
+			end = len(s)
+		} else {
+			end = start + relEnd
+		}
+		para := s[start:end]
+		if len(para) > 0 && para[len(para)-1] == '\r' {
+			para = para[:len(para)-1]
+		}
+		if para == "" {
+			lh := max(m.lineHeight, m.ascent+m.descent)
+			if wantLines == 0 {
+				wantBase = wantH + (lh-m.ascent-m.descent)/2 + m.ascent
+			}
+			wantH += lh
+			wantLines++
+			start = end + 1
+			continue
+		}
+		paraRunes := []rune(para)
+		shaped := shape(paraRunes, style, wrapWidth)
+		if len(shaped) == 0 {
+			return false
+		}
+		for _, sl := range shaped {
+			trim := min(sl.end, len(paraRunes))
+			for trim > sl.start && hangs(paraRunes[trim-1]) {
+				trim--
+			}
+			lineAsc, lineDesc := m.ascent, m.descent
+			var lineW float32
+			for _, run := range sl.runs {
+				if run.font != nil {
+					lineAsc = max(lineAsc, run.font.Ascent)
+					lineDesc = max(lineDesc, run.font.Descent)
+				}
+				for _, g := range run.glyphs {
+					if g.Cluster >= 0 && g.Cluster >= trim && g.Cluster < sl.end {
+						continue
+					}
+					lineW += g.Advance
+				}
+			}
+			lineW = max(lineW, 0)
+			lh := max(m.lineHeight, lineAsc+lineDesc)
+			if wantLines == 0 {
+				wantBase = wantH + (lh-lineAsc-lineDesc)/2 + lineAsc
+			}
+			wantH += lh
+			if lineW > wantW {
+				wantW = lineW
+			}
+			wantLines++
+		}
+		start = end + 1
+	}
+	if p.MaxLines > 0 && wantLines > p.MaxLines {
+		return false
+	}
+	if wantLines != gotLines || (wantLines <= 1) != gotSingle {
+		return false
+	}
+	return math.Abs(float64(gotW-wantW)) <= measureVerifyTolerance &&
+		math.Abs(float64(gotH-wantH)) <= measureVerifyTolerance &&
+		math.Abs(float64(gotBase-wantBase)) <= measureVerifyTolerance
 }
 
 func nextSimpleRune(s string) (r rune, sz int, ok bool) {
@@ -767,7 +875,7 @@ func (f *simpleRunFont) shapeSimpleLine(p Params, m lineMetrics, dst []Glyph) (g
 	}
 
 	totalPen := pen + float64(prevG.advance)
-	if (!p.NoWrap || p.Ellipsis != "") && p.Width > 0 && totalPen > float64(p.Width)+1.0/1024 {
+	if (!p.NoWrap || p.Ellipsis != "" || p.MaxLines > 0) && p.Width > 0 && totalPen > float64(p.Width)+1.0/1024 {
 		return nil, 0, 0, 0, false
 	}
 

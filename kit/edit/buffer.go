@@ -14,7 +14,11 @@ import (
 	"ekesti.dev/etch/ui"
 )
 
-const defaultMaxUndo = 100
+const (
+	defaultMaxUndo          = 100
+	defaultMaxUndoBytes     = 16 << 20 // 16 MiB UTF-16 delta budget
+	defaultMaxCoalesceUnits = 4096     // 8 KiB per coalesced typing chunk
+)
 
 type editKind uint8
 
@@ -45,11 +49,12 @@ type undoDelta struct {
 type TextBuffer struct {
 	Multiline bool
 	ReadOnly  bool
-	MaxLength int  // max runes; 0 = unlimited
-	MaskChar  rune // non-zero masks DisplayText while preserving real Text
-	MaxUndo   int  // max undo snapshots; 0 defaults to 100, <0 disables undo
-	Filter    func(string) string
-	OnChange  func(string)
+	MaxLength    int  // max runes; 0 = unlimited
+	MaskChar     rune // non-zero masks DisplayText while preserving real Text
+	MaxUndo      int  // max logical undo steps; 0 defaults to 100, <0 disables undo
+	MaxUndoBytes int  // max undo delta bytes; <=0 defaults to 16 MiB
+	Filter       func(string) string
+	OnChange     func(string)
 
 	units    []uint16
 	runes    []rune
@@ -71,14 +76,18 @@ type TextBuffer struct {
 	hasPreferredX bool
 	preferredCol  int
 
-	undoStack     []undoDelta
-	redoStack     []undoDelta
-	txPending     []undoDelta
-	lastEditKind  editKind
-	lastEditCaret int
-	txDepth       int
-	txSeq         uint64
-	activeTxGroup uint64
+	undoStack      []undoDelta
+	redoStack      []undoDelta
+	txPending      []undoDelta
+	undoSteps      int
+	undoUnits      int
+	redoUnits      int
+	txPendingUnits int
+	lastEditKind   editKind
+	lastEditCaret  int
+	txDepth        int
+	txSeq          uint64
+	activeTxGroup  uint64
 
 	layout          *text.Layout
 	layoutDirty     bool
@@ -145,6 +154,129 @@ func (b *TextBuffer) effectiveMaxUndo() int {
 		return defaultMaxUndo
 	}
 	return b.MaxUndo
+}
+
+func (b *TextBuffer) effectiveMaxUndoUnits() int {
+	bytes := b.MaxUndoBytes
+	if bytes <= 0 {
+		bytes = defaultMaxUndoBytes
+	}
+	return max(bytes/2, 1)
+}
+
+func (b *TextBuffer) maxCoalesceUnits() int {
+	return min(defaultMaxCoalesceUnits, max(b.effectiveMaxUndoUnits()/4, 1))
+}
+
+func deltaUnits(d undoDelta) int {
+	return len(d.oldUnits) + len(d.newUnits)
+}
+
+func (b *TextBuffer) clearRedo() {
+	if len(b.redoStack) > 0 {
+		clear(b.redoStack)
+		b.redoStack = b.redoStack[:0]
+	}
+	b.redoUnits = 0
+}
+
+func (b *TextBuffer) clearHistory() {
+	if len(b.undoStack) > 0 {
+		clear(b.undoStack)
+		b.undoStack = b.undoStack[:0]
+	}
+	b.undoSteps = 0
+	b.undoUnits = 0
+	b.clearRedo()
+	if len(b.txPending) > 0 {
+		clear(b.txPending)
+		b.txPending = b.txPending[:0]
+	}
+	b.txPendingUnits = 0
+	b.txDepth = 0
+	b.activeTxGroup = 0
+	b.lastEditKind = editNone
+}
+
+func (b *TextBuffer) logicalStepEnd(start int) int {
+	if start >= len(b.undoStack) {
+		return len(b.undoStack)
+	}
+	grp := b.undoStack[start].txGroup
+	if grp == 0 {
+		return start + 1
+	}
+	end := start + 1
+	for end < len(b.undoStack) && b.undoStack[end].txGroup == grp {
+		end++
+	}
+	return end
+}
+
+func (b *TextBuffer) trimUndoStack(protectGroup uint64) {
+	maxU := b.effectiveMaxUndo()
+	if maxU <= 0 {
+		if len(b.undoStack) > 0 {
+			clear(b.undoStack)
+			b.undoStack = b.undoStack[:0]
+		}
+		b.undoSteps = 0
+		b.undoUnits = 0
+		return
+	}
+	maxUnits := b.effectiveMaxUndoUnits()
+	drop := 0
+	for drop < len(b.undoStack) && (b.undoSteps > maxU || (b.undoUnits > maxUnits && b.undoSteps > 1)) {
+		if protectGroup != 0 && b.undoStack[drop].txGroup == protectGroup {
+			break
+		}
+		end := b.logicalStepEnd(drop)
+		if end >= len(b.undoStack) {
+			break
+		}
+		for k := drop; k < end; k++ {
+			b.undoUnits -= deltaUnits(b.undoStack[k])
+		}
+		drop = end
+		b.undoSteps--
+	}
+	if drop > 0 {
+		rem := len(b.undoStack) - drop
+		copy(b.undoStack, b.undoStack[drop:])
+		clear(b.undoStack[rem:])
+		b.undoStack = b.undoStack[:rem]
+	}
+	// Hard byte ceiling: if even a single logical step exceeds 4x budget, drop it
+	// so undo memory stays strictly bounded on pathological single-op pastes.
+	if b.undoSteps == 1 && b.undoUnits > maxUnits*4 && (protectGroup == 0 || b.undoStack[0].txGroup != protectGroup) {
+		clear(b.undoStack)
+		b.undoStack = b.undoStack[:0]
+		b.undoSteps = 0
+		b.undoUnits = 0
+	}
+}
+
+func (b *TextBuffer) flushOpenTransaction() uint64 {
+	if b.txDepth <= 0 {
+		return 0
+	}
+	grp := b.activeTxGroup
+	maxU := b.effectiveMaxUndo()
+	if maxU > 0 && len(b.txPending) > 0 {
+		b.undoStack = append(b.undoStack, b.txPending...)
+		b.undoUnits += b.txPendingUnits
+		b.undoSteps++
+		b.clearRedo()
+	}
+	if len(b.txPending) > 0 {
+		clear(b.txPending)
+		b.txPending = b.txPending[:0]
+	}
+	b.txPendingUnits = 0
+	b.txDepth = 0
+	b.activeTxGroup = 0
+	b.lastEditKind = editNone
+	return grp
 }
 
 func (b *TextBuffer) effectiveLineHeight() float32 {
@@ -480,20 +612,25 @@ func (b *TextBuffer) recordEditDelta(a, e int, ins []uint16, nextAnchor, nextCar
 		b.caret == b.lastEditCaret &&
 		len(b.undoStack) > 0 {
 		top := &b.undoStack[len(b.undoStack)-1]
+		maxCoalesce := b.maxCoalesceUnits()
 		if top.txGroup == 0 {
 			switch kind {
 			case editInsert:
-				if a == e && len(top.oldUnits) == 0 && a == top.pos+len(top.newUnits) {
+				if a == e && len(top.oldUnits) == 0 && a == top.pos+len(top.newUnits) &&
+					len(top.newUnits)+len(ins) <= maxCoalesce {
 					top.newUnits = append(top.newUnits, ins...)
 					top.nextAnchor = nextAnchor
 					top.nextCaret = nextCaret
 					top.nextAffinity = nextAff
-					b.redoStack = b.redoStack[:0]
+					b.undoUnits += len(ins)
+					b.clearRedo()
+					b.trimUndoStack(0)
 					b.lastEditKind = kind
 					return
 				}
 			case editBackspace:
-				if len(ins) == 0 && len(top.newUnits) == 0 && e == top.pos && a < e {
+				if len(ins) == 0 && len(top.newUnits) == 0 && e == top.pos && a < e &&
+					len(top.oldUnits)+(e-a) <= maxCoalesce {
 					delLen := e - a
 					oldLen := len(top.oldUnits)
 					if cap(top.oldUnits) < oldLen+delLen {
@@ -510,17 +647,23 @@ func (b *TextBuffer) recordEditDelta(a, e int, ins []uint16, nextAnchor, nextCar
 					top.nextAnchor = nextAnchor
 					top.nextCaret = nextCaret
 					top.nextAffinity = nextAff
-					b.redoStack = b.redoStack[:0]
+					b.undoUnits += delLen
+					b.clearRedo()
+					b.trimUndoStack(0)
 					b.lastEditKind = kind
 					return
 				}
 			case editDelete:
-				if len(ins) == 0 && len(top.newUnits) == 0 && a == top.pos && a < e {
+				if len(ins) == 0 && len(top.newUnits) == 0 && a == top.pos && a < e &&
+					len(top.oldUnits)+(e-a) <= maxCoalesce {
+					delLen := e - a
 					top.oldUnits = append(top.oldUnits, b.units[a:e]...)
 					top.nextAnchor = nextAnchor
 					top.nextCaret = nextCaret
 					top.nextAffinity = nextAff
-					b.redoStack = b.redoStack[:0]
+					b.undoUnits += delLen
+					b.clearRedo()
+					b.trimUndoStack(0)
 					b.lastEditKind = kind
 					return
 				}
@@ -555,18 +698,16 @@ func (b *TextBuffer) pushUndo(d undoDelta) {
 	if maxU <= 0 {
 		return
 	}
+	b.clearRedo()
 	if b.txDepth > 0 {
 		b.txPending = append(b.txPending, d)
+		b.txPendingUnits += deltaUnits(d)
 		return
 	}
 	b.undoStack = append(b.undoStack, d)
-	if len(b.undoStack) > maxU {
-		drop := len(b.undoStack) - maxU
-		copy(b.undoStack, b.undoStack[drop:])
-		clear(b.undoStack[maxU:])
-		b.undoStack = b.undoStack[:maxU]
-	}
-	b.redoStack = b.redoStack[:0]
+	b.undoUnits += deltaUnits(d)
+	b.undoSteps++
+	b.trimUndoStack(0)
 }
 
 // BeginTransaction groups subsequent edits into a single undo entry until a
@@ -579,7 +720,11 @@ func (b *TextBuffer) BeginTransaction() {
 			b.txSeq = 1
 		}
 		b.activeTxGroup = b.txSeq
-		b.txPending = b.txPending[:0]
+		if len(b.txPending) > 0 {
+			clear(b.txPending)
+			b.txPending = b.txPending[:0]
+		}
+		b.txPendingUnits = 0
 		b.lastEditKind = editNone
 	}
 }
@@ -598,18 +743,19 @@ func (b *TextBuffer) CommitHistory() {
 		b.txDepth--
 		if b.txDepth == 0 {
 			maxU := b.effectiveMaxUndo()
+			grp := b.activeTxGroup
 			if maxU > 0 && len(b.txPending) > 0 {
 				b.undoStack = append(b.undoStack, b.txPending...)
-				if len(b.undoStack) > maxU && len(b.txPending) < maxU {
-					drop := len(b.undoStack) - maxU
-					copy(b.undoStack, b.undoStack[drop:])
-					clear(b.undoStack[maxU:])
-					b.undoStack = b.undoStack[:maxU]
-				}
-				b.redoStack = b.redoStack[:0]
+				b.undoUnits += b.txPendingUnits
+				b.undoSteps++
+				b.clearRedo()
+				b.trimUndoStack(grp)
 			}
-			clear(b.txPending)
-			b.txPending = b.txPending[:0]
+			if len(b.txPending) > 0 {
+				clear(b.txPending)
+				b.txPending = b.txPending[:0]
+			}
+			b.txPendingUnits = 0
 			b.activeTxGroup = 0
 			b.lastEditKind = editNone
 		}
@@ -626,34 +772,51 @@ func (b *TextBuffer) CanRedo() bool { return len(b.redoStack) > 0 }
 
 // Undo reverts the most recent edit or transaction.
 func (b *TextBuffer) Undo() bool {
-	if b.ReadOnly || len(b.undoStack) == 0 {
+	if b.ReadOnly {
+		return false
+	}
+	if len(b.undoStack) == 0 && (b.txDepth == 0 || len(b.txPending) == 0) {
 		return false
 	}
 	if b.txDepth > 0 {
-		maxU := b.effectiveMaxUndo()
-		if maxU > 0 && len(b.txPending) > 0 {
-			b.undoStack = append(b.undoStack, b.txPending...)
-		}
-		clear(b.txPending)
-		b.txPending = b.txPending[:0]
-		b.txDepth = 0
-		b.activeTxGroup = 0
+		b.flushOpenTransaction()
+	}
+	if len(b.undoStack) == 0 {
+		return false
 	}
 	grp := b.undoStack[len(b.undoStack)-1].txGroup
+	applied := false
 	for len(b.undoStack) > 0 {
 		top := b.undoStack[len(b.undoStack)-1]
 		if grp != 0 && top.txGroup != grp {
 			break
 		}
+		a, e := top.pos, top.pos+len(top.newUnits)
+		if a < 0 || e < a || e > len(b.units) {
+			b.clearHistory()
+			if applied {
+				b.publish(true)
+			}
+			return applied
+		}
+		du := deltaUnits(top)
 		b.undoStack[len(b.undoStack)-1] = undoDelta{}
 		b.undoStack = b.undoStack[:len(b.undoStack)-1]
+		b.undoUnits -= du
 		b.redoStack = append(b.redoStack, top)
-		b.applySplice(top.pos, top.pos+len(top.newUnits), top.oldUnits, nil, "")
+		b.redoUnits += du
+		applied = true
+		b.applySplice(a, e, top.oldUnits, nil, "")
 		b.anchor = b.clamp(top.prevAnchor)
 		b.caret = b.clamp(top.prevCaret)
 		b.affinity = top.prevAffinity
 		if grp == 0 {
 			break
+		}
+	}
+	if applied {
+		if b.undoSteps > 0 {
+			b.undoSteps--
 		}
 	}
 	b.hasMarked = false
@@ -672,31 +835,53 @@ func (b *TextBuffer) Redo() bool {
 		return false
 	}
 	if b.txDepth > 0 {
-		maxU := b.effectiveMaxUndo()
-		if maxU > 0 && len(b.txPending) > 0 {
-			b.undoStack = append(b.undoStack, b.txPending...)
+		if len(b.txPending) > 0 {
+			grp := b.flushOpenTransaction()
+			b.trimUndoStack(grp)
+			return false
 		}
-		clear(b.txPending)
-		b.txPending = b.txPending[:0]
 		b.txDepth = 0
 		b.activeTxGroup = 0
 	}
+	if len(b.redoStack) == 0 {
+		return false
+	}
 	grp := b.redoStack[len(b.redoStack)-1].txGroup
+	applied := false
+	maxU := b.effectiveMaxUndo()
 	for len(b.redoStack) > 0 {
 		top := b.redoStack[len(b.redoStack)-1]
 		if grp != 0 && top.txGroup != grp {
 			break
 		}
+		a, e := top.pos, top.pos+len(top.oldUnits)
+		if a < 0 || e < a || e > len(b.units) {
+			b.clearHistory()
+			if applied {
+				b.publish(true)
+			}
+			return applied
+		}
+		du := deltaUnits(top)
 		b.redoStack[len(b.redoStack)-1] = undoDelta{}
 		b.redoStack = b.redoStack[:len(b.redoStack)-1]
-		b.pushUndoRaw(top)
-		b.applySplice(top.pos, top.pos+len(top.oldUnits), top.newUnits, nil, "")
+		b.redoUnits -= du
+		if maxU > 0 {
+			b.undoStack = append(b.undoStack, top)
+			b.undoUnits += du
+		}
+		applied = true
+		b.applySplice(a, e, top.newUnits, nil, "")
 		b.anchor = b.clamp(top.nextAnchor)
 		b.caret = b.clamp(top.nextCaret)
 		b.affinity = top.nextAffinity
 		if grp == 0 {
 			break
 		}
+	}
+	if applied && maxU > 0 {
+		b.undoSteps++
+		b.trimUndoStack(grp)
 	}
 	b.hasMarked = false
 	b.marked = input.TextRange{}
@@ -706,20 +891,6 @@ func (b *TextBuffer) Redo() bool {
 	b.lastEditKind = editNone
 	b.publish(true)
 	return true
-}
-
-func (b *TextBuffer) pushUndoRaw(d undoDelta) {
-	maxU := b.effectiveMaxUndo()
-	if maxU <= 0 {
-		return
-	}
-	b.undoStack = append(b.undoStack, d)
-	if len(b.undoStack) > maxU {
-		drop := len(b.undoStack) - maxU
-		copy(b.undoStack, b.undoStack[drop:])
-		clear(b.undoStack[maxU:])
-		b.undoStack = b.undoStack[:maxU]
-	}
 }
 
 func (b *TextBuffer) publish(notify bool) {
@@ -790,7 +961,7 @@ func (b *TextBuffer) SyncFromState(placeholder string) {
 				b.clearPreMark()
 				b.hasPreferredX = false
 				b.preferredCol = -1
-				b.lastEditKind = editNone
+				b.clearHistory()
 				b.lastSynced = ext
 				b.hasSynced = true
 			}
@@ -832,7 +1003,7 @@ func (b *TextBuffer) SetTextSilent(v string) {
 	b.clearPreMark()
 	b.hasPreferredX = false
 	b.preferredCol = -1
-	b.lastEditKind = editNone
+	b.clearHistory()
 	b.publish(false)
 }
 
@@ -857,15 +1028,7 @@ func (b *TextBuffer) SetText(v string) {
 	b.clearPreMark()
 	b.hasPreferredX = false
 	b.preferredCol = -1
-	clear(b.undoStack)
-	b.undoStack = b.undoStack[:0]
-	clear(b.redoStack)
-	b.redoStack = b.redoStack[:0]
-	clear(b.txPending)
-	b.txPending = b.txPending[:0]
-	b.txDepth = 0
-	b.activeTxGroup = 0
-	b.lastEditKind = editNone
+	b.clearHistory()
 	b.publish(true)
 }
 
@@ -889,15 +1052,7 @@ func (b *TextBuffer) Clear() {
 	b.clearPreMark()
 	b.hasPreferredX = false
 	b.preferredCol = -1
-	clear(b.undoStack)
-	b.undoStack = b.undoStack[:0]
-	clear(b.redoStack)
-	b.redoStack = b.redoStack[:0]
-	clear(b.txPending)
-	b.txPending = b.txPending[:0]
-	b.txDepth = 0
-	b.activeTxGroup = 0
-	b.lastEditKind = editNone
+	b.clearHistory()
 	b.publish(true)
 }
 

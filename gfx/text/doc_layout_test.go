@@ -793,3 +793,236 @@ func TestDocLayoutStylerReentrantSystemCalls(t *testing.T) {
 		t.Fatal("expected ParagraphStyler to be invoked")
 	}
 }
+
+func TestSourceMultiConsumerDirtyRingAndOverflow(t *testing.T) {
+	t.Parallel()
+	sys := newSystem()
+	defer sys.closeEngine()
+
+	var sb strings.Builder
+	for i := range 20 {
+		if i > 0 {
+			sb.WriteByte('\n')
+		}
+		fmt.Fprintf(&sb, "Para %02d: multi-consumer source sync check", i)
+	}
+	src := NewSource(sb.String())
+	p := Params{Style: Style{Size: 14}, Width: 360}
+	dl1 := NewDocLayout(sys, p, src)
+	dl2 := NewDocLayout(sys, p, src)
+	dl1.EnsureWindow(0, 400)
+	dl2.EnsureWindow(0, 400)
+
+	dl1Gen0 := dl1.ParagraphGen(0)
+	dl2Gen0 := dl2.ParagraphGen(0)
+	dl2Gen5 := dl2.ParagraphGen(5)
+
+	// Edit 1: split paragraph 2 -> 21 paragraphs.
+	b2, _ := src.ParagraphByteRange(2)
+	src.Edit(b2+5, 0, "\ninserted")
+	// Legacy ConsumeDirtyRange must NOT disturb multi-consumer DocLayouts.
+	if sp, oe, ne, ok := src.ConsumeDirtyRange(); !ok || sp != 2 || oe != 3 || ne != 4 {
+		t.Fatalf("ConsumeDirtyRange = (%d,%d,%d,%v), want (2,3,4,true)", sp, oe, ne, ok)
+	}
+	// dl1 syncs edit 1 incrementally.
+	sp1, oe1, ne1, ch1 := dl1.SyncSourceDelta()
+	if !ch1 || sp1 != 2 || oe1 != 3 || ne1 != 4 {
+		t.Fatalf("dl1 SyncSourceDelta = (%d,%d,%d,%v), want (2,3,4,true)", sp1, oe1, ne1, ch1)
+	}
+	if dl1.ParagraphGen(0) != dl1Gen0 {
+		t.Fatal("dl1 lost unaffected para 0 shape (fell back to full rebuild)")
+	}
+
+	// Edit 2: modify paragraph 1 (no para count change).
+	b1, _ := src.ParagraphByteRange(1)
+	src.Edit(b1+5, 0, " edited")
+
+	// dl2 still at original version: must coalesce edits 1+2 incrementally without full rebuild!
+	sp2, oe2, ne2, ch2 := dl2.SyncSourceDelta()
+	if !ch2 || sp2 != 1 || oe2 != 3 || ne2 != 4 {
+		t.Fatalf("dl2 coalesced SyncSourceDelta = (%d,%d,%d,%v), want (1,3,4,true)", sp2, oe2, ne2, ch2)
+	}
+	if dl2.ParagraphGen(0) != dl2Gen0 || dl2.ParagraphGen(6) != dl2Gen5 {
+		t.Fatalf("dl2 fell back to full rebuild instead of incremental splice: gen0=%d(want %d) gen6=%d(want %d)",
+			dl2.ParagraphGen(0), dl2Gen0, dl2.ParagraphGen(6), dl2Gen5)
+	}
+
+	// dl1 syncs edit 2 incrementally.
+	sp1, oe1, ne1, ch1 = dl1.SyncSourceDelta()
+	if !ch1 || sp1 != 1 || oe1 != 2 || ne1 != 2 {
+		t.Fatalf("dl1 second SyncSourceDelta = (%d,%d,%d,%v), want (1,2,2,true)", sp1, oe1, ne1, ch1)
+	}
+	if dl1.ParagraphCount() != src.ParagraphCount() || dl2.ParagraphCount() != src.ParagraphCount() {
+		t.Fatalf("para count drift: src=%d dl1=%d dl2=%d", src.ParagraphCount(), dl1.ParagraphCount(), dl2.ParagraphCount())
+	}
+
+	// Overflow edit ring (> sourceEditRingSize edits) -> DirtyRangeSince returns ok=false,
+	// and SyncSourceDelta falls back cleanly to initFromSource.
+	oldVer := dl2.Version()
+	for i := 0; i < sourceEditRingSize+10; i++ {
+		src.Edit(0, 0, "a")
+	}
+	if _, _, _, ok := src.DirtyRangeSince(oldVer); ok {
+		t.Fatal("expected DirtyRangeSince to return ok=false after ring overflow")
+	}
+	if _, _, _, changed := dl2.SyncSourceDelta(); !changed {
+		t.Fatal("expected SyncSourceDelta to rebuild after ring overflow")
+	}
+	if dl2.Version() != src.Version() || dl2.ParagraphCount() != src.ParagraphCount() {
+		t.Fatalf("post-overflow sync mismatch: ver=%d/%d paras=%d/%d", dl2.Version(), src.Version(), dl2.ParagraphCount(), src.ParagraphCount())
+	}
+}
+
+func TestDocLayoutSetParamsAfterEditNoDoubleSplice(t *testing.T) {
+	t.Parallel()
+	sys := newSystem()
+	defer sys.closeEngine()
+
+	// Exact TXTCORE-01 single-frame trigger (ui/layout_intrinsic.go:454-457, 536-542):
+	// Source edit splits paragraphs -> SetParams re-estimates -> EnsureWindow must NOT double-splice.
+	src := NewSource("para0\npara1\npara2\npara3")
+	dl := NewDocLayout(sys, Params{Style: Style{Size: 14}, Width: 240}, src)
+	dl.EnsureWindow(0, 300)
+
+	b1, _ := src.ParagraphByteRange(1)
+	src.Edit(b1+2, 0, "\nsplitA\nsplitB") // 4 -> 6 paragraphs
+	dl.SetParams(Params{Style: Style{Size: 15}, Width: 300})
+	dl.EnsureWindow(0, 600)
+	if dl.ParagraphCount() != 6 {
+		t.Fatalf("double-splice on split: ParagraphCount=%d, want 6", dl.ParagraphCount())
+	}
+	if _, _, _, changed := dl.SyncSourceDelta(); changed {
+		t.Fatal("expected SyncSourceDelta changed=false after SetParams synced version")
+	}
+
+	// Same scenario with paragraph merge/deletion (6 -> 2 paragraphs: merge paras 0..4, keep para 5).
+	b1Start, _ := src.ParagraphByteRange(1)
+	_, b4End := src.ParagraphByteRange(4)
+	src.Edit(b1Start-1, b4End-(b1Start-1), " ") // deletes '\n'+para1..para4 -> 2 paragraphs total
+	if src.ParagraphCount() != 2 {
+		t.Fatalf("expected 2 paragraphs after merge, got %d", src.ParagraphCount())
+	}
+	dl.SetParams(Params{Style: Style{Size: 16}, Width: 320})
+	dl.EnsureWindow(0, 600)
+	if dl.ParagraphCount() != 2 {
+		t.Fatalf("double-splice on merge: ParagraphCount=%d, want 2", dl.ParagraphCount())
+	}
+	if pi, _ := dl.LineAt(src.RuneLen()); pi != 1 {
+		t.Fatalf("LineAt(end) = para %d, want 1", pi)
+	}
+
+	// No-op SetSource(sameSrc) must NOT discard pending incremental edits.
+	dl.EnsureWindow(0, 600)
+	gen0 := dl.ParagraphGen(0)
+	bLast, _ := src.ParagraphByteRange(src.ParagraphCount() - 1)
+	src.Edit(bLast, 0, "tail ")
+	dl.SetSource(src)
+	if dl.Version() == src.Version() {
+		t.Fatal("no-op SetSource unexpectedly reset version")
+	}
+	dl.SyncSource()
+	if dl.ParagraphGen(0) != gen0 {
+		t.Fatal("no-op SetSource forced full rebuild instead of incremental sync")
+	}
+}
+
+func TestDocLayoutUnsyncedQueriesGrowShrinkAndReadOnlyCachedSize(t *testing.T) {
+	t.Parallel()
+	sys := newSystem()
+	defer sys.closeEngine()
+
+	// Grow without calling SyncSource first: CachedSize/TotalHeight must stay read-only,
+	// while ensurePara/LineAt/CaretAt/PositionAt/AppendSelection/ParagraphLines must not panic.
+	makeBase := func(n int) (*Source, *DocLayout) {
+		var sb strings.Builder
+		for i := range n {
+			if i > 0 {
+				sb.WriteByte('\n')
+			}
+			fmt.Fprintf(&sb, "Paragraph %02d sample text", i)
+		}
+		src := NewSource(sb.String())
+		dl := NewDocLayout(sys, Params{Style: Style{Size: 14}, Width: 300}, src)
+		dl.EnsureWindow(0, 1000)
+		return src, dl
+	}
+
+	// 1. Read-only CachedSize / TotalHeight contract.
+	srcRO, dlRO := makeBase(4)
+	cw, ch := dlRO.CachedSize()
+	th := dlRO.TotalHeight()
+	verBefore := dlRO.Version()
+	opsBefore := dlRO.ShapeOps()
+	srcRO.Edit(srcRO.ByteLen(), 0, "\nextra1\nextra2\nextra3")
+	if cw2, ch2 := dlRO.CachedSize(); cw2 != cw || ch2 != ch {
+		t.Fatalf("CachedSize mutated before SyncSource: (%v,%v) -> (%v,%v)", cw, ch, cw2, ch2)
+	}
+	if th2 := dlRO.TotalHeight(); th2 != th {
+		t.Fatalf("TotalHeight mutated before SyncSource: %v -> %v", th, th2)
+	}
+	if dlRO.Version() != verBefore || dlRO.ShapeOps() != opsBefore {
+		t.Fatalf("CachedSize/TotalHeight synced or shaped: ver %d->%d ops %d->%d", verBefore, dlRO.Version(), opsBefore, dlRO.ShapeOps())
+	}
+
+	// 2. Unsynced grow queries.
+	grow := func() (*Source, *DocLayout) {
+		s, d := makeBase(3)
+		s.Edit(s.ByteLen(), 0, "\nnew3\nnew4\nnew5\nnew6")
+		return s, d
+	}
+	if s, d := grow(); true {
+		if pi, li := d.LineAt(s.RuneLen()); pi != 6 || li < 0 {
+			t.Fatalf("unsynced grow LineAt(end) = (%d,%d), want para 6", pi, li)
+		}
+	}
+	if s, d := grow(); true {
+		if _, _, h := d.CaretAt(CaretPosition{Index: s.RuneLen()}); h <= 0 {
+			t.Fatalf("unsynced grow CaretAt(end) height = %v, want > 0", h)
+		}
+	}
+	if s, d := grow(); true {
+		if rects := d.AppendSelection(nil, 0, s.RuneLen(), 0, 0); len(rects) < 7 {
+			t.Fatalf("unsynced grow AppendSelection rects = %d, want >= 7", len(rects))
+		}
+	}
+	if _, d := grow(); true {
+		if lines := d.ParagraphLines(6); len(lines) == 0 {
+			t.Fatal("unsynced grow ParagraphLines(6) returned empty")
+		}
+	}
+
+	// 3. Unsynced shrink queries.
+	shrink := func() (*Source, *DocLayout, float32) {
+		s, d := makeBase(10)
+		oldH := d.TotalHeight()
+		b2, _ := s.ParagraphByteRange(2)
+		s.Edit(b2-1, s.ByteLen()-(b2-1), "") // shrink 10 -> 2 paragraphs
+		return s, d, oldH
+	}
+	if _, d, oldH := shrink(); true {
+		pos := d.PositionAt(10, oldH-1)
+		if pos.Index < 0 || pos.Index > d.Source().RuneLen() {
+			t.Fatalf("unsynced shrink PositionAt out of range: %+v", pos)
+		}
+	}
+	if _, d, _ := shrink(); true {
+		if lines := d.ParagraphLines(8); lines != nil {
+			t.Fatalf("unsynced shrink ParagraphLines(8) = %d lines, want nil", len(lines))
+		}
+	}
+	if s, d, _ := shrink(); true {
+		if pi, li := d.LineAt(s.RuneLen()); pi != 1 || li < 0 {
+			t.Fatalf("unsynced shrink LineAt(end) = (%d,%d), want para 1", pi, li)
+		}
+	}
+	if s, d, _ := shrink(); true {
+		if _, _, h := d.CaretAt(CaretPosition{Index: s.RuneLen()}); h <= 0 {
+			t.Fatalf("unsynced shrink CaretAt(end) height = %v, want > 0", h)
+		}
+	}
+	if s, d, _ := shrink(); true {
+		if rects := d.AppendSelection(nil, 0, s.RuneLen(), 0, 0); len(rects) < 2 {
+			t.Fatalf("unsynced shrink AppendSelection rects = %d, want >= 2", len(rects))
+		}
+	}
+}
