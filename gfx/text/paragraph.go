@@ -52,7 +52,7 @@ func (s *System) breakLines(text []rune, style Style, spans []Span, width, inden
 		for _, l := range lines {
 			if c := softBreak(l, text); c >= 0 && hy != nil && hy.lineWidth(l, text, c) > limit+1e-3 {
 				narrow := e.shape(text[l.start:l.end], style, spansIn(spans, l.start, l.end), max(limit-hy.width(c), 1), rtl, wholeWords)
-				if len(narrow) > 0 && narrow[0].end != l.end && hy.opportunity(text, l.start+narrow[0].end) {
+				if len(narrow) > 0 && narrow[0].end > 0 && narrow[0].end != l.end-l.start && hy.opportunity(text, l.start+narrow[0].end) {
 					narrow = offsetLinesCopy(narrow[:1], l.start)
 					out = append(out, narrow[0])
 					break
@@ -333,6 +333,19 @@ func (h *hyphens) lineWidth(l shapedLine, text []rune, c int) float32 {
 // rtl is the paragraph's direction, whose end a hyphen goes to when the
 // engine gave its soft hyphen no glyph.
 func (h *hyphens) place(l shapedLine, text []rune, broken, rtl bool) shapedLine {
+	cloned := false
+	cloneLine := func() {
+		if cloned {
+			return
+		}
+		cloned = true
+		runs := make([]shapedRun, len(l.runs))
+		for i, r := range l.runs {
+			r.glyphs = slices.Clone(r.glyphs)
+			runs[i] = r
+		}
+		l.runs = runs
+	}
 	placed := false
 	for ri := range l.runs {
 		gs := l.runs[ri].glyphs
@@ -340,6 +353,10 @@ func (h *hyphens) place(l shapedLine, text []rune, broken, rtl bool) shapedLine 
 			c := gs[j].Cluster
 			if c < 0 || c >= len(text) || text[c] != softHyphen {
 				continue
+			}
+			if !cloned {
+				cloneLine()
+				gs = l.runs[ri].glyphs
 			}
 			// Its cluster's glyphs, as the empty glyph and the hyphen Pango
 			// gives one it breaks at.
@@ -379,6 +396,7 @@ func (h *hyphens) place(l shapedLine, text []rune, broken, rtl bool) shapedLine 
 		}
 	}
 	if broken && !placed && len(l.runs) > 0 {
+		cloneLine()
 		// The engine left the soft hyphen ending the line out, as a
 		// character nothing shows: its hyphen ends the line.
 		c := l.end - 1

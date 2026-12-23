@@ -445,3 +445,134 @@ func TestBalance(t *testing.T) {
 		t.Errorf("without a width, %d lines", len(l.Lines))
 	}
 }
+
+// TXTCORE-07: verify breakLines compares narrow[0].end against the relative
+// length (l.end - l.start) rather than absolute l.end, preventing O(N^2)
+// re-shaping, skipped span padding, and silent tail drops when narrow[0].end == 0,
+// and verify hy.place never mutates caller-owned cached shapedLine slices.
+func TestBreakLinesSoftHyphenRelativeEndAndImmutability(t *testing.T) {
+	t.Parallel()
+	// 1. Multi-line paragraph where every line ends in an overflowing soft hyphen
+	// with no earlier break: narrow returns narrow[0].end == l.end-l.start.
+	// With the old bug (narrow[0].end != l.end), line 1+ broke out of the inner
+	// loop on every line, causing O(N^2) re-shaping and skipping padding checks.
+	s := breakSystem(0)
+	e := s.eng.(*breakEngine)
+	text := strings.Repeat("aaaa\u00AD", 30) + "bb"
+	e.shaped = 0
+	// Width 45: each "aaaa\u00AD" is 40 without hyphen and 50 with hyphen;
+	// narrow(35) breaks inside "aaaa" if wholeWords=false, or keeps "aaaa\u00AD"
+	// whole when we test an engine returning narrow[0].end == l.end-l.start.
+	l := s.Layout(Params{Text: text, Style: Style{Size: 10}, Width: 45})
+	if len(l.Lines) != 31 {
+		t.Fatalf("lines = %d, want 31", len(l.Lines))
+	}
+	if e.shaped > 3*len([]rune(text)) {
+		t.Fatalf("excessive re-shaping on overflowing soft hyphens: shaped %d runes for %d-rune text", e.shaped, len([]rune(text)))
+	}
+
+	// 2. Engine returning narrow[0].end == l.end-l.start (unshortenable word
+	// ending in soft hyphen) on lines with l.start > 0: must neither re-shape
+	// the tail O(N^2) nor skip span padding, and returning narrow[0].end == 0
+	// must never drop the rest of the paragraph.
+	runCustom := func(zeroOnNarrow bool) (*Layout, int) {
+		var shapedRunes int
+		sys := newSystem()
+		sys.eng = &softHyphenEdgeEngine{zeroOnNarrow: zeroOnNarrow, shaped: &shapedRunes}
+		lay := sys.Layout(Params{
+			Text:  "aaaa\u00ADbbbb\u00ADcccc\u00ADdddd\u00ADeeee\u00ADff",
+			Style: Style{Size: 10},
+			Width: 45,
+			Spans: []Span{{End: 10, PaddingX: 2}},
+		})
+		return lay, shapedRunes
+	}
+	lWhole, shapedWhole := runCustom(false)
+	if len(lWhole.Lines) != 6 || lineText(lWhole, 5) != "ff" {
+		t.Fatalf("unshortenable narrow: lines=%d last=%q, want 6 / %q", len(lWhole.Lines), lineText(lWhole, len(lWhole.Lines)-1), "ff")
+	}
+	if shapedWhole > 3*len(lWhole.Runes) {
+		t.Fatalf("unshortenable narrow O(N^2) re-shape: shaped %d runes for %d-rune text", shapedWhole, len(lWhole.Runes))
+	}
+	lZero, _ := runCustom(true)
+	if len(lZero.Lines) != 6 || lineText(lZero, 5) != "ff" {
+		t.Fatalf("zero narrow[0].end dropped paragraph tail: lines=%d last=%q", len(lZero.Lines), lineText(lZero, len(lZero.Lines)-1))
+	}
+
+	// 3. hy.place must not mutate the cached runs/glyphs backing slices passed in.
+	f := &Font{Size: 10}
+	origGlyphs := []Glyph{
+		{Font: f, ID: 'a', X: 0, Advance: 10, Cluster: 0},
+		{Font: f, ID: softHyphen, X: 10, Advance: 5, Cluster: 1},
+	}
+	cachedLine := shapedLine{
+		start: 0,
+		end:   2,
+		runs:  []shapedRun{{font: f, start: 0, end: 2, glyphs: origGlyphs}},
+	}
+	snapRun := slices.Clone(cachedLine.runs)
+	snapGlyphs := slices.Clone(origGlyphs)
+	hy := &hyphens{e: s.eng, style: Style{Size: 10}}
+	placed := hy.place(cachedLine, []rune("a\u00ADb"), true, false)
+	if len(placed.runs) != 1 || len(placed.runs[0].glyphs) != 2 || placed.runs[0].glyphs[1].ID != '-' {
+		t.Fatalf("placed hyphen unexpected: %+v", placed.runs)
+	}
+	if !slices.Equal(cachedLine.runs[0].glyphs, snapGlyphs) || len(cachedLine.runs) != len(snapRun) {
+		t.Fatalf("hy.place mutated input cached line slices in place: got %+v, want %+v", cachedLine.runs[0].glyphs, snapGlyphs)
+	}
+}
+
+type softHyphenEdgeEngine struct {
+	stubEngine
+	zeroOnNarrow bool
+	shaped       *int
+}
+
+func (e *softHyphenEdgeEngine) shape(text []rune, style Style, spans []Span, width float32, rtl, wholeWords bool) []shapedLine {
+	*e.shaped += len(text)
+	f := e.font(style)
+	if len(text) == 1 && text[0] == '-' {
+		return []shapedLine{{start: 0, end: 1, runs: []shapedRun{{font: f, start: 0, end: 1, glyphs: []Glyph{{Font: f, ID: '-', Advance: 10, Cluster: 0}}}}}}
+	}
+	if width > 0 && width <= 36 {
+		if e.zeroOnNarrow {
+			return []shapedLine{{start: 0, end: 0}}
+		}
+		// Cannot shorten a single 4-char word ending in soft hyphen; return whole line.
+		run := shapedRun{font: f, start: 0, end: len(text)}
+		var x float32
+		for i, r := range text {
+			adv := float32(10)
+			if r == softHyphen {
+				adv = 0
+			}
+			run.glyphs = append(run.glyphs, Glyph{Font: f, ID: uint32(r), X: x, Advance: adv, Cluster: i})
+			x += adv
+		}
+		return []shapedLine{{start: 0, end: len(text), runs: []shapedRun{run}}}
+	}
+	// Break after every soft hyphen.
+	var lines []shapedLine
+	for start := 0; start < len(text); {
+		end := start
+		for end < len(text) {
+			end++
+			if text[end-1] == softHyphen {
+				break
+			}
+		}
+		run := shapedRun{font: f, start: start, end: end}
+		var x float32
+		for i := start; i < end; i++ {
+			adv := float32(10)
+			if text[i] == softHyphen {
+				adv = 0
+			}
+			run.glyphs = append(run.glyphs, Glyph{Font: f, ID: uint32(text[i]), X: x, Advance: adv, Cluster: i})
+			x += adv
+		}
+		lines = append(lines, shapedLine{start: start, end: end, runs: []shapedRun{run}})
+		start = end
+	}
+	return lines
+}

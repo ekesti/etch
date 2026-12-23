@@ -70,5 +70,5 @@ windows:
 		return out
 	}
 	e.long = keepLongEntry(e.long, makeLongEntryOwned(out, text, spans, key), e.frame)
-	return out[:len(out):len(out)]
+	return e.cloneShapedLines(out)
 }

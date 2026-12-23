@@ -371,7 +371,11 @@ func visualStopsFullScan(l *Layout, li int) []caretStop {
 	for k := first; k < len(l.boundaries) && l.boundaries[k] <= line.End; k++ {
 		at := l.boundaries[k]
 		if !slices.ContainsFunc(stops, func(s caretStop) bool { return s.position.Index == at }) {
-			stops = append(stops, caretStop{CaretPosition{at, Downstream}, carets[at-line.Start], 0})
+			aff := Downstream
+			if at == line.End && line.End > line.Start {
+				aff = Upstream
+			}
+			stops = append(stops, caretStop{CaretPosition{at, aff}, carets[at-line.Start], 0})
 		}
 	}
 	if len(stops) == 0 {
@@ -436,5 +440,142 @@ func TestNextAndPrevGraphemeBoundaries(t *testing.T) {
 	}
 	if got := (&Layout{Runes: []rune("a\r\nb")}).NextGrapheme(1); got != 3 {
 		t.Fatalf("CRLF NextGrapheme(1) = %d, want 3", got)
+	}
+}
+
+func TestMoveCaretAcrossTrimmedWrapSpaceLTRAndRTL(t *testing.T) {
+	t.Parallel()
+	// LTR wrapped line with trimmed wrap space [2, 3).
+	ltr := &Layout{Runes: []rune("ab cd"), Lines: []Line{
+		{Start: 0, End: 3, Width: 20, Height: 20, Glyphs: []Glyph{{Advance: 10, Cluster: 0, Runes: 1}, {X: 10, Advance: 10, Cluster: 1, Runes: 1}}},
+		{Start: 3, End: 5, Y: 20, Width: 20, Height: 20, Glyphs: []Glyph{{Advance: 10, Cluster: 3, Runes: 1}, {X: 10, Advance: 10, Cluster: 4, Runes: 1}}},
+	}}
+	// Moving left from line 1 start must land on line 0 with Upstream affinity
+	// instead of returning {3, Downstream} and trapping the caret.
+	p := CaretPosition{Index: 3, Affinity: Downstream}
+	p = ltr.MoveCaret(p, -1)
+	if p != (CaretPosition{Index: 3, Affinity: Upstream}) {
+		t.Fatalf("LTR left across trimmed wrap space = %+v, want {3 Upstream}", p)
+	}
+	if li := ltr.CaretLine(p); li != 0 {
+		t.Fatalf("LTR CaretLine(%+v) = %d, want 0", p, li)
+	}
+	p = ltr.MoveCaret(p, -1)
+	if p != (CaretPosition{Index: 1, Affinity: Downstream}) {
+		t.Fatalf("LTR second left on line 0 = %+v, want {1 Downstream}", p)
+	}
+	p = ltr.MoveCaret(p, -1)
+	if p != (CaretPosition{Index: 0, Affinity: Downstream}) {
+		t.Fatalf("LTR third left to start = %+v, want {0 Downstream}", p)
+	}
+	// Moving right from line 0 end returns to line 1 start.
+	if r := ltr.MoveCaret(CaretPosition{Index: 3, Affinity: Upstream}, 1); r != (CaretPosition{Index: 3, Affinity: Downstream}) {
+		t.Fatalf("LTR right from {3 Upstream} = %+v, want {3 Downstream}", r)
+	}
+	// Multi-space trimmed wrap ("ab  cd").
+	multi := &Layout{Runes: []rune("ab  cd"), Lines: []Line{
+		{Start: 0, End: 4, Width: 20, Height: 20, Glyphs: []Glyph{{Advance: 10, Cluster: 0, Runes: 1}, {X: 10, Advance: 10, Cluster: 1, Runes: 1}}},
+		{Start: 4, End: 6, Y: 20, Width: 20, Height: 20, Glyphs: []Glyph{{Advance: 10, Cluster: 4, Runes: 1}, {X: 10, Advance: 10, Cluster: 5, Runes: 1}}},
+	}}
+	if mp := multi.MoveCaret(CaretPosition{Index: 4, Affinity: Downstream}, -1); mp != (CaretPosition{Index: 4, Affinity: Upstream}) {
+		t.Fatalf("LTR multi-space left = %+v, want {4 Upstream}", mp)
+	}
+
+	// RTL symmetric wrapped line with trimmed wrap space [2, 3).
+	rtl := &Layout{Runes: []rune("אב גד"), Lines: []Line{
+		{Start: 0, End: 3, Width: 20, Height: 20, RTL: true, Glyphs: []Glyph{
+			{X: 0, Advance: 10, Cluster: 1, Runes: 1, RTL: true},
+			{X: 10, Advance: 10, Cluster: 0, Runes: 1, RTL: true},
+		}},
+		{Start: 3, End: 5, Y: 20, Width: 20, Height: 20, RTL: true, Glyphs: []Glyph{
+			{X: 0, Advance: 10, Cluster: 4, Runes: 1, RTL: true},
+			{X: 10, Advance: 10, Cluster: 3, Runes: 1, RTL: true},
+		}},
+	}}
+	// Hit before trimmed space on RTL line 0 must still pick index 2.
+	if hit := rtl.PositionAt(0, 10); hit != (CaretPosition{Index: 2, Affinity: Upstream}) {
+		t.Fatalf("RTL hit before trimmed space = %+v, want {2 Upstream}", hit)
+	}
+	// Moving right (+1) from RTL line 1 start enters line 0 at {3, Upstream}.
+	rp := rtl.MoveCaret(CaretPosition{Index: 3, Affinity: Downstream}, 1)
+	if rp != (CaretPosition{Index: 3, Affinity: Upstream}) {
+		t.Fatalf("RTL right across trimmed wrap space = %+v, want {3 Upstream}", rp)
+	}
+	if li := rtl.CaretLine(rp); li != 0 {
+		t.Fatalf("RTL CaretLine(%+v) = %d, want 0", rp, li)
+	}
+	rp = rtl.MoveCaret(rp, 1)
+	if rp != (CaretPosition{Index: 1, Affinity: Downstream}) {
+		t.Fatalf("RTL second right on line 0 = %+v, want {1 Downstream}", rp)
+	}
+	rp = rtl.MoveCaret(rp, 1)
+	if rp != (CaretPosition{Index: 0, Affinity: Downstream}) {
+		t.Fatalf("RTL third right to start = %+v, want {0 Downstream}", rp)
+	}
+	// Moving left (-1) from RTL line 0 end enters line 1 start.
+	if back := rtl.MoveCaret(CaretPosition{Index: 3, Affinity: Upstream}, -1); back != (CaretPosition{Index: 3, Affinity: Downstream}) {
+		t.Fatalf("RTL left from {3 Upstream} = %+v, want {3 Downstream}", back)
+	}
+}
+
+func TestSelectionRangesWrappedSpacesAndZeroWidth(t *testing.T) {
+	t.Parallel()
+	// LTR soft wrap with trimmed wrap space [2, 3).
+	ltr := &Layout{Runes: []rune("ab cd"), Lines: []Line{
+		{Start: 0, End: 3, Width: 20, Height: 20, Glyphs: []Glyph{{Advance: 10, Cluster: 0, Runes: 1}, {X: 10, Advance: 10, Cluster: 1, Runes: 1}}},
+		{Start: 3, End: 5, Y: 20, Width: 20, Height: 20, Glyphs: []Glyph{{Advance: 10, Cluster: 3, Runes: 1}, {X: 10, Advance: 10, Cluster: 4, Runes: 1}}},
+	}}
+	// Multi-line selection must include the wrapped space [2, 3).
+	if got := ltr.SelectionRanges(CaretPosition{0, Downstream}, CaretPosition{5, Upstream}); !slices.Equal(got, []Range{{0, 5}}) {
+		t.Fatalf("LTR multi-line selection = %v, want [{0 5}]", got)
+	}
+	if got := ltr.SelectionRanges(CaretPosition{2, Upstream}, CaretPosition{4, Upstream}); !slices.Equal(got, []Range{{2, 4}}) {
+		t.Fatalf("LTR selection starting before trimmed space = %v, want [{2 4}]", got)
+	}
+	// Same-line selection ending at the trimmed space edge must NOT pull in [2, 3).
+	if got := ltr.SelectionRanges(CaretPosition{0, Downstream}, CaretPosition{2, Upstream}); !slices.Equal(got, []Range{{0, 2}}) {
+		t.Fatalf("LTR same-line selection = %v, want [{0 2}]", got)
+	}
+	// Empty selection at trimmed space edge must stay empty.
+	if got := ltr.SelectionRanges(CaretPosition{2, Upstream}, CaretPosition{2, Upstream}); len(got) != 0 {
+		t.Fatalf("LTR empty selection = %v, want empty", got)
+	}
+
+	// RTL soft wrap with trimmed wrap space [2, 3).
+	rtl := &Layout{Runes: []rune("אב גד"), Lines: []Line{
+		{Start: 0, End: 3, Width: 20, Height: 20, RTL: true, Glyphs: []Glyph{
+			{X: 0, Advance: 10, Cluster: 1, Runes: 1, RTL: true},
+			{X: 10, Advance: 10, Cluster: 0, Runes: 1, RTL: true},
+		}},
+		{Start: 3, End: 5, Y: 20, Width: 20, Height: 20, RTL: true, Glyphs: []Glyph{
+			{X: 0, Advance: 10, Cluster: 4, Runes: 1, RTL: true},
+			{X: 10, Advance: 10, Cluster: 3, Runes: 1, RTL: true},
+		}},
+	}}
+	if got := rtl.SelectionRanges(CaretPosition{0, Downstream}, CaretPosition{5, Upstream}); !slices.Equal(got, []Range{{0, 5}}) {
+		t.Fatalf("RTL multi-line selection = %v, want [{0 5}]", got)
+	}
+	if got := rtl.SelectionRanges(CaretPosition{0, Downstream}, CaretPosition{2, Upstream}); !slices.Equal(got, []Range{{0, 2}}) {
+		t.Fatalf("RTL same-line selection = %v, want [{0 2}]", got)
+	}
+
+	// Zero-width interior grapheme (U+200B) is included when strictly inside
+	// the visual span, and excluded on boundary/empty selections.
+	zw := &Layout{Runes: []rune("ab\u200Bcd"), Lines: []Line{
+		{Start: 0, End: 5, Width: 40, Height: 20, Glyphs: []Glyph{
+			{X: 0, Advance: 10, Cluster: 0, Runes: 1},
+			{X: 10, Advance: 10, Cluster: 1, Runes: 1},
+			{X: 20, Advance: 10, Cluster: 3, Runes: 1},
+			{X: 30, Advance: 10, Cluster: 4, Runes: 1},
+		}},
+	}}
+	if got := zw.SelectionRanges(CaretPosition{0, Downstream}, CaretPosition{5, Upstream}); !slices.Equal(got, []Range{{0, 5}}) {
+		t.Fatalf("interior zero-width selection = %v, want [{0 5}]", got)
+	}
+	if got := zw.SelectionRanges(CaretPosition{0, Downstream}, CaretPosition{2, Upstream}); !slices.Equal(got, []Range{{0, 2}}) {
+		t.Fatalf("boundary zero-width selection = %v, want [{0 2}]", got)
+	}
+	if got := zw.SelectionRanges(CaretPosition{2, Downstream}, CaretPosition{2, Downstream}); len(got) != 0 {
+		t.Fatalf("empty zero-width selection = %v, want empty", got)
 	}
 }

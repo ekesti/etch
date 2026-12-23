@@ -129,7 +129,11 @@ func (l *Layout) visualStopsLocked(li int) []caretStop {
 	for k := firstBound; k < len(l.boundaries) && l.boundaries[k] <= line.End; k++ {
 		at := l.boundaries[k]
 		if marks[at-line.Start]&markSeen == 0 {
-			stops = append(stops, caretStop{CaretPosition{at, Downstream}, carets[at-line.Start], 0})
+			aff := Downstream
+			if at == line.End && line.End > line.Start {
+				aff = Upstream
+			}
+			stops = append(stops, caretStop{CaretPosition{at, aff}, carets[at-line.Start], 0})
 		}
 	}
 	if len(stops) == 0 {
@@ -312,18 +316,52 @@ func (l *Layout) SelectionRanges(a, b CaretPosition) []Range {
 				}
 			}
 		}
-		l.visualStops(li)
-		first, _ := slices.BinarySearch(l.boundaries, line.Start)
-		for k := first; k+1 < len(l.boundaries) && l.boundaries[k] < line.End; k++ {
-			start, end := l.boundaries[k], l.boundaries[k+1]
-			if start < line.Start || end > line.End {
-				continue
+		mu := l.lazyLocker()
+		mu.Lock()
+		l.visualStopsLocked(li)
+		ed := line.edit
+		bounds := l.boundaries
+		carets := ed.carets
+		upstream := ed.upstream
+		mu.Unlock()
+		if len(carets) > 0 && len(upstream) > 0 {
+			first, _ := slices.BinarySearch(bounds, line.Start)
+			last := first
+			for last+1 < len(bounds) && bounds[last] < line.End {
+				last++
 			}
-			x0, _, _ := l.CaretAt(CaretPosition{start, Downstream})
-			x1, _, _ := l.CaretAt(CaretPosition{end, Upstream})
-			left, right := min(x0, x1), max(x0, x1)
-			if right > left && left >= lo-0.01 && right <= hi+0.01 {
-				ranges = append(ranges, Range{start, end})
+			// Include trailing zero-width graphemes (e.g. trimmed wrap spaces)
+			// only when the selection spans past line.End onto a following line.
+			trailStart := line.End
+			if li < bi {
+				for k := last - 1; k >= first; k-- {
+					start, end := bounds[k], bounds[k+1]
+					if start < line.Start || end > line.End {
+						break
+					}
+					x0 := carets[max(0, min(start-line.Start, len(carets)-1))]
+					x1 := upstream[max(0, min(end-line.Start, len(upstream)-1))]
+					if x0 != x1 || x0 < lo-0.01 || x0 > hi+0.01 {
+						break
+					}
+					trailStart = start
+				}
+			}
+			for k := first; k < last; k++ {
+				start, end := bounds[k], bounds[k+1]
+				if start < line.Start || end > line.End {
+					continue
+				}
+				x0 := carets[max(0, min(start-line.Start, len(carets)-1))]
+				x1 := upstream[max(0, min(end-line.Start, len(upstream)-1))]
+				left, right := min(x0, x1), max(x0, x1)
+				if right > left {
+					if left >= lo-0.01 && right <= hi+0.01 {
+						ranges = append(ranges, Range{start, end})
+					}
+				} else if (left > lo+0.01 && left < hi-0.01) || start >= trailStart {
+					ranges = append(ranges, Range{start, end})
+				}
 			}
 		}
 		if li < bi && li+1 < len(l.Lines) && l.Lines[li+1].Start > line.End {

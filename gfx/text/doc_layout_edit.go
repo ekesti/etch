@@ -16,14 +16,22 @@ func (d *DocLayout) InvalidateParagraphs(startPara, endPara int) {
 	if startPara >= endPara {
 		return
 	}
+	widthStale := false
 	for p := startPara; p < endPara; p++ {
 		pl := &d.paras[p]
 		if pl.shaped {
 			d.shapedCount--
+			delete(d.shapedSet, p)
+			if pl.width >= d.width && d.width > 0 {
+				widthStale = true
+			}
 			pl.shaped = false
 		}
 		pl.dirty = true
 		pl.editLayout = nil
+	}
+	if widthStale {
+		d.recomputeWidth()
 	}
 	d.materialized = nil
 }
@@ -122,13 +130,27 @@ func (d *DocLayout) SyncSourceDelta() (startPara, oldEndPara, newEndPara int, ch
 		return 0, oldLen, len(d.paras), true
 	}
 
+	widthStale := false
+	deltaRunes := 0
+	trackSpans := len(d.spans) > 0
+
 	if oldCount == newCount {
 		for p := startPara; p < newEndPara; p++ {
 			pl := &d.paras[p]
+			if trackSpans {
+				deltaRunes -= pl.runeLen + 1
+			}
 			if pl.shaped {
 				d.shapedCount--
+				delete(d.shapedSet, p)
+				if pl.width >= d.width && d.width > 0 {
+					widthStale = true
+				}
 			}
 			estLines, estH, rLen := d.estimateParagraph(p)
+			if trackSpans {
+				deltaRunes += rLen + 1
+			}
 			d.totalLineEst += estLines - pl.lineEst
 			deltaH := estH - pl.height
 			*pl = paraLayout{
@@ -141,28 +163,85 @@ func (d *DocLayout) SyncSourceDelta() (startPara, oldEndPara, newEndPara int, ch
 				d.fenwickAdd(p, deltaH)
 			}
 		}
-		return startPara, oldEndPara, newEndPara, true
+	} else {
+		for p := startPara; p < oldEndPara; p++ {
+			if trackSpans {
+				deltaRunes -= d.paras[p].runeLen + 1
+			}
+			if d.paras[p].shaped {
+				d.shapedCount--
+				delete(d.shapedSet, p)
+				if d.paras[p].width >= d.width && d.width > 0 {
+					widthStale = true
+				}
+			}
+			d.totalLineEst -= d.paras[p].lineEst
+		}
+		if paraDelta := newCount - oldCount; paraDelta != 0 && len(d.shapedSet) > 0 {
+			shifted := make(map[int]struct{}, len(d.shapedSet))
+			for k := range d.shapedSet {
+				if k >= oldEndPara {
+					shifted[k+paraDelta] = struct{}{}
+				} else {
+					shifted[k] = struct{}{}
+				}
+			}
+			d.shapedSet = shifted
+		}
+		rep := make([]paraLayout, newCount)
+		for i := 0; i < newCount; i++ {
+			estLines, estH, rLen := d.estimateParagraph(startPara + i)
+			if trackSpans {
+				deltaRunes += rLen + 1
+			}
+			rep[i] = paraLayout{
+				height:  estH,
+				lineEst: estLines,
+				runeLen: rLen,
+				dirty:   true,
+			}
+			d.totalLineEst += estLines
+		}
+		d.paras = slices.Replace(d.paras, startPara, oldEndPara, rep...)
+		d.rebuildFenwick()
 	}
 
-	for p := startPara; p < oldEndPara; p++ {
-		if d.paras[p].shaped {
-			d.shapedCount--
+	if trackSpans && deltaRunes != 0 && newEndPara < len(d.paras) && len(d.shapedSet) > 0 {
+		if lastSpanEnd := d.spans[len(d.spans)-1].End; lastSpanEnd > 0 {
+			editStartRune, _ := d.src.ParagraphRuneRange(startPara)
+			if editStartRune < lastSpanEnd {
+				limitRune := lastSpanEnd + max(deltaRunes, 0)
+				if limitRune > 0 {
+					lastAffected := d.src.ParagraphAtRune(min(limitRune-1, d.src.RuneLen()))
+					if lastAffected >= newEndPara {
+						var toDrop []int
+						for p := range d.shapedSet {
+							if p >= newEndPara && p <= lastAffected {
+								toDrop = append(toDrop, p)
+							}
+						}
+						for _, p := range toDrop {
+							pl := &d.paras[p]
+							if pl.shaped {
+								d.shapedCount--
+								if pl.width >= d.width && d.width > 0 {
+									widthStale = true
+								}
+								pl.shaped = false
+							}
+							delete(d.shapedSet, p)
+							pl.dirty = true
+							pl.editLayout = nil
+						}
+					}
+				}
+			}
 		}
-		d.totalLineEst -= d.paras[p].lineEst
 	}
-	rep := make([]paraLayout, newCount)
-	for i := 0; i < newCount; i++ {
-		estLines, estH, rLen := d.estimateParagraph(startPara + i)
-		rep[i] = paraLayout{
-			height:  estH,
-			lineEst: estLines,
-			runeLen: rLen,
-			dirty:   true,
-		}
-		d.totalLineEst += estLines
+
+	if widthStale {
+		d.recomputeWidth()
 	}
-	d.paras = slices.Replace(d.paras, startPara, oldEndPara, rep...)
-	d.rebuildFenwick()
 	return startPara, oldEndPara, newEndPara, true
 }
 

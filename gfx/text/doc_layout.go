@@ -1,6 +1,9 @@
 package text
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // ParagraphStyle customizes typography, spacing, wrapping, margins, and inline
 // spans for an individual paragraph shaped lazily by DocLayout. Zero fields
@@ -22,16 +25,20 @@ type ParagraphStyle struct {
 type ParagraphStyler func(paraIdx int, paraText string) ParagraphStyle
 
 type paraLayout struct {
-	lines      []Line
-	height     float64
-	width      float32
-	alignedBox float32
-	lineEst    int
-	runeLen    int
-	shaped     bool
-	dirty      bool
-	gen        uint64
-	editLayout *Layout
+	lines       []Line
+	height      float64
+	width       float32
+	alignedBox  float32
+	align       Align
+	marginLeft  float32
+	marginRight float32
+	indent      float32
+	lineEst     int
+	runeLen     int
+	shaped      bool
+	dirty       bool
+	gen         uint64
+	editLayout  *Layout
 }
 
 // DocLayout is a lazy, viewport-only paragraph layout engine backed by a Source
@@ -56,6 +63,7 @@ type DocLayout struct {
 	width        float32
 	shapeOps     uint64
 	shapedCount  int
+	shapedSet    map[int]struct{}
 	materialized *Layout
 	matVersion   uint64
 	matGen       uint64
@@ -312,6 +320,25 @@ func (d *DocLayout) refreshMetrics() {
 	}
 }
 
+func (d *DocLayout) markShaped(p int) {
+	if d.shapedSet == nil {
+		d.shapedSet = make(map[int]struct{})
+	}
+	d.shapedSet[p] = struct{}{}
+}
+
+func (d *DocLayout) recomputeWidth() {
+	var maxW float32
+	for p := range d.shapedSet {
+		if p >= 0 && p < len(d.paras) && d.paras[p].shaped && !d.paras[p].dirty {
+			if w := d.paras[p].width; w > maxW {
+				maxW = w
+			}
+		}
+	}
+	d.width = maxW
+}
+
 func (d *DocLayout) initFromSource() {
 	if d.src == nil {
 		d.paras = nil
@@ -319,6 +346,7 @@ func (d *DocLayout) initFromSource() {
 		d.totalLineEst = 0
 		d.width = 0
 		d.shapedCount = 0
+		clear(d.shapedSet)
 		return
 	}
 	n := d.src.ParagraphCount()
@@ -326,6 +354,7 @@ func (d *DocLayout) initFromSource() {
 	d.totalLineEst = 0
 	d.width = 0
 	d.shapedCount = 0
+	clear(d.shapedSet)
 	for i := 0; i < n; i++ {
 		estLines, estH, rLen := d.estimateParagraph(i)
 		d.paras[i] = paraLayout{
@@ -352,6 +381,7 @@ func (d *DocLayout) reestimateAll() {
 	d.totalLineEst = 0
 	d.width = 0
 	d.shapedCount = 0
+	clear(d.shapedSet)
 	for i := 0; i < n; i++ {
 		estLines, estH, rLen := d.estimateParagraph(i)
 		d.paras[i] = paraLayout{
@@ -692,6 +722,7 @@ func shiftStyledLines(lines []Line, ps ParagraphStyle, rawH, rawW float32) (h, w
 func (d *DocLayout) shapeParaLocked(p int, paraText string, ps ParagraphStyle, hasStyler bool) {
 	pl := &d.paras[p]
 	oldH := pl.height
+	oldW := pl.width
 	oldEst := pl.lineEst
 	wasShaped := pl.shaped
 
@@ -793,11 +824,21 @@ func (d *DocLayout) shapeParaLocked(p int, paraText string, ps ParagraphStyle, h
 
 	if !wasShaped {
 		d.shapedCount++
+		d.markShaped(p)
 	}
 	pl.lines = lines
 	pl.height = float64(y)
 	pl.width = paraW
 	pl.alignedBox = box
+	pl.align = workP.Align
+	if hasStyler {
+		pl.marginLeft = ps.MarginLeft
+		pl.marginRight = ps.MarginRight
+	} else {
+		pl.marginLeft = 0
+		pl.marginRight = 0
+	}
+	pl.indent = indent
 	pl.lineEst = len(lines)
 	pl.runeLen = len(paraRunes)
 	pl.shaped = true
@@ -808,6 +849,8 @@ func (d *DocLayout) shapeParaLocked(p int, paraText string, ps ParagraphStyle, h
 	d.totalLineEst += len(lines) - oldEst
 	if paraW > d.width {
 		d.width = paraW
+	} else if wasShaped && oldW >= d.width && paraW < oldW {
+		d.recomputeWidth()
 	}
 	d.shapeOps++
 	d.sys.made++
@@ -822,14 +865,19 @@ func (d *DocLayout) maybeRealignPara(p int) {
 		return
 	}
 	pl := &d.paras[p]
-	if !pl.shaped || pl.alignedBox == d.width {
+	if !pl.shaped {
 		return
 	}
-	if d.params.Align == Left {
-		pl.alignedBox = d.width
+	rawW := max(pl.width-pl.marginLeft, 0)
+	newBox := max(max(d.width-pl.marginLeft-pl.marginRight, 0), rawW)
+	if pl.alignedBox == newBox {
 		return
 	}
-	if d.params.Align == Start {
+	if pl.align == Left {
+		pl.alignedBox = newBox
+		return
+	}
+	if pl.align == Start {
 		hasRTL := false
 		for i := range pl.lines {
 			if pl.lines[i].RTL {
@@ -838,22 +886,18 @@ func (d *DocLayout) maybeRealignPara(p int) {
 			}
 		}
 		if !hasRTL {
-			pl.alignedBox = d.width
+			pl.alignedBox = newBox
 			return
 		}
 	}
 	oldBox := pl.alignedBox
-	newBox := d.width
-	indent := float32(0)
-	if p == 0 {
-		indent = max(d.params.Indent, 0)
-	}
+	indent := pl.indent
 	shifted := false
 	for i := range pl.lines {
 		line := &pl.lines[i]
 		loOld, hiOld := float32(0), oldBox
 		loNew, hiNew := float32(0), newBox
-		if p == 0 && i == 0 && indent > 0 {
+		if i == 0 && indent > 0 {
 			if line.RTL {
 				hiOld -= indent
 				hiNew -= indent
@@ -862,7 +906,7 @@ func (d *DocLayout) maybeRealignPara(p int) {
 				loNew += indent
 			}
 		}
-		align := d.params.Align
+		align := pl.align
 		if line.RTL {
 			switch align {
 			case Start:
@@ -886,6 +930,7 @@ func (d *DocLayout) maybeRealignPara(p int) {
 		dx := xNew - xOld
 		if dx != 0 {
 			line.X += dx
+			line.Glyphs = slices.Clone(line.Glyphs)
 			for j := range line.Glyphs {
 				line.Glyphs[j].X += dx
 			}

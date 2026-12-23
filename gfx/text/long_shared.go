@@ -231,3 +231,34 @@ func makeLongEntryOwned(lines []shapedLine, text []rune, spans []Span, key longC
 		lines: lines,
 	}
 }
+
+// cloneShapedLines copies cached long-paragraph lines into scratch so callers
+// may mutate returned runs and glyphs without corrupting e.long.
+func (s *shapeScratch) cloneShapedLines(lines []shapedLine) []shapedLine {
+	if len(lines) == 0 {
+		return nil
+	}
+	glyphCount, runCount := 0, 0
+	for _, sl := range lines {
+		runCount += len(sl.runs)
+		for _, r := range sl.runs {
+			glyphCount += len(r.glyphs)
+		}
+	}
+	s.reserve(glyphCount, runCount, len(lines))
+	mark := len(s.lines)
+	var out []shapedLine
+	for _, sl := range lines {
+		r0 := len(s.runs)
+		var runs []shapedRun
+		for _, r := range sl.runs {
+			g := s.glyphRoom(len(r.glyphs))
+			copy(g, r.glyphs)
+			r.glyphs = g
+			runs = s.addRun(r0, r)
+		}
+		sl.runs = runs
+		out = s.addLine(mark, sl)
+	}
+	return out
+}

@@ -1026,3 +1026,197 @@ func TestDocLayoutUnsyncedQueriesGrowShrinkAndReadOnlyCachedSize(t *testing.T) {
 		}
 	}
 }
+
+func TestDocLayoutStyledRealignAndMaterializeImmutability(t *testing.T) {
+	t.Parallel()
+	sys := newSystem()
+	defer sys.closeEngine()
+
+	// 1. Styled unwrapped DocLayout with base Align=Left, per-paragraph Align=Center/Right,
+	// MarginLeft/MarginRight, and Indent on p > 0.
+	src := NewSource("short\nindented\nvery long paragraph that sets the wider document box")
+	dl := NewDocLayout(sys, Params{Style: Style{Size: 14}, Align: Left}, src)
+	dl.SetParagraphStyler(func(paraIdx int, _ string) ParagraphStyle {
+		switch paraIdx {
+		case 0:
+			return ParagraphStyle{Align: Center, MarginLeft: 20, MarginRight: 10}
+		case 1:
+			return ParagraphStyle{Align: Right, MarginLeft: 12, Indent: 18}
+		default:
+			return ParagraphStyle{Align: Left}
+		}
+	})
+	// Shape para 0 alone first (d.width == para 0's width).
+	lines0Init := dl.ParagraphLines(0)
+	if len(lines0Init) != 1 {
+		t.Fatalf("para 0 lines = %d, want 1", len(lines0Init))
+	}
+	// On first render when para 0 is the widest paragraph, it must sit at MarginLeft (20),
+	// NOT shifted by a bogus dx from comparing alignedBox against d.width (paraW + MarginLeft).
+	if lines0Init[0].X < 19.5 || lines0Init[0].X > 20.5 {
+		t.Fatalf("para 0 initial X = %v, want ~20 (MarginLeft)", lines0Init[0].X)
+	}
+	// Now materialize BEFORE para 2 widens d.width, and snapshot its glyph X coords.
+	dl.ParagraphLines(1)
+	mat := dl.MaterializeLayout()
+	if mat == nil || len(mat.Lines) < 3 {
+		t.Fatalf("MaterializeLayout unexpected: %+v", mat)
+	}
+	matSnap0 := make([]float32, len(mat.Lines[0].Glyphs))
+	for i, g := range mat.Lines[0].Glyphs {
+		matSnap0[i] = g.X
+	}
+
+	// Para 2 is much wider -> para 0 (Center) must now center within [20, d.width-10],
+	// and para 1 (Right, MarginLeft=12, Indent=18) must right-align to d.width.
+	// Check para 0's centered X against the exact box formula.
+	lines0Wide := dl.ParagraphLines(0)
+	x0Wide := lines0Wide[0].X
+	wWide := dl.Width()
+	wantX0 := float32(20) + (wWide-20-10-lines0Wide[0].Width)/2
+	if d := x0Wide - wantX0; d < -0.5 || d > 0.5 {
+		t.Fatalf("para 0 centered X = %v, want %v (d.width=%v lineW=%v)", x0Wide, wantX0, wWide, lines0Wide[0].Width)
+	}
+	// Verify para 1 (Right, MarginLeft=12) right edge reaches d.width.
+	lines1Wide := dl.ParagraphLines(1)
+	if right1 := lines1Wide[0].X + lines1Wide[0].Width; right1 < wWide-0.5 || right1 > wWide+0.5 {
+		t.Fatalf("para 1 right edge = %v, want ~%v", right1, wWide)
+	}
+
+	// Widening para 2 further after MaterializeLayout must NOT mutate mat.Lines[0].Glyphs!
+	b2, _ := src.ParagraphByteRange(2)
+	src.Edit(b2, 0, "EVEN LONGER PREFIX MAKING DOCUMENT MUCH WIDER ")
+	dl.EnsureWindow(0, 400)
+	lines0Wider := dl.ParagraphLines(0)
+	if lines0Wider[0].X <= x0Wide+10 {
+		t.Fatalf("expected para 0 to shift right when para 2 widened: %v -> %v", x0Wide, lines0Wider[0].X)
+	}
+	for i, g := range mat.Lines[0].Glyphs {
+		if g.X != matSnap0[i] {
+			t.Fatalf("maybeRealignPara mutated earlier MaterializeLayout glyph %d X: %v -> %v", i, matSnap0[i], g.X)
+		}
+	}
+
+	// 2. Styled Center base + MarginLeft on single paragraph: first render must stay at MarginLeft.
+	src2 := NewSource("only para")
+	dl2 := NewDocLayout(sys, Params{Style: Style{Size: 14}, Align: Center}, src2)
+	dl2.SetParagraphStyler(func(int, string) ParagraphStyle {
+		return ParagraphStyle{MarginLeft: 30, MarginRight: 15}
+	})
+	l2 := dl2.ParagraphLines(0)
+	if len(l2) != 1 || l2[0].X < 29.5 || l2[0].X > 30.5 {
+		t.Fatalf("single margined centered para X = %v, want ~30", l2[0].X)
+	}
+
+	// 3. Parallel batch path (>= docParaMinBatch styled paragraphs): verify
+	// preShapeParagraphs preserves align/margins/indent for maybeRealignPara.
+	var batchSB strings.Builder
+	for i := range 72 {
+		if i > 0 {
+			batchSB.WriteByte('\n')
+		}
+		if i == 70 {
+			batchSB.WriteString("a very wide paragraph in the parallel batch to expand document width")
+		} else {
+			fmt.Fprintf(&batchSB, "p%02d", i)
+		}
+	}
+	src3 := NewSource(batchSB.String())
+	dl3 := NewDocLayout(sys, Params{Style: Style{Size: 14}, Align: Left}, src3)
+	dl3.SetParagraphStyler(func(paraIdx int, _ string) ParagraphStyle {
+		if paraIdx == 5 {
+			return ParagraphStyle{Align: Center, MarginLeft: 16, MarginRight: 8}
+		}
+		return ParagraphStyle{}
+	})
+	dl3.EnsureWindow(0, 4000)
+	l5 := dl3.ParagraphLines(5)
+	if len(l5) != 1 {
+		t.Fatalf("batch para 5 lines = %d, want 1", len(l5))
+	}
+	wantX5 := float32(16) + (dl3.Width()-16-8-l5[0].Width)/2
+	if d := l5[0].X - wantX5; d < -0.5 || d > 0.5 {
+		t.Fatalf("batch styled para 5 X = %v, want %v (d.width=%v)", l5[0].X, wantX5, dl3.Width())
+	}
+}
+
+func TestDocLayoutWidthShrinksAndSpansSuffixInvalidation(t *testing.T) {
+	t.Parallel()
+	sys := newSystem()
+	defer sys.closeEngine()
+
+	// 1. TXTCORE-15 Part 1: d.width shrinks when the widest paragraph is shortened
+	// or deleted, and centered/right paragraphs realign cleanly.
+	src := NewSource("short\nthis is a very long widest line in the document\nanother")
+	dl := NewDocLayout(sys, Params{Style: Style{Size: 14}, Align: Center}, src)
+	dl.EnsureWindow(0, 400)
+	wideW := dl.Width()
+	x0Wide := dl.ParagraphLines(0)[0].X
+
+	// Shorten para 1 so d.width must shrink.
+	b1s, b1e := src.ParagraphByteRange(1)
+	src.Edit(b1s, b1e-b1s, "tiny")
+	dl.SyncSource()
+	dl.EnsureWindow(0, 400)
+	shrunkW := dl.Width()
+	if shrunkW >= wideW*0.5 {
+		t.Fatalf("d.width did not shrink after shortening widest para: %v -> %v", wideW, shrunkW)
+	}
+	x0Shrunk := dl.ParagraphLines(0)[0].X
+	if x0Shrunk >= x0Wide-10 {
+		t.Fatalf("para 0 did not realign left after d.width shrank: %v -> %v", x0Wide, x0Shrunk)
+	}
+
+	// Delete the widest paragraph entirely (paragraph merge/deletion).
+	b2s, b2e := src.ParagraphByteRange(2)
+	src.Edit(b2s, b2e-b2s, "super wide last paragraph to be deleted completely")
+	dl.EnsureWindow(0, 400)
+	wBeforeDel := dl.Width()
+	b2s, b2e = src.ParagraphByteRange(2)
+	src.Edit(b2s-1, b2e-(b2s-1), "") // delete "\n" + para 2
+	dl.SyncSource()
+	dl.EnsureWindow(0, 400)
+	if dl.Width() >= wBeforeDel*0.5 {
+		t.Fatalf("d.width did not shrink after deleting widest para: %v -> %v", wBeforeDel, dl.Width())
+	}
+
+	// 2. TXTCORE-15 Part 2: d.spans suffix invalidation on insertions and deletions.
+	// Para 0: "aaaa" [0..4), '\n' at 4
+	// Para 1: "bbbb" [5..9), '\n' at 9
+	// Para 2: "cccc" [10..14)
+	// Span covers [0..10) with large Size=28 -> initially covers Para 0 and Para 1, NOT Para 2.
+	srcSp := NewSource("aaaa\nbbbb\ncccc")
+	dlSp := NewDocLayout(sys, Params{
+		Style: Style{Size: 12},
+		Spans: []Span{{End: 10, Size: 28}},
+	}, srcSp)
+	dlSp.EnsureWindow(0, 400)
+	h1Large := dlSp.ParagraphHeight(1)
+	h2Small := dlSp.ParagraphHeight(2)
+	if h1Large <= h2Small*1.5 {
+		t.Fatalf("expected para 1 (spanned 28px, h=%v) much taller than para 2 (base 12px, h=%v)", h1Large, h2Small)
+	}
+
+	// Insert 10 runes into Para 0 -> Para 1 shifts from [5..9) to [15..19), OUTSIDE [0..10)!
+	// SyncSourceDelta MUST invalidate Para 1 even though only Para 0 was edited.
+	srcSp.Edit(0, 0, "0123456789")
+	dlSp.SyncSource()
+	if dlSp.ParagraphShaped(1) {
+		t.Fatal("expected para 1 to be invalidated when insertion shifted it out of d.spans")
+	}
+	dlSp.EnsureWindow(0, 400)
+	if h1After := dlSp.ParagraphHeight(1); h1After >= h1Large*0.8 {
+		t.Fatalf("para 1 retained stale large span height after shift out: %v (was %v, base %v)", h1After, h1Large, h2Small)
+	}
+
+	// Delete 10 runes from Para 0 -> Para 1 shifts BACK into [5..9), INSIDE [0..10)!
+	srcSp.Edit(0, 10, "")
+	dlSp.SyncSource()
+	if dlSp.ParagraphShaped(1) {
+		t.Fatal("expected para 1 to be invalidated when deletion shifted it back into d.spans")
+	}
+	dlSp.EnsureWindow(0, 400)
+	if h1Back := dlSp.ParagraphHeight(1); h1Back <= h2Small*1.5 {
+		t.Fatalf("para 1 did not regain large span height after shift in: %v (base %v)", h1Back, h2Small)
+	}
+}

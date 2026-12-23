@@ -362,11 +362,15 @@ type docParaJob struct {
 }
 
 type docParaResult struct {
-	lines []Line
-	width float32
-	y     float32
-	box   float32
-	runes int
+	lines       []Line
+	width       float32
+	y           float32
+	box         float32
+	align       Align
+	marginLeft  float32
+	marginRight float32
+	indent      float32
+	runes       int
 }
 
 // preShapeParagraphs shapes uncached DocLayout paragraphs in parallel across isolated worker engines.
@@ -526,15 +530,22 @@ func (d *DocLayout) preShapeParagraphs(todo []int) {
 						}
 					}
 				}
+				var marginLeft, marginRight float32
 				if jb.hasStyle {
 					y, paraW = shiftStyledLines(lines, jb.style, y, paraW)
+					marginLeft = jb.style.MarginLeft
+					marginRight = jb.style.MarginRight
 				}
 				res[ji] = docParaResult{
-					lines: lines,
-					width: paraW,
-					y:     y,
-					box:   box,
-					runes: len(paraRunes),
+					lines:       lines,
+					width:       paraW,
+					y:           y,
+					box:         box,
+					align:       wp.Align,
+					marginLeft:  marginLeft,
+					marginRight: marginRight,
+					indent:      indent,
+					runes:       len(paraRunes),
 				}
 			}
 		}()
@@ -553,11 +564,16 @@ func (d *DocLayout) preShapeParagraphs(todo []int) {
 		oldEst := pl.lineEst
 		if !pl.shaped {
 			d.shapedCount++
+			d.markShaped(jb.idx)
 		}
 		pl.lines = r.lines
 		pl.height = float64(r.y)
 		pl.width = r.width
 		pl.alignedBox = r.box
+		pl.align = r.align
+		pl.marginLeft = r.marginLeft
+		pl.marginRight = r.marginRight
+		pl.indent = r.indent
 		pl.lineEst = len(r.lines)
 		pl.runeLen = r.runes
 		pl.shaped = true
