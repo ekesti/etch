@@ -4,11 +4,10 @@ package metal
 
 import (
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"ekesti.dev/etch/internal/os/driver"
 )
 
 func TestDrawableFetcherPrefetchDrainStopAndZero(t *testing.T) {
@@ -185,7 +184,6 @@ func TestRendererResizeSyncAndAbortState(t *testing.T) {
 		metalLayer:   id(0x1234),
 		layerChanged: false,
 		curSync:      true,
-		residency:    driver.ResidencyActive,
 		fetcher: drawableFetcher{
 			nextFn: func(layer id) id {
 				entered <- struct{}{}
@@ -247,5 +245,146 @@ func TestDrawableFetcherAcquireCachesAndTakeConsumes(t *testing.T) {
 	}
 	if released.Load() != 0 {
 		t.Fatalf("unexpected release count = %d", released.Load())
+	}
+}
+
+func TestDrawableFetcherPostDiscardWakeFires(t *testing.T) {
+	// METAL-10: a wake callback registered via ready() AFTER discardAsync() while
+	// the discarded fetch is still in flight MUST fire when fetching clears.
+	entered := make(chan struct{}, 1)
+	gate := make(chan id, 1)
+	released := make(chan id, 1)
+
+	f := &drawableFetcher{
+		nextFn: func(layer id) id {
+			entered <- struct{}{}
+			return <-gate
+		},
+		releaseFn: func(obj id) {
+			if obj != 0 {
+				released <- obj
+			}
+		},
+	}
+	defer f.stop()
+
+	const layer = id(0x2222)
+	f.start(layer)
+	<-entered
+
+	preDiscardWoke := make(chan struct{}, 1)
+	if f.ready(layer, func() { preDiscardWoke <- struct{}{} }) {
+		t.Fatal("ready() before discard should return false")
+	}
+	f.discardAsync()
+
+	postDiscardWoke := make(chan struct{}, 1)
+	if f.ready(layer, func() { postDiscardWoke <- struct{}{} }) {
+		t.Fatal("ready() after discardAsync while fetch still in flight should return false")
+	}
+
+	gate <- id(0xDEAD)
+	select {
+	case got := <-released:
+		if got != id(0xDEAD) {
+			t.Fatalf("released = %#x, want 0xDEAD", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for stale drawable release")
+	}
+	select {
+	case <-postDiscardWoke:
+	case <-time.After(time.Second):
+		t.Fatal("post-discardAsync wake callback was dropped!")
+	}
+	if len(preDiscardWoke) != 0 {
+		t.Fatal("pre-discardAsync wake callback must not fire")
+	}
+	if !f.ready(layer, nil) {
+		t.Fatal("ready() must return true after discarded fetch completed")
+	}
+}
+
+func TestDrawableFetcherAcquireDiscardsStaleOnGenChange(t *testing.T) {
+	// METAL-10: acquire() racing with discardAsync() must detect gen bump and release
+	// the stale drawable instead of caching it in f.drawable.
+	entered := make(chan struct{}, 1)
+	gate := make(chan id, 1)
+	released := make(chan id, 1)
+
+	f := &drawableFetcher{
+		nextFn: func(layer id) id {
+			entered <- struct{}{}
+			return <-gate
+		},
+		releaseFn: func(obj id) {
+			if obj != 0 {
+				released <- obj
+			}
+		},
+	}
+	defer f.stop()
+
+	const layer = id(0x3333)
+	resCh := make(chan id, 1)
+	go func() {
+		resCh <- f.acquire(layer)
+	}()
+	<-entered
+	f.discardAsync()
+	gate <- id(0xBAD1)
+
+	if got := <-resCh; got != 0 {
+		t.Fatalf("acquire() returned stale drawable %#x after discardAsync, want 0", got)
+	}
+	select {
+	case got := <-released:
+		if got != id(0xBAD1) {
+			t.Fatalf("released = %#x, want 0xBAD1", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for stale acquire drawable release")
+	}
+	f.mu.Lock()
+	cached := f.drawable
+	f.mu.Unlock()
+	if cached != 0 {
+		t.Fatalf("f.drawable = %#x after stale acquire, want 0", cached)
+	}
+}
+
+func TestDrawableFetcherConcurrentStartStopNoPanic(t *testing.T) {
+	// METAL-10: concurrent start() vs stop() must never panic with send on closed channel.
+	const layer = id(0x4444)
+	for range 40 {
+		f := &drawableFetcher{
+			nextFn:    func(layer id) id { return id(0x1010) },
+			releaseFn: func(obj id) {},
+		}
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				f.start(layer)
+				runtime.Gosched()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				f.discardAsync()
+				_ = f.ready(layer, func() {})
+				runtime.Gosched()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			runtime.Gosched()
+			f.stop()
+			f.stop()
+		}()
+		wg.Wait()
+		f.stop()
 	}
 }

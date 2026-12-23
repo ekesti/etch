@@ -81,6 +81,7 @@ type Renderer struct {
 	exportRTs                                                                                                                                                  map[uint16]*exportRT
 	pendingExportIDs                                                                                                                                           []uint16
 	boundTexs                                                                                                                                                  [maxBoundTextures]id
+	boundTexRIDs                                                                                                                                               [maxBoundTextures]uint64
 	texMetasHost                                                                                                                                               [64]texMetaGPU
 	lastUni                                                                                                                                                    frameUniformsGPU
 	spansHost                                                                                                                                                  []spanDescGPU
@@ -97,7 +98,11 @@ type Renderer struct {
 	slots                                                                                                                                                      [maxInFlight]frameSlot
 	fetcher                                                                                                                                                    drawableFetcher
 	lastPresentNS                                                                                                                                              int64
-	residency                                                                                                                                                  driver.ResidencyTier
+	residency                                                                                                                                                  atomic.Int32
+}
+
+func (r *Renderer) residencyTier() driver.ResidencyTier {
+	return driver.ResidencyTier(r.residency.Load())
 }
 
 func NewHostRenderer(host driver.RenderHost) (*Renderer, error) { return NewRenderer(nil, host) }
@@ -161,10 +166,11 @@ func newRendererBase(dev *Device, offscreen, ioSurf bool, pf uint64, w, h int, s
 		dev: dev, isOffscreen: offscreen, isIOSurface: ioSurf, pixelFmt: pf,
 		mainColorLoad: unsetLoadAction, mainDepthLoad: unsetLoadAction, simpleLoad: unsetLoadAction,
 		width: w, height: h, scale: scale,
-		needFullFrame: true, residency: driver.ResidencyActive, resSet: rs, sharedEvent: msg0(dev.mtlDev, selNewSharedEvent),
+		needFullFrame: true, resSet: rs, sharedEvent: msg0(dev.mtlDev, selNewSharedEvent),
 		store: store, perGroupRTs: make(map[int32]*transientTex, 4), cacheRTs: make(map[uint64]*cachedMetalRT, 8), exportRTs: make(map[uint16]*exportRT, 4),
 		targetSlots: make([]uint8, 64), blurTargetSlot: make([]int32, 64),
 	}
+	r.residency.Store(int32(driver.ResidencyActive))
 	r.zeroBuf.ensureExact(dev.mtlDev, rs, 256)
 	if r.zeroBuf.ptr != nil {
 		clear(unsafe.Slice((*byte)(r.zeroBuf.ptr), 256))
@@ -203,7 +209,7 @@ func (r *Renderer) inLiveResize() bool {
 	return false
 }
 func (r *Renderer) Ready(wake func()) bool {
-	return r == nil || r.isOffscreen || r.metalLayer == 0 || r.residency != driver.ResidencyActive || r.layerChanged || r.inLiveResize() || r.fetcher.ready(r.metalLayer, wake)
+	return r == nil || r.isOffscreen || r.metalLayer == 0 || r.residencyTier() != driver.ResidencyActive || r.layerChanged || r.inLiveResize() || r.fetcher.ready(r.metalLayer, wake)
 }
 func (r *Renderer) BufferAge() uint32 {
 	r.lastQueriedSurfID, r.lastQueriedAge = 0, 0
@@ -216,6 +222,9 @@ func (r *Renderer) BufferAge() uint32 {
 		}
 		return 0
 	}
+	runtime.LockOSThread()
+	pool := poolPush()
+	defer func() { poolPop(pool); runtime.UnlockOSThread() }()
 	curSeq, tex := r.frameSeq.Load(), r.fetcher.peekOrAcquireTexture(r.metalLayer)
 	if surfID := textureIOSurfaceID(tex); tex != 0 && surfID != 0 {
 		for i, id := range r.seenDrawableIDs {
@@ -357,13 +366,31 @@ func (r *Renderer) SetResidency(tier gpu.ResidencyTier) {
 	runtime.LockOSThread()
 	pool := poolPush()
 	defer func() { poolPop(pool); runtime.UnlockOSThread() }()
-	if r.residency = tier; tier != driver.ResidencyActive {
+	r.residency.Store(int32(tier))
+	needWait := tier >= driver.ResidencyTier1B
+	if tier == driver.ResidencyTier1A && r.store != nil {
+		// Elide GPU pipeline stall on Tier1A when no staging buffer exceeds the
+		// idle threshold and no volatile atlas needs reclamation (METAL-16).
+		needWait = r.store.hasVolatileAtlas
+		for i := range maxInFlight {
+			if r.store.stageBuf[i].capBytes > maxIdleStagingBytes {
+				needWait = true
+				break
+			}
+		}
+	}
+	if tier != driver.ResidencyActive {
 		if !r.isOffscreen {
 			r.fetcher.discardAsync()
 		}
-		r.waitAllInFlight()
+		if needWait {
+			r.waitAllInFlight()
+		}
 	}
 	if tier >= driver.ResidencyHidden {
+		// Detach residency set from the shared queue BEFORE marking buffers/textures
+		// volatile so sibling windows on dev.queue never keep volatile resources resident (METAL-07).
+		r.resSet.detach()
 		r.clearPassDescriptorTextures(true)
 		r.releaseBlurAndGroupTargets()
 		r.releaseTransientTargets()
@@ -385,12 +412,16 @@ func (r *Renderer) SetResidency(tier gpu.ResidencyTier) {
 			for _, b := range r.slots[i].allBufs() {
 				if b.buf != 0 {
 					setVolatile(b.buf, &b.volatile, true)
+					r.resSet.remove(b.buf)
 				}
 			}
 		}
 	}
 	if _, needResync := applyResidency(tier, r.frameSeq.Load(), r.store, &r.atlasSync); needResync {
 		r.needFullFrame = true
+	}
+	if tier < driver.ResidencyHidden {
+		r.resSet.ensureAttached()
 	}
 }
 
@@ -427,7 +458,10 @@ func (r *Renderer) ResetSession() {
 	r.sceneUpload.Reset()
 	for i := range r.slots {
 		r.slots[i].upload.Invalidate()
-		if !r.slots[i].texSlotMap.volatile && r.slots[i].texSlotMap.ptr != nil && len(r.slots[i].texSlotClear) > 0 {
+		if r.slots[i].texSlotMap.volatile {
+			r.slots[i].texSlotMap.destroy(r.resSet)
+			r.slots[i].texSlotClear = r.slots[i].texSlotClear[:0]
+		} else if r.slots[i].texSlotMap.ptr != nil && r.slots[i].texSlotMap.capBytes >= 65536*2 && len(r.slots[i].texSlotClear) > 0 {
 			sm := unsafe.Slice((*uint16)(r.slots[i].texSlotMap.ptr), 65536)
 			for _, k := range r.slots[i].texSlotClear {
 				sm[k] = 0
@@ -559,6 +593,7 @@ func (r *Renderer) Present() error {
 		r.store.activeCmd = 0
 	}
 	ev := r.stageExportSignal(cmd)
+	r.resSet.commit()
 	if r.isOffscreen {
 		msg0(cmd, selCommit)
 		r.publishPendingExports(ev)
@@ -745,7 +780,9 @@ func (r *Renderer) readbackTexture(tex id, w, h int, swapRB bool, dst []byte) (i
 	runtime.LockOSThread()
 	pool := poolPush()
 	defer func() { poolPop(pool); runtime.UnlockOSThread() }()
+	r.resSet.ensureAttached()
 	r.readbackBuf.ensureExact(r.dev.mtlDev, r.resSet, uint64(need))
+	r.resSet.commit()
 	cmd := msg0(r.dev.queue, selCommandBuffer)
 	if cmd == 0 {
 		r.deviceLost.Store(true)
@@ -932,6 +969,7 @@ func (r *Renderer) beginMainRenderPass(cmd, targetTex id, w, h int, cLoad uint64
 			memLoad = mtlLoadActionClear
 		}
 	}
+	addedMem := false
 	for i := range 4 {
 		var want id
 		slotLoad, slotStore := uint64(mtlLoadActionDontCare), uint64(mtlStoreActionDontCare)
@@ -940,7 +978,7 @@ func (r *Renderer) beginMainRenderPass(cmd, targetTex id, w, h int, cLoad uint64
 				r.memColorTex[i] = createTexture2DWithSwizzle(r.dev.mtlDev, r.pixelFmt, w, h, memSM, memUsage, 0)
 				if r.memIsPrivate {
 					r.resSet.add(r.memColorTex[i])
-					r.resSet.commit()
+					addedMem = true
 				}
 			}
 			want, slotLoad, slotStore = r.memColorTex[i], memLoad, memStore
@@ -951,6 +989,9 @@ func (r *Renderer) beginMainRenderPass(cmd, targetTex id, w, h int, cLoad uint64
 		}
 		msg1(r.memColorAtt[i], selSetLoadAction, uintptr(slotLoad))
 		msg1(r.memColorAtt[i], selSetStoreAction, uintptr(slotStore))
+	}
+	if addedMem {
+		r.resSet.commit()
 	}
 	re := msg1(cmd, selRenderCommandEncoderWithDesc, uintptr(r.mainRPD))
 	setViewport(re, mtlViewport{Width: float64(w), Height: float64(h), ZFar: 1.0})

@@ -89,6 +89,8 @@ func (b *umaBuffer) ensureMode(mtlDev id, rs *residencySet, needBytes uint64, ex
 		if uint64(msg1(b.buf, selSetPurgeableState, uintptr(mtlPurgeableStateNonVolatile))) == mtlPurgeableStateEmpty {
 			rs.releaseTex(b.buf)
 			b.buf, b.ptr, b.capBytes, realloc = 0, nil, 0, true
+		} else {
+			rs.add(b.buf)
 		}
 	}
 	if b.buf != 0 && b.capBytes >= needBytes {
@@ -151,9 +153,19 @@ func (s *frameSlot) initWriteCombined() {
 func (s *frameSlot) ensureTexSlotMap(mtlDev id, rs *residencySet) {
 	if s.texSlotMap.buf == 0 || s.texSlotMap.volatile || s.texSlotMap.capBytes < 65536*2 {
 		realloc := s.texSlotMap.ensureExact(mtlDev, rs, 65536*2)
-		if (realloc || len(s.texSlotClear) == 0) && s.texSlotMap.ptr != nil {
-			clear(unsafe.Slice((*byte)(s.texSlotMap.ptr), 65536*2))
-			s.texSlotClear = s.texSlotClear[:0]
+		if s.texSlotMap.ptr != nil && s.texSlotMap.capBytes >= 65536*2 {
+			if realloc || len(s.texSlotClear) == 0 {
+				clear(unsafe.Slice((*byte)(s.texSlotMap.ptr), 65536*2))
+				s.texSlotClear = s.texSlotClear[:0]
+			} else {
+				// Buffer survived volatile -> non-volatile without reallocation; clear
+				// stale slot entries from prior frames so images cannot vanish or alias (METAL-MISSED-01).
+				sm := unsafe.Slice((*uint16)(s.texSlotMap.ptr), 65536)
+				for _, k := range s.texSlotClear {
+					sm[k] = 0
+				}
+				s.texSlotClear = s.texSlotClear[:0]
+			}
 		}
 	}
 }
@@ -165,9 +177,9 @@ func (s *frameSlot) ensureAllStatic(mtlDev id, rs *residencySet) {
 		s.texTable.ensureExact(mtlDev, rs, texTableTotalSlots*8)
 	}
 }
-func bufOr(b, fallback id) id {
-	if b != 0 {
-		return b
+func liveBuf(b *umaBuffer, fallback id) id {
+	if b != nil && b.buf != 0 && !b.volatile {
+		return b.buf
 	}
 	return fallback
 }

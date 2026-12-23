@@ -104,12 +104,16 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	runtime.LockOSThread()
 	pool := poolPush()
 	defer func() { poolPop(pool); runtime.UnlockOSThread() }()
+	// Self-heal residency set on direct Render() from Hidden/LowMemory without an
+	// intervening SetResidency(Active) call (METAL-07 / MT-03).
+	r.resSet.ensureAttached()
 	// Guard repeated Render() calls without an intervening Present() so in-flight cmd/drawable never leak.
 	if r.curCmd != 0 {
 		if r.store != nil {
 			r.store.activeCmd = 0
 		}
 		ev := r.stageExportSignal(r.curCmd)
+		r.resSet.commit()
 		msg0(r.curCmd, selCommit)
 		r.publishPendingExports(ev)
 		r.setRenderBusy(false)
@@ -125,13 +129,27 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 		}
 	}
 	tbdrAtts, tbdrTier, tbdrNeedPrivate, mainNeedStore, needDrawableRead := analyzeMainPassPlan(sc, plan, res, r.dev.supportsFramebufferFetch)
+	if r.isOffscreen && r.offscreenTex == 0 {
+		return stats, gpu.ErrFrameSkipped
+	}
+	// Complete the current ring slot and warm core PSOs BEFORE acquiring a CAMetalDrawable
+	// so drawables are never held across GPU waits or cold PSO compilation (METAL-16),
+	// while keeping fetcher.take() strictly before resolveLiveDrawablePartial, atlasSync.Sync,
+	// and uploadScenePools so ErrFrameSkipped never commits or drops uploads.
+	r.finishSlot(r.curSlot, r.slots[r.curSlot].cmd)
+	r.slots[r.curSlot].cmd = 0
+	if r.deviceLost.Load() {
+		return stats, gpu.ErrDeviceLost
+	}
+	psos, err := r.dev.ensurePSOSet(r.pixelFmt, tbdrAtts)
+	if err != nil {
+		return stats, err
+	}
 	var targetTex, drawable id
 	inLive := !r.isOffscreen && r.inLiveResize()
 	frameSync := false
 	if r.isOffscreen {
-		if targetTex = r.offscreenTex; targetTex == 0 {
-			return stats, gpu.ErrFrameSkipped
-		}
+		targetTex = r.offscreenTex
 	} else {
 		if r.metalLayer != 0 {
 			if needDrawableRead {
@@ -160,12 +178,6 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 		}
 		targetTex = msg0(drawable, selTexture)
 	}
-	r.finishSlot(r.curSlot, r.slots[r.curSlot].cmd)
-	r.slots[r.curSlot].cmd = 0
-	if r.deviceLost.Load() {
-		releaseObj(drawable)
-		return stats, gpu.ErrDeviceLost
-	}
 	slot, seq := &r.slots[r.curSlot], r.frameSeq.Add(1)
 	r.curFrameSeq = seq
 	r.fence, r.computeFence, r.blitFence = slot.fence, slot.computeFence, slot.blitFence
@@ -193,7 +205,8 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	r.slotSeqs[r.curSlot] = seq
 	r.pendingExportIDs = r.pendingExportIDs[:0]
 	r.store.beginFrame(cmd, r.curSlot)
-	whiteTex, zeroTex := r.store.ensureWhiteTex(), r.store.ensureZeroTex()
+	whiteTex, whiteRID := r.store.ensureWhiteTexRID()
+	zeroTex, zeroRID := r.store.ensureZeroTexRID()
 	if r.store.hasVolatileAtlas && reclaimVolatileAtlases(r.store, &r.atlasSync) {
 		r.needFullFrame = true
 		canPartial = false
@@ -206,7 +219,7 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	r.trimIdleTransients(seq)
 	baseScale := max(r.scale, 1)
 	scale, vpW, vpH := posOr(sc.Scale, baseScale), posOr(sc.LayoutWidth, float32(r.width)/baseScale), posOr(sc.LayoutHeight, float32(r.height)/baseScale)
-	if slot.texSlotMap.buf != 0 && !slot.texSlotMap.volatile && slot.texSlotMap.ptr != nil && len(slot.texSlotClear) > 0 {
+	if slot.texSlotMap.buf != 0 && !slot.texSlotMap.volatile && slot.texSlotMap.ptr != nil && slot.texSlotMap.capBytes >= 65536*2 && len(slot.texSlotClear) > 0 {
 		sm := unsafe.Slice((*uint16)(slot.texSlotMap.ptr), 65536)
 		for _, k := range slot.texSlotClear {
 			sm[k] = 0
@@ -214,6 +227,7 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 		slot.texSlotClear = slot.texSlotClear[:0]
 	}
 	clear(r.boundTexs[:])
+	clear(r.boundTexRIDs[:])
 	clear(r.texMetasHost[:8])
 	resetSlice := func(n int) {
 		if cap(r.targetSlots) < n {
@@ -287,25 +301,7 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	for _, we := range r.waitEvents {
 		msg2(cmd, selEncodeWaitForEventValue, uintptr(we.evt), uintptr(we.val))
 	}
-	psos, err := r.dev.ensurePSOSet(r.pixelFmt, tbdrAtts)
-	if err != nil {
-		r.store.endBlitIfOpen()
-		r.store.activeCmd = 0
-		r.pendingExportIDs = r.pendingExportIDs[:0]
-		msg0(cmd, selCommit)
-		r.setRenderBusy(false)
-		r.finishCmd(cmd)
-		r.slotSeqs[r.curSlot] = 0
-		r.waitAllInFlight()
-		r.markCompleted(seq)
-		if res.Textures != nil && texTimeline != 0 {
-			rv := r.eventVal.Add(1)
-			res.Textures.CompleteTimeline(texTimeline, rv)
-		}
-		releaseObj(drawable)
-		return stats, err
-	}
-	r.prepareAtlasBindings(slot, whiteTex, zeroTex)
+	r.prepareAtlasBindings(slot, whiteTex, whiteRID, zeroTex, zeroRID)
 	tinyNoDepth := partialDirty && useCPU && (len(r.drawList.OpaqueIndices) == 0 || len(r.drawList.DrawIndices) <= 64)
 	sceneFlags := uint32(0)
 	if sc.SceneFlags&scene.SceneFlagHasAxisRectClips != 0 {
@@ -1214,7 +1210,7 @@ func (r *Renderer) encodeComputeCull(cmd id, slot *frameSlot, nItems, nSpans, di
 			msg2(ce, selUseResourceUsage, uintptr(zb), uintptr(mtlResourceUsageRead))
 		}
 		for _, b := range slot.allBufs() {
-			if b.buf != 0 {
+			if b.buf != 0 && !b.volatile {
 				msg2(ce, selUseResourceUsage, uintptr(b.buf), uintptr(mtlResourceUsageReadWrite))
 			}
 		}
@@ -1225,13 +1221,13 @@ func (r *Renderer) encodeComputeCull(cmd id, slot *frameSlot, nItems, nSpans, di
 		return
 	}
 	gx := uint64(max(nChunks, 1))
-	msg3(ce, selSetComputeBufferOffsetAtIndex, uintptr(bufOr(slot.params.buf, zb)), 0, 8)
-	msg3(ce, selSetComputeBufferOffsetAtIndex, uintptr(bufOr(slot.spans.buf, zb)), 0, 9)
-	dispatchCompute(ce, psoCull, gx, 64, &r.binds.uni, 6, [8]id{bufOr(slot.bounds.buf, zb), bufOr(slot.xforms.buf, zb), bufOr(slot.dirtyRects.buf, zb), slot.cullCounts.buf, bufOr(slot.items.buf, zb), bufOr(slot.chunks.buf, zb)}, 6, bufOr(slot.clips.buf, zb), 7)
-	dispatchCompute(ce, psoCullSpans, 1, 1, &r.binds.uni, 4, [8]id{slot.cullCounts.buf, slot.cullOffsets.buf, slot.indArgs.buf, bufOr(slot.spans.buf, zb)}, 4, 0, 0)
-	msg3(ce, selSetComputeBufferOffsetAtIndex, uintptr(bufOr(slot.params.buf, zb)), 0, 10)
-	msg3(ce, selSetComputeBufferOffsetAtIndex, uintptr(bufOr(slot.spans.buf, zb)), 0, 11)
-	dispatchCompute(ce, psoCullScatter, gx, 64, &r.binds.uni, 8, [8]id{bufOr(slot.bounds.buf, zb), bufOr(slot.xforms.buf, zb), bufOr(slot.dirtyRects.buf, zb), slot.cullOffsets.buf, slot.visAllIds.buf, slot.visOpqIds.buf, bufOr(slot.items.buf, zb), bufOr(slot.chunks.buf, zb)}, 8, bufOr(slot.clips.buf, zb), 9)
+	msg3(ce, selSetComputeBufferOffsetAtIndex, uintptr(liveBuf(&slot.params, zb)), 0, 8)
+	msg3(ce, selSetComputeBufferOffsetAtIndex, uintptr(liveBuf(&slot.spans, zb)), 0, 9)
+	dispatchCompute(ce, psoCull, gx, 64, &r.binds.uni, 6, [8]id{liveBuf(&slot.bounds, zb), liveBuf(&slot.xforms, zb), liveBuf(&slot.dirtyRects, zb), liveBuf(&slot.cullCounts, zb), liveBuf(&slot.items, zb), liveBuf(&slot.chunks, zb)}, 6, liveBuf(&slot.clips, zb), 7)
+	dispatchCompute(ce, psoCullSpans, 1, 1, &r.binds.uni, 4, [8]id{liveBuf(&slot.cullCounts, zb), liveBuf(&slot.cullOffsets, zb), liveBuf(&slot.indArgs, zb), liveBuf(&slot.spans, zb)}, 4, 0, 0)
+	msg3(ce, selSetComputeBufferOffsetAtIndex, uintptr(liveBuf(&slot.params, zb)), 0, 10)
+	msg3(ce, selSetComputeBufferOffsetAtIndex, uintptr(liveBuf(&slot.spans, zb)), 0, 11)
+	dispatchCompute(ce, psoCullScatter, gx, 64, &r.binds.uni, 8, [8]id{liveBuf(&slot.bounds, zb), liveBuf(&slot.xforms, zb), liveBuf(&slot.dirtyRects, zb), liveBuf(&slot.cullOffsets, zb), liveBuf(&slot.visAllIds, zb), liveBuf(&slot.visOpqIds, zb), liveBuf(&slot.items, zb), liveBuf(&slot.chunks, zb)}, 8, liveBuf(&slot.clips, zb), 9)
 	msg1(ce, selUpdateFence, uintptr(r.computeFence))
 	msg0(ce, selEndEncoding)
 }
@@ -1338,8 +1334,8 @@ func (r *Renderer) encodeROIBlur(ce, targetTex id, sc *scene.GPUScene, plan *gpu
 		r.backdropCount++
 		idx := r.nextTexIdx
 		r.nextTexIdx++
-		rid := uint64(msg0(bTex, selGpuResourceID))
-		r.boundTexs[idx], r.binds.ftexs[texTableBoundOff+idx], r.binds.texTable[texTableBoundOff+idx] = bTex, uintptr(bTex), rid
+		rid := bt.rid
+		r.boundTexs[idx], r.boundTexRIDs[idx], r.binds.ftexs[texTableBoundOff+idx], r.binds.texTable[texTableBoundOff+idx] = bTex, rid, uintptr(bTex), rid
 		if slot.texTable.ptr != nil {
 			unsafe.Slice((*uint64)(slot.texTable.ptr), texTableTotalSlots)[texTableBoundOff+idx] = rid
 		}
@@ -1426,13 +1422,15 @@ func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, t
 			continue
 		} else {
 			var tex, texUV, texV id
+			var rid, ridUV, ridV uint64
 			var tf uint32
 			if !isExt {
-				tex = r.store.ensureImage(res.Images, pid, seq)
+				tex, rid = r.store.ensureImageRID(res.Images, pid, seq)
 			} else if ext, ok := r.store.ensureExternal(res.Textures, pid, seq); ok {
 				r.addWaitEvent(ext.syncEvent, ext.syncValue)
 				res.Textures.RetireOnTimeline(texTimeline, pid, retireVal)
 				tex, texUV, texV = ext.tex, ext.texUV, ext.texV
+				rid, ridUV, ridV = ext.rid, ext.ridUV, ext.ridV
 				csRange := [3]uint32{0, 1 << 3, 1 << 4}[min(int(ext.cs), 2)] | uint32(bool2Int(ext.rng == gpu.YCbCrRangeFull))<<5
 				if ext.fmt == gpu.TexFormatNV12 && texUV != 0 {
 					tf = (1 << 2) | csRange
@@ -1445,13 +1443,13 @@ func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, t
 				continue
 			}
 			tIdx, mIdx, uvIdx, vIdx := r.nextTexIdx, r.nextMetaIdx, uint32(0), uint32(0)
-			r.nextTexIdx, r.nextMetaIdx, r.boundTexs[tIdx] = tIdx+1, mIdx+1, tex
+			r.nextTexIdx, r.nextMetaIdx, r.boundTexs[tIdx], r.boundTexRIDs[tIdx] = tIdx+1, mIdx+1, tex, rid
 			if texUV != 0 {
-				uvIdx, r.boundTexs[r.nextTexIdx] = uint32(r.nextTexIdx), texUV
+				uvIdx, r.boundTexs[r.nextTexIdx], r.boundTexRIDs[r.nextTexIdx] = uint32(r.nextTexIdx), texUV, ridUV
 				r.nextTexIdx++
 			}
 			if texV != 0 {
-				vIdx, r.boundTexs[r.nextTexIdx] = uint32(r.nextTexIdx), texV
+				vIdx, r.boundTexs[r.nextTexIdx], r.boundTexRIDs[r.nextTexIdx] = uint32(r.nextTexIdx), texV, ridV
 				r.nextTexIdx++
 			}
 			r.texMetasHost[mIdx] = texMetaGPU{TexIdx: uint32(tIdx), UVTexIdx: uvIdx, Flags: tf, Pad: vIdx}
@@ -1465,26 +1463,25 @@ func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, t
 		copy(unsafe.Slice((*texMetaGPU)(slot.texMetas.ptr), 64), r.texMetasHost[:])
 	}
 }
-func (r *Renderer) prepareAtlasBindings(slot *frameSlot, whiteTex, zeroTex id) {
-	wRID, zRID := uint64(msg0(whiteTex, selGpuResourceID)), uint64(msg0(zeroTex, selGpuResourceID))
+func (r *Renderer) prepareAtlasBindings(slot *frameSlot, whiteTex id, wRID uint64, zeroTex id, zRID uint64) {
 	for i := range maxTrackedAtlasPages {
 		r.binds.ftexs[i], r.binds.texTable[i] = uintptr(whiteTex), wRID
 		r.binds.ftexs[texTableShapeOff+i], r.binds.texTable[texTableShapeOff+i] = uintptr(whiteTex), wRID
 		r.binds.ftexs[texTableColorOff+i], r.binds.texTable[texTableColorOff+i] = uintptr(zeroTex), zRID
-		if mt := r.store.atlasTexture(scene.AtlasMask, uint16(i)); mt != 0 {
-			r.binds.ftexs[i], r.binds.texTable[i] = uintptr(mt), uint64(msg0(mt, selGpuResourceID))
+		if mt, mrid := r.store.atlasTextureWithRID(scene.AtlasMask, uint16(i)); mt != 0 {
+			r.binds.ftexs[i], r.binds.texTable[i] = uintptr(mt), mrid
 		}
-		if st := r.store.atlasTexture(scene.AtlasShape, uint16(i)); st != 0 {
-			r.binds.ftexs[texTableShapeOff+i], r.binds.texTable[texTableShapeOff+i] = uintptr(st), uint64(msg0(st, selGpuResourceID))
+		if st, srid := r.store.atlasTextureWithRID(scene.AtlasShape, uint16(i)); st != 0 {
+			r.binds.ftexs[texTableShapeOff+i], r.binds.texTable[texTableShapeOff+i] = uintptr(st), srid
 		}
-		if ct := r.store.atlasTexture(scene.AtlasColor, uint16(i)); ct != 0 {
-			r.binds.ftexs[texTableColorOff+i], r.binds.texTable[texTableColorOff+i] = uintptr(ct), uint64(msg0(ct, selGpuResourceID))
+		if ct, crid := r.store.atlasTextureWithRID(scene.AtlasColor, uint16(i)); ct != 0 {
+			r.binds.ftexs[texTableColorOff+i], r.binds.texTable[texTableColorOff+i] = uintptr(ct), crid
 		}
 	}
 	for i, t := range r.boundTexs {
 		r.binds.ftexs[texTableBoundOff+i], r.binds.texTable[texTableBoundOff+i] = uintptr(zeroTex), zRID
 		if t != 0 {
-			r.binds.ftexs[texTableBoundOff+i], r.binds.texTable[texTableBoundOff+i] = uintptr(t), uint64(msg0(t, selGpuResourceID))
+			r.binds.ftexs[texTableBoundOff+i], r.binds.texTable[texTableBoundOff+i] = uintptr(t), r.boundTexRIDs[i]
 		}
 	}
 	if slot.texTable.ptr != nil {
@@ -1493,20 +1490,22 @@ func (r *Renderer) prepareAtlasBindings(slot *frameSlot, whiteTex, zeroTex id) {
 }
 func (r *Renderer) bindAllMainResources(enc id, slot *frameSlot) {
 	zb := r.zeroBuf.buf
-	r.binds.vbufs = [8]uintptr{uintptr(bufOr(slot.items.buf, zb)), uintptr(bufOr(slot.xforms.buf, zb)), uintptr(bufOr(slot.glyphInsts.buf, zb)), uintptr(bufOr(slot.glyphMetrics.buf, zb)), uintptr(bufOr(slot.curveShapes.buf, zb)), uintptr(bufOr(slot.visAllIds.buf, zb))}
+	r.binds.vbufs = [8]uintptr{uintptr(liveBuf(&slot.items, zb)), uintptr(liveBuf(&slot.xforms, zb)), uintptr(liveBuf(&slot.glyphInsts, zb)), uintptr(liveBuf(&slot.glyphMetrics, zb)), uintptr(liveBuf(&slot.curveShapes, zb)), uintptr(liveBuf(&slot.visAllIds, zb))}
 	r.binds.voffs, r.binds.foffs = [8]uintptr{}, [8]uintptr{}
 	r.binds.setVertexBuffers(enc, 0, 6)
-	msg3(enc, selSetVertexBufferOffsetAtIndex, uintptr(bufOr(slot.params.buf, zb)), 0, 7)
-	msg3(enc, selSetVertexBufferOffsetAtIndex, uintptr(bufOr(slot.clips.buf, zb)), 0, 8)
-	r.binds.fbufs = [8]uintptr{uintptr(bufOr(slot.items.buf, zb)), uintptr(bufOr(slot.xforms.buf, zb)), uintptr(bufOr(slot.clips.buf, zb)), uintptr(bufOr(slot.params.buf, zb)), uintptr(bufOr(slot.glyphInsts.buf, zb)), uintptr(bufOr(slot.glyphMetrics.buf, zb)), uintptr(bufOr(slot.curveShapes.buf, zb)), uintptr(bufOr(slot.curveSegs.buf, zb))}
+	msg3(enc, selSetVertexBufferOffsetAtIndex, uintptr(liveBuf(&slot.params, zb)), 0, 7)
+	msg3(enc, selSetVertexBufferOffsetAtIndex, uintptr(liveBuf(&slot.clips, zb)), 0, 8)
+	r.binds.fbufs = [8]uintptr{uintptr(liveBuf(&slot.items, zb)), uintptr(liveBuf(&slot.xforms, zb)), uintptr(liveBuf(&slot.clips, zb)), uintptr(liveBuf(&slot.params, zb)), uintptr(liveBuf(&slot.glyphInsts, zb)), uintptr(liveBuf(&slot.glyphMetrics, zb)), uintptr(liveBuf(&slot.curveShapes, zb)), uintptr(liveBuf(&slot.curveSegs, zb))}
 	r.binds.setFragmentBuffers(enc, 0, 8)
-	r.binds.fbufs = [8]uintptr{uintptr(bufOr(slot.curveBands.buf, zb)), uintptr(bufOr(slot.curveIndices.buf, zb)), uintptr(bufOr(slot.brushes.buf, zb)), uintptr(bufOr(slot.gradStops.buf, zb)), uintptr(bufOr(slot.texSlotMap.buf, zb)), uintptr(bufOr(slot.texMetas.buf, zb))}
+	r.binds.fbufs = [8]uintptr{uintptr(liveBuf(&slot.curveBands, zb)), uintptr(liveBuf(&slot.curveIndices, zb)), uintptr(liveBuf(&slot.brushes, zb)), uintptr(liveBuf(&slot.gradStops, zb)), uintptr(liveBuf(&slot.texSlotMap, zb)), uintptr(liveBuf(&slot.texMetas, zb))}
 	r.binds.setFragmentBuffers(enc, 8, 6)
-	msg3(enc, selSetFragmentBufferOffsetAtIndex, uintptr(bufOr(slot.texTable.buf, zb)), 0, 16)
+	msg3(enc, selSetFragmentBufferOffsetAtIndex, uintptr(liveBuf(&slot.texTable, zb)), 0, 16)
 	if !r.dev.hasResidencySet {
 		r.resSet.useRenderResource(enc, zb, mtlResourceUsageRead)
 		for _, b := range slot.allBufs() {
-			r.resSet.useRenderResource(enc, b.buf, mtlResourceUsageRead)
+			if b.buf != 0 && !b.volatile {
+				r.resSet.useRenderResource(enc, b.buf, mtlResourceUsageRead)
+			}
 		}
 		for _, t := range r.binds.ftexs {
 			r.resSet.useRenderResource(enc, id(t), mtlResourceUsageRead)
@@ -1546,16 +1545,16 @@ func (r *Renderer) encodeSpanRange(cmd id, passCtx activePassCtx, enc id, sc *sc
 			var cnt, base uint32
 			if s == endSpan-1 {
 				dsPassB = r.dev.dssPassBTestLE
-				setSpanState(curEnc, bufOr(slot.visOpqIds.buf, r.zeroBuf.buf), r.dev.dssPassAWriteLess, ezPSO)
+				setSpanState(curEnc, liveBuf(&slot.visOpqIds, r.zeroBuf.buf), r.dev.dssPassAWriteLess, ezPSO)
 			}
 			if (s < len(sc.Spans) && !sc.Spans[s].DepthBiasPassA) || (useCPU && (s >= len(r.drawList.Spans) || r.drawList.Spans[s].OpaqueCount == 0)) {
 				continue
 			} else if useCPU {
 				cnt, base = r.drawList.Spans[s].OpaqueCount, r.drawList.Spans[s].OpaqueStart
 			}
-			drawSpanPass(curEnc, slot.indArgs.buf, useCPU, cnt, base, (s*2+1)*16, stats)
+			drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), useCPU, cnt, base, (s*2+1)*16, stats)
 		}
-		setSpanState(curEnc, bufOr(slot.visAllIds.buf, r.zeroBuf.buf), dsPassB, uniPSO)
+		setSpanState(curEnc, liveBuf(&slot.visAllIds, r.zeroBuf.buf), dsPassB, uniPSO)
 		for s := startSpan; s < endSpan; s++ {
 			var cnt, base uint32
 			if useCPU {
@@ -1565,7 +1564,7 @@ func (r *Renderer) encodeSpanRange(cmd id, passCtx activePassCtx, enc id, sc *sc
 				cnt, base = r.drawList.Spans[s].DrawCount, r.drawList.Spans[s].DrawStart
 			}
 			if !useCPU || !r.hasCustomItems || res.Materials == nil {
-				drawSpanPass(curEnc, slot.indArgs.buf, useCPU, cnt, base, (s*2)*16, stats)
+				drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), useCPU, cnt, base, (s*2)*16, stats)
 				continue
 			}
 			// Split Pass B around KindCustom draws to preserve exact painter's Z-order.
@@ -1580,16 +1579,16 @@ func (r *Renderer) encodeSpanRange(cmd id, passCtx activePassCtx, enc id, sc *sc
 					continue
 				}
 				if idx > batchStart {
-					drawSpanPass(curEnc, slot.indArgs.buf, true, uint32(idx-batchStart), uint32(batchStart), 0, stats)
+					drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), true, uint32(idx-batchStart), uint32(batchStart), 0, stats)
 				}
 				curEnc = r.drawCustomItem(cmd, passCtx, curEnc, sc, uint32(idx), itemIdx, slot, psos, numAtts, activeAtt, ezPSO != 0, activeRc, stats, res)
 				r.bindAllMainResources(curEnc, slot)
 				r.bindSpanUniforms(curEnc)
-				setSpanState(curEnc, bufOr(slot.visAllIds.buf, r.zeroBuf.buf), dsPassB, uniPSO)
+				setSpanState(curEnc, liveBuf(&slot.visAllIds, r.zeroBuf.buf), dsPassB, uniPSO)
 				batchStart = idx + 1
 			}
 			if end > batchStart {
-				drawSpanPass(curEnc, slot.indArgs.buf, true, uint32(end-batchStart), uint32(batchStart), 0, stats)
+				drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), true, uint32(end-batchStart), uint32(batchStart), 0, stats)
 			}
 		}
 	}
@@ -1703,12 +1702,12 @@ func (r *Renderer) drawCustomItem(cmd id, passCtx activePassCtx, enc id, sc *sce
 	msg1(enc, selSetRenderPipelineState, uintptr(pso))
 	msg1(enc, selSetDepthStencilState, uintptr([2]id{r.dev.dssDisabled, r.dev.dssPassBTestLE}[bool2Int(useDepth)]))
 	zb := r.zeroBuf.buf
-	r.binds.vbufs = [8]uintptr{uintptr(bufOr(slot.items.buf, zb)), uintptr(bufOr(slot.xforms.buf, zb)), uintptr(bufOr(slot.params.buf, zb)), uintptr(bufOr(slot.visAllIds.buf, zb))}
+	r.binds.vbufs = [8]uintptr{uintptr(liveBuf(&slot.items, zb)), uintptr(liveBuf(&slot.xforms, zb)), uintptr(liveBuf(&slot.params, zb)), uintptr(liveBuf(&slot.visAllIds, zb))}
 	r.binds.setVertexBuffers(enc, 0, 4)
 	msg3(enc, selSetVertexBytesLengthAtIndex, uintptr(unsafe.Pointer(&r.binds.uni)), unsafe.Sizeof(r.binds.uni), 4)
-	msg3(enc, selSetVertexBufferOffsetAtIndex, uintptr(bufOr(slot.clips.buf, zb)), 0, 5)
-	msg3(enc, selSetFragmentBufferOffsetAtIndex, uintptr(bufOr(slot.xforms.buf, zb)), 0, 1)
-	msg3(enc, selSetFragmentBufferOffsetAtIndex, uintptr(bufOr(slot.clips.buf, zb)), 0, 2)
+	msg3(enc, selSetVertexBufferOffsetAtIndex, uintptr(liveBuf(&slot.clips, zb)), 0, 5)
+	msg3(enc, selSetFragmentBufferOffsetAtIndex, uintptr(liveBuf(&slot.xforms, zb)), 0, 1)
+	msg3(enc, selSetFragmentBufferOffsetAtIndex, uintptr(liveBuf(&slot.clips, zb)), 0, 2)
 	for t := range 4 {
 		tex := zeroTex
 		if t == 0 && readsBackdrop && backdropTex != 0 {
@@ -1736,6 +1735,6 @@ func (r *Renderer) ensureTransientTex(t *transientTex, minW, minH int, pf, usage
 	tex := createTexture2DWithSwizzle(r.dev.mtlDev, pf, minW, minH, mtlStorageModePrivate, usage, 0)
 	r.resSet.add(tex)
 	r.resSet.commit()
-	*t = transientTex{tex: tex, w: minW, h: minH, validW: minW, validH: minH, fmt: pf}
+	*t = transientTex{tex: tex, rid: texRID(tex), w: minW, h: minH, validW: minW, validH: minH, fmt: pf}
 	return tex, true
 }

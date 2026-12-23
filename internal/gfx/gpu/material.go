@@ -358,6 +358,27 @@ func (r *MaterialRegistry) Len() int {
 	return n
 }
 
+// RegistryID returns this registry's unique monotonic identifier.
+func (r *MaterialRegistry) RegistryID() uint64 {
+	if r == nil {
+		return 0
+	}
+	return r.registryID
+}
+
+// Has reports whether slot id is currently registered (and if gen != 0,
+// matches generation gen).
+func (r *MaterialRegistry) Has(id uint16, gen uint32) bool {
+	if r == nil || id == 0 {
+		return false
+	}
+	r.mu.RLock()
+	sl := r.slots[id]
+	ok := sl != nil && (gen == 0 || sl.gen == gen)
+	r.mu.RUnlock()
+	return ok
+}
+
 // WriteEpoch returns the monotonically increasing write mutation counter.
 func (r *MaterialRegistry) WriteEpoch() uint64 {
 	if r == nil {

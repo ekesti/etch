@@ -125,7 +125,7 @@ type (
 		exportRTs                                                                                                          map[uint16]*exportRT
 		cacheRTs                                                                                                           map[uint64]*cachedVkRT
 		cacheTargetHit                                                                                                     []bool
-		residency                                                                                                          gpu.ResidencyTier
+		residency                                                                                                          atomic.Int32
 		slots                                                                                                              [maxInFlight]frameSlot
 		dsSlots                                                                                                            [maxInFlight]dsPoolSlot
 		activeSlot                                                                                                         *frameSlot
@@ -186,7 +186,8 @@ func newRenderer(dev *Device, host driver.RenderHost, offscreen bool, w, h int, 
 	if offscreen {
 		cf = vkFormatR8G8B8A8Unorm
 	}
-	r := &Renderer{dev: dev, host: host, isOffscreen: offscreen, colorFmt: cf, width: w, height: h, scale: scale, needFullFrame: true, residency: gpu.ResidencyActive, store: newUploadStore(dev), exportRTs: make(map[uint16]*exportRT, 4), cacheRTs: make(map[uint64]*cachedVkRT, 8)}
+	r := &Renderer{dev: dev, host: host, isOffscreen: offscreen, colorFmt: cf, width: w, height: h, scale: scale, needFullFrame: true, store: newUploadStore(dev), exportRTs: make(map[uint16]*exportRT, 4), cacheRTs: make(map[uint64]*cachedVkRT, 8)}
+	r.residency.Store(int32(gpu.ResidencyActive))
 	dev.psoRetirer.Register(r)
 	if !offscreen {
 		if r.swap.surface, err = createPlatformSurface(dev, host.Native()); err != nil {
@@ -485,8 +486,12 @@ func (r *Renderer) SetMotionActive(a bool) {
 		r.motionActive = a
 	}
 }
+func (r *Renderer) residencyTier() gpu.ResidencyTier {
+	return gpu.ResidencyTier(r.residency.Load())
+}
+
 func (r *Renderer) Ready(wake func()) bool {
-	return r == nil || r.isOffscreen || r.swapDirty || r.swap.swapchain == 0 || r.residency != gpu.ResidencyActive || r.acquirer.ready(r.swap.swapchain, wake)
+	return r == nil || r.isOffscreen || r.swapDirty || r.swap.swapchain == 0 || r.residencyTier() != gpu.ResidencyActive || r.acquirer.ready(r.swap.swapchain, wake)
 }
 
 func (r *Renderer) BufferAge() uint32 {
@@ -676,7 +681,7 @@ func (r *Renderer) SetResidency(tier gpu.ResidencyTier) {
 	if r == nil {
 		return
 	}
-	r.residency = tier
+	r.residency.Store(int32(tier))
 	if tier != gpu.ResidencyActive {
 		r.abortFrame()
 		if !r.isOffscreen {
@@ -705,6 +710,9 @@ func (r *Renderer) SetResidency(tier gpu.ResidencyTier) {
 			}
 		}
 		clear(r.cacheRTs)
+		if r.readbackBuf.buf != 0 {
+			r.readbackBuf.destroy(r.dev)
+		}
 		if r.depthTex.img != 0 {
 			r.dev.destroyTexture(&r.depthTex)
 			reclaimed = true

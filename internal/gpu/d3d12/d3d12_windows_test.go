@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"unsafe"
 
@@ -1497,4 +1498,91 @@ func TestD3D12PresentSeqVsRenderSeqSplit(t *testing.T) {
 	if r.seenSeq[1] != 0 || r.seenSeq[0] != 1 {
 		t.Fatalf("unexpected seenSeq after WAS_STILL_DRAWING invalidation: %v", r.seenSeq)
 	}
+}
+
+func TestD3D12CustomPSOSweepScopedToRegistryAndAtomicResidency(t *testing.T) {
+	// D3D12-12: sweepEvictedCustomPSOs must retire deleted materials strictly scoped
+	// to reg.RegistryID() without touching sibling registries on SharedDevice.
+	regA := gpu.NewMaterialRegistry()
+	defer regA.Close()
+	regB := gpu.NewMaterialRegistry()
+	defer regB.Close()
+
+	hA1, ok := regA.Register(gpu.MaterialDesc{Name: "a1"})
+	if !ok {
+		t.Fatal("regA.Register(a1) failed")
+	}
+	hA2, ok := regA.Register(gpu.MaterialDesc{Name: "a2"})
+	if !ok {
+		t.Fatal("regA.Register(a2) failed")
+	}
+	hB1, ok := regB.Register(gpu.MaterialDesc{Name: "b1"})
+	if !ok {
+		t.Fatal("regB.Register(b1) failed")
+	}
+	idA1, genA1 := gpu.MaterialHandleParts(hA1)
+	idA2, genA2 := gpu.MaterialHandleParts(hA2)
+	idB1, genB1 := gpu.MaterialHandleParts(hB1)
+
+	kA1 := customPSOKey{regID: regA.RegistryID(), matID: idA1, matGen: genA1}
+	kA2 := customPSOKey{regID: regA.RegistryID(), matID: idA2, matGen: genA2}
+	kB1 := customPSOKey{regID: regB.RegistryID(), matID: idB1, matGen: genB1}
+	dev := &Device{
+		customPSOs: map[customPSOKey]uintptr{
+			kA1: 0, // 0 sentinel avoids calling COM Release in unit test
+			kA2: 0,
+			kB1: 0,
+		},
+	}
+
+	if !regA.DeleteHandle(hA1) {
+		t.Fatal("regA.DeleteHandle(hA1) failed")
+	}
+	dev.sweepEvictedCustomPSOs(regA)
+	if _, exists := dev.customPSOs[kA1]; exists {
+		t.Fatal("deleted regA material PSO was not evicted")
+	}
+	if _, exists := dev.customPSOs[kA2]; !exists {
+		t.Fatal("live regA material PSO was wrongly evicted")
+	}
+	if _, exists := dev.customPSOs[kB1]; !exists {
+		t.Fatal("sibling regB material PSO was wrongly evicted by regA sweep")
+	}
+
+	// D3D12-MISSED-01: targetsValid() must report false when depthTex was reclaimed.
+	r := &Renderer{
+		isOffscr:     true,
+		width:        64,
+		height:       64,
+		offscreenTex: gpuTex{res: 0x1},
+	}
+	if r.targetsValid() {
+		t.Fatal("targetsValid() = true with missing depthTex, want false")
+	}
+	r.depthTex.res = 0x2
+	if !r.targetsValid() {
+		t.Fatal("targetsValid() = false with live offscreenTex & depthTex, want true")
+	}
+
+	// D3D12-17: concurrent Ready() vs SetResidency() must be race-free under -race.
+	r.residency.Store(int32(gpu.ResidencyActive))
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 50 {
+			_ = r.Ready(nil)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := range 20 {
+			if i%2 == 0 {
+				r.SetResidency(gpu.ResidencyActive)
+			} else {
+				r.residency.Store(int32(gpu.ResidencyTier1A))
+			}
+		}
+	}()
+	wg.Wait()
 }

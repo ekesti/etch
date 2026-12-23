@@ -156,7 +156,13 @@ type Renderer struct {
 	dirtyHost                                                         [][4]float32
 	lastCPUEncodeUS                                                   float64
 	lastGPUDurationUS                                                 float64
-	residency                                                         gpu.ResidencyTier
+	lastMatRegID                                                      uint64
+	lastMatEvictEpoch                                                 uint64
+	residency                                                         atomic.Int32
+}
+
+func (r *Renderer) residencyTier() gpu.ResidencyTier {
+	return gpu.ResidencyTier(r.residency.Load())
 }
 
 func NewHostRenderer(host driver.RenderHost) (*Renderer, error) { return NewRenderer(nil, host) }
@@ -257,9 +263,9 @@ func newRendererBase(dev *Device, offscreen, composed bool, pf uint32, w, h int,
 		store:             newStagedUploadStore(dev, dev.dev, cpuSRVPool, rtvPool),
 		exportRTs:         make(map[uint16]*exportRT, 4),
 		cacheRTs:          make(map[uint64]*cachedD3D12RT, 8),
-		residency:         gpu.ResidencyActive,
 		pendingBackBufIdx: -1,
 	}
+	r.residency.Store(int32(gpu.ResidencyActive))
 	dev.psoRetirer.Register(r)
 	for i := range r.slots {
 		if err := r.slots[i].init(dev.dev, dev.isUMA); err != nil {
@@ -716,7 +722,7 @@ func (r *Renderer) cancelWaiter() {
 }
 
 func (r *Renderer) Ready(wake func()) bool {
-	if r == nil || r.isOffscr || r.residency != gpu.ResidencyActive {
+	if r == nil || r.isOffscr || r.residencyTier() != gpu.ResidencyActive {
 		return true
 	}
 	r.waitMu.Lock()
@@ -768,6 +774,9 @@ func (r *Renderer) BufferAge() uint32 {
 }
 
 func (r *Renderer) targetsValid() bool {
+	if r.width > 0 && r.height > 0 && r.depthTex.res == 0 {
+		return false
+	}
 	if r.isOffscr {
 		return r.offscreenTex.res != 0
 	}
@@ -868,7 +877,7 @@ func (r *Renderer) SetResidency(tier gpu.ResidencyTier) {
 	if r == nil {
 		return
 	}
-	r.residency = tier
+	r.residency.Store(int32(tier))
 	if tier == gpu.ResidencyActive {
 		return
 	}
@@ -977,6 +986,7 @@ func (r *Renderer) ResetSession() {
 	r.drainRetiredDescHeaps(0, true)
 	r.detachTexTimeline()
 	r.needFullFrame, r.firstSent, r.offscreenRendered, r.offscreenSignalVal = true, false, false, 0
+	r.lastMatRegID, r.lastMatEvictEpoch = 0, 0
 	r.seenGen, r.seenSeq = [swapBufferCount]uint64{}, [swapBufferCount]uint64{}
 	r.pendingExportIDs = r.pendingExportIDs[:0]
 	r.sceneUpload.Reset()

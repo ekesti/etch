@@ -44,6 +44,7 @@ type Device struct {
 	dxil                                              map[string][]byte
 
 	psoMu, customPSOMu sync.Mutex
+	closeMu            sync.RWMutex
 	psoSets            map[uint32]*corePSOSet
 	customPSOs         map[customPSOKey]uintptr
 	psoRetirer         gpu.PSORetirer[uintptr]
@@ -404,6 +405,9 @@ func (d *Device) createComputePSO(cs []byte) (uintptr, error) {
 }
 
 func (d *Device) buildGraphicsPSO(vs, ps []byte, colorFmt uint32, blendMode gpu.MaterialBlendMode, blendEnable, depthEnable, depthWrite bool) (uintptr, error) {
+	if len(vs) == 0 || len(ps) == 0 {
+		return 0, fmt.Errorf("d3d12: empty shader bytecode")
+	}
 	rtBlend := d3d12RenderTargetBlendDesc{
 		LogicOp:               d3d12LogicOpNoop,
 		RenderTargetWriteMask: d3d12ColorWriteAll,
@@ -516,21 +520,49 @@ func isDXBCBytecode(b []byte) bool {
 	return hasFXC
 }
 
+// sweepEvictedCustomPSOs retires cached custom PSOs belonging strictly to reg
+// whose material slots were deleted or advanced to a new generation (D3D12-12).
+func (d *Device) sweepEvictedCustomPSOs(reg *gpu.MaterialRegistry) {
+	if d == nil || d.closed.Load() || reg == nil {
+		return
+	}
+	regID := reg.RegistryID()
+	d.customPSOMu.Lock()
+	for k, old := range d.customPSOs {
+		if k.regID == regID && !reg.Has(k.matID, k.matGen) {
+			delete(d.customPSOs, k)
+			d.psoRetirer.Retire(old, releaseCOM)
+		}
+	}
+	d.customPSOMu.Unlock()
+}
+
 func (d *Device) customPipeline(entry gpu.MaterialEntry, colorFmt uint32, useDepth bool) (uintptr, error) {
 	if d == nil || d.closed.Load() || entry.ID == 0 {
 		return 0, fmt.Errorf("d3d12: invalid custom pipeline device/material")
 	}
 	key := customPSOKey{entry.RegistryID, entry.ID, entry.Gen, colorFmt, entry.Desc.BlendMode, useDepth}
 	d.customPSOMu.Lock()
-	defer d.customPSOMu.Unlock()
 	if p := d.customPSOs[key]; p != 0 {
+		d.customPSOMu.Unlock()
 		return p, nil
 	}
 	for k, old := range d.customPSOs {
-		if k.regID == entry.RegistryID && k.matID == entry.ID && k.matGen != entry.Gen {
+		if k.regID == entry.RegistryID && k.matID == entry.ID && k.matGen != entry.Gen && int32(entry.Gen-k.matGen) > 0 {
 			delete(d.customPSOs, k)
 			d.psoRetirer.Retire(old, releaseCOM)
 		}
+	}
+	vsCustom := d.dxil["vs_custom"]
+	d.customPSOMu.Unlock()
+
+	// Compile HLSL and build the graphics PSO without holding customPSOMu so
+	// other windows on SharedDevice never stall on disk I/O or D3DCompile (D3D12-17).
+	// Hold closeMu.RLock across buildGraphicsPSO so Close() cannot release d.dev/d.rootSig.
+	d.closeMu.RLock()
+	defer d.closeMu.RUnlock()
+	if d.closed.Load() {
+		return 0, fmt.Errorf("d3d12: device closed")
 	}
 	var psBC []byte
 	if isDXBCBytecode(entry.Desc.DXIL) {
@@ -552,9 +584,35 @@ func (d *Device) customPipeline(entry gpu.MaterialEntry, colorFmt uint32, useDep
 			return 0, nil
 		}
 	}
-	pso, err := d.buildGraphicsPSO(d.dxil["vs_custom"], psBC, colorFmt, entry.Desc.BlendMode, entry.Desc.BlendMode != gpu.MaterialBlendOpaque, useDepth, false)
+	if d.closed.Load() {
+		return 0, fmt.Errorf("d3d12: device closed")
+	}
+	pso, err := d.buildGraphicsPSO(vsCustom, psBC, colorFmt, entry.Desc.BlendMode, entry.Desc.BlendMode != gpu.MaterialBlendOpaque, useDepth, false)
 	if err != nil {
 		return 0, err
+	}
+
+	d.customPSOMu.Lock()
+	defer d.customPSOMu.Unlock()
+	if d.closed.Load() {
+		releaseCOM(pso)
+		return 0, fmt.Errorf("d3d12: device closed during custom pipeline build")
+	}
+	if existing := d.customPSOs[key]; existing != 0 {
+		releaseCOM(pso)
+		return existing, nil
+	}
+	for k, old := range d.customPSOs {
+		if k.regID == entry.RegistryID && k.matID == entry.ID {
+			if k.matGen != entry.Gen && int32(k.matGen-entry.Gen) > 0 && k.colorFmt == colorFmt && k.blendMode == entry.Desc.BlendMode && k.useDepth == useDepth {
+				releaseCOM(pso)
+				return old, nil
+			}
+			if k.matGen != entry.Gen && int32(entry.Gen-k.matGen) > 0 {
+				delete(d.customPSOs, k)
+				d.psoRetirer.Retire(old, releaseCOM)
+			}
+		}
 	}
 	d.customPSOs[key] = pso
 	return pso, nil
@@ -799,8 +857,10 @@ func (d *Device) closeInternal(detach bool) {
 		}
 		sharedMu.Unlock()
 	}
-	// Wait for any in-flight UploadToTexture2D to finish, then drain the GPU queue
-	// BEFORE releasing COM objects (Gate G-04 / D3D12-06 / MT-09).
+	// Wait for any in-flight customPipeline builds and UploadToTexture2D to finish,
+	// then drain the GPU queue BEFORE releasing COM objects (Gate G-04 / D3D12-06 / D3D12-17 / MT-09).
+	d.closeMu.Lock()
+	d.closeMu.Unlock()
 	d.uploadMu.Lock()
 	d.uploadMu.Unlock()
 	d.drainQueueForClose()

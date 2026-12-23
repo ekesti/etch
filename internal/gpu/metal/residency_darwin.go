@@ -12,10 +12,11 @@ import (
 )
 
 type residencySet struct {
-	dev     *Device
-	set     id
-	tracked map[id]struct{}
-	dirty   bool
+	dev                *Device
+	set                id
+	tracked            map[id]struct{}
+	dirty              bool
+	attached, resident bool
 }
 
 func newResidencySet(dev *Device) *residencySet {
@@ -28,6 +29,7 @@ func newResidencySet(dev *Device) *residencySet {
 		var errObj id
 		if rs.set = msg2(dev.mtlDev, selNewResidencySetWithDescError, uintptr(desc), uintptr(unsafe.Pointer(&errObj))); rs.set != 0 {
 			msg1(dev.queue, selAddResidencySet, uintptr(rs.set))
+			rs.attached = true
 		}
 		releaseObj(desc)
 	}
@@ -41,33 +43,75 @@ func (rs *residencySet) add(alloc id) {
 		}
 	}
 }
-func (rs *residencySet) releaseTex(tex id) {
-	if tex != 0 && rs != nil && rs.set != 0 {
-		if _, ok := rs.tracked[tex]; ok {
-			delete(rs.tracked, tex)
-			msg1(rs.set, selRemoveAllocation, uintptr(tex))
+func (rs *residencySet) remove(alloc id) {
+	if alloc != 0 && rs != nil && rs.set != 0 {
+		if _, ok := rs.tracked[alloc]; ok {
+			delete(rs.tracked, alloc)
+			msg1(rs.set, selRemoveAllocation, uintptr(alloc))
 			rs.dirty = true
 		}
 	}
+}
+func (rs *residencySet) releaseTex(tex id) {
+	rs.remove(tex)
 	if tex != 0 {
 		releaseObj(tex)
 	}
 }
-func (rs *residencySet) commit() {
-	if rs != nil && rs.set != 0 && rs.dirty {
+func (rs *residencySet) detach() {
+	if rs == nil || rs.set == 0 {
+		return
+	}
+	if rs.resident {
+		msg0(rs.set, selEndResidency)
+		rs.resident = false
+	}
+	if rs.attached {
+		if rs.dev != nil && rs.dev.queue != 0 {
+			msg1(rs.dev.queue, selRemoveResidencySet, uintptr(rs.set))
+		}
+		rs.attached = false
+	}
+}
+func (rs *residencySet) ensureAttached() {
+	if rs == nil || rs.set == 0 {
+		return
+	}
+	// Commit pending removals/additions BEFORE attaching or requesting residency
+	// so Metal never sees a removed volatile allocation in an active residency set.
+	if rs.dirty {
 		msg0(rs.set, selCommit)
-		msg0(rs.set, selRequestResidency)
 		rs.dirty = false
+	}
+	if !rs.attached && rs.dev != nil && rs.dev.queue != 0 {
+		msg1(rs.dev.queue, selAddResidencySet, uintptr(rs.set))
+		rs.attached = true
+	}
+	if !rs.resident {
+		msg0(rs.set, selRequestResidency)
+		rs.resident = true
+	}
+}
+func (rs *residencySet) commit() {
+	if rs == nil || rs.set == 0 {
+		return
+	}
+	if rs.dirty {
+		msg0(rs.set, selCommit)
+		rs.dirty = false
+	}
+	if rs.attached && !rs.resident {
+		msg0(rs.set, selRequestResidency)
+		rs.resident = true
 	}
 }
 func (rs *residencySet) destroy() {
 	if rs != nil && rs.set != 0 {
-		if rs.dev != nil && rs.dev.queue != 0 {
-			msg1(rs.dev.queue, selRemoveResidencySet, uintptr(rs.set))
-		}
+		rs.detach()
 		msg0(rs.set, selRemoveAllAllocations)
 		releaseObj(rs.set)
 		rs.set = 0
+		rs.dirty = false
 		clear(rs.tracked)
 	}
 }
@@ -100,9 +144,13 @@ func reclaimVolatileAtlases(store *stagedUploadStore, atlasSync *gpu.AtlasSync) 
 	for k := range store.atlasPages {
 		purged := false
 		for p := range store.atlasPages[k] {
-			if ap := &store.atlasPages[k][p]; ap.tex != 0 && ap.volatile && setVolatile(ap.tex, &ap.volatile, false) {
-				store.retireObj(ap.tex)
-				*ap, purged, needResync = gpuAtlasPage{}, true, true
+			if ap := &store.atlasPages[k][p]; ap.tex != 0 && ap.volatile {
+				if setVolatile(ap.tex, &ap.volatile, false) {
+					store.retireObj(ap.tex)
+					*ap, purged, needResync = gpuAtlasPage{}, true, true
+				} else {
+					store.resSet.add(ap.tex)
+				}
 			}
 		}
 		if purged && atlasSync != nil {
@@ -131,6 +179,7 @@ func applyResidency(tier driver.ResidencyTier, curFrame uint64, store *stagedUpl
 			for p := range store.atlasPages[k] {
 				if ap := &store.atlasPages[k][p]; ap.tex != 0 {
 					setVolatile(ap.tex, &ap.volatile, true)
+					store.resSet.remove(ap.tex)
 					purgeableBytes += ap.byteSz
 				}
 			}
@@ -143,10 +192,19 @@ func applyResidency(tier driver.ResidencyTier, curFrame uint64, store *stagedUpl
 		}
 	}
 	for k, img := range store.images {
-		if active && setVolatile(img.tex, &img.volatile, false) {
-			store.retireObj(img.tex)
-			delete(store.images, k)
-		} else if !active && img.tex != 0 && (hidden || (tier == driver.ResidencyTier1B && curFrame >= img.lastUsed && curFrame-img.lastUsed >= 60)) {
+		if active {
+			if img.volatile {
+				if setVolatile(img.tex, &img.volatile, false) {
+					store.retireObj(img.tex)
+					delete(store.images, k)
+					continue
+				}
+				store.resSet.add(img.tex)
+				store.images[k] = img
+			}
+			continue
+		}
+		if img.tex != 0 && (hidden || (tier == driver.ResidencyTier1B && curFrame >= img.lastUsed && curFrame-img.lastUsed >= 60)) {
 			purgeableBytes += img.byteSize
 			if tier == driver.ResidencyLowMemory {
 				msg1(img.tex, selSetPurgeableState, uintptr(mtlPurgeableStateEmpty))
@@ -154,10 +212,11 @@ func applyResidency(tier driver.ResidencyTier, curFrame uint64, store *stagedUpl
 				delete(store.images, k)
 				continue
 			}
-			setVolatile(img.tex, &img.volatile, true)
-			store.images[k] = img
-		} else {
-			store.images[k] = img
+			if !img.volatile {
+				setVolatile(img.tex, &img.volatile, true)
+				store.resSet.remove(img.tex)
+				store.images[k] = img
+			}
 		}
 	}
 	return purgeableBytes, needResync

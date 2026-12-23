@@ -38,11 +38,14 @@ func (f *drawableFetcher) fetchRetained(layer id) id {
 	if f.nextFn != nil {
 		return f.nextFn(layer)
 	}
-	pool, d := poolPush(), msg0(layer, selNextDrawable)
+	runtime.LockOSThread()
+	pool := poolPush()
+	d := msg0(layer, selNextDrawable)
 	if d != 0 {
 		msg0(d, selRetain)
 	}
 	poolPop(pool)
+	runtime.UnlockOSThread()
 	return d
 }
 func (f *drawableFetcher) releaseDrawable(d id) {
@@ -81,9 +84,10 @@ func (f *drawableFetcher) start(layer id) {
 		go f.run(f.fetchCh, f.doneCh)
 	}
 	f.fetching = true
-	req, ch := fetchReq{layer, f.gen}, f.fetchCh
+	// Keep f.mu held across the cap-1 send so stop() cannot close fetchCh concurrently (METAL-10).
+	// Deadlock-free because start() only sends when !f.fetching, so fetchCh is guaranteed empty.
+	f.fetchCh <- fetchReq{layer, f.gen}
 	f.mu.Unlock()
-	ch <- req
 }
 func (f *drawableFetcher) run(ch <-chan fetchReq, done chan<- struct{}) {
 	runtime.LockOSThread()
@@ -93,10 +97,19 @@ func (f *drawableFetcher) run(ch <-chan fetchReq, done chan<- struct{}) {
 		d := f.fetchRetained(req.layer)
 		f.lockInit()
 		if f.gen != req.gen || f.stopped {
+			// Fire any wake callback registered AFTER discardAsync() while fetching
+			// was still in flight (discardAsync cleared pre-discard wakes; METAL-10).
+			var cb func()
+			if !f.stopped {
+				cb = f.wake
+			}
 			f.fetching, f.wake = false, nil
 			f.cond.Broadcast()
 			f.mu.Unlock()
 			f.releaseDrawable(d)
+			if cb != nil {
+				cb()
+			}
 			continue
 		}
 		cb := f.wake
@@ -122,13 +135,14 @@ func (f *drawableFetcher) acquire(layer id) id {
 		f.mu.Unlock()
 		return d
 	}
+	gen := f.gen
 	f.mu.Unlock()
 	d := f.fetchRetained(layer)
 	if d == 0 {
 		return 0
 	}
 	f.lockInit()
-	if f.stopped || f.fetching || f.drawable != 0 {
+	if f.stopped || f.fetching || f.drawable != 0 || f.gen != gen {
 		existing := f.drawable
 		f.mu.Unlock()
 		f.releaseDrawable(d)
@@ -189,10 +203,6 @@ func (f *drawableFetcher) discardAsync() {
 }
 func (f *drawableFetcher) stop() {
 	f.lockInit()
-	f.wake = nil
-	f.mu.Unlock()
-	f.drain()
-	f.mu.Lock()
 	if f.stopped {
 		done := f.doneCh
 		f.mu.Unlock()
@@ -202,8 +212,15 @@ func (f *drawableFetcher) stop() {
 		return
 	}
 	f.stopped = true
+	f.wake = nil
+	for f.fetching {
+		f.cond.Wait()
+	}
+	d := f.drawable
+	f.drawable = 0
 	ch, done, started := f.fetchCh, f.doneCh, f.started
 	f.mu.Unlock()
+	f.releaseDrawable(d)
 	if started && ch != nil {
 		close(ch)
 		<-done

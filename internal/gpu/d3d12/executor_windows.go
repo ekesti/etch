@@ -190,6 +190,13 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	seq := r.renderSeq.Add(1)
 	res.Textures.AdvanceFrame()
 	res.Materials.AdvanceFrame()
+	if res.Materials != nil {
+		regID, evictEpoch := res.Materials.RegistryID(), res.Materials.EvictEpoch()
+		if regID != r.lastMatRegID || evictEpoch != r.lastMatEvictEpoch {
+			r.dev.sweepEvictedCustomPSOs(res.Materials)
+			r.lastMatRegID, r.lastMatEvictEpoch = regID, evictEpoch
+		}
+	}
 	if r.depthTex.res == 0 && r.width > 0 && r.height > 0 {
 		if err := r.ensureDepthBuffer(r.width, r.height); err != nil {
 			if r.dev.IsLost() {

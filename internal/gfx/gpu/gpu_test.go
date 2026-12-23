@@ -463,3 +463,35 @@ func TestImageCacheUpdateHandleInPlace(t *testing.T) {
 		t.Fatalf("post-delete UpdateHandle err = %v, want ErrImageInvalidHandle", err)
 	}
 }
+
+func TestMaterialRegistryIDAndHas(t *testing.T) {
+	regA := NewMaterialRegistry()
+	defer regA.Close()
+	regB := NewMaterialRegistry()
+	defer regB.Close()
+	if regA.RegistryID() == 0 || regB.RegistryID() == 0 || regA.RegistryID() == regB.RegistryID() {
+		t.Fatalf("expected distinct non-zero RegistryIDs, got %d and %d", regA.RegistryID(), regB.RegistryID())
+	}
+	h, ok := regA.Register(MaterialDesc{Name: "m1"})
+	if !ok {
+		t.Fatal("Register failed")
+	}
+	id, gen := MaterialHandleParts(h)
+	if !regA.Has(id, gen) || !regA.Has(id, 0) || regA.Has(id, gen+1) {
+		t.Fatalf("Has mismatch for live handle (%d,%d)", id, gen)
+	}
+	h2, ok := regA.Update(h, MaterialDesc{Name: "m1-v2"})
+	if !ok {
+		t.Fatal("Update failed")
+	}
+	_, gen2 := MaterialHandleParts(h2)
+	if regA.Has(id, gen) || !regA.Has(id, gen2) {
+		t.Fatalf("Has mismatch after Update: oldGen=%d newGen=%d", gen, gen2)
+	}
+	if !regA.DeleteHandle(h2) {
+		t.Fatal("DeleteHandle failed")
+	}
+	if regA.Has(id, gen2) || regA.Has(id, 0) {
+		t.Fatal("Has must return false after DeleteHandle")
+	}
+}

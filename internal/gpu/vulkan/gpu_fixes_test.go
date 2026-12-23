@@ -5,6 +5,7 @@ package vulkan
 import (
 	"errors"
 	"image"
+	"sync"
 	"testing"
 	"unsafe"
 
@@ -271,5 +272,59 @@ func TestVulkanMinimizedSwapchainAndTBDRDirtyClip(t *testing.T) {
 	}
 	if r.boxOverlapsDirtyPx(10, 10, 0, 20) {
 		t.Fatal("expected empty TBDR pop box to report no overlap")
+	}
+}
+
+func TestVulkanSetResidencyHiddenReclaimsAndAtomicReady(t *testing.T) {
+	// VK-16: verify atomic residency Ready()/SetResidency() race-freedom and Hidden reclamation
+	// of cacheRTs, tbdrPrivate, cachedTexValid, and viewGen bump.
+	store := &vkUploadStore{viewGen: 1}
+	r := &Renderer{
+		isOffscreen: true,
+		dev:         &Device{},
+		store:       store,
+		cacheRTs:    map[uint64]*cachedVkRT{1: {tex: vkTex{}}},
+		tbdrPrivate: true,
+	}
+	r.residency.Store(int32(gpu.ResidencyActive))
+	for i := range r.dsSlots {
+		r.dsSlots[i].cachedTexValid = true
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 50 {
+			_ = r.Ready(nil)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		tiers := []gpu.ResidencyTier{gpu.ResidencyHidden, gpu.ResidencyActive, gpu.ResidencyTier1A, gpu.ResidencyActive}
+		for i := range 20 {
+			r.SetResidency(tiers[i%len(tiers)])
+		}
+	}()
+	wg.Wait()
+
+	r.SetResidency(gpu.ResidencyHidden)
+	if r.residencyTier() != gpu.ResidencyHidden {
+		t.Fatalf("residencyTier() = %v, want ResidencyHidden", r.residencyTier())
+	}
+	if len(r.cacheRTs) != 0 {
+		t.Fatalf("expected cacheRTs cleared under ResidencyHidden, got %d", len(r.cacheRTs))
+	}
+	if r.tbdrPrivate {
+		t.Fatal("expected tbdrPrivate reset under ResidencyHidden")
+	}
+	for i := range r.dsSlots {
+		if r.dsSlots[i].cachedTexValid {
+			t.Fatalf("dsSlots[%d].cachedTexValid not invalidated under ResidencyHidden", i)
+		}
+	}
+	r.SetResidency(gpu.ResidencyActive)
+	if r.residencyTier() != gpu.ResidencyActive {
+		t.Fatalf("residencyTier() = %v, want ResidencyActive", r.residencyTier())
 	}
 }

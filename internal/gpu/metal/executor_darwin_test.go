@@ -4,6 +4,7 @@ package metal
 
 import (
 	"math"
+	"sync"
 	"testing"
 	"unsafe"
 
@@ -1633,3 +1634,266 @@ func TestMetalPartialDirtyDisjointCacheMissNestedChildNoHalfBake(t *testing.T) {
 	}
 }
 
+func TestMetalVolatileBufferResidencyAndDirectWakeup(t *testing.T) {
+	// METAL-07 + MT-03: verify that:
+	// 1. SetResidency(Hidden) detaches r1.resSet from the shared queue and removes volatile
+	//    buffers/images from r1.resSet so sibling renderer r2 on the same dev.queue is unaffected.
+	// 2. Waking r1 with a sparse scene where previously >=16 KiB buffers (brushes, clips,
+	//    texSlotMap) remain volatile substitutes zeroBuf cleanly (never binds volatile buffers
+	//    or keeps them in an attached residency set).
+	// 3. Direct Render() + Readback() from ResidencyLowMemory without SetResidency(Active)
+	//    self-heals r1.resSet under MTL_DEBUG_LAYER=1.
+	const W, H = 64, 64
+	dev, err := NewDevice()
+	if err != nil {
+		t.Fatalf("NewDevice: %v", err)
+	}
+	defer dev.Close()
+
+	r1, err := newOffscreenMode(dev, W, H, 1, false)
+	if err != nil {
+		t.Fatalf("newOffscreenMode(r1): %v", err)
+	}
+	defer r1.Destroy()
+	r2, err := newOffscreenMode(dev, W, H, 1, false)
+	if err != nil {
+		t.Fatalf("newOffscreenMode(r2): %v", err)
+	}
+	defer r2.Destroy()
+
+	imgs := gpu.NewImageCache(1 << 20)
+	redPix := make([]byte, 16*16*4)
+	for i := 0; i < len(redPix); i += 4 {
+		redPix[i], redPix[i+3] = 255, 255
+	}
+	imgs.Put(1, 16, 16, 64, gpu.FormatRGBA8Premul, redPix)
+	resWithImg := gpu.Resources{Images: imgs}
+
+	// Build a rich scene with >=16 KiB brushes, clips, params, items, plus an image (128 KiB texSlotMap).
+	rich := testScene(W, H, 1)
+	rich.ClearColor = [4]float32{0, 0, 0, 1}
+	for range 320 {
+		rich.Brushes = append(rich.Brushes, scene.BrushGPU{Kind: scene.BrushSolid, Color0: [4]float32{1, 0, 0, 1}})
+		rich.GradStops = append(rich.GradStops, scene.GradientStopGPU{Color: [4]float32{1, 0, 0, 1}})
+		rich.Clips = append(rich.Clips, scene.ClipNode{Rect: [4]float32{0, 0, W, H}, ParentIdx: scene.ClipNone, Flags: uint32(scene.ClipFlagAxisRect)})
+		rich.Params = append(rich.Params, scene.ParamEntry{Scalars: [4]float32{1, 2, 3, 4}})
+	}
+	rich.Items = append(rich.Items, scene.Item{
+		Geom:    [4]float32{8, 8, 32, 32},
+		Color0:  [4]float32{1, 1, 1, 1},
+		Param:   [4]float32{0, 0, 1, 1},
+		Kind:    scene.PackItemKind(scene.KindImage, 1, 0),
+		ClipIdx: 0,
+	})
+	addTestBounds(rich)
+
+	// Build a sparse scene (no brushes, no gradStops, no clips, no params, no images)
+	// that leaves those >=16 KiB buffers volatile on wake.
+	sparse := testScene(W, H, 1)
+	sparse.ClearColor = [4]float32{0, 0, 0, 1}
+	sparse.Items = []scene.Item{{
+		Geom:    [4]float32{8, 8, 48, 48},
+		Color0:  [4]float32{0, 0, 1, 1},
+		Kind:    scene.PackItemKind(scene.KindRect, 0, 0),
+		ClipIdx: scene.ClipNone,
+	}}
+	addTestBounds(sparse)
+
+	for _, cull := range []scene.CullMode{scene.CullGPU, scene.CullCPU} {
+		if _, err := r1.Render(rich, compileTestPlan(r1, rich, cull, false), resWithImg); err != nil {
+			t.Fatalf("cull=%v rich Render: %v", cull, err)
+		}
+		if err := r1.Present(); err != nil {
+			t.Fatalf("cull=%v rich Present: %v", cull, err)
+		}
+		if dev.hasResidencySet && (!r1.resSet.attached || !r1.resSet.resident) {
+			t.Fatalf("cull=%v expected r1.resSet attached & resident after rich render", cull)
+		}
+
+		// Transition r1 to Hidden -> detaches residency set and marks slot buffers volatile + removed.
+		r1.SetResidency(gpu.ResidencyHidden)
+		if dev.hasResidencySet && (r1.resSet.attached || r1.resSet.resident) {
+			t.Fatalf("cull=%v expected r1.resSet detached under ResidencyHidden", cull)
+		}
+		slot := &r1.slots[r1.curSlot]
+		if !slot.brushes.volatile || !slot.texSlotMap.volatile {
+			t.Fatalf("cull=%v expected brushes/texSlotMap volatile under Hidden", cull)
+		}
+		if dev.hasResidencySet {
+			if _, ok := r1.resSet.tracked[slot.brushes.buf]; ok {
+				t.Fatalf("cull=%v volatile brushes buffer still tracked in r1.resSet", cull)
+			}
+			if _, ok := r1.resSet.tracked[slot.texSlotMap.buf]; ok {
+				t.Fatalf("cull=%v volatile texSlotMap buffer still tracked in r1.resSet", cull)
+			}
+		}
+
+		// Sibling r2 renders on the same shared dev.queue while r1 is Hidden.
+		if _, err := r2.Render(sparse, compileTestPlan(r2, sparse, cull, false), gpu.Resources{}); err != nil {
+			t.Fatalf("cull=%v sibling r2 Render while r1 Hidden: %v", cull, err)
+		}
+		if err := r2.Present(); err != nil {
+			t.Fatalf("cull=%v sibling r2 Present: %v", cull, err)
+		}
+
+		// Case A: Hidden -> Active with sparse scene (unused brushes/texSlotMap stay volatile;
+		// liveBuf must substitute zeroBuf and never re-add them to r1.resSet).
+		r1.SetResidency(gpu.ResidencyActive)
+		if _, err := r1.Render(sparse, compileTestPlan(r1, sparse, cull, false), gpu.Resources{}); err != nil {
+			t.Fatalf("cull=%v sparse Render after Hidden->Active: %v", cull, err)
+		}
+		if err := r1.Present(); err != nil {
+			t.Fatalf("cull=%v sparse Present after Hidden->Active: %v", cull, err)
+		}
+		if !slot.brushes.volatile || liveBuf(&slot.brushes, r1.zeroBuf.buf) != r1.zeroBuf.buf {
+			t.Fatalf("cull=%v expected unused volatile brushes buffer to fall back to zeroBuf", cull)
+		}
+		if dev.hasResidencySet {
+			if _, ok := r1.resSet.tracked[slot.brushes.buf]; ok {
+				t.Fatalf("cull=%v unused volatile brushes buffer re-entered r1.resSet", cull)
+			}
+		}
+		buf := make([]byte, W*H*4)
+		if _, _, _, ok := r1.Readback(buf); !ok {
+			t.Fatalf("cull=%v Readback after Active failed", cull)
+		}
+		if p := pxAt(buf, W, 32, 32); p[2] < 245 || p[0] > 5 || p[1] > 5 {
+			t.Fatalf("cull=%v Active sparse render pixel(32,32)=%v, want blue", cull, p)
+		}
+
+		// Case B: LowMemory -> direct Render() + Readback() WITHOUT SetResidency(Active) (MT-03).
+		sparse.Items[0].Color0 = [4]float32{0, 1, 0, 1}
+		r1.SetResidency(gpu.ResidencyLowMemory)
+		if dev.hasResidencySet && (r1.resSet.attached || r1.resSet.resident) {
+			t.Fatalf("cull=%v expected r1.resSet detached under LowMemory", cull)
+		}
+		if _, err := r1.Render(sparse, compileTestPlan(r1, sparse, cull, false), gpu.Resources{}); err != nil {
+			t.Fatalf("cull=%v direct Render from LowMemory: %v", cull, err)
+		}
+		if err := r1.Present(); err != nil {
+			t.Fatalf("cull=%v direct Present from LowMemory: %v", cull, err)
+		}
+		if dev.hasResidencySet && (!r1.resSet.attached || !r1.resSet.resident) {
+			t.Fatalf("cull=%v expected direct Render from LowMemory to self-heal r1.resSet", cull)
+		}
+		if _, _, _, ok := r1.Readback(buf); !ok {
+			t.Fatalf("cull=%v Readback after direct LowMemory Render failed", cull)
+		}
+		if p := pxAt(buf, W, 32, 32); p[1] < 245 || p[0] > 5 || p[2] > 5 {
+			t.Fatalf("cull=%v direct LowMemory render pixel(32,32)=%v, want green", cull, p)
+		}
+		sparse.Items[0].Color0 = [4]float32{0, 0, 1, 1}
+	}
+}
+
+func TestMetalHiddenActiveImageTexSlotMapNoAliasing(t *testing.T) {
+	// METAL-MISSED-01: when texSlotMap survives Hidden -> Active (setPurgeableState
+	// returns NonVolatile without reallocation), ensureTexSlotMap MUST sparsely clear
+	// stale slot.texSlotClear entries so KindImage items never vanish or alias stale slots.
+	const W, H = 64, 64
+	r, err := NewOffscreenRenderer(W, H, 1)
+	if err != nil {
+		t.Fatalf("NewOffscreenRenderer: %v", err)
+	}
+	defer r.Destroy()
+
+	imgs := gpu.NewImageCache(1 << 20)
+	mkSolid := func(r, g, b byte) []byte {
+		p := make([]byte, 16*16*4)
+		for i := 0; i < len(p); i += 4 {
+			p[i], p[i+1], p[i+2], p[i+3] = r, g, b, 255
+		}
+		return p
+	}
+	imgs.Put(1, 16, 16, 64, gpu.FormatRGBA8Premul, mkSolid(255, 0, 0))
+	imgs.Put(2, 16, 16, 64, gpu.FormatRGBA8Premul, mkSolid(0, 255, 0))
+	res := gpu.Resources{Images: imgs}
+
+	mkImgScene := func(leftID, rightID uint16) *scene.GPUScene {
+		sc := testScene(W, H, 1)
+		sc.ClearColor = [4]float32{0, 0, 0, 1}
+		sc.Items = []scene.Item{
+			{Geom: [4]float32{4, 16, 24, 24}, Color0: [4]float32{1, 1, 1, 1}, Param: [4]float32{0, 0, 1, 1}, Kind: scene.PackItemKind(scene.KindImage, scene.ParamID(leftID), 0), ClipIdx: scene.ClipNone},
+			{Geom: [4]float32{36, 16, 24, 24}, Color0: [4]float32{1, 1, 1, 1}, Param: [4]float32{0, 0, 1, 1}, Kind: scene.PackItemKind(scene.KindImage, scene.ParamID(rightID), 0), ClipIdx: scene.ClipNone},
+		}
+		addTestBounds(sc)
+		return sc
+	}
+
+	// Frame 1: left=red(1), right=green(2).
+	sc1 := mkImgScene(1, 2)
+	if _, err := r.Render(sc1, compileTestPlan(r, sc1, scene.CullCPU, false), res); err != nil {
+		t.Fatalf("Frame 1 Render: %v", err)
+	}
+	_ = r.Present()
+	if len(r.slots[r.curSlot].texSlotClear) == 0 {
+		t.Fatal("expected non-empty texSlotClear after image render")
+	}
+
+	// Hidden -> Active without forcing OS purge (texSlotMap survives in place!).
+	r.SetResidency(gpu.ResidencyHidden)
+	if !r.slots[r.curSlot].texSlotMap.volatile {
+		t.Fatal("expected texSlotMap to be volatile under ResidencyHidden")
+	}
+	r.SetResidency(gpu.ResidencyActive)
+
+	// Frame 2: swap images (left=green(2), right=red(1)). Stale texSlotMap entries would
+	// skip binding/uploading images and render blank or swapped colors!
+	sc2 := mkImgScene(2, 1)
+	if _, err := r.Render(sc2, compileTestPlan(r, sc2, scene.CullCPU, false), res); err != nil {
+		t.Fatalf("Frame 2 Render after Hidden->Active: %v", err)
+	}
+	_ = r.Present()
+
+	buf := make([]byte, W*H*4)
+	if _, _, _, ok := r.Readback(buf); !ok {
+		t.Fatal("Readback Frame 2 failed")
+	}
+	if pL := pxAt(buf, W, 16, 28); pL[1] < 245 || pL[0] > 5 || pL[2] > 5 {
+		t.Fatalf("Frame 2 left image (ID 2 green) aliased/vanished after Hidden->Active: got %v want ~[0 255 0 255]", pL)
+	}
+	if pR := pxAt(buf, W, 48, 28); pR[0] < 245 || pR[1] > 5 || pR[2] > 5 {
+		t.Fatalf("Frame 2 right image (ID 1 red) aliased/vanished after Hidden->Active: got %v want ~[255 0 0 255]", pR)
+	}
+
+	// Hidden -> ResetSession -> Active -> Frame 3 must also recover cleanly.
+	r.SetResidency(gpu.ResidencyHidden)
+	r.ResetSession()
+	r.SetResidency(gpu.ResidencyActive)
+	if _, err := r.Render(sc1, compileTestPlan(r, sc1, scene.CullCPU, false), res); err != nil {
+		t.Fatalf("Frame 3 Render after Hidden->ResetSession->Active: %v", err)
+	}
+	_ = r.Present()
+	if _, _, _, ok := r.Readback(buf); !ok {
+		t.Fatal("Readback Frame 3 failed")
+	}
+	if pL := pxAt(buf, W, 16, 28); pL[0] < 245 || pL[1] > 5 || pL[2] > 5 {
+		t.Fatalf("Frame 3 left image (ID 1 red) failed after ResetSession: got %v", pL)
+	}
+}
+
+func TestMetalResidencyReadyConcurrentRace(t *testing.T) {
+	// METAL-10: concurrent Ready() vs SetResidency() must be race-free under -race.
+	r, err := NewOffscreenRenderer(32, 32, 1)
+	if err != nil {
+		t.Fatalf("NewOffscreenRenderer: %v", err)
+	}
+	defer r.Destroy()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 50 {
+			_ = r.Ready(nil)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		tiers := []gpu.ResidencyTier{gpu.ResidencyTier1A, gpu.ResidencyActive, gpu.ResidencyHidden, gpu.ResidencyActive}
+		for i := range 20 {
+			r.SetResidency(tiers[i%len(tiers)])
+		}
+	}()
+	wg.Wait()
+}
