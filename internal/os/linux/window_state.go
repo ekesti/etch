@@ -258,7 +258,9 @@ func (w *window) applyPendingConfigure() bool {
 	resized := w.applyPendingSize(wasMax, wasFS)
 	w.pendingW, w.pendingH = 0, 0
 	w.notifyToplevelStateChanges(wasMax, wasFS)
-	w.setFocused(w.pendingAct)
+	if !w.xdgToplevel.IsZero() {
+		w.setFocused(w.pendingAct)
+	}
 	return resized
 }
 

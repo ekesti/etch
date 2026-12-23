@@ -52,14 +52,16 @@ func UTF16Len(s string) (n int) {
 	return
 }
 
-// RunesInUTF16 returns how many runes of s the first units UTF-16 units hold.
+// RunesInUTF16 returns how many runes of s the first units UTF-16 units hold,
+// rounding down when units falls inside a surrogate pair.
 func RunesInUTF16(s string, units int) int {
 	n := 0
 	for _, r := range s {
-		if units <= 0 {
+		u := max(utf16.RuneLen(r), 1)
+		if units < u {
 			break
 		}
-		units -= max(utf16.RuneLen(r), 1)
+		units -= u
 		n++
 	}
 	return n

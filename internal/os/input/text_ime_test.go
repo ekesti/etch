@@ -62,7 +62,8 @@ func TestUTF16Offsets(t *testing.T) {
 	if n := UTF16Len(""); n != 0 {
 		t.Errorf("UTF16Len of nothing = %d", n)
 	}
-	// How many runes the first units hold: 𝕏 takes two of them.
+	// How many runes the first units hold: 𝕏 takes two of them, and an
+	// offset inside a surrogate pair rounds down to its rune.
 	for _, tc := range []struct {
 		s     string
 		units int
@@ -70,7 +71,10 @@ func TestUTF16Offsets(t *testing.T) {
 	}{
 		{"a𝕏b", 4, 3},
 		{"a𝕏b", 3, 2}, // the pair takes one short of the third
+		{"a𝕏b", 2, 1}, // inside the surrogate pair rounds down
+		{"a𝕏b", 1, 1},
 		{"a𝕏b", 0, 0},
+		{"a𝕏b", -1, 0},
 		{"abc", 90, 3},
 	} {
 		if got := RunesInUTF16(tc.s, tc.units); got != tc.want {
@@ -396,5 +400,33 @@ func TestInputCompositionCancelBeforeDeleteAndCommit(t *testing.T) {
 	doc.SetMarkedText(nil, "ma", TextRange{Start: 0, End: 2})
 	if doc.text() != "hel你好ma" || !doc.marked || doc.mark != (TextRange{Start: 5, End: 7}) {
 		t.Fatalf("after new preedit: text=%q marked=%v mark=%v", doc.text(), doc.marked, doc.mark)
+	}
+}
+
+// TestClientTextContextAndDeleteRangePreservePostPreedit verifies SHELL-10:
+// trailing surrounding text after mark.End is fetched even when the active
+// preedit is longer than the requested after-window.
+func TestClientTextContextAndDeleteRangePreservePostPreedit(t *testing.T) {
+	t.Parallel()
+
+	doc := newTextDoc("hellopreeditworld")
+	doc.mark, doc.marked = TextRange{Start: 5, End: 12}, true
+	doc.sel = TextSelection{Range: TextRange{Start: 12, End: 12}}
+
+	ctx := ClientTextContextWindow(doc, 2, 3)
+	if ctx.Text != "lowor" || ctx.Base != 3 || ctx.Caret != 2 {
+		t.Fatalf("ClientTextContextWindow(2, 3) with mark = %+v, want Text=%q Base=3 Caret=2", ctx, "lowor")
+	}
+
+	// Delete 2 runes after the preedit ("wo") while marked: must include
+	// the preedit plus the 2 trailing runes as one atomic range [5, 14).
+	if got := ClientDeleteRange(doc, 0, 2); got != (TextRange{Start: 5, End: 14}) {
+		t.Fatalf("ClientDeleteRange(0, 2) while marked = %v, want {5 14}", got)
+	}
+
+	// Negative window bounds must not invert the query range.
+	ctxNeg := ClientTextContextWindow(doc, -5, -5)
+	if ctxNeg.Text != "" || ctxNeg.Base != 5 {
+		t.Fatalf("ClientTextContextWindow(-5, -5) = %+v, want empty at Base=5", ctxNeg)
 	}
 }

@@ -50,6 +50,25 @@ var (
 	procVkKeyScanExW                 = user32.NewProc("VkKeyScanExW")
 	procMapVirtualKeyW               = user32.NewProc("MapVirtualKeyW")
 	procToUnicode                    = user32.NewProc("ToUnicode")
+
+	immGetContext = func(hwnd uintptr) uintptr {
+		himc, _, _ := procImmGetContext.Call(hwnd)
+		return himc
+	}
+	immReleaseContext = func(hwnd, himc uintptr) {
+		procImmReleaseContext.Call(hwnd, himc)
+	}
+	immNotifyIME = func(himc, action, index, value uintptr) {
+		procImmNotifyIME.Call(himc, action, index, value)
+	}
+	immAssociateContextEx = func(hwnd, himc, flags uintptr) {
+		procImmAssociateContextEx.Call(hwnd, himc, flags)
+	}
+	immGetCompositionStr = func(himc, which uintptr, buf unsafe.Pointer, size uintptr) uintptr {
+		r, _, _ := procImmGetCompositionStrW.Call(himc, which, uintptr(buf), size)
+		return r
+	}
+	clearDeadKeyStateFn = clearDeadKeyState
 	surfaceClassRegistered           bool
 	surfaceCursors                   = map[driver.Cursor]uintptr{}
 	surfaceWheelLines                = 0
@@ -174,12 +193,14 @@ type surface struct {
 	pressClicks [3]int // click count from PointerDown, echoed on matching PointerUp
 	cursor      driver.Cursor
 	high        uint16 // a high surrogate of WM_CHAR waiting for its pair
-	ime         bool
-	imePlaced   bool
-	imeDPI      int
-	imeCaret    driver.RectF
-	caret       driver.RectF
-	input       driver.TextInputState
+	ime              bool
+	imePlaced        bool
+	imeDPI           int
+	imeCaret         driver.RectF
+	caret            driver.RectF
+	input            driver.TextInputState
+	inSetTextInput   bool
+	pendingTextInput *driver.TextInputState
 
 	// pointerAt is where on the screen the last WM_POINTER message's
 	// pointer was, in pixels (pointerMessage).
@@ -944,33 +965,67 @@ func cursorResourceID(c driver.Cursor) uintptr {
 func (s *surface) SetTextInput(t driver.TextInputState) {
 	// Without input methods, the window has no input context: keys type
 	// the layout's characters, as WM_CHAR, as winit's do.
-	active, caret := t.Active && !t.NoInputMethod, t.Caret
-	if s.input.Active && s.input.Client != t.Client {
-		s.clientComposition.Reset()
-		s.imePlaced = false
-		if himc, _, _ := procImmGetContext.Call(s.hwnd); himc != 0 {
-			procImmNotifyIME.Call(himc, niCompositionStr, cpsCancel, 0)
-			procImmReleaseContext.Call(s.hwnd, himc)
+	if s.inSetTextInput {
+		next := t
+		s.pendingTextInput = &next
+		return
+	}
+	s.inSetTextInput = true
+	defer func() {
+		s.inSetTextInput = false
+		s.pendingTextInput = nil
+	}()
+	for {
+		s.applyTextInput(t)
+		if s.pendingTextInput == nil {
+			return
 		}
+		t = *s.pendingTextInput
+		s.pendingTextInput = nil
+	}
+}
+
+func (s *surface) applyTextInput(t driver.TextInputState) {
+	prev := s.input
+	active, caret := t.Active && !t.NoInputMethod, t.Caret
+	switching := prev.Active && (!t.Active || prev.Client != t.Client || prev.Purpose != t.Purpose || (t.NoInputMethod && !prev.NoInputMethod))
+	if switching || (s.ime && !active) {
+		s.imePlaced = false
 		s.reconvert = nil
+		// Cancel any active IMM composition BEFORE overwriting s.input so any
+		// synchronous WM_IME_COMPOSITION / WM_IME_ENDCOMPOSITION targets prev,
+		// matching Darwin/Linux cancel-on-blur parity.
+		if s.ime && s.hwnd != 0 {
+			if himc := immGetContext(s.hwnd); himc != 0 {
+				immNotifyIME(himc, niCompositionStr, cpsCancel, 0)
+				immReleaseContext(s.hwnd, himc)
+			}
+		}
+		if s.deadKey {
+			clearDeadKeyStateFn()
+			s.clearDeadKeyPreedit()
+		}
+		if prev.Client != nil {
+			s.clientComposition.Cancel(prev.Client)
+		} else {
+			s.clientComposition.Reset()
+		}
 	}
 	s.input = t
 	if active != s.ime {
 		s.ime = active
-		if active {
-			procImmAssociateContextEx.Call(s.hwnd, 0, iaceDefault)
-		} else {
-			s.imePlaced = false
-			s.reconvert = nil
-			if himc, _, _ := procImmGetContext.Call(s.hwnd); himc != 0 {
-				procImmNotifyIME.Call(himc, niCompositionStr, cpsComplete, 0)
-				procImmReleaseContext.Call(s.hwnd, himc)
+		if s.hwnd != 0 {
+			if active {
+				immAssociateContextEx(s.hwnd, 0, iaceDefault)
+			} else {
+				s.imePlaced = false
+				s.reconvert = nil
+				immAssociateContextEx(s.hwnd, 0, 0)
 			}
-			procImmAssociateContextEx.Call(s.hwnd, 0, 0)
 		}
 	}
 	s.caret = caret
-	if active {
+	if active && s.hwnd != 0 {
 		if dpi := s.dpi(); !s.imePlaced || s.imeCaret != caret || s.imeDPI != dpi {
 			s.placeIME()
 		}
@@ -1536,7 +1591,10 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		s.cancelScroll(hwnd)
 		s.high = 0
 		s.reconvert = nil
-		s.deadKey = false
+		if s.deadKey {
+			clearDeadKeyStateFn()
+			s.clearDeadKeyPreedit()
+		}
 		s.altGr = false
 		s.keyTaken, s.keyHandled, s.menuRan = false, false, false
 		s.refreshMods()
@@ -1559,6 +1617,10 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		if wp != vkProcessKey {
 			s.clientComposition.Reset()
 		}
+		if s.deadKey && isDeadKeyCancelVK(wp) {
+			clearDeadKeyStateFn()
+			s.clearDeadKeyPreedit()
+		}
 		s.keyTaken, s.keyHandled, s.menuRan = false, false, false
 		modifiers := s.refreshMods()
 		if modifierKey(wp) {
@@ -1572,6 +1634,10 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			})
 		}
 		if s.menuShortcut(vk, false) {
+			if s.deadKey {
+				clearDeadKeyStateFn()
+				s.clearDeadKeyPreedit()
+			}
 			return 0, true
 		}
 		rawTaken := false
@@ -1585,6 +1651,10 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			s.keyTaken = rawTaken
 		}
 		if !s.keyTaken && s.menuShortcut(vk, true) {
+			if s.deadKey {
+				clearDeadKeyStateFn()
+				s.clearDeadKeyPreedit()
+			}
 			return 0, true
 		}
 		// Alt+F4, Alt+Space and F10 keep working, and Alt the menu bar, unless
@@ -1658,6 +1728,10 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		}
 	case wmChar:
 		if s.menuRan || s.keyHandled {
+			if s.deadKey {
+				clearDeadKeyStateFn()
+				s.clearDeadKeyPreedit()
+			}
 			s.menuRan, s.keyHandled = false, false
 			return 0, true
 		}
@@ -1688,44 +1762,7 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		s.placeIME()
 		return 0, true
 	case wmImeComposition:
-		himc, _, _ := procImmGetContext.Call(hwnd)
-		if himc == 0 {
-			return 0, true
-		}
-		if lp&gcsResultStr != 0 {
-			if text := imeString(himc, gcsResultStr); text != "" {
-				s.composed(driver.SurfaceEvent{Kind: driver.TextInput, Text: text})
-			}
-		}
-		if lp&gcsCompStr != 0 {
-			text := imeString(himc, gcsCompStr)
-			pos, _, _ := procImmGetCompositionStrW.Call(himc, gcsCursorPos, 0, 0)
-			units := utf16.Encode([]rune(text))
-			caret := 0
-			if p := int32(pos); p > 0 {
-				caret = len(utf16.Decode(units[:min(int(p), len(units))]))
-			}
-			selStart, selEnd := imeTargetClause(himc, units)
-			s.composed(driver.SurfaceEvent{
-				Kind:                driver.TextComposition,
-				Text:                text,
-				Caret:               caret,
-				CompositionSelStart: selStart,
-				CompositionSelEnd:   selEnd,
-			})
-		}
-		if lp&(gcsResultStr|gcsCompStr) == 0 && imeString(himc, gcsCompStr) == "" {
-			// Microsoft's Japanese IME gives the composition up (Esc) with
-			// neither, rather than with an empty GCS_COMPSTR, before
-			// WM_IME_ENDCOMPOSITION, which would keep the marked text.
-			if c := s.input.Client; c != nil {
-				s.clientComposition.Cancel(c)
-			} else {
-				s.send(driver.SurfaceEvent{Kind: driver.TextComposition})
-			}
-		}
-		procImmReleaseContext.Call(hwnd, himc)
-		s.placeIME()
+		s.handleImeComposition(hwnd, lp)
 		return 0, true
 	case wmImeEndComp:
 		s.reconvert = nil
@@ -1844,22 +1881,115 @@ func (s *surface) clearDeadKeyPreedit() {
 	s.send(driver.SurfaceEvent{Kind: driver.TextComposition})
 }
 
+// isDeadKeyCancelVK reports whether vk is a non-modifier navigation, control,
+// or function key that cancels an active dead-key preedit without emitting a
+// printable WM_CHAR. Modifier keys (Shift/Ctrl/Alt/Win) and lock keys must
+// return false so chords like dead-grave + Shift+A -> À continue to compose.
+func isDeadKeyCancelVK(vk uintptr) bool {
+	switch vk {
+	case 0x09, // VK_TAB
+		0x1B, // VK_ESCAPE
+		0x21, // VK_PRIOR
+		0x22, // VK_NEXT
+		0x23, // VK_END
+		0x24, // VK_HOME
+		0x25, // VK_LEFT
+		0x26, // VK_UP
+		0x27, // VK_RIGHT
+		0x28, // VK_DOWN
+		0x2D, // VK_INSERT
+		0x2E: // VK_DELETE
+		return true
+	}
+	return vk >= 0x70 && vk <= 0x87 // VK_F1..VK_F24
+}
+
+// handleImeComposition snapshots all composition strings/attributes and
+// releases HIMC BEFORE dispatching re-entrant SurfaceEvent/TextInputClient
+// callbacks so a commit/blur that calls SetTextInput -> ImmAssociateContextEx
+// can never detach an active HIMC mid-handler.
+func (s *surface) handleImeComposition(hwnd, lp uintptr) {
+	himc := immGetContext(hwnd)
+	if himc == 0 {
+		return
+	}
+	var (
+		resultText  string
+		hasResult   bool
+		hasComp     bool
+		compText    string
+		caret       int
+		selStart    int
+		selEnd      int
+		emptyCancel bool
+	)
+	if lp&gcsResultStr != 0 {
+		if text := imeString(himc, gcsResultStr); text != "" {
+			resultText = text
+			hasResult = true
+		}
+	}
+	if lp&gcsCompStr != 0 {
+		hasComp = true
+		compText = imeString(himc, gcsCompStr)
+		pos := immGetCompositionStr(himc, gcsCursorPos, nil, 0)
+		units := utf16.Encode([]rune(compText))
+		if p := int32(pos); p > 0 {
+			caret = len(utf16.Decode(units[:min(int(p), len(units))]))
+		}
+		selStart, selEnd = imeTargetClause(himc, units)
+	}
+	if lp&(gcsResultStr|gcsCompStr) == 0 && imeString(himc, gcsCompStr) == "" {
+		// Microsoft's Japanese IME gives the composition up (Esc) with
+		// neither, rather than with an empty GCS_COMPSTR, before
+		// WM_IME_ENDCOMPOSITION, which would keep the marked text.
+		emptyCancel = true
+	}
+	immReleaseContext(hwnd, himc)
+
+	prevActive, prevClient := s.input.Active, s.input.Client
+	if hasResult {
+		s.composed(driver.SurfaceEvent{Kind: driver.TextInput, Text: resultText})
+	}
+	if hasComp {
+		if !s.w.closed && (!hasResult || !prevActive || (s.input.Active && s.input.Client == prevClient)) {
+			s.composed(driver.SurfaceEvent{
+				Kind:                driver.TextComposition,
+				Text:                compText,
+				Caret:               caret,
+				CompositionSelStart: selStart,
+				CompositionSelEnd:   selEnd,
+			})
+		}
+	}
+	if emptyCancel && !s.w.closed {
+		if c := s.input.Client; c != nil {
+			s.clientComposition.Cancel(c)
+		} else {
+			s.send(driver.SurfaceEvent{Kind: driver.TextComposition})
+		}
+	}
+	if !s.w.closed && s.ime && s.hwnd != 0 {
+		s.placeIME()
+	}
+}
+
 // imeTargetClause reads GCS_COMPATTR and returns the rune range [start, end)
 // of the active target conversion clause, or (0, 0) if none is marked.
 func imeTargetClause(himc uintptr, units []uint16) (int, int) {
 	if len(units) == 0 {
 		return 0, 0
 	}
-	n, _, _ := procImmGetCompositionStrW.Call(himc, gcsCompAttr, 0, 0)
-	if int32(n) <= 0 {
+	n := int(int32(immGetCompositionStr(himc, gcsCompAttr, nil, 0)))
+	if n <= 0 {
 		return 0, 0
 	}
 	attrs := make([]byte, n)
-	got, _, _ := procImmGetCompositionStrW.Call(himc, gcsCompAttr, uintptr(unsafe.Pointer(&attrs[0])), n)
-	if int32(got) <= 0 {
+	got := int(int32(immGetCompositionStr(himc, gcsCompAttr, unsafe.Pointer(&attrs[0]), uintptr(len(attrs)))))
+	if got <= 0 {
 		return 0, 0
 	}
-	attrs = attrs[:min(int(got), len(units))]
+	attrs = attrs[:min(got, len(attrs), len(units))]
 	start, end := -1, -1
 	for i, a := range attrs {
 		if a == attrTargetConverted || a == attrTargetNotConverted {
@@ -1879,13 +2009,16 @@ func imeTargetClause(himc uintptr, units []uint16) (int, int) {
 
 // imeString reads a composition string of an input context.
 func imeString(himc, which uintptr) string {
-	n, _, _ := procImmGetCompositionStrW.Call(himc, which, 0, 0)
-	if int32(n) <= 0 {
+	nBytes := int(int32(immGetCompositionStr(himc, which, nil, 0)))
+	if nBytes < 2 {
 		return ""
 	}
-	buf := make([]uint16, n/2)
-	procImmGetCompositionStrW.Call(himc, which, uintptr(unsafe.Pointer(&buf[0])), n)
-	return string(utf16.Decode(buf))
+	buf := make([]uint16, nBytes/2)
+	gotBytes := int(int32(immGetCompositionStr(himc, which, unsafe.Pointer(&buf[0]), uintptr(len(buf)*2))))
+	if gotBytes < 2 {
+		return ""
+	}
+	return string(utf16.Decode(buf[:min(gotBytes/2, len(buf))]))
 }
 
 func wheelLines() (int, bool) {

@@ -15,12 +15,41 @@ import (
 // NSTextInputClient counts in UTF-16 units of that document; the content
 // gets rune offsets in TextInputState.Text.
 
+const maxNSRangeOffset = uint(1 << 31)
+
+// clampNSRange converts an AppKit NSRange into clamped non-negative [start, end)
+// offsets without uint addition overflow. Returns ok=false for nsNotFound.
+func clampNSRange(r nsRange) (start, end int, ok bool) {
+	if r.Location == nsNotFound {
+		return 0, 0, false
+	}
+	lo := min(r.Location, maxNSRangeOffset)
+	rem := maxNSRangeOffset - lo
+	hi := lo + min(r.Length, rem)
+	return int(lo), int(hi), true
+}
+
+// clampMarkedSelection converts an AppKit selectedRange relative to marked text
+// into UTF-16 offsets within [0, UTF16Len(text)]. When Location == nsNotFound,
+// it collapses to the end of text.
+func clampMarkedSelection(text string, selected nsRange) (uStart, uEnd int) {
+	n := driver.UTF16Len(text)
+	lo, hi, ok := clampNSRange(selected)
+	if !ok {
+		return n, n
+	}
+	lo = min(lo, n)
+	hi = min(max(hi, lo), n)
+	return lo, hi
+}
+
 // document returns the text input methods see, and where the selection,
 // or the marked text, starts and ends in it, in runes.
 func (s *surface) document() (doc []rune, start, end int) {
-	text := []rune(s.input.Text)
-	start = max(0, min(s.input.Start, len(text)))
-	end = max(start, min(s.input.End, len(text)))
+	in := s.textInput()
+	text := []rune(in.Text)
+	start = max(0, min(in.Start, len(text)))
+	end = max(start, min(in.End, len(text)))
 	if s.marked == "" {
 		return text, start, end
 	}
@@ -51,7 +80,7 @@ func runeAt(runes []rune, u int) int {
 }
 
 func (s *surface) markedRange() nsRange {
-	if c := s.input.Client; c != nil {
+	if c := s.textInput().Client; c != nil {
 		if r, ok := c.MarkedRange(); ok {
 			return nsRange{Location: uint(r.Start), Length: uint(max(0, r.End-r.Start))}
 		}
@@ -94,14 +123,19 @@ func (s *surface) selectedRange() nsRange {
 // of TextInputState.Text: a range in the marked text stands for the
 // selection it replaces.
 func (s *surface) textRange(r nsRange) (from, to int) {
+	in := s.textInput()
 	doc, start, end := s.document()
-	lo := runeAt(doc, int(min(r.Location, uint(1<<31))))
-	hi := runeAt(doc, int(min(r.Location+r.Length, uint(1<<31))))
+	rStart, rEnd, ok := clampNSRange(r)
+	if !ok {
+		return start, end
+	}
+	lo := runeAt(doc, rStart)
+	hi := runeAt(doc, rEnd)
 	if s.marked == "" {
 		return lo, hi
 	}
-	n := len([]rune(s.input.Text))
-	sel := max(0, min(s.input.End, n)) - max(0, min(s.input.Start, n))
+	n := len([]rune(in.Text))
+	sel := max(0, min(in.End, n)) - max(0, min(in.Start, n))
 	conv := func(i int, after bool) int {
 		switch {
 		case i <= start:
@@ -118,17 +152,24 @@ func (s *surface) textRange(r nsRange) (from, to int) {
 }
 
 func (s *surface) substring(r nsRange, actual *nsRange) id {
-	if c := s.textInput().Client; c != nil {
-		text, rangeUsed := c.TextForRange(driver.TextRange{Start: int(min(r.Location, uint(1<<31))), End: int(min(r.Location+r.Length, uint(1<<31)))})
+	rStart, rEnd, ok := clampNSRange(r)
+	if !ok {
 		if actual != nil {
-			*actual = nsRange{Location: uint(rangeUsed.Start), Length: uint(max(0, rangeUsed.End-rangeUsed.Start))}
+			*actual = nsRange{Location: nsNotFound}
+		}
+		return 0
+	}
+	if c := s.textInput().Client; c != nil {
+		text, rangeUsed := c.TextForRange(driver.TextRange{Start: rStart, End: rEnd})
+		if actual != nil {
+			*actual = nsRange{Location: uint(max(0, rangeUsed.Start)), Length: uint(max(0, rangeUsed.End-rangeUsed.Start))}
 		}
 		return autorelease(send(send(class("NSAttributedString"), "alloc"), "initWithString:", uintptr(nsString(text))))
 	}
 	doc, _, _ := s.document()
 	u := utf16.Encode(doc)
-	lo := int(min(r.Location, uint(len(u))))
-	hi := int(min(uint(lo)+r.Length, uint(len(u))))
+	lo := min(rStart, len(u))
+	hi := min(rEnd, len(u))
 	if actual != nil {
 		*actual = nsRange{Location: uint(lo), Length: uint(hi - lo)}
 	}
@@ -137,12 +178,13 @@ func (s *surface) substring(r nsRange, actual *nsRange) id {
 }
 
 func (s *surface) setMarkedText(text string, selected, replacement nsRange) {
-	if c := s.input.Client; c != nil {
-		c.SetMarkedText(clientRange(replacement), text, driver.TextRange{Start: int(selected.Location), End: int(selected.Location + selected.Length)})
+	uStart, uEnd := clampMarkedSelection(text, selected)
+	if c := s.textInput().Client; c != nil {
+		c.SetMarkedText(clientRange(replacement), text, driver.TextRange{Start: uStart, End: uEnd})
 		return
 	}
-	selStart := runesBefore(text, int(selected.Location))
-	selEnd := runesBefore(text, int(selected.Location+selected.Length))
+	selStart := runesBefore(text, uStart)
+	selEnd := runesBefore(text, uEnd)
 	ev := driver.SurfaceEvent{
 		Kind:                driver.TextComposition,
 		Text:                text,
@@ -154,7 +196,7 @@ func (s *surface) setMarkedText(text string, selected, replacement nsRange) {
 		ev.Replace = true
 		ev.From, ev.To = s.textRange(replacement)
 	}
-	s.marked, s.markedSel = text, selected
+	s.marked, s.markedSel = text, nsRange{Location: uint(uStart), Length: uint(uEnd - uStart)}
 	if !s.send(ev).Consumed() && text != "" {
 		// The content left it, as a terminal does the dead key of a key
 		// it sent as Alt (Option as Alt): given up, rather than composed
@@ -193,15 +235,16 @@ func (s *surface) insertText(text string, replacement nsRange) {
 }
 
 func clientRange(r nsRange) *driver.TextRange {
-	if r.Location == nsNotFound {
+	lo, hi, ok := clampNSRange(r)
+	if !ok {
 		return nil
 	}
-	v := driver.TextRange{Start: int(min(r.Location, uint(1<<31))), End: int(min(r.Location+r.Length, uint(1<<31)))}
+	v := driver.TextRange{Start: lo, End: hi}
 	return &v
 }
 
 func (s *surface) hasMarkedText() bool {
-	if c := s.input.Client; c != nil {
+	if c := s.textInput().Client; c != nil {
 		_, ok := c.MarkedRange()
 		return ok
 	}
@@ -209,7 +252,7 @@ func (s *surface) hasMarkedText() bool {
 }
 
 func (s *surface) unmarkText() {
-	if c := s.input.Client; c != nil {
+	if c := s.textInput().Client; c != nil {
 		c.UnmarkText()
 		return
 	}

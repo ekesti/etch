@@ -68,10 +68,12 @@ func ClientTextContextWindow(client TextInputClient, before, after int) TextCont
 	// A selection may cover a huge document. Query a bounded window around
 	// its active end; full text remains available through TextForRange.
 	caret := max(0, sel.Caret())
+	endAnchor := caret
 	if marked {
 		caret = mark.Start
+		endAnchor = mark.End
 	}
-	wanted := TextRange{Start: max(0, caret-before), End: caret + after}
+	wanted := TextRange{Start: max(0, caret-max(0, before)), End: endAnchor + max(0, after)}
 	if marked {
 		wanted.Start, wanted.End = min(wanted.Start, mark.Start), max(wanted.End, mark.End)
 	}

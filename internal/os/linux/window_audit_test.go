@@ -1711,3 +1711,82 @@ func TestWindowAuditHideBeforeFirstFrameDoesNotDesyncConfigure(t *testing.T) {
 		fc.assertNoViolations(t)
 	})
 }
+
+// TestLINUX02FocusedPopupRetainsFocusOnReconfigure verifies LINUX-02:
+// xdg_popup.configure (e.g. from PlaceFlyout reposition) must not call
+// setFocused(false) via applyPendingConfigure since popups lack xdg_toplevel
+// activated states.
+func TestLINUX02FocusedPopupRetainsFocusOnReconfigure(t *testing.T) {
+	fc := startFakeCompositor(t)
+	b := withFakeBackend(t, fc, nil)
+
+	parentH := &stateWindowHandler{shouldClose: true}
+	parentIface, err := b.NewWindow(&driver.WindowOptions{
+		Title:   "Parent",
+		Width:   400,
+		Height:  300,
+		Surface: true,
+	}, parentH)
+	if err != nil {
+		t.Fatalf("NewWindow(parent): %v", err)
+	}
+	parent := parentIface.(*window)
+	parent.Show()
+	roundtripOrFail(t, b)
+
+	popH := &stateWindowHandler{shouldClose: true}
+	popIface, err := b.NewWindow(&driver.WindowOptions{
+		Width:   160,
+		Height:  120,
+		Surface: true,
+		Parent:  parent,
+		Flyout: &driver.Flyout{
+			Anchor:    driver.Rect{X: 10, Y: 20, Width: 40, Height: 24},
+			Side:      driver.SideBottom,
+			Align:     driver.AlignStart,
+			Focusable: true,
+		},
+	}, popH)
+	if err != nil {
+		t.Fatalf("NewWindow(popup): %v", err)
+	}
+	pop := popIface.(*window)
+	pop.Show()
+	roundtripOrFail(t, b)
+
+	if pop.xdgPopup.IsZero() || !pop.xdgToplevel.IsZero() {
+		t.Fatalf("expected xdg_popup role: popupZero=%v toplevelZero=%v", pop.xdgPopup.IsZero(), pop.xdgToplevel.IsZero())
+	}
+
+	// Simulate wl_keyboard.enter on the focusable popup.
+	b.onKeyboardEnter(10, pop.surface, nil)
+	if !pop.IsFocused() {
+		t.Fatal("expected popup to be focused after wl_keyboard.enter")
+	}
+
+	// Trigger a compositor xdg_popup.configure + xdg_surface.configure (as happens on reposition).
+	_ = fc.sendEvent(pop.xdgPopup.ID(), &wlxdg.PopupInterface, "configure", int32(24), int32(48), int32(200), int32(140))
+	_ = fc.sendEvent(pop.xdgSurface.ID(), &wlxdg.SurfaceInterface, "configure", uint32(99))
+	roundtripOrFail(t, b)
+
+	if !pop.IsFocused() {
+		t.Fatal("focused xdg_popup was spuriously blurred by xdg_popup.configure")
+	}
+	if popH.blurred != 0 {
+		t.Fatalf("expected 0 Blurred callbacks on popup reconfigure, got %d", popH.blurred)
+	}
+	if pop.width != 200 || pop.height != 140 {
+		t.Fatalf("popup size after reconfigure = %dx%d, want 200x140", pop.width, pop.height)
+	}
+
+	// wl_keyboard.leave must still blur the popup cleanly.
+	b.onKeyboardLeave(11, pop.surface)
+	if pop.IsFocused() || popH.blurred != 1 {
+		t.Fatalf("after wl_keyboard.leave: focused=%v blurred=%d, want (false, 1)", pop.IsFocused(), popH.blurred)
+	}
+
+	pop.Close()
+	parent.Close()
+	roundtripOrFail(t, b)
+	fc.assertNoViolations(t)
+}
