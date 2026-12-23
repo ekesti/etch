@@ -1011,6 +1011,38 @@ func TestInputTransferAuditIMEOrderStaleClientAndNULSync(t *testing.T) {
 		t.Fatalf("embedded-NUL sync wire requests: enable=%v set_surrounding=%v, want true/false", sawEnableClear, sawBadSurr)
 	}
 
+	// Deferred SyncErr inside Done (serial mismatch or deferred flush) must never poison imeSync cache.
+	b.imeInDone = true
+	w.textInputState = driver.TextInputState{Active: true, Text: "deferred-state", Start: 14, End: 14}
+	b.syncTextInput(w, false)
+	b.imeInDone = false
+	if b.imeSync.valid {
+		t.Fatalf("deferred sync inside Done poisoned imeSync cache: valid=%v", b.imeSync.valid)
+	}
+	// Because imeSync was not poisoned, calling syncTextInput after Done must still send the state.
+	fc.mu.Lock()
+	reqIdx = len(fc.reqs)
+	fc.mu.Unlock()
+	b.syncTextInput(w, false)
+	roundtripOrFail(t, b)
+	sawDeferredCommit := false
+	fc.mu.Lock()
+	for _, r := range fc.reqs[reqIdx:] {
+		if r.Iface == zwp.TextInputV3Interface.Name && r.Name == "commit" {
+			sawDeferredCommit = true
+		}
+	}
+	fc.mu.Unlock()
+	if !sawDeferredCommit || !b.imeSync.valid {
+		t.Fatalf("post-Done sync after deferred sync did not commit/record: committed=%v valid=%v", sawDeferredCommit, b.imeSync.valid)
+	}
+
+	// Deferred sync error callback must invalidate imeSync and clear hasLastIMESurr.
+	b.onTextInputSyncError(errors.New("deferred sync failed"))
+	if b.imeSync.valid || w.hasLastIMESurr {
+		t.Fatalf("onTextInputSyncError did not clear cache: valid=%v hasLast=%v", b.imeSync.valid, w.hasLastIMESurr)
+	}
+
 	// SyncErr failure (e.g. closed IME client) must invalidate imeSync and clear hasLastIMESurr.
 	b.ime.Close()
 	w.textInputState = driver.TextInputState{Active: true, Text: "after-close", Start: 5, End: 5}

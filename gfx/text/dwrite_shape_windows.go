@@ -773,7 +773,7 @@ func (e *dwrite) run(layout uintptr, u16 []uint16, r dwRun, x float32, index []i
 			}
 			c = u16[r.pos+k : r.pos+end]
 			alone := (i == 0 || first[i-1] != k) && (i+1 == len(first) || first[i+1] != k)
-			if f.color {
+			if f.isColor() {
 				if !emojiCluster(c) {
 					gf, gid = e.textGlyph(r, c, gid, adv, alone)
 				}

@@ -161,12 +161,12 @@ func (e *pangoEngine) glyph(f *Font, id uint32, scale, dx float32, _ glyphShade,
 	if id&pangoGlyphUnknow != 0 {
 		return missingGlyphTofu(f, scale)
 	}
-	if subpixel && e.antialias == cairoAntialiasSubpixel && f.colorKnown && !f.color {
+	if known, color := f.colorInfo(); subpixel && e.antialias == cairoAntialiasSubpixel && known && !color {
 		return e.draw(f, id, scale, dx, true)
 	}
 	b := e.draw(f, id, scale, dx, false)
 	if b.pix != nil {
-		f.color, f.colorKnown = b.color, true
+		f.setColor(b.color)
 	}
 	if b.color || b.pix == nil || !subpixel || e.antialias != cairoAntialiasSubpixel {
 		return b
@@ -308,7 +308,7 @@ func (e *pangoEngine) draw(f *Font, id uint32, scale, dx float32, subpixel bool)
 	// memory order) are the same, and the alpha is the coverage. Others
 	// are colored.
 	color := false
-	if !f.colorKnown || f.color {
+	if known, knownColor := f.colorInfo(); !known || knownColor {
 		for y := 0; y < h && !color; y++ {
 			row := src[y*stride : y*stride+4*w]
 			for x := 0; x < 4*w; x += 4 {

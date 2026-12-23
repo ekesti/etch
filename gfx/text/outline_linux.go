@@ -136,7 +136,7 @@ func parseCairoPathData(data []cairoPathData) []PathSeg {
 // (matching outline_darwin.go and outline_windows.go). Color fonts return nil
 // so callers use ColorGlyphBitmap / AtlasColor instead of monochrome silhouettes.
 func glyphPath(f *Font, id uint32) []PathSeg {
-	if f == nil || f.native == 0 || f.Size <= 0 || f.color {
+	if f == nil || f.native == 0 || f.Size <= 0 || f.isColor() {
 		return nil
 	}
 	if id == pangoGlyphEmpty || id&pangoGlyphUnknow != 0 {

@@ -237,9 +237,10 @@ func (b *Backend) initWayland() {
 		DnDDrop:     b.clip.onDnDDrop,
 	})
 	b.ime = wlime.New(b.conn, wlime.Handler{
-		Enter: b.onTextInputEnter,
-		Leave: b.onTextInputLeave,
-		Done:  b.onTextInputDone,
+		Enter:     b.onTextInputEnter,
+		Leave:     b.onTextInputLeave,
+		Done:      b.onTextInputDone,
+		SyncError: b.onTextInputSyncError,
 	})
 	b.seatMgr = wlseat.New(b.conn, wlseat.Handler{
 		OnSeat: func(s core.Seat) {

@@ -1468,8 +1468,8 @@ func TestTextPresentation(t *testing.T) {
 		s := newSystem() // each glyph in atlases of its own
 		l := s.Layout(Params{Text: "a" + tc.text + "a", Style: Style{Size: 32}})
 		g := l.Lines[0].Glyphs[1]
-		if g.Font.color != tc.color {
-			t.Errorf("%+q: color %v, want %v", tc.text, g.Font.color, tc.color)
+		if g.Font.Color() != tc.color {
+			t.Errorf("%+q: color %v, want %v", tc.text, g.Font.Color(), tc.color)
 		}
 		if img := s.rasterGlyph(g.Font, g.ID, 1, 0, 0, false); !img.OK || img.Colored != tc.color || img.W < 8 {
 			t.Errorf("%+q: %+v", tc.text, img)

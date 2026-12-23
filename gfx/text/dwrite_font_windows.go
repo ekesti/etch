@@ -493,7 +493,7 @@ func (e *dwrite) fontOf(face uintptr, size float32, text, cell bool) *Font {
 			faceKeyName += "|c"
 		}
 	}
-	f := &Font{Size: size, Ascent: float32(m.ascent) * em, Descent: float32(m.descent) * em, LineGap: float32(m.lineGap) * em, CapHeight: float32(m.capHeight) * em, native: face, shaded: shaded, thickens: thickens, thin: e.isThin(face), color: color,
+	f := &Font{Size: size, Ascent: float32(m.ascent) * em, Descent: float32(m.descent) * em, LineGap: float32(m.lineGap) * em, CapHeight: float32(m.capHeight) * em, native: face, shaded: shaded, thickens: thickens, thin: e.isThin(face), colorState: fontColorState(color),
 		underlineTop: float32(m.underlinePosition) * em, underlineThick: float32(m.underlineThickness) * em,
 		strikeTop: float32(m.strikethroughPosition) * em, strikeThick: float32(m.strikethroughThickness) * em,
 		face: glyphFaceKey{

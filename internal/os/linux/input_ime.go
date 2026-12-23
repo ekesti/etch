@@ -221,6 +221,13 @@ func (b *Backend) onTextInputLeave(_ core.Surface) {
 	b.textInputFocus = nil
 }
 
+func (b *Backend) onTextInputSyncError(_ error) {
+	b.imeSync.invalidate()
+	if b.textInputFocus != nil {
+		b.textInputFocus.hasLastIMESurr = false
+	}
+}
+
 func (b *Backend) onTextInputDone(ev wlime.Event) {
 	w := b.textInputFocus
 	if !b.canDeliverInput(w) || !w.textInputState.Active || w.textInputState.NoInputMethod {
@@ -348,6 +355,11 @@ func (b *Backend) syncTextInput(w *window, reset bool) {
 			b.imeSync.invalidate()
 			return
 		}
+		if b.imeInDone {
+			// wlx/ime defers SyncErr while inside Done; avoid caching an uncommitted state.
+			b.imeSync.invalidate()
+			return
+		}
 		b.imeSync.record(w, st, t)
 		return
 	}
@@ -378,5 +390,11 @@ func (b *Backend) syncTextInput(w *window, reset bool) {
 		return
 	}
 	w.lastIMESurr, w.lastIMECur, w.lastIMEAnc, w.hasLastIMESurr = nextSurr, nextCur, nextAnc, hasNext
+	if b.imeInDone {
+		// wlx/ime defers SyncErr inside Done (and may hold it on serial mismatch
+		// or fail on deferred flush); skip caching so subsequent updates are not suppressed.
+		b.imeSync.invalidate()
+		return
+	}
 	b.imeSync.record(w, st, t)
 }

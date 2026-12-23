@@ -377,8 +377,8 @@ func (e *coreText) fontOf(font uintptr) *Font {
 		native:    font,
 		shaded:    e.smooth && !color,
 		// Smoothing thickens glyphs, whatever the user's setting.
-		thickens: !color,
-		color:    color,
+		thickens:   !color,
+		colorState: fontColorState(color),
 		face: glyphFaceKey{
 			faceName: psName,
 			sizeBits: math.Float32bits(size),

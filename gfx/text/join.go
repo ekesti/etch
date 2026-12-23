@@ -78,7 +78,7 @@ func (s *System) shares(a glyphImg, ax, ay float32, b glyphImg, bx, by float32) 
 // clamped. The glyphs are for text of a shade, on an opaque background or
 // not, as for Glyph. Left is relative to the pixel the first pen is in.
 func (s *System) glyphRun(f *Font, ids []uint32, xs []float32, scale float32, shade glyphShade, opaque bool) glyphImg {
-	if s == nil || s.pool == nil || f == nil || f.color || len(ids) == 0 || len(ids) != len(xs) || s.closed.Load() {
+	if s == nil || s.pool == nil || f == nil || f.isColor() || len(ids) == 0 || len(ids) != len(xs) || s.closed.Load() {
 		return glyphImg{}
 	}
 	var gsBuf [64]glyphImg
@@ -130,7 +130,7 @@ type runFaceKey struct {
 // GPU text layers, quantizing glyph offsets relative to xs[0] while preserving
 // font-smoothing shade and subpixel parity.
 func (s *System) glyphRunRetained(f *Font, ids []uint32, xs []float32, scale float32, shade glyphShade, opaque bool) glyphImg {
-	if s == nil || s.pool == nil || f == nil || f.color || len(ids) == 0 || len(ids) != len(xs) || s.closed.Load() {
+	if s == nil || s.pool == nil || f == nil || f.isColor() || len(ids) == 0 || len(ids) != len(xs) || s.closed.Load() {
 		return glyphImg{}
 	}
 	atomic.StoreUint64(&f.lastUsed, s.fontUseSeq.Add(1))

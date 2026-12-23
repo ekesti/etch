@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -200,11 +201,13 @@ type Font struct {
 	data   any     // engine-specific Go data retained with the Font
 	// shaded fonts' glyphs differ by the shade of the text; thin ones are
 	// too thin for antialiasing (GlyphImage.Thin). The engine draws the
-	// glyphs of fonts that thicken thicker for Thick. color ones draw
-	// their glyphs in color (emoji), for the engines that ask (Core Text
-	// and DirectWrite).
-	shaded, thin, thickens, color, colorKnown bool
-	decoCached                                uint8 // decoUnderline / decoStrike cached on Font
+	// glyphs of fonts that thicken thicker for Thick. colorState records
+	// whether the font draws multi-channel color glyphs (emoji); it is
+	// accessed atomically because Pango discovers color lazily on first
+	// rasterization while concurrent readers inspect Font.Color/faceFlagsOf.
+	shaded, thin, thickens bool
+	colorState             uint32 // fontColorUnknown / fontColorMono / fontColorEmoji (atomic)
+	decoCached             uint8  // decoUnderline / decoStrike cached on Font
 	// The underline and strikethrough geometry of the font, in DIPs above
 	// the baseline (top for DirectWrite and Pango; center for Core Text),
 	// and their thickness. DirectWrite and Pango fill these in fontOf;
@@ -215,8 +218,34 @@ type Font struct {
 	lastUsed                                             uint64
 }
 
+const (
+	fontColorUnknown uint32 = iota
+	fontColorMono
+	fontColorEmoji
+)
+
+func fontColorState(color bool) uint32 {
+	if color {
+		return fontColorEmoji
+	}
+	return fontColorMono
+}
+
+func (f *Font) isColor() bool {
+	return atomic.LoadUint32(&f.colorState) == fontColorEmoji
+}
+
+func (f *Font) colorInfo() (known, color bool) {
+	st := atomic.LoadUint32(&f.colorState)
+	return st != fontColorUnknown, st == fontColorEmoji
+}
+
+func (f *Font) setColor(color bool) {
+	atomic.StoreUint32(&f.colorState, fontColorState(color))
+}
+
 // Color reports whether f draws multi-channel color glyphs (e.g. color emoji).
-func (f *Font) Color() bool { return f != nil && f.color }
+func (f *Font) Color() bool { return f != nil && f.isColor() }
 
 type glyphFaceKey struct {
 	style      Style
@@ -245,7 +274,7 @@ func faceFlagsOf(f *Font) uint8 {
 	if f.thickens {
 		flags |= faceFlagThickens
 	}
-	if f.color {
+	if f.isColor() {
 		flags |= faceFlagColor
 	}
 	return flags

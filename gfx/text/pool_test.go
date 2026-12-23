@@ -1,10 +1,10 @@
 package text
 
 import (
-	"fmt"
 	"ekesti.dev/etch/internal/gfx/atlas"
 	"ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/gfx/scene"
+	"fmt"
 	"sync"
 	"testing"
 	"unsafe"
@@ -379,7 +379,7 @@ func TestPinnedFullAtlasRecoversInSingleMakeRoomAndSkipsObjects(t *testing.T) {
 	}
 
 	// 2. Color fonts are excluded from GlyphRun / GlyphRunRetained.
-	colFont := &Font{color: true}
+	colFont := &Font{colorState: fontColorEmoji}
 	if g := sys.glyphRunRetained(colFont, []uint32{1, 2}, []float32{0, 12}, 1, 0, true); g.OK {
 		t.Fatalf("expected GlyphRunRetained to reject color font, got %+v", g)
 	}

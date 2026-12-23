@@ -16,318 +16,318 @@ import (
 func init() {
 	dcompVisualSetOffsetXFloat = func(this uintptr, offsetX float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(offsetX))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(offsetX))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(offsetX))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(offsetX))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompVisualSetOffsetYFloat = func(this uintptr, offsetY float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(offsetY))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(offsetY))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(offsetY))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(offsetY))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompEffectSetOpacityFloat = func(this uintptr, opacity float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(opacity))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(opacity))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(opacity))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(opacity))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompClipSetLeftFloat = func(this uintptr, left float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(left))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(left))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(left))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(left))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompClipSetTopFloat = func(this uintptr, top float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(top))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(top))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(top))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(top))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompClipSetRightFloat = func(this uintptr, right float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(right))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(right))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(right))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(right))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompClipSetBottomFloat = func(this uintptr, bottom float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 80, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(bottom))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 80, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(bottom))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 80, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(bottom))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 80, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(bottom))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompClipSetTLRadiusXFloat = func(this uintptr, r float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 96, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(r))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 96, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(r))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 96, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(r))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 96, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(r))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompClipSetTLRadiusYFloat = func(this uintptr, r float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 112, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(r))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 112, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(r))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 112, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(r))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 112, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(r))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompClipSetTRRadiusXFloat = func(this uintptr, r float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 128, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(r))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 128, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(r))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 128, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(r))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 128, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(r))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompClipSetTRRadiusYFloat = func(this uintptr, r float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 144, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(r))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 144, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(r))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 144, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(r))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 144, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(r))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompClipSetBLRadiusXFloat = func(this uintptr, r float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 160, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(r))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 160, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(r))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 160, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(r))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 160, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(r))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompClipSetBLRadiusYFloat = func(this uintptr, r float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 176, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(r))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 176, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(r))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 176, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(r))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 176, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(r))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompClipSetBRRadiusXFloat = func(this uintptr, r float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 192, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(r))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 192, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(r))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 192, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(r))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 192, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(r))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompClipSetBRRadiusYFloat = func(this uintptr, r float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 208, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(r))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 208, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(r))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 208, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(r))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 208, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(r))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompTranslateSetXFloat = func(this uintptr, x float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(x))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(x))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(x))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(x))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompTranslateSetYFloat = func(this uintptr, y float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(y))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(y))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(y))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(y))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompScaleSetXFloat = func(this uintptr, sx float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(sx))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(sx))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(sx))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(sx))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompScaleSetYFloat = func(this uintptr, sy float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(sy))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(sy))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(sy))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(sy))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompScaleSetCenterXFloat = func(this uintptr, cx float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(cx))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(cx))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(cx))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(cx))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompScaleSetCenterYFloat = func(this uintptr, cy float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 80, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(cy))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 80, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(cy))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 80, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(cy))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 80, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(cy))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompRotateSetAngleFloat = func(this uintptr, deg float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(deg))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(deg))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(deg))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(deg))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompRotateSetCenterXFloat = func(this uintptr, cx float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(cx))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(cx))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(cx))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(cx))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompRotateSetCenterYFloat = func(this uintptr, cy float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(cy))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(cy))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(cy))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(cy))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompAnimAddCubic = func(this uintptr, beginOffset float64, c0 float32, c1 float32, c2 float32, c3 float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 40, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{math.Float64bits(beginOffset), uint64(math.Float32bits(c0)), uint64(math.Float32bits(c1)), uint64(math.Float32bits(c2)), uint64(math.Float32bits(c3))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 40, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{math.Float64bits(beginOffset), uint64(math.Float32bits(c0)), uint64(math.Float32bits(c1)), uint64(math.Float32bits(c2)), uint64(math.Float32bits(c3))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			var buf [16]byte
-			bp := unsafe.Pointer(&buf[0])
-			c0rt.WriteU64(bp, 0, 4, uint64(math.Float32bits(c2)))
-			c0rt.WriteU64(bp, 8, 4, uint64(math.Float32bits(c3)))
-			f := c0rt.Frame{Fn: 40, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: math.Float64bits(beginOffset), 2: uint64(math.Float32bits(c0)), 3: uint64(math.Float32bits(c1))}, Stack: bp, StackSz: 16}
-			f.Exec()
-			return f.GR[0]
+			var _c0_buf [16]byte
+			_c0_bp := unsafe.Pointer(&_c0_buf[0])
+			c0rt.WriteU64(_c0_bp, 0, 4, uint64(math.Float32bits(c2)))
+			c0rt.WriteU64(_c0_bp, 8, 4, uint64(math.Float32bits(c3)))
+			_c0_f := c0rt.Frame{Fn: 40, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: math.Float64bits(beginOffset), 2: uint64(math.Float32bits(c0)), 3: uint64(math.Float32bits(c1))}, Stack: _c0_bp, StackSz: 16}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompAnimAddSinusoidal = func(this uintptr, beginOffset float64, bias float32, amplitude float32, frequency float32, phase float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{math.Float64bits(beginOffset), uint64(math.Float32bits(bias)), uint64(math.Float32bits(amplitude)), uint64(math.Float32bits(frequency)), uint64(math.Float32bits(phase))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{math.Float64bits(beginOffset), uint64(math.Float32bits(bias)), uint64(math.Float32bits(amplitude)), uint64(math.Float32bits(frequency)), uint64(math.Float32bits(phase))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			var buf [16]byte
-			bp := unsafe.Pointer(&buf[0])
-			c0rt.WriteU64(bp, 0, 4, uint64(math.Float32bits(frequency)))
-			c0rt.WriteU64(bp, 8, 4, uint64(math.Float32bits(phase)))
-			f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: math.Float64bits(beginOffset), 2: uint64(math.Float32bits(bias)), 3: uint64(math.Float32bits(amplitude))}, Stack: bp, StackSz: 16}
-			f.Exec()
-			return f.GR[0]
+			var _c0_buf [16]byte
+			_c0_bp := unsafe.Pointer(&_c0_buf[0])
+			c0rt.WriteU64(_c0_bp, 0, 4, uint64(math.Float32bits(frequency)))
+			c0rt.WriteU64(_c0_bp, 8, 4, uint64(math.Float32bits(phase)))
+			_c0_f := c0rt.Frame{Fn: 48, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: math.Float64bits(beginOffset), 2: uint64(math.Float32bits(bias)), 3: uint64(math.Float32bits(amplitude))}, Stack: _c0_bp, StackSz: 16}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompAnimAddRepeat = func(this uintptr, beginOffset float64, durationToRepeat float64) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 56, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{math.Float64bits(beginOffset), math.Float64bits(durationToRepeat)}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 56, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{math.Float64bits(beginOffset), math.Float64bits(durationToRepeat)}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 56, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: math.Float64bits(beginOffset), 2: math.Float64bits(durationToRepeat)}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 56, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: math.Float64bits(beginOffset), 2: math.Float64bits(durationToRepeat)}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dcompAnimEnd = func(this uintptr, endOffset float64, endValue float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{math.Float64bits(endOffset), uint64(math.Float32bits(endValue))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{math.Float64bits(endOffset), uint64(math.Float32bits(endValue))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: math.Float64bits(endOffset), 2: uint64(math.Float32bits(endValue))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: math.Float64bits(endOffset), 2: uint64(math.Float32bits(endValue))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 }

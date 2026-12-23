@@ -5,8 +5,8 @@ go 1.27.3
 tool ekesti.dev/etch/cmd/etch
 
 require (
-	ekesti.dev/c0 v0.0.0-20261220115839-eb4bcded2cf6
-	ekesti.dev/wlx v0.0.0-20261221144515-789996baba29
+	ekesti.dev/c0 v0.0.0-20261221142625-4389fdeed2f3
+	ekesti.dev/wlx v0.0.0-20261223072607-f306b3a4df8f
 	github.com/ebitengine/purego v0.11.1
 	github.com/go-text/typesetting v0.3.5
 	github.com/godbus/dbus/v5 v5.2.4

@@ -32,7 +32,7 @@ func TestSystemMethodsSafeAfterCloseEngine(t *testing.T) {
 		}
 		img := s.rasterGlyph(f, g.ID, 2, 0, 0, false)
 
-		colorFont := &Font{Size: 14, color: true}
+		colorFont := &Font{Size: 14, colorState: fontColorEmoji}
 		dl := NewDocLayout(s, Params{Style: Style{Size: 14}, Width: 200}, NewSource("Line 1\nLine 2"))
 
 		// CloseEngine twice (must be idempotent).
@@ -199,7 +199,7 @@ func TestSystemConcurrentCloseEngineRace(t *testing.T) {
 		}
 		g := lay.Lines[0].Glyphs[0]
 		f := g.Font
-		colorFont := &Font{Size: 14, color: true}
+		colorFont := &Font{Size: 14, colorState: fontColorEmoji}
 
 		var wg sync.WaitGroup
 		start := make(chan struct{})

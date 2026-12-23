@@ -162,7 +162,7 @@ func TestGlyphPathLinuxASCIIAndScaling(t *testing.T) {
 
 	// Color font must return nil.
 	colorCopy := *gs[0].Font
-	colorCopy.color = true
+	colorCopy.setColor(true)
 	if segs := GlyphPath(&colorCopy, gs[0].ID); segs != nil {
 		t.Fatalf("expected nil GlyphPath for color font, got %d segs", len(segs))
 	}

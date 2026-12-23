@@ -149,7 +149,7 @@ func (s *System) font(style Style) *Font {
 				rendering:  rend,
 				privateSys: priv,
 				sizeBits:   math.Float32bits(f.Size),
-				color:      f.color,
+				color:      f.isColor(),
 				valid:      true,
 			}
 			atomic.StoreUint64(&f.faceCache, 0)

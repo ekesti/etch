@@ -751,7 +751,7 @@ func (s *System) GlyphBitmap(f *Font, id uint32, scale, dx, stroke float32) (lef
 // (4 bytes per pixel) placed left and top pixels from the glyph's origin.
 // Returns ok=false if the glyph is not colored or cannot be rasterized.
 func (s *System) ColorGlyphBitmap(f *Font, id uint32, scale float32) (left, top, w, h int, pix []byte, ok bool) {
-	if s == nil || f == nil || !f.color || s.pool == nil || s.closed.Load() {
+	if s == nil || f == nil || !f.isColor() || s.pool == nil || s.closed.Load() {
 		return 0, 0, 0, 0, nil, false
 	}
 	s.lock()

@@ -241,7 +241,7 @@ func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, shade glyphShade, 
 		shifts.mu.RUnlock()
 		dx += shift * scale
 	}
-	if f.color && !missing {
+	if f.isColor() && !missing {
 		if b, ok := e.colorGlyph(&run, dx); ok {
 			return b
 		}
@@ -489,7 +489,7 @@ func (e *dwrite) emojiGlyph(r dwRun, c []uint16, adv float32) ([]Glyph, bool) {
 	simple := len(c) == firstLen || (len(c) == firstLen+1 && c[firstLen] == 0xFE0F)
 	if simple {
 		ef := e.font(Style{Family: "Segoe UI Emoji", Size: r.size})
-		if ef == nil || !ef.color {
+		if ef == nil || !ef.isColor() {
 			return nil, false
 		}
 		var eid uint16
@@ -537,7 +537,7 @@ func (e *dwrite) shapeEmojiCluster(size float32, c []uint16, minAdv float32) ([]
 			continue
 		}
 		ef := e.fontOf(run.face, size, false, false)
-		if ef == nil || !ef.color {
+		if ef == nil || !ef.isColor() {
 			return nil, false
 		}
 		for i, gid := range run.glyphs {

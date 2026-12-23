@@ -15,336 +15,336 @@ import (
 func init() {
 	dwCreateTextFormat = func(this uintptr, family *uint16, coll uintptr, weight uintptr, style uintptr, stretch uintptr, size float32, locale *uint16, out *uintptr) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 120, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, uintptr(unsafe.Pointer(family)), coll, weight, style, stretch, uintptr(unsafe.Pointer(locale)), uintptr(unsafe.Pointer(out))}, FP: [8]uint64{uint64(math.Float32bits(size))}}
-			f.Exec()
+			_c0_f := c0rt.Frame{Fn: 120, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, c0rt.Ptr(unsafe.Pointer(family)), coll, weight, style, stretch, c0rt.Ptr(unsafe.Pointer(locale)), c0rt.Ptr(unsafe.Pointer(out))}, FP: [8]uint64{uint64(math.Float32bits(size))}}
+			_c0_f.Exec()
 			runtime.KeepAlive(family)
 			runtime.KeepAlive(locale)
 			runtime.KeepAlive(out)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		} else {
-			var buf [40]byte
-			bp := unsafe.Pointer(&buf[0])
-			c0rt.WriteU64(bp, 0, 8, uint64(style))
-			c0rt.WriteU64(bp, 8, 8, uint64(stretch))
-			c0rt.WriteU64(bp, 16, 4, uint64(math.Float32bits(size)))
-			c0rt.WriteU64(bp, 24, 8, uint64(uintptr(unsafe.Pointer(locale))))
-			c0rt.WriteU64(bp, 32, 8, uint64(uintptr(unsafe.Pointer(out))))
-			f := c0rt.Frame{Fn: 120, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, uintptr(unsafe.Pointer(family)), coll, weight}, Stack: bp, StackSz: 40}
-			f.Exec()
+			var _c0_buf [40]byte
+			_c0_bp := unsafe.Pointer(&_c0_buf[0])
+			c0rt.WriteU64(_c0_bp, 0, 8, uint64(style))
+			c0rt.WriteU64(_c0_bp, 8, 8, uint64(stretch))
+			c0rt.WriteU64(_c0_bp, 16, 4, uint64(math.Float32bits(size)))
+			c0rt.WriteU64(_c0_bp, 24, 8, uint64(c0rt.Ptr(unsafe.Pointer(locale))))
+			c0rt.WriteU64(_c0_bp, 32, 8, uint64(c0rt.Ptr(unsafe.Pointer(out))))
+			_c0_f := c0rt.Frame{Fn: 120, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, c0rt.Ptr(unsafe.Pointer(family)), coll, weight}, Stack: _c0_bp, StackSz: 40}
+			_c0_f.Exec()
 			runtime.KeepAlive(family)
 			runtime.KeepAlive(locale)
 			runtime.KeepAlive(out)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		}
 	}
 	dwCreateTextLayout = func(this uintptr, text *uint16, n uint32, format uintptr, width float32, height float32, out *uintptr) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 144, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, uintptr(unsafe.Pointer(text)), uintptr(n), format, uintptr(unsafe.Pointer(out))}, FP: [8]uint64{uint64(math.Float32bits(width)), uint64(math.Float32bits(height))}}
-			f.Exec()
+			_c0_f := c0rt.Frame{Fn: 144, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, c0rt.Ptr(unsafe.Pointer(text)), uintptr(n), format, c0rt.Ptr(unsafe.Pointer(out))}, FP: [8]uint64{uint64(math.Float32bits(width)), uint64(math.Float32bits(height))}}
+			_c0_f.Exec()
 			runtime.KeepAlive(text)
 			runtime.KeepAlive(out)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		} else {
-			var buf [24]byte
-			bp := unsafe.Pointer(&buf[0])
-			c0rt.WriteU64(bp, 0, 4, uint64(math.Float32bits(width)))
-			c0rt.WriteU64(bp, 8, 4, uint64(math.Float32bits(height)))
-			c0rt.WriteU64(bp, 16, 8, uint64(uintptr(unsafe.Pointer(out))))
-			f := c0rt.Frame{Fn: 144, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, uintptr(unsafe.Pointer(text)), uintptr(n), format}, Stack: bp, StackSz: 24}
-			f.Exec()
+			var _c0_buf [24]byte
+			_c0_bp := unsafe.Pointer(&_c0_buf[0])
+			c0rt.WriteU64(_c0_bp, 0, 4, uint64(math.Float32bits(width)))
+			c0rt.WriteU64(_c0_bp, 8, 4, uint64(math.Float32bits(height)))
+			c0rt.WriteU64(_c0_bp, 16, 8, uint64(c0rt.Ptr(unsafe.Pointer(out))))
+			_c0_f := c0rt.Frame{Fn: 144, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, c0rt.Ptr(unsafe.Pointer(text)), uintptr(n), format}, Stack: _c0_bp, StackSz: 24}
+			_c0_f.Exec()
 			runtime.KeepAlive(text)
 			runtime.KeepAlive(out)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		}
 	}
 	dwCreateGlyphRunAnalysis = func(this uintptr, run *dwGlyphRun, pixelsPerDip float32, transform uintptr, rendering uintptr, measuring uintptr, x float32, y float32, out *uintptr) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 184, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, uintptr(unsafe.Pointer(run)), transform, rendering, measuring, uintptr(unsafe.Pointer(out))}, FP: [8]uint64{uint64(math.Float32bits(pixelsPerDip)), uint64(math.Float32bits(x)), uint64(math.Float32bits(y))}}
-			f.Exec()
+			_c0_f := c0rt.Frame{Fn: 184, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, c0rt.Ptr(unsafe.Pointer(run)), transform, rendering, measuring, c0rt.Ptr(unsafe.Pointer(out))}, FP: [8]uint64{uint64(math.Float32bits(pixelsPerDip)), uint64(math.Float32bits(x)), uint64(math.Float32bits(y))}}
+			_c0_f.Exec()
 			runtime.KeepAlive(run)
 			runtime.KeepAlive(out)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		} else {
-			var buf [40]byte
-			bp := unsafe.Pointer(&buf[0])
-			c0rt.WriteU64(bp, 0, 8, uint64(rendering))
-			c0rt.WriteU64(bp, 8, 8, uint64(measuring))
-			c0rt.WriteU64(bp, 16, 4, uint64(math.Float32bits(x)))
-			c0rt.WriteU64(bp, 24, 4, uint64(math.Float32bits(y)))
-			c0rt.WriteU64(bp, 32, 8, uint64(uintptr(unsafe.Pointer(out))))
-			f := c0rt.Frame{Fn: 184, Flags: c0rt.FlagCOM, GP: [8]uintptr{0: this, 1: uintptr(unsafe.Pointer(run)), 3: transform}, FP: [8]uint64{2: uint64(math.Float32bits(pixelsPerDip))}, Stack: bp, StackSz: 40}
-			f.Exec()
+			var _c0_buf [40]byte
+			_c0_bp := unsafe.Pointer(&_c0_buf[0])
+			c0rt.WriteU64(_c0_bp, 0, 8, uint64(rendering))
+			c0rt.WriteU64(_c0_bp, 8, 8, uint64(measuring))
+			c0rt.WriteU64(_c0_bp, 16, 4, uint64(math.Float32bits(x)))
+			c0rt.WriteU64(_c0_bp, 24, 4, uint64(math.Float32bits(y)))
+			c0rt.WriteU64(_c0_bp, 32, 8, uint64(c0rt.Ptr(unsafe.Pointer(out))))
+			_c0_f := c0rt.Frame{Fn: 184, Flags: c0rt.FlagCOM, GP: [8]uintptr{0: this, 1: c0rt.Ptr(unsafe.Pointer(run)), 3: transform}, FP: [8]uint64{2: uint64(math.Float32bits(pixelsPerDip))}, Stack: _c0_bp, StackSz: 40}
+			_c0_f.Exec()
 			runtime.KeepAlive(run)
 			runtime.KeepAlive(out)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		}
 	}
 	dwTranslateColorGlyphRun = func(this uintptr, x float32, y float32, run *dwGlyphRun, desc uintptr, measuring uintptr, transform uintptr, palette uintptr, out *uintptr) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 224, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, uintptr(unsafe.Pointer(run)), desc, measuring, transform, palette, uintptr(unsafe.Pointer(out))}, FP: [8]uint64{uint64(math.Float32bits(x)), uint64(math.Float32bits(y))}}
-			f.Exec()
+			_c0_f := c0rt.Frame{Fn: 224, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, c0rt.Ptr(unsafe.Pointer(run)), desc, measuring, transform, palette, c0rt.Ptr(unsafe.Pointer(out))}, FP: [8]uint64{uint64(math.Float32bits(x)), uint64(math.Float32bits(y))}}
+			_c0_f.Exec()
 			runtime.KeepAlive(run)
 			runtime.KeepAlive(out)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		} else {
-			var buf [40]byte
-			bp := unsafe.Pointer(&buf[0])
-			c0rt.WriteU64(bp, 0, 8, uint64(desc))
-			c0rt.WriteU64(bp, 8, 8, uint64(measuring))
-			c0rt.WriteU64(bp, 16, 8, uint64(transform))
-			c0rt.WriteU64(bp, 24, 8, uint64(palette))
-			c0rt.WriteU64(bp, 32, 8, uint64(uintptr(unsafe.Pointer(out))))
-			f := c0rt.Frame{Fn: 224, Flags: c0rt.FlagCOM, GP: [8]uintptr{0: this, 3: uintptr(unsafe.Pointer(run))}, FP: [8]uint64{1: uint64(math.Float32bits(x)), 2: uint64(math.Float32bits(y))}, Stack: bp, StackSz: 40}
-			f.Exec()
+			var _c0_buf [40]byte
+			_c0_bp := unsafe.Pointer(&_c0_buf[0])
+			c0rt.WriteU64(_c0_bp, 0, 8, uint64(desc))
+			c0rt.WriteU64(_c0_bp, 8, 8, uint64(measuring))
+			c0rt.WriteU64(_c0_bp, 16, 8, uint64(transform))
+			c0rt.WriteU64(_c0_bp, 24, 8, uint64(palette))
+			c0rt.WriteU64(_c0_bp, 32, 8, uint64(c0rt.Ptr(unsafe.Pointer(out))))
+			_c0_f := c0rt.Frame{Fn: 224, Flags: c0rt.FlagCOM, GP: [8]uintptr{0: this, 3: c0rt.Ptr(unsafe.Pointer(run))}, FP: [8]uint64{1: uint64(math.Float32bits(x)), 2: uint64(math.Float32bits(y))}, Stack: _c0_bp, StackSz: 40}
+			_c0_f.Exec()
 			runtime.KeepAlive(run)
 			runtime.KeepAlive(out)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		}
 	}
 	dwFactory4TranslateColorGlyphRun = func(this uintptr, origin dwPoint2F, run *dwGlyphRun, desc uintptr, formats uintptr, measuring uintptr, transform uintptr, palette uintptr, out *uintptr) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 320, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, uintptr(unsafe.Pointer(run)), desc, formats, measuring, transform, palette, uintptr(unsafe.Pointer(out))}, FP: [8]uint64{c0rt.ReadU64(unsafe.Pointer(&origin), 0, 4), c0rt.ReadU64(unsafe.Pointer(&origin), 4, 4)}}
-			f.Exec()
+			_c0_f := c0rt.Frame{Fn: 320, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, c0rt.Ptr(unsafe.Pointer(run)), desc, formats, measuring, transform, palette, c0rt.Ptr(unsafe.Pointer(out))}, FP: [8]uint64{c0rt.ReadU64(unsafe.Pointer(&origin), 0, 4), c0rt.ReadU64(unsafe.Pointer(&origin), 4, 4)}}
+			_c0_f.Exec()
 			runtime.KeepAlive(run)
 			runtime.KeepAlive(out)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		} else {
-			var buf [40]byte
-			bp := unsafe.Pointer(&buf[0])
-			c0rt.WriteU64(bp, 0, 8, uint64(formats))
-			c0rt.WriteU64(bp, 8, 8, uint64(measuring))
-			c0rt.WriteU64(bp, 16, 8, uint64(transform))
-			c0rt.WriteU64(bp, 24, 8, uint64(palette))
-			c0rt.WriteU64(bp, 32, 8, uint64(uintptr(unsafe.Pointer(out))))
-			f := c0rt.Frame{Fn: 320, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, uintptr(c0rt.ReadU64(unsafe.Pointer(&origin), 0, 8)), uintptr(unsafe.Pointer(run)), desc}, Stack: bp, StackSz: 40}
-			f.Exec()
+			var _c0_buf [40]byte
+			_c0_bp := unsafe.Pointer(&_c0_buf[0])
+			c0rt.WriteU64(_c0_bp, 0, 8, uint64(formats))
+			c0rt.WriteU64(_c0_bp, 8, 8, uint64(measuring))
+			c0rt.WriteU64(_c0_bp, 16, 8, uint64(transform))
+			c0rt.WriteU64(_c0_bp, 24, 8, uint64(palette))
+			c0rt.WriteU64(_c0_bp, 32, 8, uint64(c0rt.Ptr(unsafe.Pointer(out))))
+			_c0_f := c0rt.Frame{Fn: 320, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, uintptr(c0rt.ReadU64(unsafe.Pointer(&origin), 0, 8)), c0rt.Ptr(unsafe.Pointer(run)), desc}, Stack: _c0_bp, StackSz: 40}
+			_c0_f.Exec()
 			runtime.KeepAlive(run)
 			runtime.KeepAlive(out)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		}
 	}
 	dwFaceGetGlyphRunOutline = func(this uintptr, emSize float32, glyphIndices *uint16, glyphAdvances *float32, glyphOffsets *dwGlyphOffset, glyphCount uint32, isSideways int32, isRightToLeft int32, sink uintptr) uintptr {
 		if runtime.GOARCH == "arm64" {
-			hf := c0rt.Acquire()
-			hf.Pins[0] = unsafe.Pointer(glyphIndices)
-			hf.Pins[1] = unsafe.Pointer(glyphAdvances)
-			hf.Pins[2] = unsafe.Pointer(glyphOffsets)
-			hf.Frame = c0rt.Frame{Fn: 112, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, uintptr(unsafe.Pointer(glyphIndices)), uintptr(unsafe.Pointer(glyphAdvances)), uintptr(unsafe.Pointer(glyphOffsets)), uintptr(glyphCount), uintptr(isSideways), uintptr(isRightToLeft), sink}, FP: [8]uint64{uint64(math.Float32bits(emSize))}}
-			hf.Exec()
-			ret := hf.GR[0]
-			c0rt.Release(hf)
-			return ret
+			_c0_hf := c0rt.Acquire()
+			_c0_hf.Pins[0] = unsafe.Pointer(glyphIndices)
+			_c0_hf.Pins[1] = unsafe.Pointer(glyphAdvances)
+			_c0_hf.Pins[2] = unsafe.Pointer(glyphOffsets)
+			_c0_hf.Frame = c0rt.Frame{Fn: 112, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, uintptr(unsafe.Pointer(glyphIndices)), uintptr(unsafe.Pointer(glyphAdvances)), uintptr(unsafe.Pointer(glyphOffsets)), uintptr(glyphCount), uintptr(isSideways), uintptr(isRightToLeft), sink}, FP: [8]uint64{uint64(math.Float32bits(emSize))}}
+			_c0_hf.Exec()
+			_c0_ret := _c0_hf.GR[0]
+			c0rt.Release(_c0_hf)
+			return _c0_ret
 		} else {
-			hf := c0rt.Acquire()
-			bp := unsafe.Pointer(&hf.Buf[0])
-			hf.Pins[0] = unsafe.Pointer(glyphIndices)
-			hf.Pins[1] = unsafe.Pointer(glyphAdvances)
-			hf.Pins[2] = unsafe.Pointer(glyphOffsets)
-			c0rt.WriteU64(bp, 0, 8, uint64(uintptr(unsafe.Pointer(glyphOffsets))))
-			c0rt.WriteU64(bp, 8, 4, uint64(uintptr(glyphCount)))
-			c0rt.WriteU64(bp, 16, 4, uint64(uintptr(isSideways)))
-			c0rt.WriteU64(bp, 24, 4, uint64(uintptr(isRightToLeft)))
-			c0rt.WriteU64(bp, 32, 8, uint64(sink))
-			hf.Frame = c0rt.Frame{Fn: 112, Flags: c0rt.FlagCOM, GP: [8]uintptr{0: this, 2: uintptr(unsafe.Pointer(glyphIndices)), 3: uintptr(unsafe.Pointer(glyphAdvances))}, FP: [8]uint64{1: uint64(math.Float32bits(emSize))}, Stack: bp, StackSz: 40}
-			hf.Exec()
-			ret := hf.GR[0]
-			c0rt.Release(hf)
-			return ret
+			_c0_hf := c0rt.Acquire()
+			_c0_bp := unsafe.Pointer(&_c0_hf.Buf[0])
+			_c0_hf.Pins[0] = unsafe.Pointer(glyphIndices)
+			_c0_hf.Pins[1] = unsafe.Pointer(glyphAdvances)
+			_c0_hf.Pins[2] = unsafe.Pointer(glyphOffsets)
+			c0rt.WriteU64(_c0_bp, 0, 8, uint64(uintptr(unsafe.Pointer(glyphOffsets))))
+			c0rt.WriteU64(_c0_bp, 8, 4, uint64(uintptr(glyphCount)))
+			c0rt.WriteU64(_c0_bp, 16, 4, uint64(uintptr(isSideways)))
+			c0rt.WriteU64(_c0_bp, 24, 4, uint64(uintptr(isRightToLeft)))
+			c0rt.WriteU64(_c0_bp, 32, 8, uint64(sink))
+			_c0_hf.Frame = c0rt.Frame{Fn: 112, Flags: c0rt.FlagCOM, GP: [8]uintptr{0: this, 2: uintptr(unsafe.Pointer(glyphIndices)), 3: uintptr(unsafe.Pointer(glyphAdvances))}, FP: [8]uint64{1: uint64(math.Float32bits(emSize))}, Stack: _c0_bp, StackSz: 40}
+			_c0_hf.Exec()
+			_c0_ret := _c0_hf.GR[0]
+			c0rt.Release(_c0_hf)
+			return _c0_ret
 		}
 	}
 	dwFactory2CreateGlyphRunAnalysis = func(this uintptr, run *dwGlyphRun, transform uintptr, rendering uintptr, measuring uintptr, gridFit uintptr, antialias uintptr, x float32, y float32, out *uintptr) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 240, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, uintptr(unsafe.Pointer(run)), transform, rendering, measuring, gridFit, antialias, uintptr(unsafe.Pointer(out))}, FP: [8]uint64{uint64(math.Float32bits(x)), uint64(math.Float32bits(y))}}
-			f.Exec()
+			_c0_f := c0rt.Frame{Fn: 240, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, c0rt.Ptr(unsafe.Pointer(run)), transform, rendering, measuring, gridFit, antialias, c0rt.Ptr(unsafe.Pointer(out))}, FP: [8]uint64{uint64(math.Float32bits(x)), uint64(math.Float32bits(y))}}
+			_c0_f.Exec()
 			runtime.KeepAlive(run)
 			runtime.KeepAlive(out)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		} else {
-			var buf [48]byte
-			bp := unsafe.Pointer(&buf[0])
-			c0rt.WriteU64(bp, 0, 8, uint64(measuring))
-			c0rt.WriteU64(bp, 8, 8, uint64(gridFit))
-			c0rt.WriteU64(bp, 16, 8, uint64(antialias))
-			c0rt.WriteU64(bp, 24, 4, uint64(math.Float32bits(x)))
-			c0rt.WriteU64(bp, 32, 4, uint64(math.Float32bits(y)))
-			c0rt.WriteU64(bp, 40, 8, uint64(uintptr(unsafe.Pointer(out))))
-			f := c0rt.Frame{Fn: 240, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, uintptr(unsafe.Pointer(run)), transform, rendering}, Stack: bp, StackSz: 48}
-			f.Exec()
+			var _c0_buf [48]byte
+			_c0_bp := unsafe.Pointer(&_c0_buf[0])
+			c0rt.WriteU64(_c0_bp, 0, 8, uint64(measuring))
+			c0rt.WriteU64(_c0_bp, 8, 8, uint64(gridFit))
+			c0rt.WriteU64(_c0_bp, 16, 8, uint64(antialias))
+			c0rt.WriteU64(_c0_bp, 24, 4, uint64(math.Float32bits(x)))
+			c0rt.WriteU64(_c0_bp, 32, 4, uint64(math.Float32bits(y)))
+			c0rt.WriteU64(_c0_bp, 40, 8, uint64(c0rt.Ptr(unsafe.Pointer(out))))
+			_c0_f := c0rt.Frame{Fn: 240, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, c0rt.Ptr(unsafe.Pointer(run)), transform, rendering}, Stack: _c0_bp, StackSz: 48}
+			_c0_f.Exec()
 			runtime.KeepAlive(run)
 			runtime.KeepAlive(out)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		}
 	}
 	dwFactory3CreateGlyphRunAnalysis = func(this uintptr, run *dwGlyphRun, transform uintptr, rendering uintptr, measuring uintptr, gridFit uintptr, antialias uintptr, x float32, y float32, out *uintptr) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 248, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, uintptr(unsafe.Pointer(run)), transform, rendering, measuring, gridFit, antialias, uintptr(unsafe.Pointer(out))}, FP: [8]uint64{uint64(math.Float32bits(x)), uint64(math.Float32bits(y))}}
-			f.Exec()
+			_c0_f := c0rt.Frame{Fn: 248, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, c0rt.Ptr(unsafe.Pointer(run)), transform, rendering, measuring, gridFit, antialias, c0rt.Ptr(unsafe.Pointer(out))}, FP: [8]uint64{uint64(math.Float32bits(x)), uint64(math.Float32bits(y))}}
+			_c0_f.Exec()
 			runtime.KeepAlive(run)
 			runtime.KeepAlive(out)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		} else {
-			var buf [48]byte
-			bp := unsafe.Pointer(&buf[0])
-			c0rt.WriteU64(bp, 0, 8, uint64(measuring))
-			c0rt.WriteU64(bp, 8, 8, uint64(gridFit))
-			c0rt.WriteU64(bp, 16, 8, uint64(antialias))
-			c0rt.WriteU64(bp, 24, 4, uint64(math.Float32bits(x)))
-			c0rt.WriteU64(bp, 32, 4, uint64(math.Float32bits(y)))
-			c0rt.WriteU64(bp, 40, 8, uint64(uintptr(unsafe.Pointer(out))))
-			f := c0rt.Frame{Fn: 248, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, uintptr(unsafe.Pointer(run)), transform, rendering}, Stack: bp, StackSz: 48}
-			f.Exec()
+			var _c0_buf [48]byte
+			_c0_bp := unsafe.Pointer(&_c0_buf[0])
+			c0rt.WriteU64(_c0_bp, 0, 8, uint64(measuring))
+			c0rt.WriteU64(_c0_bp, 8, 8, uint64(gridFit))
+			c0rt.WriteU64(_c0_bp, 16, 8, uint64(antialias))
+			c0rt.WriteU64(_c0_bp, 24, 4, uint64(math.Float32bits(x)))
+			c0rt.WriteU64(_c0_bp, 32, 4, uint64(math.Float32bits(y)))
+			c0rt.WriteU64(_c0_bp, 40, 8, uint64(c0rt.Ptr(unsafe.Pointer(out))))
+			_c0_f := c0rt.Frame{Fn: 248, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, c0rt.Ptr(unsafe.Pointer(run)), transform, rendering}, Stack: _c0_bp, StackSz: 48}
+			_c0_f.Exec()
 			runtime.KeepAlive(run)
 			runtime.KeepAlive(out)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		}
 	}
 	dwFallbackAddMapping = func(this uintptr, ranges *[2]uint32, nRanges uint32, names **uint16, nNames uint32, coll uintptr, locale *uint16, base *uint16, scale float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 24, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, uintptr(unsafe.Pointer(ranges)), uintptr(nRanges), uintptr(unsafe.Pointer(names)), uintptr(nNames), coll, uintptr(unsafe.Pointer(locale)), uintptr(unsafe.Pointer(base))}, FP: [8]uint64{uint64(math.Float32bits(scale))}}
-			f.Exec()
+			_c0_f := c0rt.Frame{Fn: 24, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, c0rt.Ptr(unsafe.Pointer(ranges)), uintptr(nRanges), c0rt.Ptr(unsafe.Pointer(names)), uintptr(nNames), coll, c0rt.Ptr(unsafe.Pointer(locale)), c0rt.Ptr(unsafe.Pointer(base))}, FP: [8]uint64{uint64(math.Float32bits(scale))}}
+			_c0_f.Exec()
 			runtime.KeepAlive(ranges)
 			runtime.KeepAlive(names)
 			runtime.KeepAlive(locale)
 			runtime.KeepAlive(base)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		} else {
-			var buf [40]byte
-			bp := unsafe.Pointer(&buf[0])
-			c0rt.WriteU64(bp, 0, 4, uint64(uintptr(nNames)))
-			c0rt.WriteU64(bp, 8, 8, uint64(coll))
-			c0rt.WriteU64(bp, 16, 8, uint64(uintptr(unsafe.Pointer(locale))))
-			c0rt.WriteU64(bp, 24, 8, uint64(uintptr(unsafe.Pointer(base))))
-			c0rt.WriteU64(bp, 32, 4, uint64(math.Float32bits(scale)))
-			f := c0rt.Frame{Fn: 24, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, uintptr(unsafe.Pointer(ranges)), uintptr(nRanges), uintptr(unsafe.Pointer(names))}, Stack: bp, StackSz: 40}
-			f.Exec()
+			var _c0_buf [40]byte
+			_c0_bp := unsafe.Pointer(&_c0_buf[0])
+			c0rt.WriteU64(_c0_bp, 0, 4, uint64(uintptr(nNames)))
+			c0rt.WriteU64(_c0_bp, 8, 8, uint64(coll))
+			c0rt.WriteU64(_c0_bp, 16, 8, uint64(c0rt.Ptr(unsafe.Pointer(locale))))
+			c0rt.WriteU64(_c0_bp, 24, 8, uint64(c0rt.Ptr(unsafe.Pointer(base))))
+			c0rt.WriteU64(_c0_bp, 32, 4, uint64(math.Float32bits(scale)))
+			_c0_f := c0rt.Frame{Fn: 24, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, c0rt.Ptr(unsafe.Pointer(ranges)), uintptr(nRanges), c0rt.Ptr(unsafe.Pointer(names))}, Stack: _c0_bp, StackSz: 40}
+			_c0_f.Exec()
 			runtime.KeepAlive(ranges)
 			runtime.KeepAlive(names)
 			runtime.KeepAlive(locale)
 			runtime.KeepAlive(base)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		}
 	}
 	dwParamsGetGamma = func(this uintptr) float32 {
-		f := c0rt.Frame{Fn: 24, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}}
-		f.Exec()
-		return math.Float32frombits(uint32(f.FR[0]))
+		_c0_f := c0rt.Frame{Fn: 24, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}}
+		_c0_f.Exec()
+		return math.Float32frombits(uint32(_c0_f.FR[0]))
 	}
 	dwParamsGetEnhancedContrast = func(this uintptr) float32 {
-		f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}}
-		f.Exec()
-		return math.Float32frombits(uint32(f.FR[0]))
+		_c0_f := c0rt.Frame{Fn: 32, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}}
+		_c0_f.Exec()
+		return math.Float32frombits(uint32(_c0_f.FR[0]))
 	}
 	dwParamsGetClearTypeLevel = func(this uintptr) float32 {
-		f := c0rt.Frame{Fn: 40, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}}
-		f.Exec()
-		return math.Float32frombits(uint32(f.FR[0]))
+		_c0_f := c0rt.Frame{Fn: 40, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}}
+		_c0_f.Exec()
+		return math.Float32frombits(uint32(_c0_f.FR[0]))
 	}
 	dwParams1GetGrayscaleEnhancedContrast = func(this uintptr) float32 {
-		f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}}
-		f.Exec()
-		return math.Float32frombits(uint32(f.FR[0]))
+		_c0_f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}}
+		_c0_f.Exec()
+		return math.Float32frombits(uint32(_c0_f.FR[0]))
 	}
 	dwFace2GetRecMode = func(this uintptr, size float32, dpiX float32, dpiY float32, transform uintptr, sideways int32, threshold uintptr, measuring uintptr, params uintptr, mode *uint32, gridFit *uint32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 272, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, transform, uintptr(sideways), threshold, measuring, params, uintptr(unsafe.Pointer(mode)), uintptr(unsafe.Pointer(gridFit))}, FP: [8]uint64{uint64(math.Float32bits(size)), uint64(math.Float32bits(dpiX)), uint64(math.Float32bits(dpiY))}}
-			f.Exec()
+			_c0_f := c0rt.Frame{Fn: 272, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, transform, uintptr(sideways), threshold, measuring, params, c0rt.Ptr(unsafe.Pointer(mode)), c0rt.Ptr(unsafe.Pointer(gridFit))}, FP: [8]uint64{uint64(math.Float32bits(size)), uint64(math.Float32bits(dpiX)), uint64(math.Float32bits(dpiY))}}
+			_c0_f.Exec()
 			runtime.KeepAlive(mode)
 			runtime.KeepAlive(gridFit)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		} else {
-			var buf [56]byte
-			bp := unsafe.Pointer(&buf[0])
-			c0rt.WriteU64(bp, 0, 8, uint64(transform))
-			c0rt.WriteU64(bp, 8, 4, uint64(uintptr(sideways)))
-			c0rt.WriteU64(bp, 16, 8, uint64(threshold))
-			c0rt.WriteU64(bp, 24, 8, uint64(measuring))
-			c0rt.WriteU64(bp, 32, 8, uint64(params))
-			c0rt.WriteU64(bp, 40, 8, uint64(uintptr(unsafe.Pointer(mode))))
-			c0rt.WriteU64(bp, 48, 8, uint64(uintptr(unsafe.Pointer(gridFit))))
-			f := c0rt.Frame{Fn: 272, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(size)), 2: uint64(math.Float32bits(dpiX)), 3: uint64(math.Float32bits(dpiY))}, Stack: bp, StackSz: 56}
-			f.Exec()
+			var _c0_buf [56]byte
+			_c0_bp := unsafe.Pointer(&_c0_buf[0])
+			c0rt.WriteU64(_c0_bp, 0, 8, uint64(transform))
+			c0rt.WriteU64(_c0_bp, 8, 4, uint64(uintptr(sideways)))
+			c0rt.WriteU64(_c0_bp, 16, 8, uint64(threshold))
+			c0rt.WriteU64(_c0_bp, 24, 8, uint64(measuring))
+			c0rt.WriteU64(_c0_bp, 32, 8, uint64(params))
+			c0rt.WriteU64(_c0_bp, 40, 8, uint64(c0rt.Ptr(unsafe.Pointer(mode))))
+			c0rt.WriteU64(_c0_bp, 48, 8, uint64(c0rt.Ptr(unsafe.Pointer(gridFit))))
+			_c0_f := c0rt.Frame{Fn: 272, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(size)), 2: uint64(math.Float32bits(dpiX)), 3: uint64(math.Float32bits(dpiY))}, Stack: _c0_bp, StackSz: 56}
+			_c0_f.Exec()
 			runtime.KeepAlive(mode)
 			runtime.KeepAlive(gridFit)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		}
 	}
 	dwFace3GetRecMode = func(this uintptr, size float32, dpiX float32, dpiY float32, transform uintptr, sideways int32, threshold uintptr, measuring uintptr, params uintptr, mode *uint32, gridFit *uint32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 352, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, transform, uintptr(sideways), threshold, measuring, params, uintptr(unsafe.Pointer(mode)), uintptr(unsafe.Pointer(gridFit))}, FP: [8]uint64{uint64(math.Float32bits(size)), uint64(math.Float32bits(dpiX)), uint64(math.Float32bits(dpiY))}}
-			f.Exec()
+			_c0_f := c0rt.Frame{Fn: 352, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, transform, uintptr(sideways), threshold, measuring, params, c0rt.Ptr(unsafe.Pointer(mode)), c0rt.Ptr(unsafe.Pointer(gridFit))}, FP: [8]uint64{uint64(math.Float32bits(size)), uint64(math.Float32bits(dpiX)), uint64(math.Float32bits(dpiY))}}
+			_c0_f.Exec()
 			runtime.KeepAlive(mode)
 			runtime.KeepAlive(gridFit)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		} else {
-			var buf [56]byte
-			bp := unsafe.Pointer(&buf[0])
-			c0rt.WriteU64(bp, 0, 8, uint64(transform))
-			c0rt.WriteU64(bp, 8, 4, uint64(uintptr(sideways)))
-			c0rt.WriteU64(bp, 16, 8, uint64(threshold))
-			c0rt.WriteU64(bp, 24, 8, uint64(measuring))
-			c0rt.WriteU64(bp, 32, 8, uint64(params))
-			c0rt.WriteU64(bp, 40, 8, uint64(uintptr(unsafe.Pointer(mode))))
-			c0rt.WriteU64(bp, 48, 8, uint64(uintptr(unsafe.Pointer(gridFit))))
-			f := c0rt.Frame{Fn: 352, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(size)), 2: uint64(math.Float32bits(dpiX)), 3: uint64(math.Float32bits(dpiY))}, Stack: bp, StackSz: 56}
-			f.Exec()
+			var _c0_buf [56]byte
+			_c0_bp := unsafe.Pointer(&_c0_buf[0])
+			c0rt.WriteU64(_c0_bp, 0, 8, uint64(transform))
+			c0rt.WriteU64(_c0_bp, 8, 4, uint64(uintptr(sideways)))
+			c0rt.WriteU64(_c0_bp, 16, 8, uint64(threshold))
+			c0rt.WriteU64(_c0_bp, 24, 8, uint64(measuring))
+			c0rt.WriteU64(_c0_bp, 32, 8, uint64(params))
+			c0rt.WriteU64(_c0_bp, 40, 8, uint64(c0rt.Ptr(unsafe.Pointer(mode))))
+			c0rt.WriteU64(_c0_bp, 48, 8, uint64(c0rt.Ptr(unsafe.Pointer(gridFit))))
+			_c0_f := c0rt.Frame{Fn: 352, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(size)), 2: uint64(math.Float32bits(dpiX)), 3: uint64(math.Float32bits(dpiY))}, Stack: _c0_bp, StackSz: 56}
+			_c0_f.Exec()
 			runtime.KeepAlive(mode)
 			runtime.KeepAlive(gridFit)
-			return f.GR[0]
+			return _c0_f.GR[0]
 		}
 	}
 	dwFormatSetIncrementalTab = func(this uintptr, stop float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(stop))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{uint64(math.Float32bits(stop))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(stop))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 64, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(stop))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dwLayoutSetFontSize = func(this uintptr, size float32, r uintptr) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 280, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, r}, FP: [8]uint64{uint64(math.Float32bits(size))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 280, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, r}, FP: [8]uint64{uint64(math.Float32bits(size))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			f := c0rt.Frame{Fn: 280, Flags: c0rt.FlagCOM, GP: [8]uintptr{0: this, 2: r}, FP: [8]uint64{1: uint64(math.Float32bits(size))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 280, Flags: c0rt.FlagCOM, GP: [8]uintptr{0: this, 2: r}, FP: [8]uint64{1: uint64(math.Float32bits(size))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 	dwLayoutDraw = func(this uintptr, context uintptr, renderer uintptr, x float32, y float32) uintptr {
 		if runtime.GOARCH == "arm64" {
-			hf := c0rt.Acquire()
-			hf.Frame = c0rt.Frame{Fn: 464, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, context, renderer}, FP: [8]uint64{uint64(math.Float32bits(x)), uint64(math.Float32bits(y))}}
-			hf.Exec()
-			ret := hf.GR[0]
-			c0rt.Release(hf)
-			return ret
+			_c0_hf := c0rt.Acquire()
+			_c0_hf.Frame = c0rt.Frame{Fn: 464, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, context, renderer}, FP: [8]uint64{uint64(math.Float32bits(x)), uint64(math.Float32bits(y))}}
+			_c0_hf.Exec()
+			_c0_ret := _c0_hf.GR[0]
+			c0rt.Release(_c0_hf)
+			return _c0_ret
 		} else {
-			hf := c0rt.Acquire()
-			bp := unsafe.Pointer(&hf.Buf[0])
-			c0rt.WriteU64(bp, 0, 4, uint64(math.Float32bits(y)))
-			hf.Frame = c0rt.Frame{Fn: 464, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, context, renderer}, FP: [8]uint64{3: uint64(math.Float32bits(x))}, Stack: bp, StackSz: 8}
-			hf.Exec()
-			ret := hf.GR[0]
-			c0rt.Release(hf)
-			return ret
+			_c0_hf := c0rt.Acquire()
+			_c0_bp := unsafe.Pointer(&_c0_hf.Buf[0])
+			c0rt.WriteU64(_c0_bp, 0, 4, uint64(math.Float32bits(y)))
+			_c0_hf.Frame = c0rt.Frame{Fn: 464, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, context, renderer}, FP: [8]uint64{3: uint64(math.Float32bits(x))}, Stack: _c0_bp, StackSz: 8}
+			_c0_hf.Exec()
+			_c0_ret := _c0_hf.GR[0]
+			c0rt.Release(_c0_hf)
+			return _c0_ret
 		}
 	}
 	dwLayout1SetCharacterSpacing = func(this uintptr, leading float32, trailing float32, minAdvance float32, r uintptr) uintptr {
 		if runtime.GOARCH == "arm64" {
-			f := c0rt.Frame{Fn: 552, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, r}, FP: [8]uint64{uint64(math.Float32bits(leading)), uint64(math.Float32bits(trailing)), uint64(math.Float32bits(minAdvance))}}
-			f.Exec()
-			return f.GR[0]
+			_c0_f := c0rt.Frame{Fn: 552, Flags: c0rt.FlagCOM, GP: [8]uintptr{this, r}, FP: [8]uint64{uint64(math.Float32bits(leading)), uint64(math.Float32bits(trailing)), uint64(math.Float32bits(minAdvance))}}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		} else {
-			var buf [8]byte
-			bp := unsafe.Pointer(&buf[0])
-			c0rt.WriteU64(bp, 0, 8, uint64(r))
-			f := c0rt.Frame{Fn: 552, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(leading)), 2: uint64(math.Float32bits(trailing)), 3: uint64(math.Float32bits(minAdvance))}, Stack: bp, StackSz: 8}
-			f.Exec()
-			return f.GR[0]
+			var _c0_buf [8]byte
+			_c0_bp := unsafe.Pointer(&_c0_buf[0])
+			c0rt.WriteU64(_c0_bp, 0, 8, uint64(r))
+			_c0_f := c0rt.Frame{Fn: 552, Flags: c0rt.FlagCOM, GP: [8]uintptr{this}, FP: [8]uint64{1: uint64(math.Float32bits(leading)), 2: uint64(math.Float32bits(trailing)), 3: uint64(math.Float32bits(minAdvance))}, Stack: _c0_bp, StackSz: 8}
+			_c0_f.Exec()
+			return _c0_f.GR[0]
 		}
 	}
 }

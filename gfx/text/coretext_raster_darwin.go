@@ -61,7 +61,7 @@ func (e *coreText) glyph(f *Font, id uint32, scale, dx float32, shade glyphShade
 	if w > 2048 || h > 2048 {
 		return bitmap{}
 	}
-	color := f.color
+	color := f.isColor()
 	bpp := 1
 	if color {
 		bpp = 4
