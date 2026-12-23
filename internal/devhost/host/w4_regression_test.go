@@ -105,19 +105,58 @@ func TestDEVHOST20CompositeSameEpochOverlayChangeForcesFullPoolDirty(t *testing.
 	h.lastCompOverlayID = 0
 
 	// Overlay activates on the SAME PoolEpoch 10 -> must set FullPoolDirty=true so PoolSync won't skip.
-	h.buildCompositeSceneOnMain(sc, 400, 300, 1, 1)
-	if !h.compositeScene.FullPoolDirty {
-		t.Fatal("expected FullPoolDirty=true when overlay activates on same PoolEpoch")
+	// Simulate ErrFrameSkipped (no commitCompositeRenderOnMain): retry must STILL see FullPoolDirty=true!
+	commit1 := h.buildCompositeSceneOnMain(sc, 400, 300, 1, 1)
+	if !h.compositeScene.FullPoolDirty || !commit1.triggerFull {
+		t.Fatalf("expected FullPoolDirty=true & triggerFull=true on same-epoch overlay activation, got full=%v commit=%+v", h.compositeScene.FullPoolDirty, commit1)
+	}
+	if h.lastCompOverlayID != 0 || h.lastCompScale != 0 {
+		t.Fatalf("buildCompositeSceneOnMain mutated lastComp state before Present commit: id=%d scale=%v", h.lastCompOverlayID, h.lastCompScale)
 	}
 
-	// Next Process B frame advances PoolEpoch -> 11: incremental DirtyTransformRanges preserved!
+	// Retry after ErrFrameSkipped -> still FullPoolDirty=true; now commit successful present.
+	commit1 = h.buildCompositeSceneOnMain(sc, 400, 300, 1, 1)
+	if !h.compositeScene.FullPoolDirty {
+		t.Fatal("expected retry after ErrFrameSkipped to keep FullPoolDirty=true")
+	}
+	h.commitCompositeRenderOnMain(commit1)
+	h.lastRenderedPoolEpoch = sc.PoolEpoch
+
+	// Remaining 3 swapchain slots (total 4 matching poolSyncHistory) must also get FullPoolDirty=true,
+	// and a skipped frame in the middle must not consume the countdown.
+	skipped := h.buildCompositeSceneOnMain(sc, 400, 300, 1, 1)
+	if !h.compositeScene.FullPoolDirty || skipped.triggerFull {
+		t.Fatalf("expected latched FullPoolDirty=true on slot 2 before commit, got full=%v commit=%+v", h.compositeScene.FullPoolDirty, skipped)
+	}
+	for slot := 2; slot <= compFullPoolHistory; slot++ {
+		c := h.buildCompositeSceneOnMain(sc, 400, 300, 1, 1)
+		if !h.compositeScene.FullPoolDirty {
+			t.Fatalf("slot %d/%d: expected FullPoolDirty=true while compFullPoolFrames countdown active", slot, compFullPoolHistory)
+		}
+		h.commitCompositeRenderOnMain(c)
+		h.lastRenderedPoolEpoch = sc.PoolEpoch
+	}
+
+	// Once all 4 swapchain slots have synced, next frame preserves incremental DirtyTransformRanges!
 	sc.PoolEpoch = 11
 	sc.StoreVersion = 2
-	h.buildCompositeSceneOnMain(sc, 400, 300, 1, 1)
+	cInc := h.buildCompositeSceneOnMain(sc, 400, 300, 1, 1)
 	if h.compositeScene.FullPoolDirty {
-		t.Fatal("expected FullPoolDirty=false on advancing PoolEpoch with active overlay")
+		t.Fatal("expected FullPoolDirty=false after 4-slot countdown completed")
 	}
 	if len(h.compositeScene.DirtyTransformRanges) < 2 {
 		t.Fatalf("expected app + overlay transform ranges, got %+v", h.compositeScene.DirtyTransformRanges)
+	}
+	h.commitCompositeRenderOnMain(cInc)
+	h.lastRenderedPoolEpoch = sc.PoolEpoch
+
+	// Changing scale on the SAME PoolEpoch re-latches FullPoolDirty across all 4 swapchain slots.
+	cScale := h.buildCompositeSceneOnMain(sc, 400, 300, 2, 1)
+	if !h.compositeScene.FullPoolDirty || !cScale.triggerFull {
+		t.Fatalf("expected scale change on same PoolEpoch to force FullPoolDirty=true, got full=%v commit=%+v", h.compositeScene.FullPoolDirty, cScale)
+	}
+	h.commitCompositeRenderOnMain(cScale)
+	if h.compFullPoolFrames != compFullPoolHistory-1 {
+		t.Fatalf("expected compFullPoolFrames=%d after scale-change commit, got %d", compFullPoolHistory-1, h.compFullPoolFrames)
 	}
 }

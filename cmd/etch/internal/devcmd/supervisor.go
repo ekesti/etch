@@ -116,9 +116,10 @@ type selfGenSig struct {
 }
 
 type buildRequest struct {
-	gen       uint64
-	reason    string
-	coldReset bool
+	gen             uint64
+	reason          string
+	coldReset       bool
+	invalidateTier0 bool
 }
 
 type buildResult struct {
@@ -628,7 +629,11 @@ func (s *devSupervisor) Run(ctx context.Context) error {
 					continue
 				}
 			}
-			dec := classifyReloadEvent(ev, s.cfg.WorkDir, s.tier0)
+			var t0 *tier0.Engine
+			if !s.buildRunning {
+				t0 = s.tier0
+			}
+			dec := classifyReloadEvent(ev, s.cfg.WorkDir, t0)
 			switch dec.Tier {
 			case tier0Noop:
 				s.ui.logAction("tier 0", s.ui.st.Dim("no-op ("+dec.Reason+")"))
@@ -646,9 +651,6 @@ func (s *devSupervisor) Run(ctx context.Context) error {
 					}
 				}
 			case tier3HostRestart:
-				if s.tier0 != nil {
-					s.tier0.InvalidateCache()
-				}
 				if len(dec.TokenFiles) > 0 {
 					s.applyTokenFiles(dec.TokenFiles)
 				}
@@ -657,7 +659,7 @@ func (s *devSupervisor) Run(ctx context.Context) error {
 					s.cfg.OnHostRestart(dec.Reason)
 				}
 				files := append(append([]string(nil), ev.GoFiles...), ev.NativeFiles...)
-				s.requestAsyncRebuild(ctx, "tier 3 · "+shortFileList(s.cfg.WorkDir, files), true)
+				s.requestAsyncRebuildWithOpts(ctx, "tier 3 · "+shortFileList(s.cfg.WorkDir, files), true, true)
 			default:
 				if len(dec.TokenFiles) > 0 {
 					s.applyTokenFiles(dec.TokenFiles)

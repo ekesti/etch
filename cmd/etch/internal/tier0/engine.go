@@ -115,6 +115,8 @@ func (e *Engine) InvalidateCache() {
 	if e == nil {
 		return
 	}
+	e.prepareMu.Lock()
+	defer e.prepareMu.Unlock()
 	e.mu.Lock()
 	e.files = make(map[string]*instrumentedFile)
 	e.nextID = 1

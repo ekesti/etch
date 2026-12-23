@@ -562,6 +562,7 @@ func (h *Host) resetAppStateForNewClientOnMain(closeTransient bool) {
 	h.lastCompAppTransforms = 0
 	h.lastCompOverlayID = 0
 	h.lastCompScale = 0
+	h.compFullPoolFrames = 0
 	h.lastRenderedPoolEpoch = 0
 	h.lastRenderedComposite = false
 	h.hasSurfaceBG = false
@@ -662,6 +663,7 @@ func (h *Host) renderSceneOnMain(sc *scene.GPUScene, cullMode uint8) (stats gpu.
 	renderScene := sc
 	overlayRendered := false
 	overlayCompositedGPU := false
+	var compCommit compRenderCommit
 	hostCaps := h.renderer.Caps()
 	useGPUOverlay := hostCaps.Backend != gpu.BackendSoftware && hostCaps.ExternalTexture
 	if h.overlay != nil && h.overlay.Active(h.nowFn()) {
@@ -682,7 +684,7 @@ func (h *Host) renderSceneOnMain(sc *scene.GPUScene, cullMode uint8) (stats gpu.
 						}
 					}
 					if h.overlayTex.Valid() {
-						h.buildCompositeSceneOnMain(sc, lw, lh, scale, bufAge)
+						compCommit = h.buildCompositeSceneOnMain(sc, lw, lh, scale, bufAge)
 						renderScene = &h.compositeScene
 						overlayCompositedGPU = true
 					}
@@ -706,17 +708,8 @@ func (h *Host) renderSceneOnMain(sc *scene.GPUScene, cullMode uint8) (stats gpu.
 				h.compositeScene.DirtyRects = h.compDirtyRects
 			}
 			h.compositeScene.FullPoolDirty = sc.FullPoolDirty
-			h.lastCompAppItems = 0
-			h.lastCompAppTransforms = 0
-			h.lastCompOverlayID = 0
-			h.lastCompScale = 0
 			renderScene = &h.compositeScene
 		}
-	} else if !overlayCompositedGPU {
-		h.lastCompAppItems = 0
-		h.lastCompAppTransforms = 0
-		h.lastCompOverlayID = 0
-		h.lastCompScale = 0
 	}
 
 	if len(renderScene.DirtyRects) > 0 && bufAge > 0 && h.curPkt.Telemetry.BufferAge < bufAge {
@@ -789,11 +782,14 @@ func (h *Host) renderSceneOnMain(sc *scene.GPUScene, cullMode uint8) (stats gpu.
 		}
 		return stats, renderNS, presentNS, bufAge, h.renderer.BufferAge(), presErr
 	}
-	if pendingOvAdvance && presErr == nil {
-		h.ovBoundsRing[h.ovBoundsCursor] = append(h.ovBoundsRing[h.ovBoundsCursor][:0], h.pendingOvBounds...)
-		h.ovBoundsCursor = (h.ovBoundsCursor + 1) % len(h.ovBoundsRing)
+	if presErr == nil {
+		if pendingOvAdvance {
+			h.ovBoundsRing[h.ovBoundsCursor] = append(h.ovBoundsRing[h.ovBoundsCursor][:0], h.pendingOvBounds...)
+			h.ovBoundsCursor = (h.ovBoundsCursor + 1) % len(h.ovBoundsRing)
+		}
+		h.commitCompositeRenderOnMain(compCommit)
+		h.lastRenderedPoolEpoch = sc.PoolEpoch
 	}
-	h.lastRenderedPoolEpoch = sc.PoolEpoch
 	nextBufAge = h.renderer.BufferAge()
 	h.syncOverlayAnimTimerOnMain()
 	return stats, renderNS, presentNS, bufAge, nextBufAge, nil
@@ -852,7 +848,41 @@ func (h *Host) appendOverlayHistoryDamage(dst []geom.RectF, bufAge uint32) []geo
 	return dst
 }
 
-func (h *Host) buildCompositeSceneOnMain(sc *scene.GPUScene, lw, lh int, scale float32, bufAge uint32) {
+const compFullPoolHistory = 4 // matches gpu.poolSyncHistory
+
+type compRenderCommit struct {
+	active       bool
+	appItems     int
+	appTransforms int
+	overlayID    uint16
+	scale        float32
+	triggerFull  bool
+}
+
+func (h *Host) commitCompositeRenderOnMain(c compRenderCommit) {
+	if !c.active {
+		h.lastCompAppItems = 0
+		h.lastCompAppTransforms = 0
+		h.lastCompOverlayID = 0
+		h.lastCompScale = 0
+		h.compFullPoolFrames = 0
+		return
+	}
+	h.lastCompAppItems = c.appItems
+	h.lastCompAppTransforms = c.appTransforms
+	h.lastCompOverlayID = c.overlayID
+	h.lastCompScale = c.scale
+	if c.triggerFull {
+		// This presented frame updated 1 swapchain slot; latch the remaining
+		// swapchain slots so multi-buffered PoolSlotState entries at the same
+		// PoolEpoch all receive a full pool upload for the updated overlay state.
+		h.compFullPoolFrames = compFullPoolHistory - 1
+	} else if h.compFullPoolFrames > 0 {
+		h.compFullPoolFrames--
+	}
+}
+
+func (h *Host) buildCompositeSceneOnMain(sc *scene.GPUScene, lw, lh int, scale float32, bufAge uint32) compRenderCommit {
 	appItems := len(sc.Items)
 	h.compositeScene = *sc
 	h.compItems = append(h.compItems[:0], sc.Items...)
@@ -915,8 +945,9 @@ func (h *Host) buildCompositeSceneOnMain(sc *scene.GPUScene, lw, lh int, scale f
 
 	sameEpochOverlayChange := sc.PoolEpoch != 0 &&
 		sc.PoolEpoch == h.lastRenderedPoolEpoch &&
-		(h.lastCompOverlayID == 0 || h.lastCompScale != scale)
-	if sc.StoreVersion != 0 && !sc.FullPoolDirty && !sameEpochOverlayChange {
+		(h.lastCompOverlayID == 0 || h.lastCompOverlayID != ovTexID || h.lastCompScale != scale)
+	needFullPool := sameEpochOverlayChange || h.compFullPoolFrames > 0
+	if sc.StoreVersion != 0 && !sc.FullPoolDirty && !needFullPool {
 		h.compDirtyItemRange = append(h.compDirtyItemRange[:0], sc.DirtyItemRanges...)
 		// If app items grew over the slot where the previous overlay item lived, upload that slot too.
 		if h.lastCompOverlayID != 0 && h.lastCompAppItems < appItems {
@@ -936,10 +967,14 @@ func (h *Host) buildCompositeSceneOnMain(sc *scene.GPUScene, lw, lh int, scale f
 	} else {
 		h.compositeScene.FullPoolDirty = true
 	}
-	h.lastCompAppItems = appItems
-	h.lastCompAppTransforms = int(xfIdx)
-	h.lastCompOverlayID = ovTexID
-	h.lastCompScale = scale
+	return compRenderCommit{
+		active:        true,
+		appItems:      appItems,
+		appTransforms: int(xfIdx),
+		overlayID:     ovTexID,
+		scale:         scale,
+		triggerFull:   sameEpochOverlayChange,
+	}
 }
 
 func (h *Host) ensureRendererOnMain(pxW, pxH int, scale float32) error {
@@ -971,6 +1006,7 @@ func (h *Host) recoverDeviceLostOnMain(pxW, pxH int, scale float32) {
 	h.lastCompAppTransforms = 0
 	h.lastCompOverlayID = 0
 	h.lastCompScale = 0
+	h.compFullPoolFrames = 0
 	h.lastRenderedPoolEpoch = 0
 	h.lastRenderedComposite = false
 	for i := range h.ovBoundsRing {

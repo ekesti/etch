@@ -2,13 +2,16 @@ package devcmd
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"ekesti.dev/etch/cmd/etch/internal/tier0"
 	"ekesti.dev/etch/internal/rt/probe"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
 )
@@ -486,5 +489,84 @@ sendQuit:
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".etch-dev.addr")); !os.IsNotExist(err) {
 		t.Fatalf("expected .etch-dev.addr removed after shutdown, err=%v", err)
+	}
+}
+
+func TestCLI08PreCanceledCmdNeverStartsAndLaunchRegistersCancelSynchronously(t *testing.T) {
+	t.Parallel()
+
+	// 1. Pre-canceled context must abort BEFORE exec.Cmd.Start (even with a bogus binary path).
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cmd := exec.Command("/nonexistent/etch-must-not-be-forked")
+	if _, err := runCancellableCmd(canceledCtx, cmd); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled without starting process, got %v", err)
+	}
+
+	// 2. launchAsyncBuild must install s.buildCancel synchronously BEFORE OnBuilding fires,
+	// so canceling inside OnBuilding (simulating a rapid edit or 'q') cancels the build immediately.
+	tmpDir := t.TempDir()
+	ovDir := filepath.Join(tmpDir, "overlay")
+	if err := os.MkdirAll(ovDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t0 := tier0.NewEngine(tmpDir, ".", "", ovDir)
+
+	var sawCancelRegistered bool
+	sup := &devSupervisor{
+		cfg: supervisorConfig{
+			WorkDir: tmpDir,
+			Pkg:     ".",
+		},
+		ui:          newDevTerminalUI(&safeBuffer{}, &safeBuffer{}, true),
+		tmpDir:      tmpDir,
+		activeBin:   filepath.Join(tmpDir, "app"),
+		nextBin:     filepath.Join(tmpDir, "app.next"),
+		tier0:       t0,
+		buildDoneCh: make(chan buildResult, 1),
+	}
+	sup.cfg.OnBuilding = func(string) {
+		sup.buildCancelMu.Lock()
+		sawCancelRegistered = sup.buildCancel != nil
+		sup.buildCancelMu.Unlock()
+		sup.cancelInFlightBuild()
+	}
+
+	ctx := context.Background()
+	sup.requestAsyncRebuild(ctx, "rapid-edit", false)
+	if !sawCancelRegistered {
+		t.Fatal("expected s.buildCancel to be registered synchronously before OnBuilding")
+	}
+
+	// Also verify sticky invalidateTier0 on pendingBuild is deferred until handleBuildResult.
+	sup.requestAsyncRebuildWithOpts(ctx, "tier3", true, true)
+	sup.requestAsyncRebuild(ctx, "follow-up", false)
+	if sup.pendingBuild == nil || !sup.pendingBuild.coldReset || !sup.pendingBuild.invalidateTier0 {
+		t.Fatalf("expected sticky coldReset & invalidateTier0 on pendingBuild, got %+v", sup.pendingBuild)
+	}
+	// Overlay dir must NOT be deleted while build 1 is still running.
+	if _, err := os.Stat(ovDir); err != nil {
+		t.Fatalf("expected overlayDir intact while in-flight build runs: %v", err)
+	}
+
+	select {
+	case res := <-sup.buildDoneCh:
+		if !errors.Is(res.err, context.Canceled) {
+			t.Fatalf("expected canceled build result, got err=%v", res.err)
+		}
+		// Simulate canceling ctx before handling result so pendingBuild does not launch a real build,
+		// after verifying deferred InvalidateCache runs when ctx is still active.
+		sup.waitInFlightBuild()
+		// Now test handleBuildResult with a pre-canceled next build via OnBuilding:
+		sup.buildRunning = true
+		sup.pendingBuild = &buildRequest{gen: 99, reason: "tier3", coldReset: true, invalidateTier0: true}
+		sup.handleBuildResult(ctx, buildResult{gen: 1, err: context.Canceled})
+		if _, err := os.Stat(ovDir); !os.IsNotExist(err) {
+			t.Fatalf("expected deferred InvalidateCache in handleBuildResult to remove overlayDir, err=%v", err)
+		}
+		sup.waitInFlightBuild()
+	case <-time.After(3 * time.Second):
+		sup.waitInFlightBuild()
+		t.Fatal("timed out waiting for canceled async build to finish")
 	}
 }

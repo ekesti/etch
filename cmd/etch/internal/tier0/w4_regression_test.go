@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -221,4 +222,17 @@ func main() {
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build -overlay failed: %v\n%s\n--- instrumented source ---\n%s", err, out, instContent)
 	}
+
+	// Verify concurrent PrepareOverlay + InvalidateCache is serialized by prepareMu with zero races.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _, _ = eng.PrepareOverlay(context.Background())
+	}()
+	go func() {
+		defer wg.Done()
+		eng.InvalidateCache()
+	}()
+	wg.Wait()
 }

@@ -70,6 +70,9 @@ func (b *syncBuffer) String() string {
 // runCancellableCmd executes cmd in an isolated process group / Windows Job Object
 // and kills the entire subprocess tree promptly when ctx is canceled.
 func runCancellableCmd(ctx context.Context, cmd *exec.Cmd) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	var out syncBuffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -111,13 +114,22 @@ func (s *devSupervisor) compile(parent context.Context, outPath string) (string,
 		}
 		s.buildCancelMu.Unlock()
 	}()
+	return s.compileWithCtx(ctx, outPath)
+}
 
+func (s *devSupervisor) compileWithCtx(ctx context.Context, outPath string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	args := []string{"build"}
 	buildTags := s.cfg.Tags
 	if s.tier0 != nil {
 		if ovPath, _, oerr := s.tier0.PrepareOverlay(ctx); oerr == nil && ovPath != "" {
 			buildTags = tier0.BuildTags(buildTags)
 			args = append(args, "-overlay", ovPath)
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
 		}
 	}
 	if buildTags != "" {
@@ -149,29 +161,58 @@ func devBuildEnv(env []string, workDir string) []string {
 }
 
 func (s *devSupervisor) requestAsyncRebuild(ctx context.Context, reason string, coldReset bool) {
+	s.requestAsyncRebuildWithOpts(ctx, reason, coldReset, false)
+}
+
+func (s *devSupervisor) requestAsyncRebuildWithOpts(ctx context.Context, reason string, coldReset, invalidateTier0 bool) {
 	if s.buildDoneCh == nil {
+		if invalidateTier0 && s.tier0 != nil {
+			s.tier0.InvalidateCache()
+		}
 		s.rebuildAndSwap(ctx, reason, coldReset)
 		return
 	}
 	s.buildGen++
 	req := buildRequest{
-		gen:       s.buildGen,
-		reason:    reason,
-		coldReset: coldReset,
+		gen:             s.buildGen,
+		reason:          reason,
+		coldReset:       coldReset,
+		invalidateTier0: invalidateTier0,
 	}
 	if s.buildRunning {
-		if s.pendingBuild != nil && s.pendingBuild.coldReset {
-			req.coldReset = true
+		if s.pendingBuild != nil {
+			if s.pendingBuild.coldReset {
+				req.coldReset = true
+			}
+			if s.pendingBuild.invalidateTier0 {
+				req.invalidateTier0 = true
+			}
 		}
 		s.pendingBuild = &req
 		s.cancelInFlightBuild()
 		return
+	}
+	if req.invalidateTier0 && s.tier0 != nil {
+		s.tier0.InvalidateCache()
 	}
 	s.launchAsyncBuild(ctx, req)
 }
 
 func (s *devSupervisor) launchAsyncBuild(ctx context.Context, req buildRequest) {
 	s.buildRunning = true
+	// Register the per-build cancel synchronously BEFORE notifying OnBuilding or
+	// spawning the worker goroutine, so a rapid edit or quit never races s.buildCancel.
+	buildCtx, buildCancel := context.WithCancel(ctx)
+	s.buildCancelMu.Lock()
+	prevCancel := s.buildCancel
+	s.buildCancelGen++
+	myGen := s.buildCancelGen
+	s.buildCancel = buildCancel
+	s.buildCancelMu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+
 	s.ui.startSpinner(req.reason)
 	if s.cfg.OnBuilding != nil {
 		s.cfg.OnBuilding(req.reason)
@@ -183,9 +224,17 @@ func (s *devSupervisor) launchAsyncBuild(ctx context.Context, req buildRequest) 
 	outPath := filepath.Join(s.tmpDir, fmt.Sprintf("app.next.%d%s", req.gen, ext))
 	s.buildWG.Add(1)
 	go func() {
-		defer s.buildWG.Done()
+		defer func() {
+			buildCancel()
+			s.buildCancelMu.Lock()
+			if s.buildCancelGen == myGen {
+				s.buildCancel = nil
+			}
+			s.buildCancelMu.Unlock()
+			s.buildWG.Done()
+		}()
 		buildStart := time.Now()
-		errOut, err := s.compile(ctx, outPath)
+		errOut, err := s.compileWithCtx(buildCtx, outPath)
 		res := buildResult{
 			gen:       req.gen,
 			outPath:   outPath,
@@ -211,6 +260,9 @@ func (s *devSupervisor) handleBuildResult(ctx context.Context, res buildResult) 
 		next := *s.pendingBuild
 		s.pendingBuild = nil
 		if ctx.Err() == nil {
+			if next.invalidateTier0 && s.tier0 != nil {
+				s.tier0.InvalidateCache()
+			}
 			s.launchAsyncBuild(ctx, next)
 		}
 		return

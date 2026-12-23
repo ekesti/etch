@@ -197,4 +197,23 @@ func TestDEVHOST20ETCHFRM2PoolEpochDirtyRangesAndLegacyCompat(t *testing.T) {
 	if gotLegacy.Scene.PoolEpoch != 0 || gotLegacy.Scene.DirtyTracked != 0 || len(gotLegacy.Scene.DirtyTransformRanges) != 0 {
 		t.Fatalf("legacy frame unexpectedly populated ext fields: %+v", gotLegacy.Scene)
 	}
+
+	// Reused FramePacket compat: decoding a legacy frame into a FramePacket that
+	// previously held an extended frame must explicitly clear PoolEpoch and ext metadata.
+	reused := &FramePacket{}
+	if err := DecodeETCHFRM2Into(raw, reused); err != nil {
+		t.Fatalf("DecodeETCHFRM2Into(raw): %v", err)
+	}
+	if reused.Scene.PoolEpoch != 42 || reused.Scene.CurveCompactEpoch != 9 || len(reused.Scene.DirtyTransformRanges) != 2 {
+		t.Fatalf("expected reused packet populated before legacy decode: %+v", reused.Scene)
+	}
+	if err := DecodeETCHFRM2Into(legacy, reused); err != nil {
+		t.Fatalf("DecodeETCHFRM2Into(legacy, reused): %v", err)
+	}
+	if reused.Scene.PoolEpoch != 0 || reused.Scene.CurveCompactEpoch != 0 || reused.Scene.DirtyTracked != 0 ||
+		len(reused.Scene.DirtyTransformRanges) != 0 || len(reused.Scene.DirtyClipRanges) != 0 {
+		t.Fatalf("reused packet leaked stale ext fields on legacy decode: PoolEpoch=%d CurveCompactEpoch=%d DirtyTracked=%#x xf=%+v clip=%+v",
+			reused.Scene.PoolEpoch, reused.Scene.CurveCompactEpoch, reused.Scene.DirtyTracked,
+			reused.Scene.DirtyTransformRanges, reused.Scene.DirtyClipRanges)
+	}
 }

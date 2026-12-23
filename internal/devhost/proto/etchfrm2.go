@@ -578,6 +578,14 @@ func decodeScenePools(sec []byte, flags uint32, sc *scene.GPUScene) error {
 			!decodeHostSlice(sec, &off, int(cClip), &sc.DirtyClipRanges) {
 			return ErrBounds
 		}
+	} else {
+		// GPUScene.Reset preserves PoolEpoch for normal scene reuse; legacy frames
+		// without ext-meta must explicitly clear all extended pool sync fields.
+		sc.PoolEpoch = 0
+		sc.CurveCompactEpoch = 0
+		sc.DirtyTracked = 0
+		sc.DirtyTransformRanges = sc.DirtyTransformRanges[:0]
+		sc.DirtyClipRanges = sc.DirtyClipRanges[:0]
 	}
 	return nil
 }

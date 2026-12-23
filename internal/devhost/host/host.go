@@ -140,6 +140,7 @@ type Host struct {
 	lastCompAppTransforms   int
 	lastCompOverlayID       uint16
 	lastCompScale           float32
+	compFullPoolFrames      int
 	lastRenderedPoolEpoch   uint64
 	lastRenderedComposite   bool
 	lastSurfaceBG           driver.Color
