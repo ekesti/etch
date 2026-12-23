@@ -70,13 +70,21 @@ func accessFont(run driver.AccessTextRun) id {
 	if size <= 0 {
 		size = 14
 	}
-	font := nsFont(run.Family, size, run.Weight, run.Italic)
+	return accessFontDict(nsFont(run.Family, size, run.Weight, run.Italic), size)
+}
+
+func accessFontDict(font id, size float64) id {
 	d := send(class("NSMutableDictionary"), "dictionary")
 	if font != 0 {
-		name := send(font, "fontName")
-		send(d, "setObject:forKey:", uintptr(name), uintptr(nsString("AXFontName")))
-		send(d, "setObject:forKey:", uintptr(send(font, "familyName")), uintptr(nsString("AXFontFamily")))
-		send(d, "setObject:forKey:", uintptr(send(font, "displayName")), uintptr(nsString("AXVisibleName")))
+		if name := send(font, "fontName"); name != 0 {
+			send(d, "setObject:forKey:", uintptr(name), uintptr(nsString("AXFontName")))
+		}
+		if family := send(font, "familyName"); family != 0 {
+			send(d, "setObject:forKey:", uintptr(family), uintptr(nsString("AXFontFamily")))
+		}
+		if display := send(font, "displayName"); display != 0 {
+			send(d, "setObject:forKey:", uintptr(display), uintptr(nsString("AXVisibleName")))
+		}
 	}
 	send(d, "setObject:forKey:", uintptr(msgFloatID(class("NSNumber"), sel("numberWithDouble:"), size)), uintptr(nsString("AXFontSize")))
 	return d

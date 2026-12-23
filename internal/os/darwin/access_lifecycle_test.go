@@ -9,8 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ebitengine/purego"
 	"ekesti.dev/etch/internal/os/driver"
+	"github.com/ebitengine/purego"
+	"github.com/ebitengine/purego/objc"
 )
 
 var (
@@ -353,4 +354,256 @@ func TestAccessibilityDeltaInPlaceFastPath(t *testing.T) {
 	if allocs >= 20 {
 		t.Fatalf("expected O(1) allocs (<20) for single-node delta patch on %d nodes, got %.1f", count, allocs)
 	}
+}
+
+// TestAccessibilityCommitsBeforeNotifications verifies DARWIN-06:
+// s.access (focus, bounds, and delta base) is committed before posting
+// AXUIElementDestroyed and all subsequent AX notifications so VoiceOver
+// re-entrancy sees committed state and re-entrant deltas never roll back.
+func TestAccessibilityCommitsBeforeNotifications(t *testing.T) {
+	s := accessFixture(t)
+	var d driver.DeltaAccessSurface = s
+
+	initial := &driver.AccessTree{
+		Focus: 2,
+		Nodes: []driver.AccessNode{
+			{ID: 1, Parent: -1, Role: driver.RoleGroup, Bounds: driver.RectF{X: 0, Y: 0, W: 300, H: 200}},
+			{ID: 2, Parent: 0, Role: driver.RoleButton, Label: "Old", Bounds: driver.RectF{X: 10, Y: 10, W: 50, H: 20}},
+			{ID: 3, Parent: 0, Role: driver.RoleButton, Label: "New", Bounds: driver.RectF{X: 10, Y: 40, W: 50, H: 20}},
+		},
+	}
+	s.UpdateAccessibility(initial)
+	removedObj := s.elements[2].obj
+	focusObj := s.elements[3].obj
+
+	var sawDestroy, sawFocus bool
+	var destroyFocusFocused, focusNoteFocused bool
+	var destroyHitObj id
+	observeAccessNotes(t, func(obj id) {
+		if obj == removedObj && !sawDestroy {
+			sawDestroy = true
+			destroyFocusFocused = sendBool(focusObj, "isAccessibilityFocused")
+			destroyHitObj = s.accessAt(115, 65)
+			// Re-entrant delta during AXUIElementDestroyed must apply against
+			// the newly committed tree (keeping node 3's updated bounds and
+			// omitting removed node 2), never rolling back to the old tree.
+			d.ApplyAccessibilityDelta(&driver.AccessDelta{
+				Upserts: []driver.AccessNode{
+					{ID: 4, ParentID: 1, Role: driver.RoleButton, Label: "Reentered", Bounds: driver.RectF{X: 10, Y: 120, W: 80, H: 24}},
+				},
+			})
+		} else if obj == focusObj && !sawFocus {
+			sawFocus = true
+			focusNoteFocused = sendBool(focusObj, "isAccessibilityFocused")
+		}
+	})
+
+	updated := &driver.AccessTree{
+		Focus: 3,
+		Nodes: []driver.AccessNode{
+			{ID: 1, Parent: -1, Role: driver.RoleGroup, Bounds: driver.RectF{X: 0, Y: 0, W: 300, H: 200}},
+			{ID: 3, Parent: 0, Role: driver.RoleButton, Label: "NewMoved", Bounds: driver.RectF{X: 100, Y: 50, W: 80, H: 30}},
+		},
+	}
+	s.UpdateAccessibility(updated)
+
+	if !sawDestroy || !destroyFocusFocused || destroyHitObj != focusObj {
+		t.Fatalf("AXUIElementDestroyed re-entrancy saw stale state: saw=%v focused=%v hit=%v want=%v",
+			sawDestroy, destroyFocusFocused, destroyHitObj, focusObj)
+	}
+	if !sawFocus || !focusNoteFocused {
+		t.Fatalf("AXFocusedUIElementChanged re-entrancy saw unfocused target: saw=%v focused=%v", sawFocus, focusNoteFocused)
+	}
+	if s.updating || s.access.Focus != 3 || s.elements[2] != nil || s.elements[3] == nil || s.elements[4] == nil {
+		t.Fatalf("re-entrant delta rolled back or lost state: updating=%v focus=%d el2=%v el3=%v el4=%v",
+			s.updating, s.access.Focus, s.elements[2], s.elements[3], s.elements[4])
+	}
+	if s.elements[3].node.Label != "NewMoved" || s.elements[3].node.Bounds.X != 100 {
+		t.Fatalf("re-entrant delta rolled back node 3 update: %+v", s.elements[3].node)
+	}
+}
+
+// TestAccessibilityDeltaTopLevelParentIDResolution verifies Gate G-08d
+// (darwin/access.go:758 / SHELL-MISS-01): delta upserts resolve strictly by
+// ParentID so top-level upserts with zero-initialized Parent=0 do not match
+// prev.Nodes[0].
+func TestAccessibilityDeltaTopLevelParentIDResolution(t *testing.T) {
+	s := accessFixture(t)
+	var d driver.DeltaAccessSurface = s
+
+	s.UpdateAccessibility(&driver.AccessTree{
+		Nodes: []driver.AccessNode{
+			{ID: 1, Parent: -1, Role: driver.RoleGroup, Label: "Root1"},
+			{ID: 2, Parent: -1, Role: driver.RoleGroup, Label: "Root2"},
+			{ID: 3, Parent: 0, Role: driver.RoleButton, Label: "ChildOf1"},
+		},
+	})
+	slicePtr := &s.access.Nodes[0]
+
+	// Patching a non-first top-level node with ParentID=0 (Parent zero-valued)
+	// must stay top-level and hit the in-place fast path.
+	d.ApplyAccessibilityDelta(&driver.AccessDelta{
+		Upserts: []driver.AccessNode{
+			{ID: 2, ParentID: 0, Role: driver.RoleGroup, Label: "Root2Updated"},
+		},
+	})
+	if &s.access.Nodes[0] != slicePtr {
+		t.Fatal("patching top-level node 2 missed the in-place fast path")
+	}
+	if s.access.Nodes[1].Parent != -1 || s.access.Nodes[1].ParentID != 0 || s.elements[2].parent != s.view {
+		t.Fatalf("top-level node 2 was reparented: node=%+v parent=%v view=%v",
+			s.access.Nodes[1], s.elements[2].parent, s.view)
+	}
+
+	// Promoting node 3 from parent 1 to top-level (ParentID=0, zero Parent)
+	// must not falsely match old parent 1 in tryPatchAccessibilityDelta.
+	promoteDelta := &driver.AccessDelta{
+		Upserts: []driver.AccessNode{
+			{ID: 3, ParentID: 0, Role: driver.RoleButton, Label: "Promoted"},
+		},
+	}
+	if s.tryPatchAccessibilityDelta(promoteDelta) {
+		t.Fatal("tryPatchAccessibilityDelta falsely matched zero-valued Parent=0 to prev.Nodes[0]")
+	}
+	// With explicit Parent=-1 (compatible with pre-G-08s access_wire.go),
+	// full ApplyAccessibilityDelta promotes node 3 to top-level.
+	promoteDelta.Upserts[0].Parent = -1
+	d.ApplyAccessibilityDelta(promoteDelta)
+	if s.elements[3].parent != s.view {
+		t.Fatalf("promoted node 3 stayed attached to old parent: parent=%v want view=%v",
+			s.elements[3].parent, s.view)
+	}
+}
+
+// TestAccessibilityDetachBreaksCyclicRetains verifies DARWIN-15 Part 1:
+// strong ObjC properties (linked UI elements, children, parent) are cleared
+// after AXUIElementDestroyed in both pruning and releaseAccessTree.
+func TestAccessibilityDetachBreaksCyclicRetains(t *testing.T) {
+	s := accessFixture(t)
+	cyclicTree := func() *driver.AccessTree {
+		return &driver.AccessTree{
+			Nodes: []driver.AccessNode{
+				{ID: 1, Parent: -1, Role: driver.RoleGroup},
+				{ID: 2, Parent: 0, Role: driver.RoleButton, Label: "A", Controls: []uint64{3}},
+				{ID: 3, Parent: 0, Role: driver.RoleButton, Label: "B", Controls: []uint64{2}},
+			},
+		}
+	}
+
+	// Case 1: pruning loop in updateAccessibility.
+	withPool(func() {
+		s.UpdateAccessibility(cyclicTree())
+		obj2 := retain(s.elements[2].obj)
+		obj3 := retain(s.elements[3].obj)
+		defer release(obj2)
+		defer release(obj3)
+
+		parentAliveAtDestroy := false
+		observeAccessNotes(t, func(obj id) {
+			if obj == obj2 {
+				parentAliveAtDestroy = send(obj2, "accessibilityParent") != 0
+			}
+		})
+
+		s.UpdateAccessibility(&driver.AccessTree{
+			Nodes: []driver.AccessNode{
+				{ID: 1, Parent: -1, Role: driver.RoleGroup},
+			},
+		})
+		if !parentAliveAtDestroy {
+			t.Fatal("accessibilityParent was cleared before AXUIElementDestroyed fired")
+		}
+		for name, obj := range map[string]id{"obj2": obj2, "obj3": obj3} {
+			if len(arrayItems(send(obj, "accessibilityLinkedUIElements"))) != 0 {
+				t.Fatalf("%s retained accessibilityLinkedUIElements after pruning", name)
+			}
+			if send(obj, "accessibilityParent") != 0 {
+				t.Fatalf("%s retained accessibilityParent after pruning", name)
+			}
+		}
+	})
+
+	// Case 2: releaseAccessTree via destroyAccess.
+	withPool(func() {
+		s.UpdateAccessibility(cyclicTree())
+		obj2 := retain(s.elements[2].obj)
+		obj3 := retain(s.elements[3].obj)
+		defer release(obj2)
+		defer release(obj3)
+
+		observeAccessNotes(t, nil)
+		s.destroyAccess()
+		for name, obj := range map[string]id{"obj2": obj2, "obj3": obj3} {
+			if len(arrayItems(send(obj, "accessibilityLinkedUIElements"))) != 0 {
+				t.Fatalf("%s retained accessibilityLinkedUIElements after destroyAccess", name)
+			}
+			if send(obj, "accessibilityParent") != 0 {
+				t.Fatalf("%s retained accessibilityParent after destroyAccess", name)
+			}
+		}
+	})
+}
+
+// TestAccessibilityCellAttributeResponse verifies DARWIN-15 Part 2:
+// table cells return their column header only for AXColumnHeaderUIElements,
+// never for AXSelectedCells or AXSelectedRows.
+func TestAccessibilityCellAttributeResponse(t *testing.T) {
+	s := accessFixture(t)
+	withPool(func() {
+		s.UpdateAccessibility(&driver.AccessTree{
+			Nodes: []driver.AccessNode{
+				{ID: 1, Parent: -1, Role: driver.RoleTable, Label: "Grid"},
+				{ID: 2, Parent: 0, Role: driver.RoleRow},
+				{ID: 3, Parent: 1, Role: driver.RoleColumnHeader, Label: "Name"},
+				{ID: 4, Parent: 0, Role: driver.RoleRow, RowIndex: 1},
+				{ID: 5, Parent: 3, Role: driver.RoleCell, Label: "Alice"},
+			},
+		})
+		cellObj := s.elements[5].obj
+		hdrObj := s.elements[3].obj
+
+		headers := arrayItems(send(cellObj, "accessibilityAttributeValue:", uintptr(nsString("AXColumnHeaderUIElements"))))
+		if len(headers) != 1 || headers[0] != hdrObj {
+			t.Fatalf("AXColumnHeaderUIElements on cell = %v, want [%v]", headers, hdrObj)
+		}
+		for _, attr := range []string{"AXSelectedCells", "AXSelectedRows"} {
+			if got := send(cellObj, "accessibilityAttributeValue:", uintptr(nsString(attr))); got != 0 {
+				t.Fatalf("%s on cell returned %v, want nil (0)", attr, got)
+			}
+		}
+	})
+}
+
+var testNullFontOnce sync.Once
+
+// TestAccessFontDictGuardsNilFontNames verifies DARWIN-15 Part 3:
+// nullable NSFont familyName/displayName properties returning nil must not
+// throw NSInvalidArgumentException when building the AXFont dictionary.
+func TestAccessFontDictGuardsNilFontNames(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	load()
+	testNullFontOnce.Do(func() {
+		classDef("EtchTestNullFont", "NSObject", nil, []objc.MethodDef{
+			method("fontName", func(self id, _ objc.SEL) id { return nsString("TestFont-Regular") }),
+			method("familyName", func(self id, _ objc.SEL) id { return 0 }),
+			method("displayName", func(self id, _ objc.SEL) id { return 0 }),
+		})
+	})
+	withPool(func() {
+		font := autorelease(send(send(class("EtchTestNullFont"), "alloc"), "init"))
+		d := accessFontDict(font, 15)
+		if got := goString(send(d, "objectForKey:", uintptr(nsString("AXFontName")))); got != "TestFont-Regular" {
+			t.Fatalf("AXFontName = %q, want TestFont-Regular", got)
+		}
+		if send(d, "objectForKey:", uintptr(nsString("AXFontFamily"))) != 0 {
+			t.Fatal("AXFontFamily should be omitted when familyName is nil")
+		}
+		if send(d, "objectForKey:", uintptr(nsString("AXVisibleName"))) != 0 {
+			t.Fatal("AXVisibleName should be omitted when displayName is nil")
+		}
+		if sz := msgFloat(send(d, "objectForKey:", uintptr(nsString("AXFontSize"))), sel("doubleValue")); sz != 15 {
+			t.Fatalf("AXFontSize = %v, want 15", sz)
+		}
+	})
 }

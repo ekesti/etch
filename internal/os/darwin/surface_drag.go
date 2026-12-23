@@ -12,9 +12,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ebitengine/purego/objc"
 	"ekesti.dev/etch/internal/os/driver"
 	"ekesti.dev/etch/sys/transfer"
+	"github.com/ebitengine/purego/objc"
 )
 
 var (
@@ -22,6 +22,12 @@ var (
 	macDragProviders = map[id]*macDataProvider{}
 	macDragTypes     = map[transfer.Format]string{}
 	macDragFormats   = map[string]transfer.Format{}
+	utTypeClass      = func() id {
+		if !hasClass("UTType") {
+			return 0
+		}
+		return class("UTType")
+	}
 )
 
 type macDataSource struct {
@@ -63,7 +69,7 @@ func registerDataDragClasses() {
 	classDef("EtchDragProvider", "NSObject", []string{"NSPasteboardItemDataProvider"}, []objc.MethodDef{
 		method("pasteboard:item:provideDataForType:", func(self id, _ objc.SEL, board, item, typ id) {
 			p := macDragProviders[self]
-			if p == nil {
+			if p == nil || item == 0 || typ == 0 {
 				return
 			}
 			name := goString(typ)
@@ -106,7 +112,7 @@ func macType(f transfer.Format) string {
 		return t
 	}
 	var t string
-	if cls := class("UTType"); cls != 0 {
+	if cls := utTypeClass(); cls != 0 {
 		ut := send(cls, "typeWithMIMEType:", uintptr(nsString(string(f))))
 		if ut != 0 {
 			t = goString(send(ut, "identifier"))
@@ -139,7 +145,7 @@ func macFormat(t string) transfer.Format {
 			return transfer.Format(b)
 		}
 	}
-	if cls := class("UTType"); cls != 0 {
+	if cls := utTypeClass(); cls != 0 {
 		ut := send(cls, "typeWithIdentifier:", uintptr(nsString(t)))
 		if ut != 0 {
 			if mime := goString(send(ut, "preferredMIMEType")); mime != "" {
@@ -173,36 +179,71 @@ func goOperations(n uint) transfer.Operation {
 }
 
 func (s *surface) SetDropFormats(formats []transfer.Format) {
-	var types []id
-	for _, f := range formats {
-		types = append(types, nsString(macType(f)))
+	if s.w == nil || s.w.closed || s.view == 0 {
+		return
 	}
-	if slices.Contains(formats, transfer.URIList) {
-		types = append(types, nsString("public.url"))
+	withPool(func() {
+		var types []id
+		for _, f := range formats {
+			types = append(types, nsString(macType(f)))
+		}
+		if slices.Contains(formats, transfer.URIList) {
+			types = append(types, nsString("public.url"))
+		}
+		send(s.view, "registerForDraggedTypes:", uintptr(nsArray(types...)))
+	})
+}
+
+func dragPreviewPNG(preview []byte, width, height int) ([]byte, int, int) {
+	const maxPreviewDim = 4096
+	if len(preview) == 0 || width <= 0 || height <= 0 || width > maxPreviewDim || height > maxPreviewDim {
+		return nil, 32, 32
 	}
-	send(s.view, "registerForDraggedTypes:", uintptr(nsArray(types...)))
+	need := 4 * width * height
+	if len(preview) < need {
+		return nil, 32, 32
+	}
+	pix := bytes.Clone(preview[:need])
+	for i := 0; i < len(pix); i += 4 {
+		pix[i], pix[i+2] = pix[i+2], pix[i]
+	}
+	var b bytes.Buffer
+	if err := png.Encode(&b, &image.RGBA{Pix: pix, Stride: 4 * width, Rect: image.Rect(0, 0, width, height)}); err != nil {
+		return nil, 32, 32
+	}
+	return b.Bytes(), width, height
+}
+
+func finishDragError(r driver.DragRequest, err error) {
+	if r.Done != nil {
+		r.Done(transfer.Result{Err: err})
+	}
 }
 
 func (s *surface) StartDataDrag(r driver.DragRequest) {
-	if s.w.closed || s.w.lastMouseDown == 0 {
-		r.Done(transfer.Result{Err: errors.New("etch: native drag needs a pointer gesture")})
+	if s.w == nil || s.w.closed || s.w.win == 0 || s.view == 0 || s.w.lastMouseDown == 0 {
+		finishDragError(r, errors.New("etch: native drag needs a pointer gesture"))
 		return
 	}
+	if s.dataDrag != nil {
+		finishDragError(r, errors.New("etch: a data drag is already active"))
+		return
+	}
+	if len(r.Data.Items()) == 0 {
+		finishDragError(r, errors.New("etch: a data drag needs at least one item"))
+		return
+	}
+	pngBytes, width, height := dragPreviewPNG(r.Preview, r.Width, r.Height)
 	withPool(func() {
 		src := &macDataSource{r: r, s: s, obj: send(send(class("EtchDragSource"), "alloc"), "init")}
 		macDragSources[src.obj], s.dataDrag = src, src
 		img := send(class("NSImage"), "imageNamed:", uintptr(nsString("NSMultipleDocuments")))
-		width, height := r.Width, r.Height
-		if len(r.Preview) > 0 {
-			pix := bytes.Clone(r.Preview)
-			for i := 0; i < len(pix); i += 4 {
-				pix[i], pix[i+2] = pix[i+2], pix[i]
+		if len(pngBytes) > 0 {
+			if custom := autorelease(send(send(class("NSImage"), "alloc"), "initWithData:", uintptr(nsData(pngBytes)))); custom != 0 {
+				img = custom
+			} else {
+				width, height = 32, 32
 			}
-			var b bytes.Buffer
-			png.Encode(&b, &image.RGBA{Pix: pix, Stride: 4 * width, Rect: image.Rect(0, 0, width, height)})
-			img = autorelease(send(send(class("NSImage"), "alloc"), "initWithData:", uintptr(nsData(b.Bytes()))))
-		} else {
-			width, height = 32, 32
 		}
 		x, y := r.X, r.Y
 		if x < 0 || y < 0 {
@@ -212,9 +253,18 @@ func (s *surface) StartDataDrag(r driver.DragRequest) {
 		var dragging []id
 		for n, pb := range src.pasteboardItems() {
 			di := autorelease(send(send(class("NSDraggingItem"), "alloc"), "initWithPasteboardWriter:", uintptr(pb)))
+			if di == 0 {
+				continue
+			}
 			frame := NSRect{Origin: NSPoint{x - float64(r.HotX) + float64(n*3), y - float64(r.HotY) + float64(n*3)}, Size: NSSize{float64(width), float64(height)}}
 			msgDraggingFrame(di, sel("setDraggingFrame:contents:"), frame, img)
 			dragging = append(dragging, di)
+		}
+		if len(dragging) == 0 {
+			src.err = errors.New("etch: AppKit failed to create drag items")
+			src.end = screen{}.CursorPoint()
+			src.finish(0)
+			return
 		}
 		src.session = retain(send(s.view, "beginDraggingSessionWithItems:event:source:", uintptr(nsArray(dragging...)), uintptr(s.w.lastMouseDown), uintptr(src.obj)))
 		if src.session == 0 {
@@ -267,12 +317,14 @@ func (src *macDataSource) finish(operation uint) {
 	done := src.r.Done
 	src.r = driver.DragRequest{}
 	canceled := op == transfer.None && src.err == nil
-	done(transfer.Result{Operation: op, Canceled: canceled, Escaped: canceled && src.escaped,
-		Point: image.Point{X: src.end.X, Y: src.end.Y}, Err: src.err})
+	if done != nil {
+		done(transfer.Result{Operation: op, Canceled: canceled, Escaped: canceled && src.escaped,
+			Point: image.Point{X: src.end.X, Y: src.end.Y}, Err: src.err})
+	}
 }
 
 func (s *surface) CancelDataDrag() {
-	if s.dataDrag == nil {
+	if s.dataDrag == nil || s.w == nil || s.w.win == 0 || s.w.b == nil {
 		return
 	}
 	s.dataDrag.escaped = true
@@ -287,7 +339,13 @@ func (s *surface) CancelDataDrag() {
 
 func (s *surface) nativeDataEvent(info id, kind driver.SurfaceEventKind) bool {
 	s.dragOperation = transfer.None
+	if info == 0 || s.w == nil || s.w.closed || s.w.b == nil {
+		return false
+	}
 	pb := send(info, "draggingPasteboard")
+	if pb == 0 {
+		return false
+	}
 	d := &driver.DataDragEvent{Offer: transfer.Offer{Operations: goOperations(uint(send(info, "draggingSourceOperationMask")))}}
 	d.Session = goString(send(pb, "stringForType:", uintptr(nsString(macType(driver.DragSessionFormat)))))
 	items := arrayItems(send(pb, "pasteboardItems"))

@@ -787,7 +787,7 @@ func (s *surface) tryPatchAccessibilityDelta(delta *driver.AccessDelta) bool {
 			return false
 		}
 		old := nodes[el.treeIdx]
-		if accessNodeParentID(u, nodes) != accessNodeParentID(old, nodes) {
+		if u.ParentID != accessNodeParentID(old, nodes) {
 			return false
 		}
 		if u.Role != old.Role || u.View != old.View || !slices.Equal(u.Controls, old.Controls) {
@@ -1150,6 +1150,14 @@ func (s *surface) updateAccessibility(tree *driver.AccessTree) {
 			s.topLevel = retain(nsArray(top...))
 			s.topIDs = append(s.topIDs[:0], topIDs...)
 		}
+		// Commit the updated tree before posting any synchronous AX
+		// notification (including AXUIElementDestroyed) so VoiceOver
+		// re-entrancy sees committed focus/bounds and nested deltas apply
+		// against the new tree rather than rolling it back.
+		prevFocus := s.access.Focus
+		announcements, alerts := tree.Announcements, tree.Alerts
+		s.access = *tree
+		s.access.Announcements, s.access.Alerts = nil, nil
 		if len(s.elements) != len(tree.Nodes) || len(sc.fresh) > 0 {
 			if sc.live == nil {
 				sc.live = make(map[uint64]bool, len(tree.Nodes))
@@ -1161,6 +1169,7 @@ func (s *surface) updateAccessibility(tree *driver.AccessTree) {
 				if !sc.live[nid] {
 					postNote(el.obj, "AXUIElementDestroyed")
 					delete(s.w.b.byAccess, el.obj)
+					detachAccessElement(el.obj)
 					release(el.obj)
 					delete(s.elements, nid)
 					changed = true
@@ -1209,23 +1218,37 @@ func (s *surface) updateAccessibility(tree *driver.AccessTree) {
 		for _, obj := range busyChanged {
 			postNote(obj, "AXElementBusyChanged")
 		}
-		if tree.Focus != s.access.Focus {
-			if el := s.elements[tree.Focus]; el != nil {
+		if s.access.Focus != prevFocus {
+			if el := s.elements[s.access.Focus]; el != nil {
 				postNote(el.obj, "AXFocusedUIElementChanged")
 			}
 		}
 		for _, text := range chosenNews {
 			announce(s.w.b.app, text, false)
 		}
-		for _, text := range tree.Announcements {
+		for _, text := range announcements {
 			announce(s.w.b.app, text, false)
 		}
-		for _, text := range tree.Alerts {
+		for _, text := range alerts {
 			announce(s.w.b.app, text, true)
 		}
-		s.access = *tree
-		s.access.Announcements, s.access.Alerts = nil, nil
 	})
+}
+
+// detachAccessElement clears strong ObjC object-graph properties on an
+// NSAccessibilityElement after AXUIElementDestroyed and before release so
+// cyclic aria-controls or container references cannot leak native elements.
+func detachAccessElement(obj id) {
+	if obj == 0 {
+		return
+	}
+	send(obj, "setAccessibilityChildren:", 0)
+	send(obj, "setAccessibilityLinkedUIElements:", 0)
+	send(obj, "setAccessibilityRows:", 0)
+	send(obj, "setAccessibilityVisibleRows:", 0)
+	send(obj, "setAccessibilitySelectedRows:", 0)
+	send(obj, "setAccessibilitySelectedCells:", 0)
+	send(obj, "setAccessibilityParent:", 0)
 }
 
 // destroyAccess permanently retires a closing surface before notifying AppKit.
@@ -1251,6 +1274,7 @@ func (s *surface) releaseAccessTree() {
 	for _, el := range elements {
 		delete(s.w.b.byAccess, el.obj)
 		postNote(el.obj, "AXUIElementDestroyed")
+		detachAccessElement(el.obj)
 		release(el.obj)
 	}
 	release(top)
@@ -1517,15 +1541,16 @@ func registerAccessClass() {
 						return send(class("NSValue"), "valueWithRange:", uintptr(i-1), uintptr(n))
 					}
 				case "AXSelectedCells", "AXSelectedRows", "AXColumnHeaderUIElements":
+					attrName := stringOf(attr)
 					var ids []uint64
 					switch {
-					case el.node.Role.Tabular() && stringOf(attr) == "AXSelectedCells":
+					case el.node.Role.Tabular() && attrName == "AXSelectedCells":
 						ids = el.chosenCells
-					case el.node.Role.Tabular() && stringOf(attr) == "AXSelectedRows":
+					case el.node.Role.Tabular() && attrName == "AXSelectedRows":
 						ids = el.chosen
 					case el.node.Role.Tabular():
 						ids = el.headers
-					case cell(el.node.Role) && el.header != 0:
+					case cell(el.node.Role) && el.header != 0 && attrName == "AXColumnHeaderUIElements":
 						ids = []uint64{el.header}
 					default:
 						return sendSuper(self, "EtchAccessibilityElement", cmd, uintptr(attr))
