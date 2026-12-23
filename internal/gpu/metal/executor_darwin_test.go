@@ -1910,3 +1910,75 @@ func TestMetalResidencyReadyConcurrentRace(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+func TestMetalBackdropROIAlignmentAndPureSpanGPUCull(t *testing.T) {
+	const W, H = 200, 160
+	const scale = 2
+	r, err := NewOffscreenRenderer(W*scale, H*scale, scale)
+	if err != nil {
+		t.Fatalf("NewOffscreenRenderer: %v", err)
+	}
+	defer r.Destroy()
+
+	// Fractional backdrop origin (Y=33.3 DIP -> 66.6 px -> ox=0, oy=66 px -> 33.0 DIP)
+	// in its own pure KindBackdrop span must:
+	// 1. Keep GPU culling enabled (no forced CPU drawList expansion).
+	// 2. Align texMetasHost[1].ROIRect with the exact floored sampled DIP origin (33.0, not 33.3).
+	sc := testScene(W, H, scale)
+	sc.ClearColor = [4]float32{0.1, 0.1, 0.1, 1}
+	sc.Items = []scene.Item{
+		{
+			Geom:    [4]float32{0, 0, W, H},
+			Color0:  [4]float32{0.2, 0.4, 0.8, 1},
+			Kind:    scene.PackItemKind(scene.KindRect, 0, 0),
+			ClipIdx: scene.ClipNone,
+		},
+		{
+			Geom:    [4]float32{0, 33.3, W, 32},
+			Color0:  [4]float32{0, 0, 0, 0},
+			Param:   [4]float32{8, 0, -1, 0},
+			Kind:    scene.PackItemKind(scene.KindBackdrop, 0, 0),
+			ClipIdx: scene.ClipNone,
+		},
+	}
+	addTestBounds(sc)
+	sc.LayerOps = []scene.LayerOp{
+		{
+			Kind:       scene.LayerOpBackdrop,
+			BlurRadius: 8,
+			EffectPad:  0,
+			ProgDir:    [2]float32{0, -1},
+			Bounds:     geom.RectF{X: 0, Y: 33.3, W: W, H: 32},
+			SpanIdx:    1,
+		},
+	}
+	sc.Spans = []scene.SpanDesc{
+		{FirstItem: 0, ItemCount: 1, LayerOpIdx: -1, DepthBiasPassA: true},
+		{FirstItem: 1, ItemCount: 1, LayerOpIdx: 0, DepthBiasPassA: false, Bounds: geom.RectF{X: 0, Y: 33.3, W: W, H: 32}},
+	}
+	plan := compileTestPlan(r, sc, scene.CullGPU, false)
+	if _, err := r.Render(sc, plan, gpu.Resources{}); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if err := r.Present(); err != nil {
+		t.Fatalf("Present: %v", err)
+	}
+	if len(r.drawList.DrawIndices) != 0 {
+		t.Fatalf("pure-backdrop span unexpectedly forced CPU culling (DrawIndices=%d)", len(r.drawList.DrawIndices))
+	}
+	if r.backdropCount != 1 {
+		t.Fatalf("backdropCount = %d, want 1", r.backdropCount)
+	}
+	gotROI := r.texMetasHost[1].ROIRect
+	// Check that ROIRect.Y is an exact physical pixel boundary (multiple of 0.5 DIP at scale=2).
+	if py := float64(gotROI[1]) * scale; math.Abs(py-math.Round(py)) > 1e-4 {
+		t.Fatalf("texMetasHost[1].ROIRect.Y = %v (%.4f px), want exact physical pixel boundary", gotROI[1], py)
+	}
+	buf := make([]byte, W*scale*H*scale*4)
+	if _, _, _, ok := r.Readback(buf); !ok {
+		t.Fatal("Readback failed")
+	}
+	if px := pxAt(buf, W*scale, W, 90); px[2] < 150 {
+		t.Fatalf("expected blurred blue backdrop pixel at (W,90), got %v", px)
+	}
+}

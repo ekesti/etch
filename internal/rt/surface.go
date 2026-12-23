@@ -1047,14 +1047,14 @@ func (s *Surface) HandleEvent(ev input.SurfaceEvent, now time.Duration) input.Ev
 			if chX := ChannelID(res.ScrollChX); chX.Valid() && (ev.DX != 0 || ph != input.ScrollPhaseNone || mom != input.ScrollPhaseNone) {
 				s.bank.ApplyWheelEvent(chX, float32(ev.DX), ev.Precise, ph, mom, now)
 			}
-			s.noteScrollFrameWithMomentum(now, ev.ScrollPhase, ev.Momentum)
+			s.noteScrollFrameEvent(now, ev.ScrollPhase, ev.Momentum, ev.Precise, ev.DX != 0 || ev.DY != 0, false)
 			if wantInput {
 				s.recordProbeInput(ev, evStart, input.OutcomeHandled, res.ScrollTarget, false, false, false, false)
 			}
 			return input.OutcomeHandled
 		}
 		if res.NeedsL2 {
-			s.noteScrollFrameWithMomentum(now, ev.ScrollPhase, ev.Momentum)
+			s.noteScrollFrameEvent(now, ev.ScrollPhase, ev.Momentum, ev.Precise, ev.DX != 0 || ev.DY != 0, true)
 			s.pushEvent(Event{Kind: EventKindScroll, NodeID: res.ScrollTarget, NodeGen: res.ScrollGen, Input: ev, RouterRes: res})
 			if wantInput {
 				s.recordProbeInput(ev, evStart, input.OutcomeHandled, res.ScrollTarget, false, false, false, true)
@@ -1146,10 +1146,14 @@ func (s *Surface) noteScrollFrame(now time.Duration, phase input.ScrollPhase) {
 	s.noteScrollFrameWithMomentum(now, phase, false)
 }
 func (s *Surface) noteScrollFrameWithMomentum(now time.Duration, phase input.ScrollPhase, momentum bool) {
+	s.noteScrollFrameEvent(now, phase, momentum, false, false, false)
+}
+func (s *Surface) noteScrollFrameEvent(now time.Duration, phase input.ScrollPhase, momentum, precise, hasDelta, l2Handled bool) {
 	gestureActive := phase == input.ScrollPhaseMayBegin ||
 		phase == input.ScrollPhaseBegan ||
 		phase == input.ScrollPhaseChanged ||
-		(momentum && phase != input.ScrollPhaseEnded && phase != input.ScrollPhaseCancelled)
+		(momentum && phase != input.ScrollPhaseEnded && phase != input.ScrollPhaseCancelled) ||
+		(phase == input.ScrollPhaseNone && hasDelta && (precise || l2Handled))
 	s.pacerMu.Lock()
 	s.pacer.NoteScrollGesture(now, gestureActive)
 	if now > s.lastPacerNow {
@@ -1157,6 +1161,7 @@ func (s *Surface) noteScrollFrameWithMomentum(now time.Duration, phase input.Scr
 	}
 	scrollActive := s.pacer.ScrollGestureActive(now)
 	s.pacerMu.Unlock()
+	s.bank.SetScrollGestureActive(scrollActive)
 	s.dirtyRender = true
 	// Engage motion hint before calling Request(now) so the first scroll event out of idle
 	// returns FramePaced and starts CADisplayLink immediately instead of FrameImmediate.
@@ -1272,6 +1277,7 @@ func (s *Surface) AdvanceChannels(dt, now time.Duration) AdvanceResult {
 	scrollRem := s.pacer.ScrollGestureRemaining(now)
 	scrollActive := scrollRem > 0
 	s.pacerMu.Unlock()
+	s.bank.SetScrollGestureActive(scrollActive)
 	l2FollowUp := s.nextFrameFollowUp
 	s.nextFrameFollowUp = false
 	motionHint := animating || scrollActive || l2FollowUp

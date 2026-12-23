@@ -116,6 +116,9 @@ func isCurGoroutineBuilding() bool {
 	return ok
 }
 
+// Registered reports whether a Tier 0 DevParam table has been installed in this process.
+func Registered() bool { return tbl.Load() != nil }
+
 // EnterBuild marks the start of an active retained UI build pass on the current
 // goroutine so DevParam calls encountered inside it are eligible for Tier 0 hot-patching.
 func EnterBuild() {

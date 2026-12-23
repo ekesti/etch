@@ -148,7 +148,7 @@ func (d *Device) prewarmPSOs(colorFmt uint64) {
 	}
 	for tier := range tbdrSpec {
 		numAtts := tbdrSpec[tier].numAtts
-		for _, kind := range [tbdrPSOCount]tbdrPSOKind{tbdrPSOUnified, tbdrPSOEarlyZ, tbdrPSOPush, tbdrPSOPop, tbdrPSOScratchPop, tbdrPSOBackdrop} {
+		for _, kind := range [tbdrPSOCount]tbdrPSOKind{tbdrPSOUnified, tbdrPSOBackdrop, tbdrPSOEarlyZ, tbdrPSOPush, tbdrPSOPop, tbdrPSOScratchPop} {
 			for att := range numAtts {
 				if d.prewarmStop.Load() || d.closed.Load() {
 					return

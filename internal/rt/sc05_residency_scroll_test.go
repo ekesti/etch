@@ -337,4 +337,83 @@ func TestSC05RT17RendererConcurrencySyncWakeAndCoalescedTimerMT25(t *testing.T) 
 	})
 }
 
+func TestScrollGestureSubpixelSmoothnessAndL2WheelPacing(t *testing.T) {
+	t.Run("direct_trackpad_scroll_defers_snap_until_ended", func(t *testing.T) {
+		mr := &mockLiveRenderer{mockRenderer: mockRenderer{bufferAge: 1}}
+		surf := NewSurface(mr, 400, 300, 2)
+		defer surf.Destroy()
+
+		scrollCh := surf.CreateChannel(ChanScroll, 0)
+		surf.ConfigureScroll(scrollCh, motion.ScrollSpec{MinOffset: 0, MaxOffset: 1000, ViewportSize: 300})
+		var scrollXF uint16
+		testCommitSurface(surf, 1, 1, 400, 300, 2, [4]float32{0, 0, 0, 1}, true, func(enc *Encoder) {
+			scrollXF = enc.PushLocalTransform2D(scene.IdentityTransform(), true)
+			enc.BindChannel(ChannelBind{
+				TargetKind: TargetTransform2D,
+				ChannelY:   scrollCh,
+				TargetSlot: uint32(scrollXF),
+				AxisY:      -1,
+				Bounds:     geom.RectF{W: 400, H: 300},
+			})
+			enc.FillRect(geom.RectF{W: 400, H: 100}, [4]float32{}, [4]float32{1, 1, 1, 1}, 0, scene.KindRect, scene.BucketUnified)
+			enc.PopTransform()
+			enc.AddHit(hit.Region{
+				NodeID: 10, Gen: 1, Bounds: geom.RectF{W: 400, H: 300},
+				Flags: hit.FlagScrollable, ScrollChY: uint32(scrollCh),
+			})
+		})
+		_, _ = surf.StepFrame(0, 16*time.Millisecond)
+
+		// Slow direct trackpad scroll by 0.35 DIP (0.70 physical px at scale=2):
+		// must stay subpixel (-0.35) while gesture is active, NOT snap to -0.5!
+		surf.HandleEvent(input.SurfaceEvent{
+			Kind: input.PointerScroll, X: 50, Y: 50, DY: 0.35,
+			Precise: true, ScrollPhase: input.ScrollPhaseChanged,
+		}, 100*time.Millisecond)
+		if _, err := surf.StepFrame(8*time.Millisecond, 108*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		gotActive := surf.WorkScene().Transforms[scrollXF].H[1][3]
+		if gotActive > -0.34 || gotActive < -0.36 {
+			t.Fatalf("during active trackpad scroll: ty = %v, want unsnapped ~-0.35", gotActive)
+		}
+
+		// Once fingers lift (ScrollPhaseEnded), RT-18 settle snap quantizes -0.35 -> -0.5 (nearest 0.5 DIP = 1px).
+		surf.HandleEvent(input.SurfaceEvent{
+			Kind: input.PointerScroll, X: 50, Y: 50, DY: 0,
+			Precise: true, ScrollPhase: input.ScrollPhaseEnded,
+		}, 116*time.Millisecond)
+		if _, err := surf.StepFrame(8*time.Millisecond, 124*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		gotSettled := surf.WorkScene().Transforms[scrollXF].H[1][3]
+		if gotSettled != -0.5 {
+			t.Fatalf("after ScrollPhaseEnded: ty = %v, want snapped -0.5", gotSettled)
+		}
+	})
+
+	t.Run("l2_phaseless_wheel_keeps_motion_active_paced", func(t *testing.T) {
+		mr := &mockLiveRenderer{mockRenderer: mockRenderer{bufferAge: 1}}
+		surf := NewSurface(mr, 400, 300, 1)
+		defer surf.Destroy()
+		ms := &mockDriverSurface{}
+		surf.AttachConn(&content.Conn{Surface: ms, Post: func(fn func()) { fn() }})
+		testCommitSurface(surf, 1, 1, 400, 300, 1, [4]float32{0, 0, 0, 1}, true, func(enc *Encoder) {
+			enc.AddHit(hit.Region{
+				NodeID: 20, Gen: 1, Bounds: geom.RectF{W: 400, H: 300},
+				Flags: hit.FlagScrollHandler,
+			})
+		})
+		_, _ = surf.StepFrame(0, 16*time.Millisecond)
+
+		surf.HandleEvent(input.SurfaceEvent{
+			Kind: input.PointerScroll, X: 50, Y: 50, DY: 12,
+			Precise: false, ScrollPhase: input.ScrollPhaseNone,
+		}, 100*time.Millisecond)
+		if !surf.MotionActive() {
+			t.Fatal("expected L2-handled wheel scroll with delta to engage scroll gesture motionActive")
+		}
+	})
+}
+
 var _ = scene.KindRect

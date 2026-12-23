@@ -566,8 +566,8 @@ func TestDisplayLinkIdleCoastHysteresis(t *testing.T) {
 }
 
 func TestDisplayLinkImmediateWakeStaysPausedAndBypassesCoast(t *testing.T) {
-	if displayLinkIdleCoastTicks != 4 {
-		t.Fatalf("displayLinkIdleCoastTicks = %d, want 4", displayLinkIdleCoastTicks)
+	if displayLinkIdleCoastTicks != 10 {
+		t.Fatalf("displayLinkIdleCoastTicks = %d, want 10", displayLinkIdleCoastTicks)
 	}
 	h := &frameHandler{}
 	ph := &testPostHandler{}
@@ -614,6 +614,22 @@ func TestDisplayLinkImmediateWakeStaysPausedAndBypassesCoast(t *testing.T) {
 	ph.drain()
 	if len(h.events) != 3 || h.events[2].Paced {
 		t.Fatalf("expected third unpaced immediate event during warm idle coast, got %+v", h.events)
+	}
+
+	// 5. Cold FramePaced while paused (e.g. slow scroll with >2*refresh gaps) draws immediately
+	//    via drawSoon AND arms CADisplayLink so ProMotion stays locked for follow-up ticks.
+	s.linkRunning = false
+	s.due = false
+	s.deferred = false
+	s.soon = false
+	s.lastFrame = time.Now().Add(-time.Second)
+	s.requestFrameDisplayLink(driver.FramePaced, true)
+	if !s.soon || !s.linkRunning || s.due {
+		t.Fatalf("cold FramePaced while paused: soon=%v linkRunning=%v due=%v, want true/true/false", s.soon, s.linkRunning, s.due)
+	}
+	ph.drain()
+	if len(h.events) != 4 || h.events[3].Paced {
+		t.Fatalf("expected fourth immediate cold FramePaced event, got %+v", h.events)
 	}
 }
 

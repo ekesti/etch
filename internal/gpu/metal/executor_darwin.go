@@ -328,7 +328,49 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 			break
 		}
 	}
-	useCPU, nItems, nSpans, dirtyCount := plan.CullMode == scene.CullCPU || r.hasCustomItems || hasBackdropBlur, uint32(len(sc.Items)), uint32(len(sc.Spans)), uint32(len(activeDirty))
+	nItems, nSpans, dirtyCount := uint32(len(sc.Items)), uint32(len(sc.Spans)), uint32(len(activeDirty))
+	needCPUBackdropSplit := false
+	if hasBackdropBlur || r.hasCustomItems {
+		spanCount := max(int(nSpans), 1)
+		if cap(r.spanSpecial) < spanCount {
+			r.spanSpecial = make([]uint8, spanCount)
+		} else {
+			r.spanSpecial = r.spanSpecial[:spanCount]
+			clear(r.spanSpecial)
+		}
+		classifyRange := func(si int, first, count uint32) {
+			end := min(uint32(len(sc.Items)), first+count)
+			var fl uint8
+			for idx := first; idx < end; idx++ {
+				k, _, _ := scene.UnpackItemKind(sc.Items[idx].Kind)
+				switch k {
+				case scene.KindCustom:
+					fl |= spanFlagCustom | spanFlagNonBackdrop
+				case scene.KindBackdrop:
+					fl |= spanFlagBackdrop
+				default:
+					fl |= spanFlagNonBackdrop
+				}
+				if fl == (spanFlagCustom | spanFlagBackdrop | spanFlagNonBackdrop) {
+					break
+				}
+			}
+			r.spanSpecial[si] = fl
+			if fl&(spanFlagBackdrop|spanFlagNonBackdrop) == (spanFlagBackdrop | spanFlagNonBackdrop) {
+				needCPUBackdropSplit = true
+			}
+		}
+		if nSpans == 0 {
+			classifyRange(0, 0, nItems)
+		} else {
+			for si, sp := range sc.Spans {
+				classifyRange(si, sp.FirstItem, sp.ItemCount)
+			}
+		}
+	} else {
+		r.spanSpecial = r.spanSpecial[:0]
+	}
+	useCPU := plan.CullMode == scene.CullCPU || r.hasCustomItems || needCPUBackdropSplit
 	r.prepareSpansAndCull(sc, activeDirty, dirtyEmpty, useCPU, slot, nItems, nSpans, vpW, vpH, &stats)
 	r.waitBlit = r.store.endBlitWithFence(r.blitFence)
 	r.resSet.commit()
@@ -1446,6 +1488,14 @@ func (r *Renderer) encodeROIBlur(ce, targetTex id, sc *scene.GPUScene, plan *gpu
 	isBackdrop := isBackdropBlurPass(sc, plan, passIdx)
 	isPopBlur := !isBackdrop
 	ox, oy, srcW, srcH := int32(math.Floor(roi.X*float64(scale))), int32(math.Floor(roi.Y*float64(scale))), max(int32(td.Width), 1), max(int32(td.Height), 1)
+	if isBackdrop && p.SecondaryTargetIdx < 0 {
+		roi = geom.RectF{
+			X: float64(ox) / float64(scale),
+			Y: float64(oy) / float64(scale),
+			W: float64(srcW) / float64(scale),
+			H: float64(srcH) / float64(scale),
+		}
+	}
 	if p.SecondaryTargetIdx >= 0 && int(p.SecondaryTargetIdx) < len(plan.Targets) {
 		secDesc := plan.Targets[p.SecondaryTargetIdx]
 		resolved := false
@@ -1464,13 +1514,11 @@ func (r *Renderer) encodeROIBlur(ce, targetTex id, sc *scene.GPUScene, plan *gpu
 			if cx1 <= cx0 || cy1 <= cy0 {
 				return
 			}
-			if cx0 != relX || cy0 != relY || cx1 != relX+srcW || cy1 != relY+srcH {
-				roi = geom.RectF{
-					X: secDesc.ROI.X + float64(cx0)/float64(scale),
-					Y: secDesc.ROI.Y + float64(cy0)/float64(scale),
-					W: float64(cx1-cx0) / float64(scale),
-					H: float64(cy1-cy0) / float64(scale),
-				}
+			roi = geom.RectF{
+				X: secDesc.ROI.X + float64(cx0)/float64(scale),
+				Y: secDesc.ROI.Y + float64(cy0)/float64(scale),
+				W: float64(cx1-cx0) / float64(scale),
+				H: float64(cy1-cy0) / float64(scale),
 			}
 			srcTex, ox, oy, srcW, srcH, resolved = tex, parOx+cx0, parOy+cy0, cx1-cx0, cy1-cy0, true
 		}
@@ -1479,6 +1527,14 @@ func (r *Renderer) encodeROIBlur(ce, targetTex id, sc *scene.GPUScene, plan *gpu
 		} else if secDesc.Storage == gpu.RDGStorageTBDRMemoryless {
 			if ms := r.slotAt(p.SecondaryTargetIdx, 0); ms > 0 && int(ms-1) < len(r.memColorTex) && r.memColorTex[ms-1] != 0 {
 				srcTex, resolved = r.memColorTex[ms-1], true
+				if isBackdrop {
+					roi = geom.RectF{
+						X: float64(ox) / float64(scale),
+						Y: float64(oy) / float64(scale),
+						W: float64(srcW) / float64(scale),
+						H: float64(srcH) / float64(scale),
+					}
+				}
 			}
 		} else if secDesc.Storage == gpu.RDGStorageCache {
 			if crt := r.cacheTargetAt(plan, p.SecondaryTargetIdx); crt != nil {
@@ -1760,8 +1816,30 @@ func (r *Renderer) encodeSpanRange(cmd id, passCtx activePassCtx, enc id, sc *sc
 				}
 				cnt, base = r.drawList.Spans[s].DrawCount, r.drawList.Spans[s].DrawStart
 			}
-			if !useCPU || (!splitCustom && !splitBackdrop) {
-				drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), useCPU, cnt, base, (s*2)*16, stats)
+			var spFl uint8
+			if s < len(r.spanSpecial) {
+				spFl = r.spanSpecial[s]
+			}
+			if !useCPU {
+				if splitBackdrop && spFl&spanFlagBackdrop != 0 {
+					msg1(curEnc, selSetRenderPipelineState, uintptr(backdropPSO))
+					drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), false, cnt, base, (s*2)*16, stats)
+					msg1(curEnc, selSetRenderPipelineState, uintptr(uniPSO))
+					continue
+				}
+				drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), false, cnt, base, (s*2)*16, stats)
+				continue
+			}
+			needSplit := (splitCustom && (len(r.spanSpecial) == 0 || spFl&spanFlagCustom != 0)) ||
+				(splitBackdrop && (len(r.spanSpecial) == 0 || spFl&spanFlagBackdrop != 0))
+			if !needSplit {
+				drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), true, cnt, base, (s*2)*16, stats)
+				continue
+			}
+			if splitBackdrop && spFl == spanFlagBackdrop {
+				msg1(curEnc, selSetRenderPipelineState, uintptr(backdropPSO))
+				drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), true, cnt, base, (s*2)*16, stats)
+				msg1(curEnc, selSetRenderPipelineState, uintptr(uniPSO))
 				continue
 			}
 			// Split Pass B around KindCustom and KindBackdrop items to preserve exact painter's Z-order

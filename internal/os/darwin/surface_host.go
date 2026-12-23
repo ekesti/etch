@@ -29,9 +29,10 @@ const (
 	// caLayerWidthHeightSizable is kCALayerWidthSizable | kCALayerHeightSizable.
 	caLayerWidthHeightSizable = (1 << 1) | (1 << 4)
 	// displayLinkIdleCoastTicks keeps CADisplayLink and ProMotion's high-refresh
-	// band warm briefly (~33ms at 120Hz) between consecutive animation frames or
-	// gestures before pausing the link and releasing ProMotion.
-	displayLinkIdleCoastTicks = 4
+	// band warm (~83ms at 120Hz, matching Pacer's 80ms scroll-gesture grace)
+	// between consecutive animation frames or slow scroll events before pausing
+	// the link and releasing ProMotion.
+	displayLinkIdleCoastTicks = 10
 )
 
 var (
@@ -287,9 +288,20 @@ func (s *surface) requestFrameDisplayLink(urgency driver.FrameUrgency, visible b
 	case s.linkRunning:
 		s.due = true
 		s.idleTicks = 0
-	case urgency == driver.FrameImmediate || cold:
+	case urgency == driver.FrameImmediate:
 		// Isolated wakes draw in the current run-loop pass without unpausing CADisplayLink,
 		// preventing 120Hz mouseMoved coalescing and unnecessary idle coast wakeups.
+		s.drawSoon()
+	case cold:
+		// Cold FramePaced (e.g. first tick of a scroll gesture or slow scroll with
+		// >2*refresh gaps): draw immediately for zero cold-start latency AND arm
+		// CADisplayLink so ProMotion locks to 120Hz for subsequent paced ticks.
+		s.linkRunning = true
+		s.idleTicks = 0
+		s.applyDisplayRate(true)
+		if s.link != 0 {
+			send(s.link, "setPaused:", 0)
+		}
 		s.drawSoon()
 	default:
 		s.due, s.linkRunning = true, true

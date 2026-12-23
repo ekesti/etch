@@ -23,9 +23,12 @@ import (
 const (
 	maxTrackedDrawables    = 4
 	maxTrackedBufferAge    = 4
-	backdropReleaseFrames  = 60
+	backdropReleaseFrames  = 120
 	privateDowngradeFrames = 180
 	unsetLoadAction        = ^uint64(0)
+	spanFlagCustom         = uint8(1 << 0)
+	spanFlagBackdrop       = uint8(1 << 1)
+	spanFlagNonBackdrop    = uint8(1 << 2)
 )
 
 type waitEventRec struct {
@@ -88,6 +91,7 @@ type Renderer struct {
 	lastUni                                                                                                                                                    frameUniformsGPU
 	spansHost                                                                                                                                                  []spanDescGPU
 	spanCullSpecs                                                                                                                                              []scene.SpanCullSpec
+	spanSpecial                                                                                                                                                []uint8
 	dirtyHost                                                                                                                                                  [][4]float32
 	activeDirtyBuf                                                                                                                                             []geom.RectF
 	dirtyPxRects                                                                                                                                               []image.Rectangle

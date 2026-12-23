@@ -45,9 +45,10 @@ type ChannelBank struct {
 	topoDirty bool
 	topoState []uint8
 
-	xfDirtyGen       []uint32
-	xfStepGen        uint32
-	anyXFMutated     bool
+	xfDirtyGen          []uint32
+	xfStepGen           uint32
+	anyXFMutated        bool
+	scrollGestureActive bool
 	xfBindIdx        []int
 	xfAnimIdx        []int
 	xfHasInteractive []bool
@@ -1052,6 +1053,18 @@ func (b *ChannelBank) setAnyXFMutated(v bool) {
 	b.mu.Unlock()
 }
 
+// SetScrollGestureActive records whether a pointer scroll gesture is actively
+// in progress so ChanScroll transforms defer pixel snapping until the gesture
+// settles instead of quantizing slow direct trackpad scrolling to whole pixels.
+func (b *ChannelBank) SetScrollGestureActive(active bool) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.scrollGestureActive = active
+	b.mu.Unlock()
+}
+
 // ApplyTransformsOnly evaluates live L1 channel, AnimNode, and interactive transforms
 // into work.Transforms immediately after CommitScene so synchronous queries and events
 // observe live transforms without clearing boundApplied, changed, or lease state.
@@ -1143,6 +1156,9 @@ func (b *ChannelBank) evalTransformAtLocked(meta *SceneMeta, work *scene.GPUScen
 		chanDirty = (s != nil && s.dirty) || (sY != nil && sY.dirty) || (sScale != nil && sScale.dirty) || (sScaleY != nil && sScaleY.dirty) || (sRot != nil && sRot.dirty)
 		isAnimating = (s != nil && s.active) || (sY != nil && sY.active) || (sScale != nil && sScale.active) || (sScaleY != nil && sScaleY.active) || (sRot != nil && sRot.active)
 		isScroll = (s != nil && s.kind == ChanScroll) || (sY != nil && sY.kind == ChanScroll)
+		if isScroll && b.scrollGestureActive {
+			isAnimating = true
+		}
 	}
 	if int(node.Parent) < len(b.xfAnimating) && b.xfAnimating[node.Parent] {
 		isAnimating = true
@@ -1321,6 +1337,9 @@ func (b *ChannelBank) applyTransforms(meta *SceneMeta, work *scene.GPUScene, gri
 				sRot, _ := b.resolve(cb.ChannelRot)
 				chanDirty = (s != nil && s.dirty) || (sY != nil && sY.dirty) || (sScale != nil && sScale.dirty) || (sScaleY != nil && sScaleY.dirty) || (sRot != nil && sRot.dirty)
 				isAnimating = (s != nil && s.active) || (sY != nil && sY.active) || (sScale != nil && sScale.active) || (sScaleY != nil && sScaleY.active) || (sRot != nil && sRot.active)
+				if b.scrollGestureActive && ((s != nil && s.kind == ChanScroll) || (sY != nil && sY.kind == ChanScroll)) {
+					isAnimating = true
+				}
 			}
 			if int(parentIdx) < len(b.xfAnimating) && b.xfAnimating[parentIdx] {
 				isAnimating = true
