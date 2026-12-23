@@ -390,6 +390,77 @@ var goKeywords = map[string]bool{
 	"const": true, "fallthrough": true, "if": true, "range": true, "type": true,
 	"continue": true, "for": true, "import": true, "return": true, "var": true,
 	"string": true, "int": true, "bool": true, "error": true,
+	"i18n": true, "strings": true, "slices": true, "msgs": true,
+	"_b": true, "_idx": true, "_pseudo": true, "_loc": true,
+}
+
+var reservedCatalogExports = []string{
+	"Languages", "Messages", "In", "Has", "Args", "Lookup", "FormatWith",
+}
+
+// assignCatalogIdents deterministically maps catalog keys to collision-free
+// Go method and lazy-Text identifiers, pre-seeding reserved package exports.
+// Both codegen and unused-key checking use this function so renamed keys stay
+// synchronized.
+func assignCatalogIdents(keys []string) (idents map[string]string, textIdents map[string]string) {
+	used := make(map[string]int, len(keys)*2+len(reservedCatalogExports))
+	for _, r := range reservedCatalogExports {
+		used[r] = 1
+	}
+	idents = make(map[string]string, len(keys))
+	textIdents = make(map[string]string, len(keys))
+	for _, key := range keys {
+		base := exportIdent(key)
+		ident := base
+		if n := used[base]; n > 0 {
+			for {
+				n++
+				cand := base + strconv.Itoa(n)
+				if used[cand] == 0 {
+					ident = cand
+					used[base] = n
+					used[cand] = 1
+					break
+				}
+			}
+		} else {
+			used[base] = 1
+		}
+		idents[key] = ident
+	}
+	for _, key := range keys {
+		ident := idents[key]
+		tid := ident + "Text"
+		if used[tid] > 0 {
+			tid = ident + "LazyText"
+		}
+		if used[tid] > 0 {
+			for n := 2; ; n++ {
+				cand := ident + "LazyText" + strconv.Itoa(n)
+				if used[cand] == 0 {
+					tid = cand
+					break
+				}
+			}
+		}
+		used[tid] = 1
+		textIdents[key] = tid
+	}
+	return idents, textIdents
+}
+
+func shouldSkipScanDir(name string) bool {
+	if name == "." {
+		return false
+	}
+	if strings.HasPrefix(name, ".") {
+		return true
+	}
+	switch name {
+	case "vendor", "node_modules", "dist", "testdata":
+		return true
+	}
+	return false
 }
 
 func paramIdent(argName string, used map[string]int) string {

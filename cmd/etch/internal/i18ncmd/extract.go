@@ -3,6 +3,7 @@ package i18ncmd
 import (
 	"bytes"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -143,7 +144,7 @@ func scanInlineCalls(dirs []string, excludeDir string) ([]extractedString, error
 				if abs, _ := filepath.Abs(path); abs == absExcl {
 					return filepath.SkipDir
 				}
-				if strings.HasPrefix(d.Name(), ".") && d.Name() != "." {
+				if shouldSkipScanDir(d.Name()) {
 					return filepath.SkipDir
 				}
 				return nil
@@ -253,9 +254,20 @@ func writeSourceCatalog(path, source string, cf *catalogFile) error {
 	for _, key := range cf.Keys {
 		val := cf.Messages[key]
 		b.WriteString(",\n  " + quoteJSON(key) + ": " + quoteJSON(val))
+		raw, hasMeta := cf.Meta["@"+key]
 		if desc := cf.Descriptions[key]; desc != "" {
+			if hasMeta {
+				var metaObj map[string]any
+				if err := json.Unmarshal(raw, &metaObj); err == nil && metaObj != nil {
+					metaObj["description"] = desc
+					if merged, merr := json.Marshal(metaObj, jsontext.WithIndentPrefix("  "), jsontext.WithIndent("  "), json.Deterministic(true)); merr == nil {
+						b.WriteString(fmt.Sprintf(",\n  %s: %s", quoteJSON("@"+key), merged))
+						continue
+					}
+				}
+			}
 			b.WriteString(",\n  " + quoteJSON("@"+key) + ": {\n    \"description\": " + quoteJSON(desc) + "\n  }")
-		} else if raw, ok := cf.Meta["@"+key]; ok {
+		} else if hasMeta {
 			if indented, err := jsontext.AppendFormat(nil, raw, jsontext.WithIndentPrefix("  "), jsontext.WithIndent("  ")); err == nil {
 				b.WriteString(fmt.Sprintf(",\n  %s: %s", quoteJSON("@"+key), indented))
 			}

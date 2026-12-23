@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"math"
 	"strconv"
-	"strings"
 )
 
 // NumberOptions configures decimal and compact formatting in FormatNumber.
@@ -142,7 +141,7 @@ func appendFormattedNumber(dst []byte, locale string, v float64, opts NumberOpti
 		fracPart = fracPart[:trimTo]
 	}
 
-	if neg {
+	if neg && !isZeroDigits(intPart, fracPart) {
 		dst = append(dst, '-')
 	}
 	dst = appendGroupedDigitBytes(dst, intPart, groupSep)
@@ -153,51 +152,87 @@ func appendFormattedNumber(dst []byte, locale string, v float64, opts NumberOpti
 	return dst
 }
 
+func isZeroDigits(intPart, fracPart []byte) bool {
+	for _, c := range intPart {
+		if c != '0' {
+			return false
+		}
+	}
+	for _, c := range fracPart {
+		if c != '0' {
+			return false
+		}
+	}
+	return true
+}
+
 func formatCompactNumber(locale string, v float64, opts NumberOptions) string {
-	abs := math.Abs(v)
+	type compactTier struct {
+		div        float64
+		suffix     string
+		promoteLen int // promote to next tier when rounded intPart has >= promoteLen digits
+	}
+	var tiers [4]compactTier
+	var nTiers int
 	base := pluralBase(locale)
 	switch base {
 	case "ja", "zh":
-		if abs >= 1e8 {
-			opts.Compact = false
-			if !opts.HasMaxFractionDigits && opts.MaxFractionDigits == 0 && opts.MinFractionDigits == 0 {
-				opts.MaxFractionDigits = 1
+		wan, yi := "万", "億"
+		if base == "zh" {
+			if dateKindFor(locale) == kindZhHant {
+				wan, yi = "萬", "億"
+			} else {
+				wan, yi = "万", "亿"
 			}
-			unit := "億"
-			if base == "zh" {
-				unit = "亿"
-				if strings.Contains(strings.ToLower(locale), "hant") || strings.Contains(strings.ToUpper(locale), "TW") || strings.Contains(strings.ToUpper(locale), "HK") {
-					unit = "億"
-				}
-			}
-			return FormatNumber(locale, v/1e8, opts) + unit
 		}
-		if abs >= 1e4 {
-			opts.Compact = false
-			if !opts.HasMaxFractionDigits && opts.MaxFractionDigits == 0 && opts.MinFractionDigits == 0 {
-				opts.MaxFractionDigits = 1
-			}
-			unit := "万"
-			if base == "zh" && (strings.Contains(strings.ToLower(locale), "hant") || strings.Contains(strings.ToUpper(locale), "TW") || strings.Contains(strings.ToUpper(locale), "HK")) {
-				unit = "萬"
-			}
-			return FormatNumber(locale, v/1e4, opts) + unit
-		}
+		tiers[0] = compactTier{div: 1, suffix: "", promoteLen: 5}
+		tiers[1] = compactTier{div: 1e4, suffix: wan, promoteLen: 5}
+		tiers[2] = compactTier{div: 1e8, suffix: yi, promoteLen: 0}
+		nTiers = 3
 	default:
-		type scale struct {
-			div    float64
-			suffix string
-		}
-		for _, s := range []scale{{1e9, "B"}, {1e6, "M"}, {1e3, "K"}} {
-			if abs >= s.div {
-				opts.Compact = false
-				if !opts.HasMaxFractionDigits && opts.MaxFractionDigits == 0 && opts.MinFractionDigits == 0 {
-					opts.MaxFractionDigits = 1
-				}
-				return FormatNumber(locale, v/s.div, opts) + s.suffix
-			}
+		tiers[0] = compactTier{div: 1, suffix: "", promoteLen: 4}
+		tiers[1] = compactTier{div: 1e3, suffix: "K", promoteLen: 4}
+		tiers[2] = compactTier{div: 1e6, suffix: "M", promoteLen: 4}
+		tiers[3] = compactTier{div: 1e9, suffix: "B", promoteLen: 0}
+		nTiers = 4
+	}
+
+	abs := math.Abs(v)
+	tierIdx := 0
+	for i := nTiers - 1; i >= 1; i-- {
+		if abs >= tiers[i].div {
+			tierIdx = i
+			break
 		}
 	}
-	opts.Compact = false
-	return FormatNumber(locale, v, opts)
+
+	baseOpts := opts
+	baseOpts.Compact = false
+	for {
+		t := tiers[tierIdx]
+		curOpts := baseOpts
+		if tierIdx > 0 && !curOpts.HasMaxFractionDigits && curOpts.MaxFractionDigits == 0 && curOpts.MinFractionDigits == 0 {
+			curOpts.MaxFractionDigits = 1
+		}
+		maxFrac := curOpts.MaxFractionDigits
+		if !curOpts.HasMaxFractionDigits && maxFrac <= 0 && curOpts.MinFractionDigits <= 0 {
+			maxFrac = 3
+		}
+		if maxFrac < curOpts.MinFractionDigits {
+			maxFrac = curOpts.MinFractionDigits
+		}
+		if t.promoteLen > 0 && tierIdx+1 < nTiers {
+			var fraw [64]byte
+			fbuf := strconv.AppendFloat(fraw[:0], abs/t.div, 'f', maxFrac, 64)
+			intPart, _, _ := bytes.Cut(fbuf, []byte{'.'})
+			if len(intPart) >= t.promoteLen {
+				tierIdx++
+				continue
+			}
+		}
+		var raw [96]byte
+		b := appendFormattedNumber(raw[:0], locale, v/t.div, curOpts)
+		b = append(b, t.suffix...)
+		return string(b)
+	}
 }

@@ -79,7 +79,7 @@ func Generate(opts GenOptions) (GenResult, error) {
 		}
 	}
 
-	usedIdents := make(map[string]int, len(srcCat.Keys))
+	idents, textIdents := assignCatalogIdents(srcCat.Keys)
 	entries := make([]compiledEntry, 0, len(srcCat.Keys))
 	for _, key := range srcCat.Keys {
 		rawSrc := srcCat.Messages[key]
@@ -106,30 +106,15 @@ func Generate(opts GenOptions) (GenResult, error) {
 			raws[1+ti] = rawTarget
 		}
 
-		ident := exportIdent(key)
-		if n := usedIdents[ident]; n > 0 {
-			usedIdents[ident] = n + 1
-			ident += strconv.Itoa(n + 1)
-		} else {
-			usedIdents[ident] = 1
-		}
-
 		entries = append(entries, compiledEntry{
-			Key:    key,
-			Ident:  ident,
-			Doc:    srcCat.Descriptions[key],
-			Source: pmSrc,
-			Parsed: parsed,
-			Raw:    raws,
+			Key:       key,
+			Ident:     idents[key],
+			TextIdent: textIdents[key],
+			Doc:       srcCat.Descriptions[key],
+			Source:    pmSrc,
+			Parsed:    parsed,
+			Raw:       raws,
 		})
-	}
-	for i := range entries {
-		tid := entries[i].Ident + "Text"
-		if usedIdents[tid] > 0 {
-			tid = entries[i].Ident + "LazyText"
-		}
-		usedIdents[tid]++
-		entries[i].TextIdent = tid
 	}
 
 	var b strings.Builder
@@ -291,7 +276,8 @@ func writeEntryCode(b *strings.Builder, e *compiledEntry, langs []string) {
 		} else {
 			fmt.Fprintf(b, "\tcase %d:\n", li)
 		}
-		writePatternEmit(b, "\t\t", e.Parsed[li].Nodes, argVars, argTypes, "", false)
+		pluralSeq := 0
+		writePatternEmit(b, "\t\t", e.Parsed[li].Nodes, argVars, argTypes, "", false, &pluralSeq)
 	}
 	b.WriteString("\t}\n")
 	b.WriteString("\tif _pseudo {\n")
@@ -301,7 +287,30 @@ func writeEntryCode(b *strings.Builder, e *compiledEntry, langs []string) {
 	b.WriteString("}\n\n")
 }
 
-func writePatternEmit(b *strings.Builder, indent string, nodes []i18nicu.ICUNode, argVars map[string]string, argTypes map[string]i18nicu.ArgType, poundVar string, inPlural bool) {
+func branchesUsePound(branches []i18nicu.ICUBranch) bool {
+	for _, br := range branches {
+		if nodesUsePound(br.Nodes) {
+			return true
+		}
+	}
+	return false
+}
+
+func nodesUsePound(nodes []i18nicu.ICUNode) bool {
+	for _, n := range nodes {
+		switch n.Kind {
+		case i18nicu.NodePound:
+			return true
+		case i18nicu.NodeSelect:
+			if branchesUsePound(n.Branches) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func writePatternEmit(b *strings.Builder, indent string, nodes []i18nicu.ICUNode, argVars map[string]string, argTypes map[string]i18nicu.ArgType, poundVar string, inPlural bool, pluralSeq *int) {
 	for _, n := range nodes {
 		switch n.Kind {
 		case i18nicu.NodeLiteral:
@@ -327,11 +336,6 @@ func writePatternEmit(b *strings.Builder, indent string, nodes []i18nicu.ICUNode
 			if !ok {
 				continue
 			}
-			pv := v
-			if n.Offset > 0 {
-				pv = "_p_" + v
-				fmt.Fprintf(b, "%s%s := %s - %d\n", indent, pv, v, n.Offset)
-			}
 			var exacts []i18nicu.ICUBranch
 			var cats []i18nicu.ICUBranch
 			var otherBranch *i18nicu.ICUBranch
@@ -346,18 +350,27 @@ func writePatternEmit(b *strings.Builder, indent string, nodes []i18nicu.ICUNode
 					cats = append(cats, *br)
 				}
 			}
+			pv := v
+			if n.Offset > 0 && (len(cats) > 0 || branchesUsePound(n.Branches)) {
+				*pluralSeq++
+				pv = fmt.Sprintf("_p_%s_%d", v, *pluralSeq)
+				fmt.Fprintf(b, "%s%s := %s - %d\n", indent, pv, v, n.Offset)
+			}
 			if len(exacts) > 0 {
 				fmt.Fprintf(b, "%sswitch %s {\n", indent, v)
 				for _, br := range exacts {
-					val := strings.TrimPrefix(br.Selector, "=")
-					fmt.Fprintf(b, "%scase %s:\n", indent, val)
-					writePatternEmit(b, indent+"\t", br.Nodes, argVars, argTypes, pv, true)
+					val, err := strconv.Atoi(strings.TrimPrefix(br.Selector, "="))
+					if err != nil {
+						continue
+					}
+					fmt.Fprintf(b, "%scase %d:\n", indent, val)
+					writePatternEmit(b, indent+"\t", br.Nodes, argVars, argTypes, pv, true, pluralSeq)
 				}
 				fmt.Fprintf(b, "%sdefault:\n", indent)
-				writePluralCategorySwitch(b, indent+"\t", pv, cats, otherBranch, argVars, argTypes)
+				writePluralCategorySwitch(b, indent+"\t", pv, cats, otherBranch, argVars, argTypes, pluralSeq)
 				fmt.Fprintf(b, "%s}\n", indent)
 			} else {
-				writePluralCategorySwitch(b, indent, pv, cats, otherBranch, argVars, argTypes)
+				writePluralCategorySwitch(b, indent, pv, cats, otherBranch, argVars, argTypes, pluralSeq)
 			}
 		case i18nicu.NodeSelect:
 			v, ok := argVars[n.Name]
@@ -373,21 +386,21 @@ func writePatternEmit(b *strings.Builder, indent string, nodes []i18nicu.ICUNode
 					continue
 				}
 				fmt.Fprintf(b, "%scase %s:\n", indent, strconv.Quote(br.Selector))
-				writePatternEmit(b, indent+"\t", br.Nodes, argVars, argTypes, poundVar, inPlural)
+				writePatternEmit(b, indent+"\t", br.Nodes, argVars, argTypes, poundVar, inPlural, pluralSeq)
 			}
 			if otherBranch != nil {
 				fmt.Fprintf(b, "%sdefault:\n", indent)
-				writePatternEmit(b, indent+"\t", otherBranch.Nodes, argVars, argTypes, poundVar, inPlural)
+				writePatternEmit(b, indent+"\t", otherBranch.Nodes, argVars, argTypes, poundVar, inPlural, pluralSeq)
 			}
 			fmt.Fprintf(b, "%s}\n", indent)
 		}
 	}
 }
 
-func writePluralCategorySwitch(b *strings.Builder, indent, pv string, cats []i18nicu.ICUBranch, otherBranch *i18nicu.ICUBranch, argVars map[string]string, argTypes map[string]i18nicu.ArgType) {
+func writePluralCategorySwitch(b *strings.Builder, indent, pv string, cats []i18nicu.ICUBranch, otherBranch *i18nicu.ICUBranch, argVars map[string]string, argTypes map[string]i18nicu.ArgType, pluralSeq *int) {
 	if len(cats) == 0 {
 		if otherBranch != nil {
-			writePatternEmit(b, indent, otherBranch.Nodes, argVars, argTypes, pv, true)
+			writePatternEmit(b, indent, otherBranch.Nodes, argVars, argTypes, pv, true, pluralSeq)
 		}
 		return
 	}
@@ -395,11 +408,11 @@ func writePluralCategorySwitch(b *strings.Builder, indent, pv string, cats []i18
 	for _, br := range cats {
 		pConst := pluralConstName(br.Selector)
 		fmt.Fprintf(b, "%scase %s:\n", indent, pConst)
-		writePatternEmit(b, indent+"\t", br.Nodes, argVars, argTypes, pv, true)
+		writePatternEmit(b, indent+"\t", br.Nodes, argVars, argTypes, pv, true, pluralSeq)
 	}
 	if otherBranch != nil {
 		fmt.Fprintf(b, "%sdefault:\n", indent)
-		writePatternEmit(b, indent+"\t", otherBranch.Nodes, argVars, argTypes, pv, true)
+		writePatternEmit(b, indent+"\t", otherBranch.Nodes, argVars, argTypes, pv, true, pluralSeq)
 	}
 	fmt.Fprintf(b, "%s}\n", indent)
 }

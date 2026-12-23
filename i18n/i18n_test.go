@@ -295,3 +295,75 @@ func TestFormattingEdgeCasesAndAllocs(t *testing.T) {
 		t.Errorf("FormatInt(42) allocs = %.1f, want 0", allocs)
 	}
 }
+
+func TestSYS25PluralGaCySrHrBsAndPseudo(t *testing.T) {
+	t.Parallel()
+	// Irish (ga): 1=one, 2=two, 3..6=few, 7..10=many, 11=other.
+	if PluralCategoryInt("ga", 1) != PluralOne || PluralCategoryInt("ga", 2) != PluralTwo ||
+		PluralCategoryInt("ga", 4) != PluralFew || PluralCategoryInt("ga", 8) != PluralMany ||
+		PluralCategoryInt("ga", 11) != PluralOther {
+		t.Fatalf("unexpected ga plural categories")
+	}
+	// Welsh (cy): 0=zero, 1=one, 2=two, 3=few, 6=many, 4/5/7=other.
+	if PluralCategoryInt("cy", 0) != PluralZero || PluralCategoryInt("cy", 1) != PluralOne ||
+		PluralCategoryInt("cy", 2) != PluralTwo || PluralCategoryInt("cy", 3) != PluralFew ||
+		PluralCategoryInt("cy", 6) != PluralMany || PluralCategoryInt("cy", 5) != PluralOther {
+		t.Fatalf("unexpected cy plural categories")
+	}
+	// sr/hr/bs: CLDR cardinal is {one, few, other} (no PluralMany).
+	for _, loc := range []string{"sr", "hr", "bs"} {
+		if cats := PluralCategories(loc); !slices.Equal(cats, []Plural{PluralOne, PluralFew, PluralOther}) {
+			t.Errorf("%s PluralCategories = %v, want [one few other]", loc, cats)
+		}
+		if PluralCategoryInt(loc, 5) != PluralOther || PluralCategoryInt(loc, 2) != PluralFew || PluralCategoryInt(loc, 1) != PluralOne {
+			t.Errorf("%s PluralCategoryInt mismatch", loc)
+		}
+	}
+	// ar-XB pseudo-locale must use English-style {one, other}, not Arabic 6-category rules.
+	if PluralCategoryInt("ar-XB", 0) != PluralOther || PluralCategoryInt("ar-XB", 2) != PluralOther || PluralCategoryInt("ar-XB", 1) != PluralOne {
+		t.Fatalf("ar-XB used Arabic plural rules instead of pseudo rules")
+	}
+	if PluralCategory("ar-XB", 0) != PluralOther || PluralCategory("ar-XB", 2) != PluralOther {
+		t.Fatalf("PluralCategory(ar-XB) used Arabic rules")
+	}
+}
+
+func TestSYS26CompactRoundingPromotionZhMOAndNoNegZero(t *testing.T) {
+	t.Parallel()
+	if got := FormatNumber("en", 999999, NumberOptions{Compact: true}); got != "1M" {
+		t.Errorf("FormatNumber(en, 999999, compact) = %q, want 1M", got)
+	}
+	if got := FormatNumber("en", 999999999, NumberOptions{Compact: true}); got != "1B" {
+		t.Errorf("FormatNumber(en, 999999999, compact) = %q, want 1B", got)
+	}
+	if got := FormatNumber("zh-Hans", 99999999, NumberOptions{Compact: true}); got != "1亿" {
+		t.Errorf("FormatNumber(zh-Hans, 99999999, compact) = %q, want 1亿", got)
+	}
+	if got := FormatNumber("zh-MO", 12345, NumberOptions{Compact: true}); got != "1.2萬" {
+		t.Errorf("FormatNumber(zh-MO, 12345, compact) = %q, want 1.2萬", got)
+	}
+	if got := FormatNumber("zh-MO", 123456789, NumberOptions{Compact: true}); got != "1.2億" {
+		t.Errorf("FormatNumber(zh-MO, 123456789, compact) = %q, want 1.2億", got)
+	}
+	if got := FormatNumber("en", -0.0001, NumberOptions{MaxFractionDigits: 2, HasMaxFractionDigits: true}); got != "0" {
+		t.Errorf("FormatNumber(en, -0.0001, maxFrac=2) = %q, want 0", got)
+	}
+	if got := FormatNumber("en", -0.0001, NumberOptions{MinFractionDigits: 2, MaxFractionDigits: 2, HasMaxFractionDigits: true}); got != "0.00" {
+		t.Errorf("FormatNumber(en, -0.0001, frac=2..2) = %q, want 0.00", got)
+	}
+}
+
+func TestSYS27ResolveIndexScriptEquivalenceAndPseudoGuard(t *testing.T) {
+	t.Parallel()
+	sup := []string{"en", "zh-CN", "zh-TW", "ar"}
+	if got := ResolveIndex("zh-Hans-CN", sup); got != 1 {
+		t.Errorf("ResolveIndex(zh-Hans-CN, %v) = %d, want 1", sup, got)
+	}
+	if got := ResolveIndex("zh-Hant-TW", sup); got != 2 {
+		t.Errorf("ResolveIndex(zh-Hant-TW, %v) = %d, want 2", sup, got)
+	}
+	// Pseudo-locale ar-XB must stay pinned to index 0 (never match "ar").
+	if got := ResolveIndex("ar-XB", sup); got != 0 {
+		t.Errorf("ResolveIndex(ar-XB, %v) = %d, want 0", sup, got)
+	}
+}

@@ -180,7 +180,7 @@ func ResolveIndex(locale string, supported []string) int {
 	if IsPseudo(locale) {
 		return 0
 	}
-	if idx := localeutil.ResolveIndexStrict(locale, supported); idx >= 0 {
+	if idx := localeutil.MatchIndex(locale, supported); idx >= 0 {
 		return idx
 	}
 	return 0

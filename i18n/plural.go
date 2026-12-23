@@ -81,8 +81,10 @@ func PluralCategories(locale string) []Plural {
 		return []Plural{PluralOther}
 	case "ar":
 		return []Plural{PluralZero, PluralOne, PluralTwo, PluralFew, PluralMany, PluralOther}
-	case "ru", "uk", "be", "sr", "hr", "bs":
+	case "ru", "uk", "be":
 		return []Plural{PluralOne, PluralFew, PluralMany, PluralOther}
+	case "sr", "hr", "bs":
+		return []Plural{PluralOne, PluralFew, PluralOther}
 	case "pl":
 		return []Plural{PluralOne, PluralFew, PluralMany, PluralOther}
 	case "cs", "sk":
@@ -110,28 +112,35 @@ func PluralCategories(locale string) []Plural {
 
 // PluralCategoryInt returns the CLDR cardinal plural category for integer n in locale.
 func PluralCategoryInt(locale string, n int) Plural {
+	u := uint(n)
 	if n < 0 {
-		n = -n
+		u = -u
+	}
+	if IsPseudo(locale) {
+		if u == 1 {
+			return PluralOne
+		}
+		return PluralOther
 	}
 	base := pluralBase(locale)
 	switch base {
 	case "ja", "zh", "ko", "vi", "th", "id", "ms", "lo", "km", "my", "bo", "dz":
 		return PluralOther
 	case "fr", "pt":
-		if n == 0 || n == 1 {
+		if u == 0 || u == 1 {
 			return PluralOne
 		}
-		if n >= 1000000 && n%1000000 == 0 {
+		if u >= 1000000 && u%1000000 == 0 {
 			return PluralMany
 		}
 		return PluralOther
 	case "hi", "bn", "fa", "gu", "kn", "mr", "zu":
-		if n == 0 || n == 1 {
+		if u == 0 || u == 1 {
 			return PluralOne
 		}
 		return PluralOther
-	case "ru", "uk", "sr", "hr", "bs":
-		mod10, mod100 := n%10, n%100
+	case "ru", "uk":
+		mod10, mod100 := u%10, u%100
 		if mod10 == 1 && mod100 != 11 {
 			return PluralOne
 		}
@@ -139,8 +148,17 @@ func PluralCategoryInt(locale string, n int) Plural {
 			return PluralFew
 		}
 		return PluralMany
+	case "sr", "hr", "bs":
+		mod10, mod100 := u%10, u%100
+		if mod10 == 1 && mod100 != 11 {
+			return PluralOne
+		}
+		if mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) {
+			return PluralFew
+		}
+		return PluralOther
 	case "be":
-		mod10, mod100 := n%10, n%100
+		mod10, mod100 := u%10, u%100
 		if mod10 == 1 && mod100 != 11 {
 			return PluralOne
 		}
@@ -152,33 +170,33 @@ func PluralCategoryInt(locale string, n int) Plural {
 		}
 		return PluralOther
 	case "pl":
-		if n == 1 {
+		if u == 1 {
 			return PluralOne
 		}
-		mod10, mod100 := n%10, n%100
+		mod10, mod100 := u%10, u%100
 		if mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) {
 			return PluralFew
 		}
 		return PluralMany
 	case "cs", "sk":
-		if n == 1 {
+		if u == 1 {
 			return PluralOne
 		}
-		if n >= 2 && n <= 4 {
+		if u >= 2 && u <= 4 {
 			return PluralFew
 		}
 		return PluralOther
 	case "ar":
-		if n == 0 {
+		if u == 0 {
 			return PluralZero
 		}
-		if n == 1 {
+		if u == 1 {
 			return PluralOne
 		}
-		if n == 2 {
+		if u == 2 {
 			return PluralTwo
 		}
-		mod100 := n % 100
+		mod100 := u % 100
 		if mod100 >= 3 && mod100 <= 10 {
 			return PluralFew
 		}
@@ -187,31 +205,60 @@ func PluralCategoryInt(locale string, n int) Plural {
 		}
 		return PluralOther
 	case "he", "iw":
-		if n == 1 {
+		if u == 1 {
 			return PluralOne
 		}
-		if n == 2 {
+		if u == 2 {
 			return PluralTwo
 		}
 		return PluralOther
-	case "es", "it", "ca":
-		if n == 1 {
+	case "ga":
+		if u == 1 {
 			return PluralOne
 		}
-		if n >= 1000000 && n%1000000 == 0 {
+		if u == 2 {
+			return PluralTwo
+		}
+		if u >= 3 && u <= 6 {
+			return PluralFew
+		}
+		if u >= 7 && u <= 10 {
+			return PluralMany
+		}
+		return PluralOther
+	case "cy":
+		switch u {
+		case 0:
+			return PluralZero
+		case 1:
+			return PluralOne
+		case 2:
+			return PluralTwo
+		case 3:
+			return PluralFew
+		case 6:
+			return PluralMany
+		default:
+			return PluralOther
+		}
+	case "es", "it", "ca":
+		if u == 1 {
+			return PluralOne
+		}
+		if u >= 1000000 && u%1000000 == 0 {
 			return PluralMany
 		}
 		return PluralOther
 	case "ro":
-		if n == 1 {
+		if u == 1 {
 			return PluralOne
 		}
-		if n == 0 || (n%100 >= 1 && n%100 <= 19) {
+		if u == 0 || (u%100 >= 1 && u%100 <= 19) {
 			return PluralFew
 		}
 		return PluralOther
 	case "lt":
-		mod10, mod100 := n%10, n%100
+		mod10, mod100 := u%10, u%100
 		if mod10 == 1 && (mod100 < 11 || mod100 > 19) {
 			return PluralOne
 		}
@@ -220,7 +267,7 @@ func PluralCategoryInt(locale string, n int) Plural {
 		}
 		return PluralOther
 	case "lv":
-		mod10, mod100 := n%10, n%100
+		mod10, mod100 := u%10, u%100
 		if mod10 == 0 || (mod100 >= 11 && mod100 <= 19) {
 			return PluralZero
 		}
@@ -229,7 +276,7 @@ func PluralCategoryInt(locale string, n int) Plural {
 		}
 		return PluralOther
 	default:
-		if n == 1 {
+		if u == 1 {
 			return PluralOne
 		}
 		return PluralOther
@@ -239,7 +286,13 @@ func PluralCategoryInt(locale string, n int) Plural {
 // PluralCategory returns the CLDR cardinal plural category for float64 n in locale.
 func PluralCategory(locale string, n float64) Plural {
 	abs := math.Abs(n)
-	if abs == math.Trunc(abs) && abs <= float64(math.MaxInt) {
+	if IsPseudo(locale) {
+		if abs == 1 {
+			return PluralOne
+		}
+		return PluralOther
+	}
+	if abs == math.Trunc(abs) && abs < float64(uint(math.MaxInt)+1) {
 		return PluralCategoryInt(locale, int(abs))
 	}
 	base := pluralBase(locale)

@@ -279,3 +279,137 @@ func TestApplyI18nConfigFromManifest(t *testing.T) {
 		t.Fatalf("got dir=%q source=%q lookup=%v, want strings/fr/true", *dir, *source, *lookup)
 	}
 }
+
+func TestCLI18NeedsReviewClearMultiOffsetReservedIdentsAndExtractMeta(t *testing.T) {
+	repoRoot := etchRepoRoot(t)
+	tmp := t.TempDir()
+	locDir := filepath.Join(tmp, "locales")
+	if err := os.MkdirAll(locDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Catalog with reserved names (messages, languages, lookup), reserved param names (i18n, msgs, _b),
+	// multi-offset plurals on same arg, exact-only offset plural, and nested select-in-plural with #.
+	enJSON := `{
+  "@@locale": "en",
+  "messages": "Inbox",
+  "@messages": {
+    "description": "Inbox title",
+    "placeholders": { "count": { "type": "int" } }
+  },
+  "languages": "Languages label",
+  "multiOffset": "{n, plural, offset:1 =0 {none} one {# more} other {# others}} / {n, plural, offset:2 =0 {z} one {# a} other {# b}}",
+  "exactOffset": "{n, plural, offset:1 =0 {zero} =1 {one} other {many}}",
+  "reservedParams": "Hi {i18n} {msgs} {_b} {strings}",
+  "nestedSel": "{n, plural, one {{g, select, f {She has # item} other {They have # item}}} other {{g, select, f {She has # items} other {They have # items}}}}"
+}`
+	jaJSON := `{
+  "@@locale": "ja",
+  "messages": "受信箱"
+}`
+	if err := os.WriteFile(filepath.Join(locDir, "en.json"), []byte(enJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locDir, "ja.json"), []byte(jaJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Initial Sync.
+	if _, err := Sync(SyncOptions{Dir: locDir, Source: "en"}); err != nil {
+		t.Fatalf("Sync 1: %v", err)
+	}
+	// Mutate English "messages" -> triggers needs_review.
+	enEdited := strings.ReplaceAll(enJSON, `"Inbox"`, `"All Messages"`)
+	_ = os.WriteFile(filepath.Join(locDir, "en.json"), []byte(enEdited), 0o644)
+	res2, err := Sync(SyncOptions{Dir: locDir, Source: "en"})
+	if err != nil || res2.Targets[0].NeedsReview != 1 {
+		t.Fatalf("expected 1 needs_review after source edit, got res=%+v err=%v", res2, err)
+	}
+	// Translator updates ja.json "messages" -> next Sync clears needs_review to translated!
+	jaBytes, _ := os.ReadFile(filepath.Join(locDir, "ja.json"))
+	jaEdited := strings.ReplaceAll(string(jaBytes), `"受信箱"`, `"すべてのメッセージ"`)
+	_ = os.WriteFile(filepath.Join(locDir, "ja.json"), []byte(jaEdited), 0o644)
+	res3, err := Sync(SyncOptions{Dir: locDir, Source: "en"})
+	if err != nil || res3.Targets[0].NeedsReview != 0 {
+		t.Fatalf("expected needs_review cleared after translator edit, got res=%+v err=%v", res3, err)
+	}
+
+	// Legacy state file without target_hash must remain needs_review on first sync (not auto-clear).
+	legacyState := `{
+  "source": "en",
+  "entries": {
+    "messages": {
+      "source_hash": "` + hashText("All Messages") + `",
+      "targets": {
+        "ja": { "source_hash": "` + hashText("All Messages") + `", "state": "needs_review" }
+      }
+    }
+  }
+}`
+	_ = os.WriteFile(filepath.Join(locDir, ".i18n-state.json"), []byte(legacyState), 0o644)
+	resLegacy, err := Sync(SyncOptions{Dir: locDir, Source: "en"})
+	if err != nil || resLegacy.Targets[0].NeedsReview != 1 {
+		t.Fatalf("legacy needs_review without target_hash should stay needs_review on first sync: res=%+v err=%v", resLegacy, err)
+	}
+
+	// Extract must preserve existing @messages ARB placeholders metadata AND skip vendor/node_modules/testdata.
+	_ = os.MkdirAll(filepath.Join(tmp, "vendor", "lib"), 0o755)
+	_ = os.WriteFile(filepath.Join(tmp, "vendor", "lib", "v.go"), []byte("package lib\nimport \"ekesti.dev/etch/i18n\"\nvar _ = i18n.T(\"From Vendor\")\n"), 0o644)
+	_ = os.MkdirAll(filepath.Join(tmp, "app"), 0o755)
+	_ = os.WriteFile(filepath.Join(tmp, "app", "a.go"), []byte("package app\nimport (\n\t\"ekesti.dev/etch/i18n\"\n\t\"example.com/cli18/locales\"\n)\nfunc Use() string {\n\t_ = i18n.T(\"App String\")\n\treturn locales.Messages2() + locales.Languages2() + locales.MultiOffset(3) + locales.ExactOffset(2) + locales.ReservedParams(\"a\",\"b\",\"c\",\"d\") + locales.NestedSel(2, \"f\") + locales.AppString()\n}\n"), 0o644)
+	if _, err := Extract(ExtractOptions{Dir: locDir, Source: "en", ScanDirs: []string{tmp}}); err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	enAfterExtract, _ := os.ReadFile(filepath.Join(locDir, "en.json"))
+	if !strings.Contains(string(enAfterExtract), `"placeholders"`) {
+		t.Fatalf("Extract dropped @messages ARB placeholders metadata:\n%s", enAfterExtract)
+	}
+	if strings.Contains(string(enAfterExtract), "From Vendor") {
+		t.Fatalf("Extract scanned vendor directory unexpectedly:\n%s", enAfterExtract)
+	}
+
+	// Generate must compile and pass go test with multi-offset, exact-only offset, reserved names, and nested #.
+	if _, err := Generate(GenOptions{Dir: locDir, Source: "en", Pkg: "locales", Lookup: true}); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	// Check -scan must recognize renamed Messages2 & Languages2 as used!
+	chk, err := Check(CheckOptions{Dir: locDir, Source: "en", Pkg: "locales", ScanDirs: []string{filepath.Join(tmp, "app")}})
+	if err != nil || len(chk.Errors) > 0 {
+		t.Fatalf("Check -scan failed on renamed colliding keys: err=%v errors=%v", err, chk.Errors)
+	}
+
+	if sumData, serr := os.ReadFile(filepath.Join(repoRoot, "go.sum")); serr == nil {
+		_ = os.WriteFile(filepath.Join(tmp, "go.sum"), sumData, 0o644)
+	}
+	goMod := "module example.com/cli18\n\ngo 1.26\n\nrequire ekesti.dev/etch v0.0.0\nreplace ekesti.dev/etch => " + repoRoot + "\n"
+	_ = os.WriteFile(filepath.Join(tmp, "go.mod"), []byte(goMod), 0o644)
+	execTest := `package locales
+import "testing"
+func TestCLI18GeneratedCatalog(t *testing.T) {
+	if got := In("en").Messages2(); got != "All Messages" {
+		t.Fatalf("Messages2 = %q", got)
+	}
+	if got := In("en").MultiOffset(3); got != "2 others / 1 a" {
+		t.Fatalf("MultiOffset(3) = %q, want '2 others / 1 a'", got)
+	}
+	if got := In("en").ExactOffset(1); got != "one" {
+		t.Fatalf("ExactOffset(1) = %q", got)
+	}
+	if got := In("en").ReservedParams("A", "B", "C", "D"); got != "Hi A B C D" {
+		t.Fatalf("ReservedParams = %q", got)
+	}
+	if got := In("en").NestedSel(1, "f"); got != "She has 1 item" {
+		t.Fatalf("NestedSel(1, f) = %q", got)
+	}
+	if got := In("en").NestedSel(5, "f"); got != "She has 5 items" {
+		t.Fatalf("NestedSel(5, f) = %q", got)
+	}
+}
+`
+	_ = os.WriteFile(filepath.Join(locDir, "cli18_exec_test.go"), []byte(execTest), 0o644)
+	cmd := exec.Command("go", "test", "-mod=mod", "-count=1", "./locales")
+	cmd.Dir = tmp
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go test generated CLI-18 catalog failed: %v\n%s", err, out)
+	}
+}

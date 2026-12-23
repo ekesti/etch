@@ -235,6 +235,37 @@ func ResolveIndexStrict(locale string, supported []string) int {
 	return -1
 }
 
+// MatchIndex returns the index of the best matching entry in supported for
+// locale, using the zero-allocation ResolveIndexStrict fast path before falling
+// back to x/text language.Matcher for script-equivalent tags (e.g. zh-Hans-CN
+// vs zh-CN). Returns -1 if none matches.
+func MatchIndex(locale string, supported []string) int {
+	if idx := ResolveIndexStrict(locale, supported); idx >= 0 {
+		return idx
+	}
+	wt, ok := ParseTag(locale)
+	if !ok || len(supported) == 0 {
+		return -1
+	}
+	var supTags []language.Tag
+	supIdx := make([]int, 0, len(supported))
+	for i, s := range supported {
+		if t, tok := ParseTag(s); tok {
+			supTags = append(supTags, t)
+			supIdx = append(supIdx, i)
+		}
+	}
+	if len(supTags) == 0 {
+		return -1
+	}
+	matcher := language.NewMatcher(supTags)
+	_, idx, conf := matcher.Match(wt)
+	if conf != language.No {
+		return supIdx[idx]
+	}
+	return -1
+}
+
 // Match returns the best matching locale from supported for preferred tags,
 // or "" if none matches. Common canonical matches take a zero-allocation
 // CLDR parent-chain fast path before falling back to x/text language.Matcher.

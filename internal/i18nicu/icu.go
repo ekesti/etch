@@ -69,11 +69,13 @@ func ParseMessage(raw string) (*ParsedMessage, error) {
 	}
 	pm := &ParsedMessage{Nodes: nodes}
 	seen := make(map[string]int)
-	collectArgs(nodes, seen, &pm.Args)
+	if err := collectArgs(nodes, seen, &pm.Args); err != nil {
+		return nil, err
+	}
 	return pm, nil
 }
 
-func collectArgs(nodes []ICUNode, seen map[string]int, out *[]MessageArg) {
+func collectArgs(nodes []ICUNode, seen map[string]int, out *[]MessageArg) error {
 	for _, n := range nodes {
 		switch n.Kind {
 		case NodeArg:
@@ -85,22 +87,33 @@ func collectArgs(nodes []ICUNode, seen map[string]int, out *[]MessageArg) {
 			if idx, ok := seen[n.Name]; !ok {
 				seen[n.Name] = len(*out)
 				*out = append(*out, MessageArg{Name: n.Name, Type: ArgInt})
+			} else if (*out)[idx].Type == ArgSelect {
+				return fmt.Errorf("argument %q used as both plural and select", n.Name)
 			} else {
 				(*out)[idx].Type = ArgInt
 			}
 			for _, br := range n.Branches {
-				collectArgs(br.Nodes, seen, out)
+				if err := collectArgs(br.Nodes, seen, out); err != nil {
+					return err
+				}
 			}
 		case NodeSelect:
-			if _, ok := seen[n.Name]; !ok {
+			if idx, ok := seen[n.Name]; !ok {
 				seen[n.Name] = len(*out)
 				*out = append(*out, MessageArg{Name: n.Name, Type: ArgSelect})
+			} else if (*out)[idx].Type == ArgInt {
+				return fmt.Errorf("argument %q used as both plural and select", n.Name)
+			} else {
+				(*out)[idx].Type = ArgSelect
 			}
 			for _, br := range n.Branches {
-				collectArgs(br.Nodes, seen, out)
+				if err := collectArgs(br.Nodes, seen, out); err != nil {
+					return err
+				}
 			}
 		}
 	}
+	return nil
 }
 
 type icuParser struct {
@@ -170,7 +183,7 @@ func (p *icuParser) parsePattern(inBraces, inPlural bool) ([]ICUNode, error) {
 
 		case '{':
 			flushLit()
-			node, err := p.parsePlaceholder()
+			node, err := p.parsePlaceholder(inPlural)
 			if err != nil {
 				return nil, err
 			}
@@ -214,7 +227,32 @@ func (p *icuParser) readToken() string {
 	return p.src[start:p.pos]
 }
 
-func (p *icuParser) parsePlaceholder() (ICUNode, error) {
+func isValidPluralSelector(sel string) bool {
+	if strings.HasPrefix(sel, "=") {
+		num := sel[1:]
+		if num == "" {
+			return false
+		}
+		start := 0
+		if num[0] == '-' {
+			if len(num) == 1 {
+				return false
+			}
+			start = 1
+		}
+		for i := start; i < len(num); i++ {
+			if num[i] < '0' || num[i] > '9' {
+				return false
+			}
+		}
+		_, err := strconv.Atoi(num)
+		return err == nil
+	}
+	_, ok := i18n.ParsePlural(sel)
+	return ok
+}
+
+func (p *icuParser) parsePlaceholder(inPlural bool) (ICUNode, error) {
 	p.pos++ // skip '{'
 	name := p.readToken()
 	if name == "" {
@@ -246,7 +284,9 @@ func (p *icuParser) parsePlaceholder() (ICUNode, error) {
 
 	isPlural := kindTok == "plural"
 	offset := 0
+	seenOffset := false
 	var branches []ICUBranch
+	seenSel := make(map[string]bool)
 	hasOther := false
 	for {
 		p.skipWS()
@@ -261,20 +301,34 @@ func (p *icuParser) parsePlaceholder() (ICUNode, error) {
 		if sel == "" {
 			return ICUNode{}, fmt.Errorf("expected selector in %s %q at byte %d", kindTok, name, p.pos)
 		}
-		if isPlural && len(branches) == 0 && strings.HasPrefix(sel, "offset:") {
+		if isPlural && strings.HasPrefix(sel, "offset:") {
+			if len(branches) > 0 {
+				return ICUNode{}, fmt.Errorf("plural offset %q must appear before branches in %q", sel, p.src)
+			}
+			if seenOffset {
+				return ICUNode{}, fmt.Errorf("duplicate plural offset %q in %q", sel, p.src)
+			}
 			n, err := strconv.Atoi(strings.TrimPrefix(sel, "offset:"))
 			if err != nil || n < 0 {
 				return ICUNode{}, fmt.Errorf("invalid plural offset %q in %q", sel, p.src)
 			}
 			offset = n
+			seenOffset = true
 			continue
 		}
+		if isPlural && !isValidPluralSelector(sel) {
+			return ICUNode{}, fmt.Errorf("invalid plural selector %q for %q in %q", sel, name, p.src)
+		}
+		if seenSel[sel] {
+			return ICUNode{}, fmt.Errorf("duplicate %s selector %q for %q in %q", kindTok, sel, name, p.src)
+		}
+		seenSel[sel] = true
 		p.skipWS()
 		if p.pos >= len(p.src) || p.src[p.pos] != '{' {
 			return ICUNode{}, fmt.Errorf("expected '{' after selector %q in %q", sel, p.src)
 		}
 		p.pos++ // skip '{'
-		body, err := p.parsePattern(true, isPlural)
+		body, err := p.parsePattern(true, inPlural || isPlural)
 		if err != nil {
 			return ICUNode{}, err
 		}
@@ -306,15 +360,24 @@ func TrimPluralBranches(raw, locale string) (string, error) {
 	}
 	allowed["other"] = true
 	var b strings.Builder
-	writeICUNodes(&b, pm.Nodes, false, allowed)
+	writeICUNodes(&b, pm.Nodes, false, false, allowed)
 	return b.String(), nil
 }
 
-func writeICUNodes(b *strings.Builder, nodes []ICUNode, inPlural bool, allowedPlural map[string]bool) {
-	for _, n := range nodes {
+func writeICUNodes(b *strings.Builder, nodes []ICUNode, inPlural, inBraces bool, allowedPlural map[string]bool) {
+	for idx, n := range nodes {
 		switch n.Kind {
 		case NodeLiteral:
-			writeICULiteral(b, n.Text, inPlural)
+			nextIsSpecial := inBraces && idx == len(nodes)-1
+			if !nextIsSpecial && idx+1 < len(nodes) {
+				switch nodes[idx+1].Kind {
+				case NodeArg, NodePlural, NodeSelect:
+					nextIsSpecial = true
+				case NodePound:
+					nextIsSpecial = inPlural
+				}
+			}
+			writeICULiteral(b, n.Text, inPlural, nextIsSpecial)
 		case NodeArg:
 			b.WriteByte('{')
 			b.WriteString(n.Name)
@@ -336,7 +399,7 @@ func writeICUNodes(b *strings.Builder, nodes []ICUNode, inPlural bool, allowedPl
 				b.WriteByte(' ')
 				b.WriteString(br.Selector)
 				b.WriteString(" {")
-				writeICUNodes(b, br.Nodes, true, allowedPlural)
+				writeICUNodes(b, br.Nodes, true, true, allowedPlural)
 				b.WriteByte('}')
 			}
 			b.WriteByte('}')
@@ -348,7 +411,7 @@ func writeICUNodes(b *strings.Builder, nodes []ICUNode, inPlural bool, allowedPl
 				b.WriteByte(' ')
 				b.WriteString(br.Selector)
 				b.WriteString(" {")
-				writeICUNodes(b, br.Nodes, false, allowedPlural)
+				writeICUNodes(b, br.Nodes, inPlural, true, allowedPlural)
 				b.WriteByte('}')
 			}
 			b.WriteByte('}')
@@ -356,25 +419,38 @@ func writeICUNodes(b *strings.Builder, nodes []ICUNode, inPlural bool, allowedPl
 	}
 }
 
-func writeICULiteral(b *strings.Builder, s string, inPlural bool) {
+func writeICULiteral(b *strings.Builder, s string, inPlural, nextIsSpecial bool) {
+	isSpecial := func(ch byte) bool {
+		return ch == '{' || ch == '}' || (inPlural && ch == '#')
+	}
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
-		switch ch {
-		case '\'':
-			if i+1 < len(s) && (s[i+1] == '{' || s[i+1] == '}' || (inPlural && s[i+1] == '#')) {
+		switch {
+		case isSpecial(ch):
+			// Quote the maximal contiguous run of special bytes and apostrophes
+			// together so adjacent specials ("{{", "{}", "##") or an apostrophe
+			// immediately following a special ("{'a") never fuse quotes into ''.
+			b.WriteByte('\'')
+			for {
+				if s[i] == '\'' {
+					b.WriteString("''")
+				} else {
+					b.WriteByte(s[i])
+				}
+				if i+1 < len(s) && (isSpecial(s[i+1]) || s[i+1] == '\'') {
+					i++
+					continue
+				}
+				break
+			}
+			b.WriteByte('\'')
+		case ch == '\'':
+			inRun := (i > 0 && s[i-1] == '\'') || (i+1 < len(s) && s[i+1] == '\'')
+			beforeSpecial := (i+1 < len(s) && isSpecial(s[i+1])) || (i+1 == len(s) && nextIsSpecial)
+			if inRun || beforeSpecial {
 				b.WriteString("''")
 			} else {
 				b.WriteByte('\'')
-			}
-		case '{', '}':
-			b.WriteByte('\'')
-			b.WriteByte(ch)
-			b.WriteByte('\'')
-		case '#':
-			if inPlural {
-				b.WriteString("'#'")
-			} else {
-				b.WriteByte('#')
 			}
 		default:
 			b.WriteByte(ch)

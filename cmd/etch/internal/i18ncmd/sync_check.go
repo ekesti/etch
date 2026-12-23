@@ -41,6 +41,7 @@ type SyncResult struct {
 
 type targetEntryState struct {
 	SourceHash string `json:"source_hash"`
+	TargetHash string `json:"target_hash,omitempty"`
 	State      string `json:"state"` // "new", "translated", "needs_review"
 }
 
@@ -155,8 +156,9 @@ func Sync(opts SyncOptions) (SyncResult, error) {
 				}
 				val = trimmed
 				stats.Added++
-				ts = targetEntryState{SourceHash: srcHash, State: "new"}
+				ts = targetEntryState{SourceHash: srcHash, TargetHash: hashText(val), State: "new"}
 			} else {
+				valHash := hashText(val)
 				if ts.State == "" {
 					if val == srcVal && len(srcVal) > 0 && isEnglishWord(srcVal) {
 						ts.State = "new"
@@ -164,14 +166,35 @@ func Sync(opts SyncOptions) (SyncResult, error) {
 						ts.State = "translated"
 					}
 					ts.SourceHash = srcHash
+					ts.TargetHash = valHash
 				} else if ts.SourceHash != "" && ts.SourceHash != srcHash {
-					ts.State = "needs_review"
 					ts.SourceHash = srcHash
-					stats.NeedsReview++
-				} else if ts.State == "new" && val != srcVal {
-					ts.State = "translated"
+					if ts.TargetHash != "" && valHash != ts.TargetHash {
+						ts.State = "translated"
+					} else {
+						ts.State = "needs_review"
+						stats.NeedsReview++
+					}
+					ts.TargetHash = valHash
+				} else if ts.State == "new" {
+					if val != srcVal {
+						ts.State = "translated"
+					}
+					ts.TargetHash = valHash
 				} else if ts.State == "needs_review" {
-					stats.NeedsReview++
+					if ts.TargetHash == "" {
+						// Legacy state file without target_hash: record current target hash
+						// and keep needs_review until the translator edits the target string.
+						ts.TargetHash = valHash
+						stats.NeedsReview++
+					} else if valHash != ts.TargetHash {
+						ts.State = "translated"
+						ts.TargetHash = valHash
+					} else {
+						stats.NeedsReview++
+					}
+				} else {
+					ts.TargetHash = valHash
 				}
 			}
 
@@ -308,9 +331,11 @@ func Check(opts CheckOptions) (CheckResult, error) {
 		if scanErr != nil {
 			return res, scanErr
 		}
+		idents, textIdents := assignCatalogIdents(src.Keys)
 		for _, key := range src.Keys {
-			id := exportIdent(key)
-			if !usedIdents[id] && !usedIdents[id+"Text"] && !usedIdents[id+"LazyText"] {
+			id := idents[key]
+			tid := textIdents[key]
+			if !usedIdents[id] && !usedIdents[tid] {
 				res.Errors = append(res.Errors, fmt.Sprintf("unused key %q (%s.%s)", key, opts.Pkg, id))
 			}
 		}
@@ -389,7 +414,7 @@ func scanCatalogRefs(dirs []string, excludeDir, pkgName string) (map[string]bool
 				if abs, _ := filepath.Abs(path); abs == absExcl {
 					return filepath.SkipDir
 				}
-				if strings.HasPrefix(d.Name(), ".") && d.Name() != "." {
+				if shouldSkipScanDir(d.Name()) {
 					return filepath.SkipDir
 				}
 				return nil
