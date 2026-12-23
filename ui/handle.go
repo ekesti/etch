@@ -518,11 +518,40 @@ func (h Node) Scroll(opts ...ScrollOpts) Node {
 		o.Axes = ScrollVertical
 	}
 	v := h.c.v
+	hadScroll := v.scrolls[h.id] != nil
 	sn := ensureNodeSparsePtr(v, h.id, sparseScroll, &v.scrolls)
+	prevState, prevAxes := sn.state, sn.opts.Axes
+	changed := false
+	if hadScroll {
+		if prevState != o.State {
+			changed = true
+			if prevState == nil {
+				v.releaseScrollNodeChannels(h.id)
+			} else {
+				sn.chX, sn.chY = 0, 0
+			}
+		} else if prevAxes != 0 && prevAxes != o.Axes {
+			changed = true
+			if prevState == nil {
+				if o.Axes&ScrollHorizontal == 0 && sn.chX.Valid() {
+					v.releaseChannelFull(sn.chX)
+					sn.chX = 0
+				}
+				if o.Axes&ScrollVertical == 0 && sn.chY.Valid() {
+					v.releaseChannelFull(sn.chY)
+					sn.chY = 0
+				}
+			}
+		}
+	}
 	sn.opts, sn.state = o, o.State
 	v.sty(h.id).HasScroll = true
 	v.hdr(h.id).HitFlags |= 256 // hit.FlagScrollable
-	v.markLayoutFacetDirty(h.id)
+	if changed {
+		v.markNodeDirty(h.id, nodeDirtyLayout|nodeDirtySubtreeEmit)
+	} else {
+		v.markLayoutFacetDirty(h.id)
+	}
 	return h
 }
 func (h Node) Sticky(opts StickyOpts) Node {

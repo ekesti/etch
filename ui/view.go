@@ -87,7 +87,7 @@ type Root struct {
 	hoverChainDirty, hasPointerPos, suppressNextTextInput, imeActive, hitOrderDirty, lastShortcutCaptureActive                     bool
 	hasLastTextInput, inFrameClock, nextFrameRoot, hasEmittedOnce, lastEmitAccess, pendingFullDamage                               bool
 	orderEmitDirty, nonLeafEmitDirty, deferClipActive, hasLastFit, hadInputSinceBuild, curBuildHadInputOrResize                    bool
-	portalStackDirty, portalStackSynced                                                                                            bool
+	portalStackDirty, portalStackSynced, hasSyncedUIFont                                                                           bool
 	scopes                                                                                                                         []scopeSlot
 	freeScopes, asyncDirtyScopes, dirtyScopes, rebuiltScopes, scopeRunBuf, viewportScopes, scaleScopes, envScopes, nextFrameScopes []scopeID
 	freeNodes, onLayoutNodes, customChildScratch, onLayoutScratch, hoverChain                                                      []NodeID
@@ -165,9 +165,11 @@ type Root struct {
 	devParamUnsub                                                                                                                  func()
 	dev                                                                                                                            *viewDevState
 	lastEmitClear                                                                                                                  [4]float32
+	lastUIFont                                                                                                                     string
 	glyphPathCache                                                                                                                 map[glyphPathKey][]text.PathSeg
 	glyphCurveCmds                                                                                                                 []svg.PathCmd
 	selRectScratch                                                                                                                 []text.Rect
+	textDefaultFgSlots                                                                                                             []uint32
 	docInlineScratch                                                                                                               []docEmitLine
 	pendingEmitDamage                                                                                                              []geom.RectF
 	nextSegID                                                                                                                      rt.SegmentID
@@ -623,8 +625,9 @@ func (v *Root) rebuildFrame() {
 	if didLayout || needEmit {
 		v.reconcileFocusState()
 		v.flushPendingFocus()
+		hadPendingScrolls := len(v.pendingScrolls) > 0
 		v.resolvePendingFocusAndScroll()
-		if didLayout {
+		if didLayout || hadPendingScrolls {
 			v.syncForWindowScrolls()
 		}
 		if v.rebuildDirtyScopesInPlace() {
@@ -633,6 +636,9 @@ func (v *Root) rebuildFrame() {
 			v.reconcileFocusState()
 			v.flushPendingFocus()
 			v.resolvePendingFocusAndScroll()
+		} else if hadPendingScrolls && v.needsLayout.Load() {
+			v.layoutPass()
+			v.reportFitContentSize()
 		}
 		v.emitSnapshot()
 		v.syncPostFrameLifecycle()
@@ -669,14 +675,20 @@ func (v *Root) notifyScrollOffsets() {
 		cb.fn(cb.x, cb.y)
 	}
 }
-func (v *Root) syncUIFont(font string, allowClear bool) {
+func (v *Root) syncUIFont(font string, allowClear bool) bool {
 	if font == "" && !allowClear {
-		return
+		return false
 	}
+	if v.hasSyncedUIFont && v.lastUIFont == font {
+		return false
+	}
+	v.hasSyncedUIFont = true
+	v.lastUIFont = font
 	if v.textSys != nil {
 		v.textSys.SetUIFamily(font)
 	}
 	text.Shared().SetUIFamily(font)
+	return true
 }
 func (v *Root) onAttach() {
 	if v != nil && !v.detached.Load() {
@@ -947,8 +959,9 @@ func (v *Root) onEnvChanged(env input.Env, mask input.EnvMask) {
 	if v == nil || v.detached.Load() {
 		return
 	}
+	uiFontChanged := false
 	if mask&input.EnvUIFont != 0 {
-		v.syncUIFont(env.UIFont, true)
+		uiFontChanged = v.syncUIFont(env.UIFont, true)
 	}
 	if !v.builtOnce.Load() || mask == 0 {
 		return
@@ -956,6 +969,14 @@ func (v *Root) onEnvChanged(env input.Env, mask input.EnvMask) {
 	v.hadInputSinceBuild = true
 	if v.notifyEnvScopes(mask) {
 		v.markBuildDirty()
+	}
+	if uiFontChanged {
+		v.invalidateTextCaches()
+		v.invalidateAllRetainedSegments()
+		v.nonLeafEmitDirty = true
+		v.orderEmitDirty = true
+		v.markLayoutDirty()
+		v.markEmitDirty()
 	}
 	if mask&input.EnvPreferences != 0 && v.textScale() != v.lastTextScale {
 		v.markLayoutDirty()

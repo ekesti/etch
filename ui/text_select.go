@@ -30,21 +30,25 @@ func (h Node) Selectable(opts ...SelectableOpts) Node {
 		return h
 	}
 	v := h.c.v
-	textID := h.findSelectableTextNode(h.id)
-	if textID == 0 {
-		return h
-	}
 	var o SelectableOpts
 	if len(opts) > 0 {
 		o = opts[0]
 	}
-	if tx := v.nodeText(textID); tx != nil {
-		tx.selectable = true
-		if o.SelectionColor != (Color{}) {
-			tx.selColor = o.SelectionColor
-		} else {
-			tx.selColor = defaultSelectionColor
+	selCol := defaultSelectionColor
+	if o.SelectionColor != (Color{}) {
+		selCol = o.SelectionColor
+	}
+	applySelectableMeta := func(tid NodeID) {
+		if tid == 0 {
+			return
 		}
+		if tx := v.nodeText(tid); tx != nil {
+			tx.selectable = true
+			tx.selColor = selCol
+		}
+	}
+	if textID := v.findSelectableTextNode(h.id); textID != 0 {
+		applySelectableMeta(textID)
 	}
 	h = h.Cursor(input.CursorText).Focusable()
 	in := v.ensureInteract(h.id)
@@ -53,6 +57,12 @@ func (h Node) Selectable(opts ...SelectableOpts) Node {
 	in.input.Opaque, in.hasInput = true, true
 	v.hdr(h.id).HitFlags |= uint16(hit.FlagOpaque)
 
+	resolveTextID := func() NodeID {
+		tid := v.findSelectableTextNode(h.id)
+		applySelectableMeta(tid)
+		return tid
+	}
+
 	endDrag := func(ev *InputEvent) {
 		if selState.dragging {
 			selState.dragging = false
@@ -60,8 +70,15 @@ func (h Node) Selectable(opts ...SelectableOpts) Node {
 		}
 	}
 	chainInputCB(&in.input.OnPointerDown, func(ev *InputEvent) {
-		pos, ok := textRuneAtLocalPoint(v, textID, h.id, ev.LocalX, ev.LocalY)
-		if ev.Button != 0 || !ok {
+		if ev.Button != 0 {
+			return
+		}
+		textID := resolveTextID()
+		if textID == 0 {
+			return
+		}
+		pos, ok := textRuneAtEventPoint(v, textID, h.id, ev)
+		if !ok {
 			return
 		}
 		v.setFocusedNode(h.id, FocusOpts{PreventScroll: true}, false)
@@ -79,7 +96,14 @@ func (h Node) Selectable(opts ...SelectableOpts) Node {
 		ev.PreventDefault()
 	})
 	chainInputCB(&in.input.OnPointerMove, func(ev *InputEvent) {
-		if pos, ok := textRuneAtLocalPoint(v, textID, h.id, ev.LocalX, ev.LocalY); selState.dragging && ok {
+		if !selState.dragging {
+			return
+		}
+		textID := resolveTextID()
+		if textID == 0 {
+			return
+		}
+		if pos, ok := textRuneAtEventPoint(v, textID, h.id, ev); ok {
 			setNodeSelectionRange(v, textID, selState.anchor, pos)
 		}
 	})
@@ -87,6 +111,10 @@ func (h Node) Selectable(opts ...SelectableOpts) Node {
 	chainInputCB(&in.input.OnPointerCancel, endDrag)
 	chainInputCB(&in.input.OnKeyDown, func(ev *InputEvent) {
 		if ev == nil || ev.Handled() || ev.Mods&input.ModPrimary == 0 {
+			return
+		}
+		textID := resolveTextID()
+		if textID == 0 {
 			return
 		}
 		if ev.Key == input.KeyA {
@@ -109,16 +137,15 @@ func (h Node) Selectable(opts ...SelectableOpts) Node {
 	return h
 }
 
-func (h Node) findSelectableTextNode(root NodeID) NodeID {
-	v := h.c.v
-	if !v.nodeAlive(root) || v.hdr(root).Kind == nodeText {
-		if v.nodeAlive(root) {
-			return root
-		}
+func (v *Root) findSelectableTextNode(root NodeID) NodeID {
+	if !v.nodeAlive(root) {
 		return 0
 	}
+	if v.hdr(root).Kind == nodeText {
+		return root
+	}
 	for c := v.hdr(root).FirstChild; c != 0; c = v.hdr(c).NextSibling {
-		if found := h.findSelectableTextNode(c); found != 0 {
+		if found := v.findSelectableTextNode(c); found != 0 {
 			return found
 		}
 	}
@@ -134,6 +161,9 @@ func setNodeSelectionRange(v *Root, textID NodeID, start, end int) {
 		start, end = end, start
 	}
 	if hasSel := end > start; tx.selStart != start || tx.selEnd != end || tx.hasSel != hasSel {
+		if tx.doc != nil && tx.hasSel != hasSel {
+			v.nonLeafEmitDirty = true
+		}
 		tx.selStart, tx.selEnd, tx.hasSel = start, end, hasSel
 		v.markNodeDirty(textID, nodeDirtySubtreeEmit)
 		v.markEmitDirty()
@@ -163,16 +193,19 @@ func selectedTextString(v *Root, textID NodeID) string {
 	return ""
 }
 
-func textRuneAtLocalPoint(v *Root, textID, eventNodeID NodeID, localX, localY float32) (int, bool) {
+func textRuneAtEventPoint(v *Root, textID, eventNodeID NodeID, ev *InputEvent) (int, bool) {
 	tx := v.nodeText(textID)
-	if !v.nodeAlive(textID) || tx == nil || tx.layout == nil {
+	if !v.nodeAlive(textID) || tx == nil || (tx.doc == nil && tx.layout == nil) {
 		return 0, false
 	}
-	lx, ly := localX, localY
-	for cur := textID; eventNodeID != textID && cur != 0 && cur != eventNodeID; cur = v.hdr(cur).Parent {
-		lx, ly = lx-v.box(cur).Rect[0], ly-v.box(cur).Rect[1]
+	lx, ly := ev.LocalX, ev.LocalY
+	if eventNodeID != textID {
+		lx, ly = v.nodeLocalCoords(textID, ev.WindowX, ev.WindowY)
 	}
 	insets := v.nodeContentInsets(textID, v.effectiveDir(textID) == DirRTL)
+	if tx.doc != nil {
+		return tx.doc.PositionAt(lx-insets.Left, ly-insets.Top).Index, true
+	}
 	return tx.layout.PositionAt(lx-insets.Left, ly-insets.Top).Index, true
 }
 

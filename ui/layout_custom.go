@@ -74,7 +74,15 @@ func (lc *LayoutCtx) PlaceChild(i int, x, y, w, h float32) {
 		return
 	}
 	ch := lc.v.customChildScratch[lc.childBase+i]
-	lc.v.layoutNodeAt(ch, lc.insets.Left+x, lc.insets.Top+y, max(w, 0), max(h, 0), true, true, true, lc.rtl)
+	px, py := lc.insets.Left+x, lc.insets.Top+y
+	if lc.v.deferClipActive {
+		prevDef := lc.v.saveDeferWindow()
+		lc.v.shiftDeferWindow(px, py)
+		lc.v.layoutNodeAt(ch, px, py, max(w, 0), max(h, 0), true, true, true, lc.rtl)
+		lc.v.restoreDeferWindow(prevDef)
+		return
+	}
+	lc.v.layoutNodeAt(ch, px, py, max(w, 0), max(h, 0), true, true, true, lc.rtl)
 }
 
 // VisibleRect returns this container's local clipped visible rectangle against the

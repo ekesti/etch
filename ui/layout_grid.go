@@ -520,7 +520,10 @@ func (v *Root) solveGrid(parent NodeID, rtl bool, insets Edge, innerW, innerH fl
 			} else if szH.Kind() == SizeFill {
 				rowHAvail = 0
 			}
+			prevDef := v.saveDeferWindow()
+			v.deferClipActive = false
 			v.layoutNodeAt(it.id, 0, 0, spanW, rowHAvail, fillW, forceRowH, false, rtl)
+			v.restoreDeferWindow(prevDef)
 			cr := v.box(it.id).Rect
 			cw, chSz = cr[2], cr[3]
 			cBase = v.nodeBaseline(it.id)
@@ -623,7 +626,18 @@ func (v *Root) solveGrid(parent NodeID, rtl bool, insets Edge, innerW, innerH fl
 		fillH := szH.Kind() == SizeFill || (axV == AlignStretch && szH.Kind() == SizeAuto)
 		cr := v.box(it.id).Rect
 		if (fillH && cr[3] != spanH) || (fillW && cr[2] != spanW) {
-			v.layoutNodeAt(it.id, cellX, cellY, spanW, spanH, fillW, fillH, false, rtl)
+			if v.deferClipActive {
+				prevDef := v.saveDeferWindow()
+				if (fillW || axH == AlignStart) && (fillH || axV == AlignStart) {
+					v.shiftDeferWindow(cellX, cellY)
+				} else {
+					v.deferClipActive = false
+				}
+				v.layoutNodeAt(it.id, cellX, cellY, spanW, spanH, fillW, fillH, false, rtl)
+				v.restoreDeferWindow(prevDef)
+			} else {
+				v.layoutNodeAt(it.id, cellX, cellY, spanW, spanH, fillW, fillH, false, rtl)
+			}
 			cr = v.box(it.id).Rect
 		}
 

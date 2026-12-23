@@ -728,15 +728,43 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 			v.enc.TagDevItemRange(itemStartNode, uint64(id))
 			itemStartNode = v.enc.ItemCount()
 		}
-		var txtSkipped bool
-		textItemStart, textItemEnd, txtSkipped = v.emitTextNode(id, ws, box, st, vis, childHasClip, childClip)
+		var hasDefaultFgSlots, txtSkipped bool
+		textItemStart, textItemEnd, hasDefaultFgSlots, txtSkipped = v.emitTextNode(id, ws, box, st, vis, in, noHit, childHasClip, childClip)
 		if ws.devOn && v.enc.ItemCount() < itemStartNode {
 			itemStartNode = 0
 		}
 		if txtSkipped {
 			skipped = true
 		}
-		if textItemEnd > textItemStart {
+		if hasDefaultFgSlots {
+			slots := v.textDefaultFgSlots
+			if len(slots) > 0 {
+				if cb, ok := v.colorBinds[id]; ok && cb.fg.exprHandle() != 0 {
+					if ch, fromC, toC, mixOklab, okCh := v.resolveColorChannelSpace(cb.fg, &v.ctx); okCh {
+						for _, slot := range slots {
+							v.enc.BindChannel(rt.ChannelBind{TargetKind: rt.TargetParamColor, Channel: ch, ItemSlot: slot, FromColor: fromC, ToColor: toC, MixOklab: mixOklab, Bounds: rect})
+						}
+					}
+				}
+				if !noHit && in != nil && in.hasInteractive {
+					hasInterFg := in.interactive.Hover.mask&styleFg != 0 || in.interactive.Press.mask&styleFg != 0 || in.interactive.Focus.mask&styleFg != 0
+					if hasInterFg {
+						baseFg := resolveFgRGBA(vis)
+						v.bindInteractiveFgSlots(id, hdr.Gen, slots, baseFg, rect, in.interactive)
+					}
+				}
+				// Narrow AnimFlagFg range to default-colored slots only when contiguous,
+				// preventing AnimFlagFg from overwriting explicit RichText span colors.
+				first, last := slots[0], slots[len(slots)-1]
+				if int(last-first+1) == len(slots) {
+					textItemStart, textItemEnd = first, last+1
+				} else {
+					textItemStart, textItemEnd = 0, 0
+				}
+			} else {
+				textItemStart, textItemEnd = 0, 0
+			}
+		} else if textItemEnd > textItemStart {
 			if cb, ok := v.colorBinds[id]; ok && cb.fg.exprHandle() != 0 {
 				if ch, fromC, toC, mixOklab, okCh := v.resolveColorChannelSpace(cb.fg, &v.ctx); okCh {
 					for slot := textItemStart; slot < textItemEnd; slot++ {
@@ -937,7 +965,10 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 					}
 					wOv, wTrig := win.effOverscan, win.triggerPx
 					if wOv <= 0 {
-						vpM, _ := axisSplit(win.horizontal, box.Rect[2], box.Rect[3])
+						vpM := v.scrollViewportContentSize(id, win.horizontal)
+						if vpM <= 0 {
+							vpM, _ = axisSplit(win.horizontal, box.Rect[2], box.Rect[3])
+						}
 						wOv, wTrig, _ = forWindowPrefetchPolicy(win.overscan, vpM)
 					}
 					if winOv == 0 || wOv < winOv {
@@ -1437,6 +1468,25 @@ func (v *Root) bindInteractiveFg(id NodeID, gen uint32, startSlot, endSlot uint3
 		}
 		toFg := st.fg.Premul()
 		for slot := startSlot; slot < endSlot; slot++ {
+			v.enc.BindChannel(makeInteractiveBind(rt.ChannelBind{
+				TargetKind: rt.TargetParamColor, ItemSlot: slot,
+				NodeID: uint64(id), NodeGen: gen,
+				FromColor: baseFg, ToColor: toFg, Bounds: bounds,
+			}, mask, st, spec.Spring))
+		}
+	}
+	emit(rt.EventHover, spec.Hover)
+	emit(rt.EventPress, spec.Press)
+	emit(rt.EventFocusVisible, spec.Focus)
+}
+
+func (v *Root) bindInteractiveFgSlots(id NodeID, gen uint32, slots []uint32, baseFg [4]float32, bounds geom.RectF, spec Interactive) {
+	emit := func(mask rt.EventMask, st Visual) {
+		if st.mask&styleFg == 0 {
+			return
+		}
+		toFg := st.fg.Premul()
+		for _, slot := range slots {
 			v.enc.BindChannel(makeInteractiveBind(rt.ChannelBind{
 				TargetKind: rt.TargetParamColor, ItemSlot: slot,
 				NodeID: uint64(id), NodeGen: gen,

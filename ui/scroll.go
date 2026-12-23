@@ -3,6 +3,7 @@ package ui
 import (
 	"cmp"
 	"sync"
+	"sync/atomic"
 
 	"ekesti.dev/etch/internal/rt"
 	"ekesti.dev/etch/motion"
@@ -27,6 +28,7 @@ type ScrollState struct {
 	contentW, contentH           float32
 	viewportW, viewportH         float32
 	pendPos, pendDelta, pendAnim bool
+	hasPend                      atomic.Bool
 	pendP, pendD                 [2]float32
 	pendSpec                     SpringSpec
 }
@@ -73,6 +75,9 @@ func (s *ScrollState) releaseLocked() {
 		}
 	}
 	s.v, s.ch, s.normCh, s.progCh, s.max = nil, [2]rt.ChannelID{}, [2]rt.ChannelID{}, [2]rt.ChannelID{}, [2]float32{}
+	s.pendPos, s.pendDelta, s.pendAnim = false, false, false
+	s.pendP, s.pendD, s.pendSpec = [2]float32{}, [2]float32{}, SpringSpec{}
+	s.hasPend.Store(false)
 }
 
 func (s *ScrollState) Dispose() {
@@ -204,6 +209,7 @@ func (s *ScrollState) move(x, y float32, delta, animate bool, spec SpringSpec, w
 			s.pendPos, s.pendAnim, s.pendP, s.pendSpec = true, animate, [2]float32{max(x, 0), max(y, 0)}, spec
 			s.pendDelta, s.pendD = false, [2]float32{}
 		}
+		s.hasPend.Store(true)
 		if wake && s.v != nil {
 			s.v.markLayoutDirty()
 		}
@@ -271,16 +277,12 @@ func ensureScrollNodeChannelsOnly(v *Root, sn *scrollNodeState, axes ScrollAxes)
 		st.mu.Lock()
 		st.axes = axes
 		if axes&ScrollHorizontal != 0 {
-			if !sn.chX.Valid() {
-				sn.chX = st.ch[0]
-			}
+			sn.chX = st.ch[0]
 		} else {
 			sn.chX = 0
 		}
 		if axes&ScrollVertical != 0 {
-			if !sn.chY.Valid() {
-				sn.chY = st.ch[1]
-			}
+			sn.chY = st.ch[1]
 		} else {
 			sn.chY = 0
 		}
@@ -365,6 +367,7 @@ func updateScrollBounds(v *Root, id NodeID, contentW, contentH, vpW, vpH float32
 	st.contentW, st.contentH, st.viewportW, st.viewportH = contentW, contentH, vpW, vpH
 	hasPos, hasAnim, p, pSpec, hasDlt, d := st.pendPos, st.pendAnim, st.pendP, st.pendSpec, st.pendDelta, st.pendD
 	st.pendPos, st.pendAnim, st.pendDelta, st.pendD, st.pendSpec = false, false, false, [2]float32{}, SpringSpec{}
+	st.hasPend.Store(false)
 	hasProg := st.progCh[0].Valid() || st.progCh[1].Valid()
 	st.mu.Unlock()
 	if hasProg {
@@ -523,7 +526,7 @@ func (v *Root) execScrollIntoViewID(tid NodeID, opts ScrollIntoOpts) {
 		}
 		if p := v.hdr(cur).Parent; p != 0 && int(p) < v.nodeLen() && v.sty(p).HasScroll && v.scrolls[p] != nil {
 			sn := v.scrolls[p]
-			sx, sy := v.nodeScrollOffset(p)
+			sx, sy := v.scrollOffsetForLayout(p)
 			pb := v.box(p)
 			offs, vp, cw := [2]float32{sx, sy}, [2]float32{pb.Rect[2], pb.Rect[3]}, [2]float32{max(pb.ContentW, pb.Rect[2]), max(pb.ContentH, pb.Rect[3])}
 			var chs [2]rt.ChannelID
@@ -531,6 +534,7 @@ func (v *Root) execScrollIntoViewID(tid NodeID, opts ScrollIntoOpts) {
 			if needScroll {
 				chs[0], chs[1] = ensureScrollChannels(v, p, sn)
 			}
+			scrolled := false
 			for a := range 2 {
 				if chs[a].Valid() && vp[a] > 0 {
 					nxt := offs[a]
@@ -548,11 +552,22 @@ func (v *Root) execScrollIntoViewID(tid NodeID, opts ScrollIntoOpts) {
 							v.surf.AnimateChannel(chs[a], nxt, rt.AnimSpec{Kind: rt.ChanSpring, Spring: sp})
 						} else {
 							v.surf.SetChannel(chs[a], nxt)
+							if sn.state != nil {
+								sn.state.mu.Lock()
+								sn.state.offset[a] = nxt
+								sn.state.mu.Unlock()
+							}
 						}
 						offs[a] = nxt
+						scrolled = true
 					}
 				}
 				r0[a], r1[a] = r0[a]-offs[a], r1[a]-offs[a]
+			}
+			if scrolled && (sn.hasDeferred || len(sn.forWindows) > 0 || v.hasDeferredScroll.Load()) {
+				v.markNodeDirty(p, nodeDirtyLayout)
+				v.nonScopeLayoutDirty = true
+				v.markLayoutDirty()
 			}
 		}
 	}

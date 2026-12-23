@@ -25,10 +25,10 @@ func (v *Root) textContentOrigin(id NodeID, box *layoutBox, st *layoutStyle, vis
 	return ox, oy, insets
 }
 
-func (v *Root) emitTextNode(id NodeID, ws *emitWalkState, box *layoutBox, st *layoutStyle, vis *visualFacet, hasClip bool, clip geom.RectF) (firstItem, endItem uint32, skipped bool) {
+func (v *Root) emitTextNode(id NodeID, ws *emitWalkState, box *layoutBox, st *layoutStyle, vis *visualFacet, in *interactNodeState, noHit, hasClip bool, clip geom.RectF) (firstItem, endItem uint32, hasDefaultFgSlots, skipped bool) {
 	tx := v.nodeText(id)
 	if tx == nil {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 	col := resolveFgRGBA(vis)
 	var scale float32
@@ -37,22 +37,33 @@ func (v *Root) emitTextNode(id NodeID, ws *emitWalkState, box *layoutBox, st *la
 	}
 	ox, oy, insets := v.textContentOrigin(id, box, st, vis, scale)
 	contentW := max(box.Rect[2]-insets.Left-insets.Right, 0)
-	if tx.src != nil && tx.doc == nil && v.textSys != nil && len(tx.spans) == 0 && effectiveMaxLines(tx.opts) == 0 {
-		v.ensureDocLayout(tx, contentW, v.effectiveDir(id) == DirRTL)
+	rtl := v.effectiveDir(id) == DirRTL
+	wantW := contentW
+	if tx.hasArrangedW {
+		wantW = tx.arrangedW
+	} else if textWidthInsensitive(tx, rtl) {
+		wantW = 0
+	}
+	if tx.src != nil && v.textSys != nil && len(tx.spans) == 0 && effectiveMaxLines(tx.opts) == 0 {
+		if tx.doc == nil || tx.dirty || tx.doc.Source() != tx.src ||
+			tx.src.Version() != tx.doc.Version() ||
+			math.Abs(float64(tx.doc.Params().Width-wantW)) > 1e-3 {
+			v.ensureDocLayout(tx, wantW, rtl)
+		}
 	}
 	if tx.doc != nil {
-		itemStart := uint32(v.enc.ItemCount())
-		sk := v.emitDocTextLayout(id, ws, tx, tx.doc, ox, oy, contentW, col, hasClip, clip)
-		return itemStart, uint32(v.enc.ItemCount()), sk
+		itemStart, itemEnd, sk := v.emitDocTextLayout(id, ws, tx, tx.doc, vis, in, noHit, ox, oy, contentW, col, hasClip, clip)
+		return itemStart, itemEnd, false, sk
 	}
 	if tx.str == "" {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
-	if tx.layout == nil && v.textSys != nil {
-		tx.layout = v.textSys.LayoutFrom(nil, v.textParamsForRTL(tx, contentW, v.effectiveDir(id) == DirRTL))
+	if v.textSys != nil && (tx.layout == nil || tx.dirty || math.Abs(float64(tx.layout.Params.Width-wantW)) > 1e-3) {
+		tx.layout = v.textSys.LayoutFrom(tx.layout, v.textParamsForRTL(tx, wantW, rtl))
+		tx.dirty = false
 	}
 	if tx.layout == nil {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 	if tx.hasSel && tx.selEnd > tx.selStart {
 		sc := tx.selColor
@@ -67,31 +78,23 @@ func (v *Root) emitTextNode(id NodeID, ws *emitWalkState, box *layoutBox, st *la
 		}
 	}
 	if len(tx.spans) > 0 {
-		return v.emitRichTextLayout(tx, ox, oy, col, hasClip, clip, ws.dynamicScaleDepth > 0)
+		s, e, sk := v.emitRichTextLayout(tx, ox, oy, col, hasClip, clip, ws.dynamicScaleDepth > 0)
+		return s, e, true, sk
 	}
 	itemStart := uint32(v.enc.ItemCount())
 	sk := v.emitShapedTextLayout(tx.layout, ox, oy, col, hasClip, clip, ws.dynamicScaleDepth > 0)
-	return itemStart, uint32(v.enc.ItemCount()), sk
+	return itemStart, uint32(v.enc.ItemCount()), false, sk
 }
 
 const nearUnitRasterScaleThreshold float32 = 1.2
 
-func (v *Root) resolveGlyphRenderMode(fontSize float32, inDynScale bool) (surfScale, rasterScale float32, vectorMode bool) {
-	surfScale = float32(1)
+func resolveGlyphRenderModeFor(fontSize, surfScale float32, hasXF bool, curXF scene.TransformGPU, inDynScale bool) (rasterScale float32, vectorMode bool) {
+	if surfScale <= 0 {
+		surfScale = 1
+	}
 	xfScale := float32(1)
-	var curXF scene.TransformGPU
-	hasXF := false
-	if v.enc != nil {
-		if s := v.enc.Scale(); s > 0 {
-			surfScale = s
-		}
-		if xf, ok := v.enc.TransformAt(v.enc.CurrentTransform()); ok {
-			curXF = xf
-			hasXF = true
-			if curXF.InvScaleMax > 1e-4 {
-				xfScale = 1.0 / curXF.InvScaleMax
-			}
-		}
+	if hasXF && curXF.InvScaleMax > 1e-4 {
+		xfScale = 1.0 / curXF.InvScaleMax
 	}
 	rasterScale = surfScale
 	// Keep atlas rasterScale fixed at surfScale during downscale and subtle near-unit
@@ -106,7 +109,81 @@ func (v *Root) resolveGlyphRenderMode(fontSize float32, inDynScale bool) (surfSc
 	}
 	effDIPSize := fontSize * xfScale
 	vectorMode = inDynScale || (hasXF && (curXF.IsAxisAligned == 0 || curXF.IsPersp != 0)) || effDIPSize >= 64
+	return rasterScale, vectorMode
+}
+
+func (v *Root) resolveGlyphRenderMode(fontSize float32, inDynScale bool) (surfScale, rasterScale float32, vectorMode bool) {
+	surfScale = float32(1)
+	var curXF scene.TransformGPU
+	hasXF := false
+	if v.enc != nil {
+		if s := v.enc.Scale(); s > 0 {
+			surfScale = s
+		}
+		if curXFIdx := v.enc.CurrentTransform(); curXFIdx != 0 {
+			if xf, ok := v.enc.TransformAt(curXFIdx); ok {
+				curXF = xf
+				hasXF = true
+			}
+		}
+	}
+	rasterScale, vectorMode = resolveGlyphRenderModeFor(fontSize, surfScale, hasXF, curXF, inDynScale)
 	return surfScale, rasterScale, vectorMode
+}
+
+func (v *Root) nodeHasDynamicFg(id NodeID, vis *visualFacet, in *interactNodeState, noHit bool) bool {
+	if cb, ok := v.colorBinds[id]; ok && cb.fg.exprHandle() != 0 {
+		return true
+	}
+	if !noHit && in != nil && in.hasInteractive &&
+		(in.interactive.Hover.mask&styleFg != 0 || in.interactive.Press.mask&styleFg != 0 || in.interactive.Focus.mask&styleFg != 0) {
+		return true
+	}
+	if vis.HasAnim {
+		if an, ok := v.anims[id]; ok && an.flags&rt.AnimFlagFg != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *Root) canUseDocBands(
+	id NodeID, tx *textNodeState, vis *visualFacet, in *interactNodeState,
+	inLayerSpan, accessOn, noHit bool,
+	surfScale float32, hasXF bool, curXF scene.TransformGPU, inDynScale bool,
+) bool {
+	if tx == nil || tx.doc == nil || v.textSys == nil || inLayerSpan || accessOn {
+		return false
+	}
+	if tx.doc.ParagraphCount() == 0 {
+		return false
+	}
+	if tx.hasSel && tx.selEnd > tx.selStart {
+		return false
+	}
+	if v.nodeHasDynamicFg(id, vis, in, noHit) {
+		return false
+	}
+	_, vectorMode := resolveGlyphRenderModeFor(tx.doc.Params().Style.Size, surfScale, hasXF, curXF, inDynScale)
+	return !vectorMode
+}
+
+func (v *Root) retireDocBands(tx *textNodeState, ws *emitWalkState) {
+	if tx == nil || len(tx.docBands) == 0 {
+		return
+	}
+	retiredAny := false
+	for i := range tx.docBands {
+		if sid := tx.docBands[i].segID; sid != 0 {
+			ws.txn.Deletes = append(ws.txn.Deletes, sid)
+			retiredAny = true
+		}
+	}
+	tx.docBands = tx.docBands[:0]
+	tx.docActiveFirst, tx.docActiveLast = 0, 0
+	if retiredAny && !ws.txn.FullDamage {
+		ws.txn.FullDamage = true
+	}
 }
 
 func (v *Root) cachedGlyphPath(f *text.Font, gid uint32) []text.PathSeg {
@@ -325,6 +402,7 @@ func (v *Root) emitRichTextLayout(tx *textNodeState, ox, oy float32, defaultCol 
 	}
 
 	firstItem = uint32(v.enc.ItemCount())
+	v.textDefaultFgSlots = v.textDefaultFgSlots[:0]
 	surfScale, rasterScale, vectorMode := v.resolveGlyphRenderMode(layout.Params.Style.Size, inDynScale)
 
 	spanForCluster := func(cl int) int {
@@ -335,11 +413,11 @@ func (v *Root) emitRichTextLayout(tx *textNodeState, ox, oy float32, defaultCol 
 		}
 		return -1
 	}
-	spanColor := func(si int) [4]float32 {
+	spanColor := func(si int) ([4]float32, bool) {
 		if si >= 0 && !tx.spans[si].Color.IsZero() {
-			return tx.spans[si].Color.Premul()
+			return tx.spans[si].Color.Premul(), false
 		}
-		return defaultCol
+		return defaultCol, true
 	}
 
 	l0, l1 := 0, len(layout.Lines)
@@ -362,6 +440,21 @@ func (v *Root) emitRichTextLayout(tx *textNodeState, ox, oy float32, defaultCol 
 		hasRun := false
 		var runCol [4]float32
 		var runShade uint8
+		var runIsDefault bool
+		flushRichRun := func() {
+			before := uint32(v.enc.ItemCount())
+			if len(buf) > 0 {
+				v.enc.EmitGlyphRun(buf, ox, oy, runCol, 0, scene.BucketUnified)
+				buf = buf[:0]
+			}
+			v.flushGlyphCurveCmdsAt(ox, oy, runCol)
+			if runIsDefault {
+				after := uint32(v.enc.ItemCount())
+				for s := before; s < after; s++ {
+					v.textDefaultFgSlots = append(v.textDefaultFgSlots, s)
+				}
+			}
+		}
 		textbridge.Lock(v.textSys)
 		for li := l0; li < l1; li++ {
 			line := &layout.Lines[li]
@@ -370,20 +463,16 @@ func (v *Root) emitRichTextLayout(tx *textNodeState, ox, oy float32, defaultCol 
 				if g.Object || g.Font == nil {
 					continue
 				}
-				sc := spanColor(spanForCluster(line.GlyphCluster(g)))
+				sc, isDef := spanColor(spanForCluster(line.GlyphCluster(g)))
 				if !hasRun {
-					runCol, runShade, hasRun = sc, textShadeForColor(sc), true
-				} else if sc != runCol {
+					runCol, runShade, runIsDefault, hasRun = sc, textShadeForColor(sc), isDef, true
+				} else if sc != runCol || isDef != runIsDefault {
 					if len(buf) > 0 || len(v.glyphCurveCmds) > 0 {
 						textbridge.Unlock(v.textSys)
-						if len(buf) > 0 {
-							v.enc.EmitGlyphRun(buf, ox, oy, runCol, 0, scene.BucketUnified)
-							buf = buf[:0]
-						}
-						v.flushGlyphCurveCmdsAt(ox, oy, runCol)
+						flushRichRun()
 						textbridge.Lock(v.textSys)
 					}
-					runCol, runShade = sc, textShadeForColor(sc)
+					runCol, runShade, runIsDefault = sc, textShadeForColor(sc), isDef
 				}
 				if vectorMode {
 					if segs := v.cachedGlyphPath(g.Font, g.ID); len(segs) > 0 {
@@ -395,18 +484,17 @@ func (v *Root) emitRichTextLayout(tx *textNodeState, ox, oy float32, defaultCol 
 			}
 		}
 		textbridge.Unlock(v.textSys)
-		v.glyphInputScratch = buf
-		if len(buf) > 0 {
-			v.enc.EmitGlyphRun(buf, ox, oy, runCol, 0, scene.BucketUnified)
+		if len(buf) > 0 || len(v.glyphCurveCmds) > 0 {
+			flushRichRun()
 		}
-		v.flushGlyphCurveCmdsAt(ox, oy, runCol)
+		v.glyphInputScratch = buf
 
 		// Pass 3: emit underline / strikethrough strokes per span per line.
 		for si, sp := range tx.spans {
 			if (!sp.Underline && !sp.Strikethrough) || spanRanges[si][1] <= spanRanges[si][0] {
 				continue
 			}
-			sc := spanColor(si)
+			sc, isDef := spanColor(si)
 			sStart, sEnd := spanRanges[si][0], spanRanges[si][1]
 			for li := l0; li < l1; li++ {
 				line := &layout.Lines[li]
@@ -423,6 +511,7 @@ func (v *Root) emitRichTextLayout(tx *textNodeState, ox, oy float32, defaultCol 
 				if gFirst < 0 {
 					continue
 				}
+				beforeDec := uint32(v.enc.ItemCount())
 				if sp.Underline {
 					for _, st := range v.textSys.Decorate(layout, li, gFirst, gLast, ox, oy, surfScale, text.Underline, text.LineStyle{}) {
 						v.enc.FillRect(geom.RectF{X: float64(st.X0 / surfScale), Y: float64(st.Top / surfScale), W: float64((st.X1 - st.X0) / surfScale), H: float64(max(st.Bottom-st.Top, 1) / surfScale)}, [4]float32{}, sc, 0, scene.KindRect, scene.BucketUnified)
@@ -431,6 +520,12 @@ func (v *Root) emitRichTextLayout(tx *textNodeState, ox, oy float32, defaultCol 
 				if sp.Strikethrough {
 					for _, st := range v.textSys.Decorate(layout, li, gFirst, gLast, ox, oy, surfScale, text.Strikethrough, text.LineStyle{}) {
 						v.enc.FillRect(geom.RectF{X: float64(st.X0 / surfScale), Y: float64(st.Top / surfScale), W: float64((st.X1 - st.X0) / surfScale), H: float64(max(st.Bottom-st.Top, 1) / surfScale)}, [4]float32{}, sc, 0, scene.KindRect, scene.BucketUnified)
+					}
+				}
+				if isDef {
+					afterDec := uint32(v.enc.ItemCount())
+					for s := beforeDec; s < afterDec; s++ {
+						v.textDefaultFgSlots = append(v.textDefaultFgSlots, s)
 					}
 				}
 			}
@@ -448,9 +543,9 @@ func (v *Root) emitDocTextInline(dl *text.DocLayout, y0, y1, ox, oy float32, col
 	v.emitDocLines(lines, dl.Params().Style.Size, ox, oy, col, inDynScale)
 }
 
-func (v *Root) emitDocTextLayout(id NodeID, ws *emitWalkState, tx *textNodeState, dl *text.DocLayout, ox, oy, width float32, col [4]float32, hasClip bool, clip geom.RectF) (skipped bool) {
+func (v *Root) emitDocTextLayout(id NodeID, ws *emitWalkState, tx *textNodeState, dl *text.DocLayout, vis *visualFacet, in *interactNodeState, noHit bool, ox, oy, width float32, col [4]float32, hasClip bool, clip geom.RectF) (firstItem, endItem uint32, skipped bool) {
 	if dl == nil || v.textSys == nil {
-		return false
+		return 0, 0, false
 	}
 	totalH := dl.TotalHeight()
 	y0, y1 := float32(0), totalH
@@ -461,28 +556,54 @@ func (v *Root) emitDocTextLayout(id NodeID, ws *emitWalkState, tx *textNodeState
 			skipped = true
 		}
 		if y1 <= y0 {
-			return skipped
+			return 0, 0, skipped
 		}
 	}
 	dl.EnsureWindow(y0, y1)
 	scale := max(ws.scale, 1)
 	inDynScale := ws.dynamicScaleDepth > 0
-
-	totalP := dl.ParagraphCount()
-	_, _, vectorMode := v.resolveGlyphRenderMode(dl.Params().Style.Size, inDynScale)
-	// Fallback to inline emit when inside a LayerOp span, Accessibility active, vector mode, nil tx, or empty.
-	if tx == nil || v.enc.CurrentSpan() != 0 || ws.accessOn || totalP == 0 || vectorMode {
-		v.emitDocTextInline(dl, y0, y1, ox, oy, col, inDynScale)
-		return skipped
+	var curXF scene.TransformGPU
+	hasXF := false
+	surfScale := scale
+	if v.enc != nil {
+		if s := v.enc.Scale(); s > 0 {
+			surfScale = s
+		}
+		if curXFIdx := v.enc.CurrentTransform(); curXFIdx != 0 {
+			if xf, ok := v.enc.TransformAt(curXFIdx); ok {
+				curXF = xf
+				hasXF = true
+			}
+		}
 	}
 
+	if !v.canUseDocBands(id, tx, vis, in, v.enc.CurrentSpan() != 0, ws.accessOn, noHit, surfScale, hasXF, curXF, inDynScale) {
+		v.retireDocBands(tx, ws)
+		if tx != nil && tx.hasSel && tx.selEnd > tx.selStart {
+			sc := tx.selColor
+			if sc.IsZero() {
+				sc = defaultSelectionColor
+			}
+			selCol := sc.Premul()
+			rects := dl.AppendSelection(v.selRectScratch[:0], tx.selStart, tx.selEnd, y0, y1)
+			v.selRectScratch = rects
+			for _, sr := range rects {
+				v.enc.FillRect(geom.RectF{X: float64(ox + sr.X), Y: float64(oy + sr.Y), W: float64(sr.W), H: float64(sr.H)}, [4]float32{}, selCol, 0, scene.KindRect, scene.BucketUnified)
+			}
+		}
+		itemStart := uint32(v.enc.ItemCount())
+		v.emitDocTextInline(dl, y0, y1, ox, oy, col, inDynScale)
+		return itemStart, uint32(v.enc.ItemCount()), skipped
+	}
+
+	totalP := dl.ParagraphCount()
 	pFirst := dl.ParagraphAtY(y0)
 	pLast := pFirst
 	for pLast < totalP && dl.ParagraphY(pLast) <= y1 {
 		pLast++
 	}
 	if pLast <= pFirst {
-		return skipped
+		return 0, 0, skipped
 	}
 	firstBand := pFirst / docBandSize
 	lastBand := (pLast - 1) / docBandSize
@@ -551,6 +672,7 @@ func (v *Root) emitDocTextLayout(id NodeID, ws *emitWalkState, tx *textNodeState
 				bc.segID = 0
 			}
 			bc.valid = false
+			bc.bandHash = 0
 			v.flushChrome(ws, false)
 			continue
 		}
@@ -558,7 +680,7 @@ func (v *Root) emitDocTextLayout(id NodeID, ws *emitWalkState, tx *textNodeState
 		ws.txn.Order = append(ws.txn.Order, rt.OrderEntry{ID: bc.segID, BaseXF: scCtx.xfIdx, BaseClip: scCtx.clipIdx})
 	}
 	v.enc.ResetOpenSegmentBase()
-	return skipped
+	return 0, 0, skipped
 }
 
 func (v *Root) emitShapedTextLayout(layout *text.Layout, ox, oy float32, col [4]float32, hasClip bool, clip geom.RectF, inDynScale bool) (skipped bool) {

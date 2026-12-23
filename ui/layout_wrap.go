@@ -86,7 +86,10 @@ func (v *Root) layoutWrap(parent NodeID, rtl bool, insets Edge, innerW, innerH f
 			it := &items[i]
 			prevRect := v.box(it.id).Rect
 			it.x, it.y = prevRect[0], prevRect[1]
+			prevDef := v.saveDeferWindow()
+			v.deferClipActive = false
 			v.layoutNodeAt(it.id, 0, 0, it.mainSize, innerH, true, false, false, rtl)
+			v.restoreDeferWindow(prevDef)
 			cr := v.box(it.id).Rect
 			it.mainSize, it.crossSz, it.baseline = cr[2], cr[3], v.nodeBaseline(it.id)
 			if it.baseline <= 0 {

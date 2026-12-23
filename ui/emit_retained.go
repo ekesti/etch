@@ -19,6 +19,7 @@ import (
 	"ekesti.dev/etch/gfx/text"
 	"ekesti.dev/etch/internal/gfx/textbridge"
 	"ekesti.dev/etch/internal/rt"
+	"ekesti.dev/etch/internal/rt/hit"
 )
 
 func (v *Root) invalidateAllRetainedSegments() {
@@ -127,6 +128,7 @@ func (v *Root) invalidateNodeRetainedSeg(id NodeID, ws *emitWalkState) {
 			tx.seg.valid = false
 			for j := range tx.docBands {
 				tx.docBands[j].valid = false
+				tx.docBands[j].bandHash = 0
 			}
 		}
 	case nodeBox:
@@ -376,7 +378,12 @@ func (v *Root) canEmitRetainedSeedsInPlace(scale float32, accessOn, devOn bool) 
 			}
 		case nodeText:
 			tx := v.nodeText(id)
-			if tx == nil || tx.doc == nil || len(tx.docBands) == 0 || tx.seg.ctx.scale != scale || tx.seg.devOn != devOn || tx.seg.ctx.clipXFInvalid() {
+			if tx == nil || len(tx.docBands) == 0 || tx.seg.ctx.scale != scale || tx.seg.devOn != devOn || tx.seg.ctx.clipXFInvalid() {
+				return false
+			}
+			in := v.nodeInteractIf(id)
+			noHit := tx.seg.ctx.inPassThrough || hdr.Flags&nodeFlagPassThroughSubtree != 0 || hdr.HitFlags&uint16(hit.FlagPassThrough) != 0
+			if !v.canUseDocBands(id, tx, vis, in, false, accessOn, noHit, scale, tx.seg.ctx.xfIdx != 0, tx.seg.ctx.parentXF, tx.seg.ctx.inDynamicScale) {
 				return false
 			}
 			col := resolveFgRGBA(vis)
@@ -457,7 +464,7 @@ func (v *Root) emitDirtyRetainedSeeds(ws *emitWalkState) bool {
 			v.childScopeCounter = 0
 			_, retained := v.emitScopeLeafSegment(id, ws, box, ss, &ss.seg.ctx, ss.segZ, true)
 			if !retained {
-				invalidateProcessed(idx)
+				invalidateProcessed(idx + 1)
 				return false
 			}
 
@@ -466,12 +473,16 @@ func (v *Root) emitDirtyRetainedSeeds(ws *emitWalkState) bool {
 			col := resolveFgRGBA(vis)
 			applyCtx(&tx.seg.ctx)
 			if tx.doc == nil || len(tx.docBands) == 0 {
-				invalidateProcessed(idx)
+				invalidateProcessed(idx + 1)
 				return false
 			}
 			_, _, insets := v.textContentOrigin(id, box, st, vis, ws.scale)
 			contentW := max(box.Rect[2]-insets.Left-insets.Right, 0)
-			dl, totalP, firstBand, lastBand, _ := v.docVisibleBands(tx)
+			dl, totalP, firstBand, lastBand, ok := v.docVisibleBands(tx)
+			if !ok {
+				invalidateProcessed(idx + 1)
+				return false
+			}
 			for b := firstBand; b <= lastBand; b++ {
 				pStart, pEnd := b*docBandSize, min((b+1)*docBandSize, totalP)
 				hash := docBandHash(dl, pStart, pEnd)
@@ -480,7 +491,7 @@ func (v *Root) emitDirtyRetainedSeeds(ws *emitWalkState) bool {
 					continue
 				}
 				if !v.emitDocBandSegment(ws.txn, id, dl, bc, pStart, pEnd, hash, tx.seg.absX, tx.seg.absY, contentW, ws.scale, col, ws.repackEpoch, tx.seg.ctx.inDynamicScale, true, ws.devOn) {
-					invalidateProcessed(idx)
+					invalidateProcessed(idx + 1)
 					return false
 				}
 			}
@@ -489,7 +500,7 @@ func (v *Root) emitDirtyRetainedSeeds(ws *emitWalkState) bool {
 			ds := v.draws[id]
 			applyCtx(&ds.seg.ctx)
 			if !v.emitDrawLeafSegment(ws.txn, id, hdr, box, vis, ds, true, ws.devOn) {
-				invalidateProcessed(idx)
+				invalidateProcessed(idx + 1)
 				return false
 			}
 		}

@@ -235,8 +235,8 @@ type textNodeState struct {
 	docBands       []docBandCache
 	seg            retainedSeg
 	segCol         [4]float32
-	segLayout      *text.Layout
-	segW           float32
+	arrangedW      float32
+	hasArrangedW   bool
 	docClipped     bool
 	spans          []TextSpan
 	selectable     bool
@@ -361,7 +361,7 @@ type scopeSlot struct {
 	alive           bool
 	dirty           bool
 	forDeferred     bool
-	forMeasured     bool
+	forState        uint8
 	unmounting      bool
 	readsViewport   bool
 	readsScale      bool

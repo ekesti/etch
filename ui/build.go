@@ -97,6 +97,7 @@ func (v *Root) buildDirty() {
 			if !ss.alive || !ss.dirty || !ss.hasBuilder() || ss.node == 0 {
 				continue
 			}
+			wasDeferredLayout := ss.node != 0 && v.hdr(ss.node).Flags&nodeFlagDeferredLayout != 0
 			baseDepth := len(v.ctx.ctxStack)
 			v.ctx.ctxStack = append(v.ctx.ctxStack, ss.inheritedCtx...)
 			if len(ss.inheritedCtx) > 0 {
@@ -108,6 +109,7 @@ func (v *Root) buildDirty() {
 			if len(ss.inheritedCtx) > 0 {
 				v.ctx.syncEnvCache()
 			}
+			v.onStandaloneForScopeRebuilt(scID, wasDeferredLayout)
 		}
 	}
 	v.syncPortalStack()

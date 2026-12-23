@@ -30,8 +30,14 @@ func (v *Root) layoutAll() {
 	tsChanged := ts != v.lastTextScale
 
 	for sid, sn := range v.scrolls {
-		if v.nodeAlive(sid) && v.scrollOverscanDirty(sid, sn) {
+		if !v.nodeAlive(sid) {
+			continue
+		}
+		if v.scrollOverscanDirty(sid, sn) {
 			v.markNodeDirty(sid, nodeDirtyLayout)
+		} else if sn != nil && sn.state != nil && sn.state.hasPend.Load() {
+			v.markNodeDirty(sid, nodeDirtyLayout)
+			v.nonScopeLayoutDirty = true
 		}
 	}
 
@@ -111,9 +117,17 @@ func (v *Root) clearDirtyCaches(id NodeID) {
 
 func (v *Root) invalidateTextCaches() {
 	for i := 1; i < v.nodeLen(); i++ {
-		if id := NodeID(i); v.hdr(id).TextIdx != 0 {
-			v.textSlot(v.hdr(id).TextIdx).dirty = true
-			v.markNodeDirty(id, nodeDirtyLayout)
+		if id := NodeID(i); v.hdr(id).isAlive() && v.hdr(id).TextIdx != 0 {
+			tx := v.textSlot(v.hdr(id).TextIdx)
+			tx.dirty = true
+			tx.layout = nil
+			tx.doc = nil
+			tx.hasArrangedW = false
+			for j := range tx.docBands {
+				tx.docBands[j].valid = false
+				tx.docBands[j].bandHash = 0
+			}
+			v.markNodeDirty(id, nodeDirtyLayout|nodeDirtySubtreeEmit)
 		}
 	}
 }

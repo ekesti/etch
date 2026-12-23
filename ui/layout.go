@@ -3,8 +3,6 @@ package ui
 import (
 	"fmt"
 	"math"
-
-	"ekesti.dev/etch/gfx/text"
 )
 
 type layoutChildItem struct {
@@ -20,6 +18,7 @@ type layoutChildItem struct {
 	baseline float32
 	x, y     float32
 	frozen   bool
+	keepMain bool
 }
 
 const (
@@ -246,18 +245,27 @@ func (v *Root) layoutNodeAt(id NodeID, x, y, availW, availH float32, forceW, for
 			(c.arrFlags&memoRTL != 0) == rtl {
 			textSynced := true
 			if hdr.Kind == nodeText {
-				if tx := v.nodeText(id); tx != nil && tx.layout != nil {
+				if tx := v.nodeText(id); tx != nil {
 					var ins Edge
 					if hasInsets {
 						ins = v.nodeContentInsets(id, rtl)
 					}
 					wantW := max(v.box(id).Rect[2]-ins.Left-ins.Right, 0)
-					if tx.opts.NoWrap && tx.opts.Truncate == TruncateNone &&
-						((!rtl && tx.opts.Align == text.Start) || tx.opts.Align == text.Left) {
+					if tx.hasArrangedW {
+						wantW = tx.arrangedW
+					} else if textWidthInsensitive(tx, rtl) {
 						wantW = 0
 					}
-					if math.Abs(float64(tx.layout.Params.Width-wantW)) > 1e-3 {
-						textSynced = false
+					if tx.doc != nil {
+						if tx.dirty || tx.doc.Source() != tx.src ||
+							(tx.src != nil && tx.src.Version() != tx.doc.Version()) ||
+							math.Abs(float64(tx.doc.Params().Width-wantW)) > 1e-3 {
+							textSynced = false
+						}
+					} else if tx.layout != nil {
+						if tx.dirty || math.Abs(float64(tx.layout.Params.Width-wantW)) > 1e-3 {
+							textSynced = false
+						}
 					}
 				}
 			}
@@ -498,9 +506,22 @@ func (v *Root) layoutBoxOrStack(
 			ah, needFillPass2 = 0, true
 		}
 		markPos := !alignBox || chHdr.Flags&nodeFlagExplicitPos != 0
-		if v.deferClipActive && (insets.Top != 0 || insets.Left != 0) {
+		mayShiftAlign := false
+		if alignBox && !markPos {
+			axH, axV := mainAl, crossAl
+			if cst := v.sty(ch); cst.HasAlignSelf {
+				axH, axV = resolveAlign(cst.AlignSelf, mainAl), resolveAlign(cst.AlignSelf, crossAl)
+			}
+			axH = flipRTLAlign(axH, rtl)
+			mayShiftAlign = (!fillW && axH != AlignStart) || (!fillH && axV != AlignStart)
+		}
+		if v.deferClipActive && (mayShiftAlign || insets.Top != 0 || insets.Left != 0) {
 			prev := v.saveDeferWindow()
-			v.shiftDeferWindow(insets.Left, insets.Top)
+			if mayShiftAlign {
+				v.deferClipActive = false
+			} else {
+				v.shiftDeferWindow(insets.Left, insets.Top)
+			}
 			v.layoutNodeAt(ch, insets.Left, insets.Top, aw, ah, cfw, cfh, markPos, rtl)
 			v.restoreDeferWindow(prev)
 		} else {
@@ -537,7 +558,27 @@ func (v *Root) layoutBoxOrStack(
 			ch := boxItems[i].id
 			fillW, fillH := !scrollH && v.effectiveAxis(ch, 0).Kind() == SizeFill, !scrollV && v.effectiveAxis(ch, 1).Kind() == SizeFill
 			if (!wFixed && fillW) || (!hFixed && fillH) {
-				v.layoutNodeAt(ch, insets.Left, insets.Top, finInnerW, finInnerH, fillW, fillH, !boxItems[i].frozen, rtl)
+				mayShiftAlign := false
+				if boxItems[i].frozen {
+					axH, axV := mainAl, crossAl
+					if cst := v.sty(ch); cst.HasAlignSelf {
+						axH, axV = resolveAlign(cst.AlignSelf, mainAl), resolveAlign(cst.AlignSelf, crossAl)
+					}
+					axH = flipRTLAlign(axH, rtl)
+					mayShiftAlign = (!fillW && axH != AlignStart) || (!fillH && axV != AlignStart)
+				}
+				if v.deferClipActive && (mayShiftAlign || insets.Top != 0 || insets.Left != 0) {
+					prev := v.saveDeferWindow()
+					if mayShiftAlign {
+						v.deferClipActive = false
+					} else {
+						v.shiftDeferWindow(insets.Left, insets.Top)
+					}
+					v.layoutNodeAt(ch, insets.Left, insets.Top, finInnerW, finInnerH, fillW, fillH, !boxItems[i].frozen, rtl)
+					v.restoreDeferWindow(prev)
+				} else {
+					v.layoutNodeAt(ch, insets.Left, insets.Top, finInnerW, finInnerH, fillW, fillH, !boxItems[i].frozen, rtl)
+				}
 			}
 			if boxItems[i].frozen {
 				axH, axV := mainAl, crossAl
@@ -750,7 +791,7 @@ func (v *Root) effectiveShrinkWeight(id NodeID, horizontal bool) float32 {
 		return max(st.Shrink, 0)
 	}
 	if horizontal && v.hdr(id).Kind == nodeText {
-		if tx := v.nodeText(id); tx != nil && (tx.opts.Truncate != TruncateNone || (tx.opts.MaxLines > 0 && tx.opts.Ellipsis != "")) {
+		if tx := v.nodeText(id); tx != nil && (tx.opts.Truncate != TruncateNone || (tx.opts.MaxLines > 0 && (tx.opts.Ellipsis != "" || tx.opts.NoWrap))) {
 			return 1
 		}
 	}

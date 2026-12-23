@@ -35,16 +35,23 @@ func (v *Root) syncScrollLayoutExtents(id NodeID, contentW, contentH, vpW, vpH f
 		}
 		st.mu.Lock()
 		st.v, st.axes = v, axes
+		maxChanged := st.max[0] != maxX || st.max[1] != maxY
 		st.max[0], st.max[1] = maxX, maxY
 		st.contentW, st.contentH = contentW, contentH
 		st.viewportW, st.viewportH = vpW, vpH
+		hasProg := st.progCh[0].Valid() || st.progCh[1].Valid()
+		needNorm := hasProg && (maxChanged || !st.normCh[0].Valid() || !st.normCh[1].Valid())
 		hasPos, hasAnim, p, pSpec, hasDlt, d := st.pendPos, st.pendAnim, st.pendP, st.pendSpec, st.pendDelta, st.pendD
 		if len(v.ctx.buildFrames) == 0 && (sn.chX.Valid() || sn.chY.Valid() || v.surf == nil) {
 			st.pendPos, st.pendAnim, st.pendDelta, st.pendD, st.pendSpec = false, false, false, [2]float32{}, SpringSpec{}
+			st.hasPend.Store(false)
 		} else {
 			hasPos, hasDlt = false, false
 		}
 		st.mu.Unlock()
+		if needNorm {
+			st.ensureChannels(v, true)
+		}
 		if v.surf != nil {
 			if axes&ScrollHorizontal != 0 {
 				v.configureScrollChannel(sn.chX, maxX, vpW, sn.opts.SnapIntervalX, sn.opts.SnapPointsX, sn.opts)
@@ -256,8 +263,7 @@ func (v *Root) realizeDeferredAncestors(id NodeID) {
 		v.realizeDeferredForScope(hdr.OwnedScope)
 	}
 	r := v.box(topDef).Rect
-	v.hdr(topDef).Flags &^= nodeFlagDeferredLayout
-	v.hdr(topDef).Dirty |= nodeDirtyLayout
+	v.clearDeferredLayoutFlag(topDef)
 	v.layoutNodeAt(topDef, r[0], r[1], r[2], r[3], true, true, false, v.parentRTL(topDef))
 	v.updateNodeSubtreeAbsAndVisible(topDef, vpW, vpH)
 	v.restoreDeferWindow(prev)

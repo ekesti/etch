@@ -267,9 +267,17 @@ type ForOpts struct {
 	Virtualize ForVirtualizeMode
 }
 
+const (
+	forItemUnmeasured uint8 = iota
+	forItemMeasured         // visible item with measured extent in extents[i]
+	forItemSkipped          // collapsed or transparent-empty item: 0 extent, 0 gaps
+	forItemFloat            // effective float item: 0 extent, 0 gaps, sets hasFloat
+)
+
 type forFenwickNode struct {
 	sum    float64
 	unmeas int32
+	vis    int32
 }
 
 type forList struct {
@@ -284,6 +292,8 @@ type forList struct {
 	uniformExtent float32
 	measuredSum   float64
 	measuredCount int32
+	visibleCount  int32
+	floatCount    int32
 	lastGap       float32
 	baseMain      float32
 	startCross    float32
@@ -294,7 +304,7 @@ type forList struct {
 	extraRealized []int32
 	nodes         []NodeID
 	extents       []float32
-	measured      []bool
+	itemState     []uint8
 	bit           []forFenwickNode
 }
 
@@ -310,10 +320,12 @@ func (fl *forList) reset() {
 	fl.extraRealized = fl.extraRealized[:0]
 	fl.nodes = fl.nodes[:0]
 	fl.extents = fl.extents[:0]
-	fl.measured = fl.measured[:0]
+	fl.itemState = fl.itemState[:0]
 	fl.bit = fl.bit[:0]
 	fl.measuredSum = 0
 	fl.measuredCount = 0
+	fl.visibleCount = 0
+	fl.floatCount = 0
 }
 
 func (fl *forList) ensureLen(n int) {
@@ -327,10 +339,24 @@ func (fl *forList) ensureLen(n int) {
 	} else {
 		fl.extents = fl.extents[:n]
 	}
-	if cap(fl.measured) < n {
-		fl.measured = make([]bool, n)
+	if cap(fl.itemState) < n {
+		fl.itemState = make([]uint8, n)
 	} else {
-		fl.measured = fl.measured[:n]
+		fl.itemState = fl.itemState[:n]
+	}
+}
+
+func (fl *forList) isSkipped(idx int) bool {
+	if idx < 0 || idx >= len(fl.itemState) {
+		return false
+	}
+	st := fl.itemState[idx]
+	return st == forItemSkipped || st == forItemFloat
+}
+
+func (fl *forList) appendExtraRealized(idx int32) {
+	if !slices.Contains(fl.extraRealized, idx) {
+		fl.extraRealized = append(fl.extraRealized, idx)
 	}
 }
 
@@ -344,62 +370,109 @@ func (fl *forList) rebuildTree() {
 	}
 	fl.bit[0] = forFenwickNode{}
 	var mSum float64
-	var mCnt int32
+	var mCnt, visCnt, fCnt int32
 	for i := range n {
-		if fl.measured[i] {
+		switch fl.itemState[i] {
+		case forItemMeasured:
 			ext := float64(fl.extents[i])
-			fl.bit[i+1] = forFenwickNode{sum: ext, unmeas: 0}
+			fl.bit[i+1] = forFenwickNode{sum: ext, unmeas: 0, vis: 1}
 			mSum += ext
 			mCnt++
-		} else {
-			fl.bit[i+1] = forFenwickNode{sum: 0, unmeas: 1}
+			visCnt++
+		case forItemSkipped:
+			fl.bit[i+1] = forFenwickNode{}
+		case forItemFloat:
+			fl.bit[i+1] = forFenwickNode{}
+			fCnt++
+		default:
+			fl.bit[i+1] = forFenwickNode{sum: 0, unmeas: 1, vis: 1}
+			visCnt++
 		}
 	}
 	for i := 1; i <= n; i++ {
 		if j := i + (i & -i); j <= n {
 			fl.bit[j].sum += fl.bit[i].sum
 			fl.bit[j].unmeas += fl.bit[i].unmeas
+			fl.bit[j].vis += fl.bit[i].vis
 		}
 	}
 	fl.measuredSum = mSum
 	fl.measuredCount = mCnt
+	fl.visibleCount = visCnt
+	fl.floatCount = fCnt
 }
 
-func (fl *forList) setMeasured(idx int, ext float32) bool {
+func (fl *forList) setItemState(idx int, nextState uint8, ext float32) bool {
 	if idx < 0 || idx >= len(fl.nodes) {
 		return false
 	}
-	if ext < 0 {
+	if nextState == forItemMeasured {
+		if ext < 0 {
+			ext = 0
+		}
+	} else {
 		ext = 0
 	}
-	wasMeas := fl.measured[idx]
+	oldState := fl.itemState[idx]
 	oldExt := fl.extents[idx]
-	if wasMeas && oldExt == ext {
+	if oldState == nextState && oldExt == ext {
 		return false
 	}
-	var dSum float64
-	var dUnmeas int32
-	if wasMeas {
-		dSum = float64(ext) - float64(oldExt)
-	} else {
-		dSum = float64(ext)
-		dUnmeas = -1
-		fl.measuredCount++
+	var oldSum, newSum float64
+	var oldUnmeas, newUnmeas, oldVis, newVis int32
+	switch oldState {
+	case forItemUnmeasured:
+		oldUnmeas, oldVis = 1, 1
+	case forItemMeasured:
+		oldSum, oldVis = float64(oldExt), 1
+		fl.measuredSum -= oldSum
+		fl.measuredCount--
+	case forItemFloat:
+		fl.floatCount--
 	}
-	fl.measuredSum += dSum
+	switch nextState {
+	case forItemUnmeasured:
+		newUnmeas, newVis = 1, 1
+	case forItemMeasured:
+		newSum, newVis = float64(ext), 1
+		fl.measuredSum += newSum
+		fl.measuredCount++
+	case forItemFloat:
+		fl.floatCount++
+	}
+	dSum := newSum - oldSum
+	dUnmeas := newUnmeas - oldUnmeas
+	dVis := newVis - oldVis
+	fl.visibleCount += dVis
 	fl.extents[idx] = ext
-	fl.measured[idx] = true
+	fl.itemState[idx] = nextState
 	n := len(fl.nodes)
 	for i := idx + 1; i <= n; i += i & -i {
 		fl.bit[i].sum += dSum
 		fl.bit[i].unmeas += dUnmeas
+		fl.bit[i].vis += dVis
 	}
 	return true
 }
 
-func (fl *forList) prefixRaw(count int) (sum float64, unmeas int32) {
+func (fl *forList) setMeasured(idx int, ext float32) bool {
+	return fl.setItemState(idx, forItemMeasured, ext)
+}
+
+func (fl *forList) setSkipped(idx int, isFloat bool) bool {
+	if isFloat {
+		return fl.setItemState(idx, forItemFloat, 0)
+	}
+	return fl.setItemState(idx, forItemSkipped, 0)
+}
+
+func (fl *forList) clearMeasured(idx int) bool {
+	return fl.setItemState(idx, forItemUnmeasured, 0)
+}
+
+func (fl *forList) prefixRaw(count int) (sum float64, unmeas, vis int32) {
 	if count <= 0 {
-		return 0, 0
+		return 0, 0, 0
 	}
 	if count > len(fl.nodes) {
 		count = len(fl.nodes)
@@ -407,28 +480,33 @@ func (fl *forList) prefixRaw(count int) (sum float64, unmeas int32) {
 	for i := count; i > 0; i -= i & -i {
 		sum += fl.bit[i].sum
 		unmeas += fl.bit[i].unmeas
+		vis += fl.bit[i].vis
 	}
-	return sum, unmeas
+	return sum, unmeas, vis
 }
 
 func (fl *forList) itemExtent(idx int) float32 {
 	if idx < 0 || idx >= len(fl.nodes) {
 		return 0
 	}
-	if fl.measured[idx] {
+	switch fl.itemState[idx] {
+	case forItemMeasured:
 		return fl.extents[idx]
+	case forItemSkipped, forItemFloat:
+		return 0
+	default:
+		return fl.estExtent
 	}
-	return fl.estExtent
 }
 
 func (fl *forList) prefixOffset(idx int, gap float32) float32 {
 	if idx <= 0 {
 		return 0
 	}
-	sum, unmeas := fl.prefixRaw(idx)
+	sum, unmeas, vis := fl.prefixRaw(idx)
 	off := sum + float64(unmeas)*float64(fl.estExtent)
-	if gap > 0 {
-		off += float64(idx) * float64(gap)
+	if gap > 0 && vis > 0 {
+		off += float64(vis) * float64(gap)
 	}
 	return float32(off)
 }
@@ -438,10 +516,13 @@ func (fl *forList) totalExtent(gap float32) float32 {
 	if n == 0 {
 		return 0
 	}
-	sum, unmeas := fl.prefixRaw(n)
+	sum, unmeas, vis := fl.prefixRaw(n)
+	if vis <= 0 {
+		return 0
+	}
 	tot := sum + float64(unmeas)*float64(fl.estExtent)
-	if gap > 0 && n > 1 {
-		tot += float64(n-1) * float64(gap)
+	if gap > 0 && vis > 1 {
+		tot += float64(vis-1) * float64(gap)
 	}
 	return float32(tot)
 }
@@ -450,17 +531,19 @@ func (fl *forList) lowerBound(maxPow int, target, est, g float64) int {
 	n := len(fl.nodes)
 	pos := 0
 	var accSum float64
-	var accUnmeas int32
+	var accUnmeas, accVis int32
 	for bit := maxPow; bit > 0; bit >>= 1 {
 		nxt := pos + bit
 		if nxt <= n {
 			candSum := accSum + fl.bit[nxt].sum
 			candUnmeas := accUnmeas + fl.bit[nxt].unmeas
-			candOff := candSum + float64(candUnmeas)*est + float64(nxt)*g
+			candVis := accVis + fl.bit[nxt].vis
+			candOff := candSum + float64(candUnmeas)*est + float64(candVis)*g
 			if candOff <= target {
 				pos = nxt
 				accSum = candSum
 				accUnmeas = candUnmeas
+				accVis = candVis
 			}
 		}
 	}
@@ -560,10 +643,11 @@ func (v *Root) forScrollMetrics(parentNode, scrollNode NodeID, horizontal bool) 
 	if scrollNode != 0 {
 		ins := v.nodeContentInsets(scrollNode, false)
 		pad = [2]float32{ins.Left + ins.Right, ins.Top + ins.Bottom}
-		if r := v.box(scrollNode).Rect; r[2+mainIdx] > 0 {
-			vpMain = max(r[2+mainIdx]-pad[mainIdx], 1)
-		} else if stMain := axisSizeStyle(v.sty(scrollNode), mainIdx); stMain.Kind() == SizeFixed && stMain.Value() > 0 {
-			vpMain = max(stMain.Value()-pad[mainIdx], 1)
+		vpMain = v.scrollViewportContentSize(scrollNode, horizontal)
+		if vpMain <= 0 {
+			if stMain := axisSizeStyle(v.sty(scrollNode), mainIdx); stMain.Kind() == SizeFixed && stMain.Value() > 0 {
+				vpMain = max(stMain.Value()-pad[mainIdx], 1)
+			}
 		}
 	}
 	var vp [2]float32
@@ -661,29 +745,94 @@ func (v *Root) realizeDeferredForScope(scID scopeID) {
 
 	if fl != nil && fl.active && !fl.inLayout && idx >= 0 && idx < len(fl.nodes) && fl.nodes[idx] == id {
 		ext := fl.extents[idx]
-		if !fl.measured[idx] {
-			rtl := v.parentRTL(id)
-			pe, _ := v.probeForItemExtent(id, fl.horizontal, fl.availCross, rtl)
-			if pe > 0 {
-				ext = pe
-				fl.setMeasured(idx, ext)
+		if fl.itemState[idx] == forItemUnmeasured {
+			if v.hdr(id).Flags&nodeFlagCollapsed != 0 || v.isTransparentEmptyScope(id) {
+				fl.setSkipped(idx, false)
 				ss = &v.scopes[scID]
-				ss.forExt = ext
-				ss.forMeasured = true
+				ss.forExt = 0
+				ss.forState = forItemSkipped
+				ext = 0
+			} else if v.isEffectiveFloat(id) {
+				fl.setSkipped(idx, true)
+				ss = &v.scopes[scID]
+				ss.forExt = 0
+				ss.forState = forItemFloat
+				ext = 0
 			} else {
-				ext = fl.estExtent
+				rtl := v.parentRTL(id)
+				pe, _ := v.probeForItemExtent(id, fl.horizontal, fl.availCross, rtl)
+				if pe > 0 {
+					ext = pe
+					fl.setMeasured(idx, ext)
+					ss = &v.scopes[scID]
+					ss.forExt = ext
+					ss.forState = forItemMeasured
+				} else {
+					ext = fl.estExtent
+				}
 			}
 		}
-		crossSz := fl.availCross
-		if crossSz <= 0 && fl.parentNode != 0 && int(fl.parentNode) < v.nodeLen() {
-			_, crossIdx := axisIndices(fl.horizontal)
-			crossSz = v.box(fl.parentNode).Rect[2+crossIdx]
+		if !fl.isSkipped(idx) {
+			crossSz := fl.availCross
+			if crossSz <= 0 && fl.parentNode != 0 && int(fl.parentNode) < v.nodeLen() {
+				_, crossIdx := axisIndices(fl.horizontal)
+				crossSz = v.box(fl.parentNode).Rect[2+crossIdx]
+			}
+			itemPos := fl.baseMain + fl.prefixOffset(idx, fl.lastGap)
+			x, y := axisSplit(fl.horizontal, itemPos, fl.startCross)
+			w, h := axisSplit(fl.horizontal, ext, crossSz)
+			v.setNodeRectLayout(id, x, y, w, h)
 		}
-		itemPos := fl.baseMain + fl.prefixOffset(idx, fl.lastGap)
-		x, y := axisSplit(fl.horizontal, itemPos, fl.startCross)
-		w, h := axisSplit(fl.horizontal, ext, crossSz)
-		v.setNodeRectLayout(id, x, y, w, h)
-		fl.extraRealized = append(fl.extraRealized, int32(idx))
+		fl.appendExtraRealized(int32(idx))
+	}
+}
+
+func (v *Root) onStandaloneForScopeRebuilt(scID scopeID, wasDeferredLayout bool) {
+	if v == nil || scID == 0 || int(scID) >= len(v.scopes) {
+		return
+	}
+	ss := &v.scopes[scID]
+	fl := ss.forList
+	id := ss.node
+	k := int(ss.forIdx)
+	if !ss.alive || fl == nil || !fl.active || fl.inLayout || id == 0 || k < 0 || k >= len(fl.nodes) || fl.nodes[k] != id {
+		return
+	}
+	offscreen := wasDeferredLayout || fl.realizedLo > fl.realizedHi || int32(k) < fl.realizedLo || int32(k) > fl.realizedHi
+	if !offscreen {
+		return
+	}
+	v.clearDirtyCaches(id)
+	if v.hdr(id).Flags&nodeFlagCollapsed != 0 || v.isTransparentEmptyScope(id) {
+		fl.setSkipped(k, false)
+		ss.forExt = 0
+		ss.forState = forItemSkipped
+	} else if v.isEffectiveFloat(id) {
+		fl.setSkipped(k, true)
+		ss.forExt = 0
+		ss.forState = forItemFloat
+	} else if fl.availCross > 0 {
+		if pe, _ := v.probeForItemExtent(id, fl.horizontal, fl.availCross, v.parentRTL(id)); pe > 0 {
+			fl.setMeasured(k, pe)
+			ss = &v.scopes[scID]
+			ss.forExt = pe
+			ss.forState = forItemMeasured
+		} else {
+			fl.clearMeasured(k)
+			ss = &v.scopes[scID]
+			ss.forExt = 0
+			ss.forState = forItemUnmeasured
+		}
+	} else {
+		fl.clearMeasured(k)
+		ss = &v.scopes[scID]
+		ss.forExt = 0
+		ss.forState = forItemUnmeasured
+	}
+	fl.appendExtraRealized(int32(k))
+	if fl.parentNode != 0 && v.nodeAlive(fl.parentNode) {
+		v.markNodeDirty(fl.parentNode, nodeDirtyLayout)
+		v.nonScopeLayoutDirty = true
 	}
 }
 
@@ -701,11 +850,47 @@ func (v *Root) deferCrossExtent(ch NodeID, horizontal bool, availCross float32, 
 	return availCross
 }
 
-func (v *Root) deferForItem(fl *forList, k int, horizontal bool, kPos, startCross, availCross float32, hugCross bool) float32 {
+func (v *Root) deferForItem(fl *forList, k int, horizontal bool, kPos, startCross, availCross float32, hugCross bool) (float32, bool) {
+	ch := fl.nodes[k]
+	if v.hdr(ch).Dirty&nodeDirtyAnyLayout != 0 {
+		if v.hdr(ch).Flags&nodeFlagCollapsed != 0 || v.isTransparentEmptyScope(ch) {
+			v.layoutNodeAt(ch, 0, 0, 0, 0, true, true, true, v.parentRTL(ch))
+			fl.setSkipped(k, false)
+			if scID := v.hdr(ch).OwnedScope; scID != 0 && int(scID) < len(v.scopes) {
+				v.scopes[scID].forExt = 0
+				v.scopes[scID].forState = forItemSkipped
+			}
+			return 0, true
+		}
+		if v.isEffectiveFloat(ch) {
+			fl.setSkipped(k, true)
+			if scID := v.hdr(ch).OwnedScope; scID != 0 && int(scID) < len(v.scopes) {
+				v.scopes[scID].forExt = 0
+				v.scopes[scID].forState = forItemFloat
+			}
+			return 0, true
+		}
+		if fl.availCross > 0 {
+			if pe, _ := v.probeForItemExtent(ch, horizontal, fl.availCross, v.parentRTL(ch)); pe > 0 {
+				fl.setMeasured(k, pe)
+				if scID := v.hdr(ch).OwnedScope; scID != 0 && int(scID) < len(v.scopes) {
+					v.scopes[scID].forExt = pe
+					v.scopes[scID].forState = forItemMeasured
+				}
+			} else {
+				fl.clearMeasured(k)
+			}
+		} else {
+			fl.clearMeasured(k)
+		}
+	}
+	if fl.isSkipped(k) {
+		return 0, true
+	}
 	kExt := fl.itemExtent(k)
-	kCross := v.deferCrossExtent(fl.nodes[k], horizontal, availCross, hugCross, fl.deferCross)
-	v.deferLinearItem(fl.nodes[k], horizontal, kPos, startCross, kExt, kCross)
-	return kExt
+	kCross := v.deferCrossExtent(ch, horizontal, availCross, hugCross, fl.deferCross)
+	v.deferLinearItem(ch, horizontal, kPos, startCross, kExt, kCross)
+	return kExt, false
 }
 
 func (v *Root) deferForRange(fl *forList, lo, hi int, horizontal bool, basePos, gap, startCross, availCross float32, hugCross bool) {
@@ -714,7 +899,13 @@ func (v *Root) deferForRange(fl *forList, lo, hi int, horizontal bool, basePos, 
 	}
 	kPos := basePos + fl.prefixOffset(lo, gap)
 	for k := lo; k <= hi; k++ {
-		kPos += v.deferForItem(fl, k, horizontal, kPos, startCross, availCross, hugCross) + gap
+		if fl.isSkipped(k) && v.hdr(fl.nodes[k]).Dirty&nodeDirtyAnyLayout == 0 {
+			continue
+		}
+		kExt, skipped := v.deferForItem(fl, k, horizontal, kPos, startCross, availCross, hugCross)
+		if !skipped {
+			kPos += kExt + gap
+		}
 	}
 }
 
@@ -723,10 +914,15 @@ func (v *Root) layoutForListLinear(
 	pos, startCross, availMain, availCross float32,
 	hugCross bool, gap float32, crossAl Align,
 	visCount int, maxCross, outBaseline float32,
-) (nextPos, outMaxCross, outBase float32, lastChild NodeID) {
+) (nextPos, outMaxCross, outBase float32, lastChild NodeID, addedVis int, hasFloat bool) {
 	n := len(fl.nodes)
+	leadGap := float32(0)
+	if visCount > 0 {
+		leadGap = gap
+	}
+	listBase := pos + leadGap
 	fl.inLayout = true
-	fl.baseMain = pos
+	fl.baseMain = listBase
 	fl.startCross = startCross
 	fl.availCross = availCross
 	fl.lastGap = gap
@@ -735,10 +931,11 @@ func (v *Root) layoutForListLinear(
 	if v.deferClipActive {
 		winStart, winEnd = v.deferAxisWindow(horizontal)
 	}
-	first, last := fl.windowRange(winStart-pos, winEnd-pos, gap)
-	curPos := pos + fl.prefixOffset(first, gap)
+	first, last := fl.windowRange(winStart-listBase, winEnd-listBase, gap)
+	curPos := listBase + fl.prefixOffset(first, gap)
 	actualLast := first - 1
 	_, crossIdx := axisIndices(horizontal)
+	seenVisInList := false
 
 	for i := first; i < n; i++ {
 		if (i > first || i > last) && curPos > winEnd {
@@ -746,12 +943,12 @@ func (v *Root) layoutForListLinear(
 		}
 		ch := fl.nodes[i]
 		chHdr := v.hdr(ch)
-		if chHdr.Flags&nodeFlagCollapsed != 0 || v.isTransparentEmptyScope(ch) {
+		if chHdr.Flags&nodeFlagCollapsed != 0 {
 			v.layoutNodeAt(ch, 0, 0, 0, 0, true, true, true, rtl)
-			fl.setMeasured(i, 0)
+			fl.setSkipped(i, false)
 			if scID := chHdr.OwnedScope; scID != 0 && int(scID) < len(v.scopes) {
 				v.scopes[scID].forExt = 0
-				v.scopes[scID].forMeasured = true
+				v.scopes[scID].forState = forItemSkipped
 			}
 			actualLast = i
 			continue
@@ -761,6 +958,26 @@ func (v *Root) layoutForListLinear(
 				v.realizeDeferredForScope(chHdr.OwnedScope)
 				chHdr = v.hdr(ch)
 			}
+		}
+		if v.isTransparentEmptyScope(ch) {
+			v.layoutNodeAt(ch, 0, 0, 0, 0, true, true, true, rtl)
+			fl.setSkipped(i, false)
+			if scID := chHdr.OwnedScope; scID != 0 && int(scID) < len(v.scopes) {
+				v.scopes[scID].forExt = 0
+				v.scopes[scID].forState = forItemSkipped
+			}
+			actualLast = i
+			continue
+		}
+		if v.isEffectiveFloat(ch) {
+			v.clearDeferredLayoutFlag(ch)
+			fl.setSkipped(i, true)
+			if scID := chHdr.OwnedScope; scID != 0 && int(scID) < len(v.scopes) {
+				v.scopes[scID].forExt = 0
+				v.scopes[scID].forState = forItemFloat
+			}
+			actualLast = i
+			continue
 		}
 		v.clearDeferredLayoutFlag(ch)
 
@@ -784,11 +1001,12 @@ func (v *Root) layoutForListLinear(
 		fl.setMeasured(i, cMain)
 		if scID := chHdr.OwnedScope; scID != 0 && int(scID) < len(v.scopes) {
 			v.scopes[scID].forExt = cMain
-			v.scopes[scID].forMeasured = true
+			v.scopes[scID].forState = forItemMeasured
 		}
 		fl.maxCross = max(fl.maxCross, cCross)
 		maxCross = max(maxCross, cCross)
-		if i == 0 && visCount == 0 {
+		if !seenVisInList && visCount == 0 {
+			seenVisInList = true
 			if rawBase := v.nodeBaseline(ch); rawBase > 0 {
 				outBaseline = cr[1] + rawBase
 			}
@@ -805,8 +1023,8 @@ func (v *Root) layoutForListLinear(
 	}
 
 	if fl.realizedLo <= fl.realizedHi {
-		v.deferForRange(fl, int(fl.realizedLo), min(int(fl.realizedHi), first-1), horizontal, pos, gap, startCross, availCross, hugCross)
-		v.deferForRange(fl, max(int(fl.realizedLo), actualLast+1), int(fl.realizedHi), horizontal, pos, gap, startCross, availCross, hugCross)
+		v.deferForRange(fl, int(fl.realizedLo), min(int(fl.realizedHi), first-1), horizontal, listBase, gap, startCross, availCross, hugCross)
+		v.deferForRange(fl, max(int(fl.realizedLo), actualLast+1), int(fl.realizedHi), horizontal, listBase, gap, startCross, availCross, hugCross)
 	}
 	for _, ek := range fl.extraRealized {
 		k := int(ek)
@@ -816,7 +1034,7 @@ func (v *Root) layoutForListLinear(
 		if fl.realizedLo <= fl.realizedHi && k >= int(fl.realizedLo) && k <= int(fl.realizedHi) {
 			continue
 		}
-		v.deferForItem(fl, k, horizontal, pos+fl.prefixOffset(k, gap), startCross, availCross, hugCross)
+		v.deferForItem(fl, k, horizontal, listBase+fl.prefixOffset(k, gap), startCross, availCross, hugCross)
 	}
 	fl.extraRealized = fl.extraRealized[:0]
 
@@ -838,7 +1056,12 @@ func (v *Root) layoutForListLinear(
 
 	fl.inLayout = false
 	maxCross = max(maxCross, fl.maxCross)
-	return pos + fl.totalExtent(gap), maxCross, outBaseline, fl.nodes[n-1]
+	hasFloat = fl.floatCount > 0
+	addedVis = int(fl.visibleCount)
+	if addedVis <= 0 {
+		return pos, maxCross, outBaseline, fl.nodes[n-1], 0, hasFloat
+	}
+	return listBase + fl.totalExtent(gap), maxCross, outBaseline, fl.nodes[n-1], addedVis, hasFloat
 }
 
 // For renders each item in items inside its own keyed retained scope, preserving
@@ -1246,8 +1469,8 @@ func forFenwickImpl[T any](
 			ss.forDeferred = true
 			ss.dirty = true
 			v.hdr(id).Flags |= nodeFlagDeferredLayout
-			ss.forExt, ss.forMeasured = 0, false
-			fl.extents[i], fl.measured[i] = 0, false
+			ss.forExt, ss.forState = 0, forItemUnmeasured
+			fl.extents[i], fl.itemState[i] = 0, forItemUnmeasured
 		} else {
 			if !isNew && !ss.forDeferred && !ss.dirty && !force {
 				for _, kid := range ss.ctxReads {
@@ -1259,28 +1482,36 @@ func forFenwickImpl[T any](
 				if ss.readsDir {
 					v.recordDirRead(c.curScope)
 				}
-				fl.extents[i], fl.measured[i] = ss.forExt, ss.forMeasured
+				fl.extents[i], fl.itemState[i] = ss.forExt, ss.forState
 			} else {
 				v.runScopeBuild(c, scID, false)
 				ss = &v.scopes[scID]
-				ss.forExt, ss.forMeasured = 0, false
-				fl.extents[i], fl.measured[i] = 0, false
+				ss.forExt, ss.forState = 0, forItemUnmeasured
+				fl.extents[i], fl.itemState[i] = 0, forItemUnmeasured
 			}
 			if !shouldVirtKnown && i < probeNeed {
-				pe, pc := ss.forExt, Auto
-				if !ss.forMeasured || pe <= 0 {
-					pe, pc = v.probeForItemExtent(id, horizontal, crossAvail, parentRTL)
-				}
-				if pe > 0 {
-					probeSum += pe
-					probeCount++
-					probeCross = pc
-					fl.extents[i], fl.measured[i] = pe, true
-					ss.forExt, ss.forMeasured = pe, true
+				if v.hdr(id).Flags&nodeFlagCollapsed != 0 || v.isTransparentEmptyScope(id) {
+					fl.extents[i], fl.itemState[i] = 0, forItemSkipped
+					ss.forExt, ss.forState = 0, forItemSkipped
+				} else if v.isEffectiveFloat(id) {
+					fl.extents[i], fl.itemState[i] = 0, forItemFloat
+					ss.forExt, ss.forState = 0, forItemFloat
+				} else {
+					pe, pc := ss.forExt, Auto
+					if ss.forState != forItemMeasured || pe <= 0 {
+						pe, pc = v.probeForItemExtent(id, horizontal, crossAvail, parentRTL)
+					}
+					if pe > 0 {
+						probeSum += pe
+						probeCount++
+						probeCross = pc
+						fl.extents[i], fl.itemState[i] = pe, forItemMeasured
+						ss.forExt, ss.forState = pe, forItemMeasured
+					}
 				}
 			}
 			if v.hdr(id).Flags&nodeFlagDeferredLayout == 0 {
-				fl.extraRealized = append(fl.extraRealized, int32(i))
+				fl.appendExtraRealized(int32(i))
 			}
 		}
 
@@ -1343,7 +1574,7 @@ func forFenwickImpl[T any](
 			ss.forDeferred = false
 			v.hdr(id).Flags &^= nodeFlagDeferredLayout
 			v.runScopeBuild(c, scID, false)
-			fl.extraRealized = append(fl.extraRealized, int32(i))
+			fl.appendExtraRealized(int32(i))
 		}
 	}
 	fl.realizedLo = 0
