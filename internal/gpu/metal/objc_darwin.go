@@ -7,6 +7,7 @@ import (
 	"math"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"unsafe"
 
 	c0rt "ekesti.dev/c0/rt"
@@ -23,8 +24,10 @@ var (
 	libSystem, libObjc, libMetal, libQuartz, libFound, libCF, libIOSurface                                                                       uintptr
 	msgSendAddr, poolPushAddr, poolPopAddr, symMTLCreateSystemDefaultDev, symDispatchDataCreate, symDispatchRelease, symPthreadSetQoS            uintptr
 	symCFRetain, symCFRelease, symCFNumberCreate, symCFDictionaryCreate, symCFStringCreateWithCString, symCFTypeDictKeyCB, symCFTypeDictValCB    uintptr
-	symIOSurfaceCreate, symIOSurfaceGetID, symIOSurfaceGetWidth, symIOSurfaceGetHeight, symIOSurfaceGetPixelFormat, symIOSurfaceGetPlaneCount    uintptr
-	symIOSurfaceIncrementUseCount, symIOSurfaceDecrementUseCount, symIOSurfaceIsInUse, symIOSurfaceGetWidthOfPlane, symIOSurfaceGetHeightOfPlane uintptr
+	symIOSurfaceCreate, symIOSurfaceGetID, symIOSurfaceGetWidth, symIOSurfaceGetHeight, symIOSurfaceGetPixelFormat, symIOSurfaceGetPlaneCount                                      uintptr
+	symIOSurfaceIncrementUseCount, symIOSurfaceDecrementUseCount, symIOSurfaceIsInUse, symIOSurfaceGetWidthOfPlane, symIOSurfaceGetHeightOfPlane                                   uintptr
+	symIOSurfaceGetBytesPerRow, symIOSurfaceGetBytesPerRowOfPlane                                                                                                                  uintptr
+	cachedLinearAlignBGRA, cachedLinearAlignRGBA                                                                                                                                   atomic.Int64
 	objcSetDrawableSize, objcSetClearColor                                                                                                       = func(id, cgSize) {}, func(id, mtlClearColor) {}
 	setClearDepth                                                                                                                                func(id, float64)
 	setViewport                                                                                                                                  func(id, mtlViewport)
@@ -38,7 +41,7 @@ var (
 )
 var (
 	clsNSString, clsMTLTextureDescriptor, clsMTLRenderPipelineDescriptor, clsMTLRenderPassDescriptor, clsMTLDepthStencilDescriptor, clsMTLSamplerDescriptor, clsMTLResidencySetDescriptor, clsCATransaction                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   objc.Class
-	selAlloc, selInit, selRelease, selRetain, selRespondsToSelector, selLocalizedDescription, selUTF8String, selStringWithUTF8String, selNewCommandQueue, selHasUnifiedMemory, selSupportsFamily, selNewLibraryWithDataError, selNewLibraryWithSourceOptionsError, selNewFunctionWithName, selNewRenderPipelineStateWithDescError, selNewComputePipelineStateWithFunctionErr, selNewDepthStencilStateWithDesc, selNewSamplerStateWithDesc, selNewBufferWithLengthOptions, selNewTextureWithDescriptor, selNewTextureWithDescIOSurfacePlane, selNewFence, selNewSharedEvent, selIOSurface, selContents, selSetPurgeableState, selSetInitialCapacity, selNewResidencySetWithDescError, selAddAllocation, selRemoveAllocation, selRemoveAllAllocations, selRequestResidency, selAddResidencySet, selRemoveResidencySet, selTexture2DDescriptorWithPixelFormat, selSetUsage, selSetStorageMode, selSetSwizzle, selSetVertexFunction, selSetFragmentFunction, selSetDepthAttachmentPixelFormat, selColorAttachments, selObjectAtIndexedSubscript, selSetPixelFormat, selSetBlendingEnabled, selSetRgbBlendOperation, selSetAlphaBlendOperation, selSetSourceRGBBlendFactor, selSetDestinationRGBBlendFactor, selSetSourceAlphaBlendFactor, selSetDestinationAlphaBlendFactor, selSetWriteMask, selSetDepthCompareFunction, selSetDepthWriteEnabled, selSetMinFilter, selSetMagFilter, selSetSAddressMode, selSetTAddressMode, selSetTexture, selSetLoadAction, selSetStoreAction, selDepthAttachment, selCommandBuffer, selCommandBufferWithUnretainedRefs, selBlitCommandEncoder, selComputeCommandEncoder, selRenderCommandEncoderWithDesc, selEndEncoding, selPresentDrawable, selWaitUntilScheduled, selPresent, selCommit, selWaitUntilCompleted, selGPUStartTime, selGPUEndTime, selEncodeSignalEventValue, selEncodeWaitForEventValue, selSetRenderPipelineState, selSetDepthStencilState, selSetVertexBufferOffsetAtIndex, selSetVertexBytesLengthAtIndex, selSetFragmentBufferOffsetAtIndex, selSetFragmentBytesLengthAtIndex, selSetFragmentTextureAtIndex, selSetFragmentSamplerStateAtIndex, selDrawPrimitivesInstanced, selDrawPrimitivesIndirect, selUseResourceUsage, selUseResourceUsageStages, selUpdateFence, selWaitForFence, selUpdateFenceAfterStages, selWaitForFenceBeforeStages, selSetComputePipelineState, selSetComputeBufferOffsetAtIndex, selSetComputeBytesLengthAtIndex, selSetComputeTextureAtIndex, selSetDevice, selSetMaximumDrawableCount, selSetDisplaySyncEnabled, selSetFramebufferOnly, selSetAllowsNextDrawableTimeout, selSetPresentsWithTransaction, selNextDrawable, selTexture, selBegin, selSetDisableActions, selGpuResourceID, selStatus, selError sel
+	selAlloc, selInit, selRelease, selRetain, selRespondsToSelector, selLocalizedDescription, selUTF8String, selStringWithUTF8String, selNewCommandQueue, selHasUnifiedMemory, selSupportsFamily, selMinimumLinearTextureAlignmentForPixelFormat, selNewLibraryWithDataError, selNewLibraryWithSourceOptionsError, selNewFunctionWithName, selNewRenderPipelineStateWithDescError, selNewComputePipelineStateWithFunctionErr, selNewDepthStencilStateWithDesc, selNewSamplerStateWithDesc, selNewBufferWithLengthOptions, selNewTextureWithDescriptor, selNewTextureWithDescIOSurfacePlane, selNewFence, selNewSharedEvent, selIOSurface, selContents, selSetPurgeableState, selSetInitialCapacity, selNewResidencySetWithDescError, selAddAllocation, selRemoveAllocation, selRemoveAllAllocations, selRequestResidency, selAddResidencySet, selRemoveResidencySet, selTexture2DDescriptorWithPixelFormat, selSetUsage, selSetStorageMode, selSetSwizzle, selSetVertexFunction, selSetFragmentFunction, selSetDepthAttachmentPixelFormat, selColorAttachments, selObjectAtIndexedSubscript, selSetPixelFormat, selSetBlendingEnabled, selSetRgbBlendOperation, selSetAlphaBlendOperation, selSetSourceRGBBlendFactor, selSetDestinationRGBBlendFactor, selSetSourceAlphaBlendFactor, selSetDestinationAlphaBlendFactor, selSetWriteMask, selSetDepthCompareFunction, selSetDepthWriteEnabled, selSetMinFilter, selSetMagFilter, selSetSAddressMode, selSetTAddressMode, selSetTexture, selSetLoadAction, selSetStoreAction, selDepthAttachment, selCommandBuffer, selCommandBufferWithUnretainedRefs, selBlitCommandEncoder, selComputeCommandEncoder, selRenderCommandEncoderWithDesc, selEndEncoding, selPresentDrawable, selWaitUntilScheduled, selPresent, selCommit, selWaitUntilCompleted, selGPUStartTime, selGPUEndTime, selEncodeSignalEventValue, selEncodeWaitForEventValue, selSetRenderPipelineState, selSetDepthStencilState, selSetVertexBufferOffsetAtIndex, selSetVertexBytesLengthAtIndex, selSetFragmentBufferOffsetAtIndex, selSetFragmentBytesLengthAtIndex, selSetFragmentTextureAtIndex, selSetFragmentSamplerStateAtIndex, selDrawPrimitivesInstanced, selDrawPrimitivesIndirect, selUseResourceUsage, selUseResourceUsageStages, selUpdateFence, selWaitForFence, selUpdateFenceAfterStages, selWaitForFenceBeforeStages, selSetComputePipelineState, selSetComputeBufferOffsetAtIndex, selSetComputeBytesLengthAtIndex, selSetComputeTextureAtIndex, selSetDevice, selSetMaximumDrawableCount, selSetDisplaySyncEnabled, selSetFramebufferOnly, selSetAllowsNextDrawableTimeout, selSetPresentsWithTransaction, selNextDrawable, selTexture, selBegin, selSetDisableActions, selGpuResourceID, selStatus, selError sel
 )
 
 const (
@@ -120,21 +123,78 @@ func ioSurfacePlaneDims(surf uintptr, plane int) (int, int) {
 	}
 	return int(c0rt.GP2(symIOSurfaceGetWidthOfPlane, surf, uintptr(plane))), int(c0rt.GP2(symIOSurfaceGetHeightOfPlane, surf, uintptr(plane)))
 }
+func ioSurfaceBytesPerRowOfPlane(surf uintptr, plane uint64) int {
+	if surf == 0 {
+		return 0
+	}
+	if symIOSurfaceGetBytesPerRowOfPlane != 0 {
+		if bpr := int(c0rt.GP2(symIOSurfaceGetBytesPerRowOfPlane, surf, uintptr(plane))); bpr > 0 {
+			return bpr
+		}
+	}
+	if plane == 0 && symIOSurfaceGetBytesPerRow != 0 {
+		return int(c0rt.GP1(symIOSurfaceGetBytesPerRow, surf))
+	}
+	return 0
+}
+func rawLinearTextureAlignment(mtlDev id, pf uint64) int {
+	if mtlDev != 0 && selMinimumLinearTextureAlignmentForPixelFormat != 0 &&
+		msg1(mtlDev, selRespondsToSelector, uintptr(selMinimumLinearTextureAlignmentForPixelFormat))&0xFF != 0 {
+		if a := int(msg1(mtlDev, selMinimumLinearTextureAlignmentForPixelFormat, uintptr(pf))); a > 0 {
+			return a
+		}
+	}
+	return 16
+}
+func updateCachedLinearAlign(mtlDev id) {
+	if mtlDev == 0 {
+		return
+	}
+	if a := rawLinearTextureAlignment(mtlDev, mtlPixelFormatBGRA8Unorm); a > 0 {
+		cachedLinearAlignBGRA.Store(int64(max(64, a)))
+	}
+	if a := rawLinearTextureAlignment(mtlDev, mtlPixelFormatRGBA8Unorm); a > 0 {
+		cachedLinearAlignRGBA.Store(int64(max(64, a)))
+	}
+}
+func ioSurfaceRowAlignment(pf uint32) int {
+	slot := &cachedLinearAlignBGRA
+	if pf == 0x52474241 {
+		slot = &cachedLinearAlignRGBA
+	}
+	if v := slot.Load(); v > 0 {
+		return int(v)
+	}
+	if dev, err := SharedDevice(); err == nil && dev != nil {
+		if v := slot.Load(); v > 0 {
+			return int(v)
+		}
+	}
+	return 64
+}
 func CreateBGRAIOSurface(w, h int) uintptr { return createIOSurface(w, h, 0x42475241) }
 func CreateRGBAIOSurface(w, h int) uintptr { return createIOSurface(w, h, 0x52474241) }
 func ReleaseIOSurface(surf uintptr)        { cfRelease(surf) }
 func IOSurfaceInUse(surf uintptr) bool {
 	return surf != 0 && symIOSurfaceIsInUse != 0 && c0rt.GP1(symIOSurfaceIsInUse, surf)&0xFF != 0
 }
+
+const maxIOSurfaceDim = 16384
+
 func createIOSurface(w, h int, pf uint32) uintptr {
-	if w <= 0 || h <= 0 || symIOSurfaceCreate == 0 {
+	if w <= 0 || h <= 0 || w > maxIOSurfaceDim || h > maxIOSurfaceDim || symIOSurfaceCreate == 0 {
+		return 0
+	}
+	align := int64(ioSurfaceRowAlignment(pf))
+	bpr := ((int64(w)*4 + align - 1) / align) * align
+	if bpr <= 0 || bpr > math.MaxInt32 || bpr*int64(h) > math.MaxInt32 {
 		return 0
 	}
 	var keys, vals [5]uintptr
 	for i, kv := range [5]struct {
 		k string
 		v int32
-	}{{"IOSurfaceWidth", int32(w)}, {"IOSurfaceHeight", int32(h)}, {"IOSurfaceBytesPerElement", 4}, {"IOSurfaceBytesPerRow", int32(w * 4)}, {"IOSurfacePixelFormat", int32(pf)}} {
+	}{{"IOSurfaceWidth", int32(w)}, {"IOSurfaceHeight", int32(h)}, {"IOSurfaceBytesPerElement", 4}, {"IOSurfaceBytesPerRow", int32(bpr)}, {"IOSurfacePixelFormat", int32(pf)}} {
 		b := append([]byte(kv.k), 0)
 		x := kv.v
 		keys[i] = c0rt.GP3(symCFStringCreateWithCString, 0, uintptr(unsafe.Pointer(&b[0])), 0x0600)
@@ -222,8 +282,8 @@ func init() {
 	libIOSurface, libQuartz, libMetal = dl("/System/Library/Frameworks/IOSurface.framework/IOSurface"), dl("/System/Library/Frameworks/QuartzCore.framework/QuartzCore"), dl("/System/Library/Frameworks/Metal.framework/Metal")
 	symCFRetain, symCFRelease, symCFNumberCreate, symCFDictionaryCreate = mustSym(libCF, "CFRetain"), mustSym(libCF, "CFRelease"), mustSym(libCF, "CFNumberCreate"), mustSym(libCF, "CFDictionaryCreate")
 	symCFStringCreateWithCString, symCFTypeDictKeyCB, symCFTypeDictValCB = mustSym(libCF, "CFStringCreateWithCString"), mustSym(libCF, "kCFTypeDictionaryKeyCallBacks"), mustSym(libCF, "kCFTypeDictionaryValueCallBacks")
-	ioPtrs := [...]*uintptr{&symIOSurfaceCreate, &symIOSurfaceGetID, &symIOSurfaceGetWidth, &symIOSurfaceGetHeight, &symIOSurfaceGetPixelFormat, &symIOSurfaceGetPlaneCount, &symIOSurfaceIncrementUseCount, &symIOSurfaceDecrementUseCount, &symIOSurfaceIsInUse, &symIOSurfaceGetWidthOfPlane, &symIOSurfaceGetHeightOfPlane}
-	for i, n := range strings.Fields("IOSurfaceCreate IOSurfaceGetID IOSurfaceGetWidth IOSurfaceGetHeight IOSurfaceGetPixelFormat IOSurfaceGetPlaneCount IOSurfaceIncrementUseCount IOSurfaceDecrementUseCount IOSurfaceIsInUse IOSurfaceGetWidthOfPlane IOSurfaceGetHeightOfPlane") {
+	ioPtrs := [...]*uintptr{&symIOSurfaceCreate, &symIOSurfaceGetID, &symIOSurfaceGetWidth, &symIOSurfaceGetHeight, &symIOSurfaceGetPixelFormat, &symIOSurfaceGetPlaneCount, &symIOSurfaceIncrementUseCount, &symIOSurfaceDecrementUseCount, &symIOSurfaceIsInUse, &symIOSurfaceGetWidthOfPlane, &symIOSurfaceGetHeightOfPlane, &symIOSurfaceGetBytesPerRow, &symIOSurfaceGetBytesPerRowOfPlane}
+	for i, n := range strings.Fields("IOSurfaceCreate IOSurfaceGetID IOSurfaceGetWidth IOSurfaceGetHeight IOSurfaceGetPixelFormat IOSurfaceGetPlaneCount IOSurfaceIncrementUseCount IOSurfaceDecrementUseCount IOSurfaceIsInUse IOSurfaceGetWidthOfPlane IOSurfaceGetHeightOfPlane IOSurfaceGetBytesPerRow IOSurfaceGetBytesPerRowOfPlane") {
 		*ioPtrs[i] = mustSym(libIOSurface, n)
 	}
 	msgSendAddr, poolPushAddr, poolPopAddr = mustSym(libObjc, "objc_msgSend"), mustSym(libObjc, "objc_autoreleasePoolPush"), mustSym(libObjc, "objc_autoreleasePoolPop")
@@ -233,8 +293,8 @@ func init() {
 	}
 	clsNSString, clsMTLTextureDescriptor, clsMTLRenderPipelineDescriptor, clsMTLRenderPassDescriptor = objc.GetClass("NSString"), objc.GetClass("MTLTextureDescriptor"), objc.GetClass("MTLRenderPipelineDescriptor"), objc.GetClass("MTLRenderPassDescriptor")
 	clsMTLDepthStencilDescriptor, clsMTLSamplerDescriptor, clsMTLResidencySetDescriptor, clsCATransaction = objc.GetClass("MTLDepthStencilDescriptor"), objc.GetClass("MTLSamplerDescriptor"), objc.GetClass("MTLResidencySetDescriptor"), objc.GetClass("CATransaction")
-	selPtrs := [...]*sel{&selAlloc, &selInit, &selRelease, &selRetain, &selRespondsToSelector, &selLocalizedDescription, &selUTF8String, &selStringWithUTF8String, &selNewCommandQueue, &selHasUnifiedMemory, &selSupportsFamily, &selNewLibraryWithDataError, &selNewLibraryWithSourceOptionsError, &selNewFunctionWithName, &selNewRenderPipelineStateWithDescError, &selNewComputePipelineStateWithFunctionErr, &selNewDepthStencilStateWithDesc, &selNewSamplerStateWithDesc, &selNewBufferWithLengthOptions, &selNewTextureWithDescriptor, &selNewTextureWithDescIOSurfacePlane, &selNewFence, &selNewSharedEvent, &selIOSurface, &selContents, &selSetPurgeableState, &selSetInitialCapacity, &selNewResidencySetWithDescError, &selAddAllocation, &selRemoveAllocation, &selRemoveAllAllocations, &selRequestResidency, &selAddResidencySet, &selRemoveResidencySet, &selTexture2DDescriptorWithPixelFormat, &selSetUsage, &selSetStorageMode, &selSetSwizzle, &selSetVertexFunction, &selSetFragmentFunction, &selSetDepthAttachmentPixelFormat, &selColorAttachments, &selObjectAtIndexedSubscript, &selSetPixelFormat, &selSetBlendingEnabled, &selSetRgbBlendOperation, &selSetAlphaBlendOperation, &selSetSourceRGBBlendFactor, &selSetDestinationRGBBlendFactor, &selSetSourceAlphaBlendFactor, &selSetDestinationAlphaBlendFactor, &selSetWriteMask, &selSetDepthCompareFunction, &selSetDepthWriteEnabled, &selSetMinFilter, &selSetMagFilter, &selSetSAddressMode, &selSetTAddressMode, &selSetTexture, &selSetLoadAction, &selSetStoreAction, &selDepthAttachment, &selCommandBuffer, &selCommandBufferWithUnretainedRefs, &selBlitCommandEncoder, &selComputeCommandEncoder, &selRenderCommandEncoderWithDesc, &selEndEncoding, &selPresentDrawable, &selWaitUntilScheduled, &selPresent, &selCommit, &selWaitUntilCompleted, &selGPUStartTime, &selGPUEndTime, &selEncodeSignalEventValue, &selEncodeWaitForEventValue, &selSetRenderPipelineState, &selSetDepthStencilState, &selSetVertexBufferOffsetAtIndex, &selSetVertexBytesLengthAtIndex, &selSetFragmentBufferOffsetAtIndex, &selSetFragmentBytesLengthAtIndex, &selSetFragmentTextureAtIndex, &selSetFragmentSamplerStateAtIndex, &selDrawPrimitivesInstanced, &selDrawPrimitivesIndirect, &selUseResourceUsage, &selUseResourceUsageStages, &selUpdateFence, &selWaitForFence, &selUpdateFenceAfterStages, &selWaitForFenceBeforeStages, &selSetComputePipelineState, &selSetComputeBufferOffsetAtIndex, &selSetComputeBytesLengthAtIndex, &selSetComputeTextureAtIndex, &selSetDevice, &selSetMaximumDrawableCount, &selSetDisplaySyncEnabled, &selSetFramebufferOnly, &selSetAllowsNextDrawableTimeout, &selSetPresentsWithTransaction, &selNextDrawable, &selTexture, &selBegin, &selSetDisableActions, &selGpuResourceID, &selStatus, &selError}
-	for i, n := range strings.Fields("alloc init release retain respondsToSelector: localizedDescription UTF8String stringWithUTF8String: newCommandQueue hasUnifiedMemory supportsFamily: newLibraryWithData:error: newLibraryWithSource:options:error: newFunctionWithName: newRenderPipelineStateWithDescriptor:error: newComputePipelineStateWithFunction:error: newDepthStencilStateWithDescriptor: newSamplerStateWithDescriptor: newBufferWithLength:options: newTextureWithDescriptor: newTextureWithDescriptor:iosurface:plane: newFence newSharedEvent iosurface contents setPurgeableState: setInitialCapacity: newResidencySetWithDescriptor:error: addAllocation: removeAllocation: removeAllAllocations requestResidency addResidencySet: removeResidencySet: texture2DDescriptorWithPixelFormat:width:height:mipmapped: setUsage: setStorageMode: setSwizzle: setVertexFunction: setFragmentFunction: setDepthAttachmentPixelFormat: colorAttachments objectAtIndexedSubscript: setPixelFormat: setBlendingEnabled: setRgbBlendOperation: setAlphaBlendOperation: setSourceRGBBlendFactor: setDestinationRGBBlendFactor: setSourceAlphaBlendFactor: setDestinationAlphaBlendFactor: setWriteMask: setDepthCompareFunction: setDepthWriteEnabled: setMinFilter: setMagFilter: setSAddressMode: setTAddressMode: setTexture: setLoadAction: setStoreAction: depthAttachment commandBuffer commandBufferWithUnretainedReferences blitCommandEncoder computeCommandEncoder renderCommandEncoderWithDescriptor: endEncoding presentDrawable: waitUntilScheduled present commit waitUntilCompleted GPUStartTime GPUEndTime encodeSignalEvent:value: encodeWaitForEvent:value: setRenderPipelineState: setDepthStencilState: setVertexBuffer:offset:atIndex: setVertexBytes:length:atIndex: setFragmentBuffer:offset:atIndex: setFragmentBytes:length:atIndex: setFragmentTexture:atIndex: setFragmentSamplerState:atIndex: drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance: drawPrimitives:indirectBuffer:indirectBufferOffset: useResource:usage: useResource:usage:stages: updateFence: waitForFence: updateFence:afterStages: waitForFence:beforeStages: setComputePipelineState: setBuffer:offset:atIndex: setBytes:length:atIndex: setTexture:atIndex: setDevice: setMaximumDrawableCount: setDisplaySyncEnabled: setFramebufferOnly: setAllowsNextDrawableTimeout: setPresentsWithTransaction: nextDrawable texture begin setDisableActions: gpuResourceID status error") {
+	selPtrs := [...]*sel{&selAlloc, &selInit, &selRelease, &selRetain, &selRespondsToSelector, &selLocalizedDescription, &selUTF8String, &selStringWithUTF8String, &selNewCommandQueue, &selHasUnifiedMemory, &selSupportsFamily, &selMinimumLinearTextureAlignmentForPixelFormat, &selNewLibraryWithDataError, &selNewLibraryWithSourceOptionsError, &selNewFunctionWithName, &selNewRenderPipelineStateWithDescError, &selNewComputePipelineStateWithFunctionErr, &selNewDepthStencilStateWithDesc, &selNewSamplerStateWithDesc, &selNewBufferWithLengthOptions, &selNewTextureWithDescriptor, &selNewTextureWithDescIOSurfacePlane, &selNewFence, &selNewSharedEvent, &selIOSurface, &selContents, &selSetPurgeableState, &selSetInitialCapacity, &selNewResidencySetWithDescError, &selAddAllocation, &selRemoveAllocation, &selRemoveAllAllocations, &selRequestResidency, &selAddResidencySet, &selRemoveResidencySet, &selTexture2DDescriptorWithPixelFormat, &selSetUsage, &selSetStorageMode, &selSetSwizzle, &selSetVertexFunction, &selSetFragmentFunction, &selSetDepthAttachmentPixelFormat, &selColorAttachments, &selObjectAtIndexedSubscript, &selSetPixelFormat, &selSetBlendingEnabled, &selSetRgbBlendOperation, &selSetAlphaBlendOperation, &selSetSourceRGBBlendFactor, &selSetDestinationRGBBlendFactor, &selSetSourceAlphaBlendFactor, &selSetDestinationAlphaBlendFactor, &selSetWriteMask, &selSetDepthCompareFunction, &selSetDepthWriteEnabled, &selSetMinFilter, &selSetMagFilter, &selSetSAddressMode, &selSetTAddressMode, &selSetTexture, &selSetLoadAction, &selSetStoreAction, &selDepthAttachment, &selCommandBuffer, &selCommandBufferWithUnretainedRefs, &selBlitCommandEncoder, &selComputeCommandEncoder, &selRenderCommandEncoderWithDesc, &selEndEncoding, &selPresentDrawable, &selWaitUntilScheduled, &selPresent, &selCommit, &selWaitUntilCompleted, &selGPUStartTime, &selGPUEndTime, &selEncodeSignalEventValue, &selEncodeWaitForEventValue, &selSetRenderPipelineState, &selSetDepthStencilState, &selSetVertexBufferOffsetAtIndex, &selSetVertexBytesLengthAtIndex, &selSetFragmentBufferOffsetAtIndex, &selSetFragmentBytesLengthAtIndex, &selSetFragmentTextureAtIndex, &selSetFragmentSamplerStateAtIndex, &selDrawPrimitivesInstanced, &selDrawPrimitivesIndirect, &selUseResourceUsage, &selUseResourceUsageStages, &selUpdateFence, &selWaitForFence, &selUpdateFenceAfterStages, &selWaitForFenceBeforeStages, &selSetComputePipelineState, &selSetComputeBufferOffsetAtIndex, &selSetComputeBytesLengthAtIndex, &selSetComputeTextureAtIndex, &selSetDevice, &selSetMaximumDrawableCount, &selSetDisplaySyncEnabled, &selSetFramebufferOnly, &selSetAllowsNextDrawableTimeout, &selSetPresentsWithTransaction, &selNextDrawable, &selTexture, &selBegin, &selSetDisableActions, &selGpuResourceID, &selStatus, &selError}
+	for i, n := range strings.Fields("alloc init release retain respondsToSelector: localizedDescription UTF8String stringWithUTF8String: newCommandQueue hasUnifiedMemory supportsFamily: minimumLinearTextureAlignmentForPixelFormat: newLibraryWithData:error: newLibraryWithSource:options:error: newFunctionWithName: newRenderPipelineStateWithDescriptor:error: newComputePipelineStateWithFunction:error: newDepthStencilStateWithDescriptor: newSamplerStateWithDescriptor: newBufferWithLength:options: newTextureWithDescriptor: newTextureWithDescriptor:iosurface:plane: newFence newSharedEvent iosurface contents setPurgeableState: setInitialCapacity: newResidencySetWithDescriptor:error: addAllocation: removeAllocation: removeAllAllocations requestResidency addResidencySet: removeResidencySet: texture2DDescriptorWithPixelFormat:width:height:mipmapped: setUsage: setStorageMode: setSwizzle: setVertexFunction: setFragmentFunction: setDepthAttachmentPixelFormat: colorAttachments objectAtIndexedSubscript: setPixelFormat: setBlendingEnabled: setRgbBlendOperation: setAlphaBlendOperation: setSourceRGBBlendFactor: setDestinationRGBBlendFactor: setSourceAlphaBlendFactor: setDestinationAlphaBlendFactor: setWriteMask: setDepthCompareFunction: setDepthWriteEnabled: setMinFilter: setMagFilter: setSAddressMode: setTAddressMode: setTexture: setLoadAction: setStoreAction: depthAttachment commandBuffer commandBufferWithUnretainedReferences blitCommandEncoder computeCommandEncoder renderCommandEncoderWithDescriptor: endEncoding presentDrawable: waitUntilScheduled present commit waitUntilCompleted GPUStartTime GPUEndTime encodeSignalEvent:value: encodeWaitForEvent:value: setRenderPipelineState: setDepthStencilState: setVertexBuffer:offset:atIndex: setVertexBytes:length:atIndex: setFragmentBuffer:offset:atIndex: setFragmentBytes:length:atIndex: setFragmentTexture:atIndex: setFragmentSamplerState:atIndex: drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance: drawPrimitives:indirectBuffer:indirectBufferOffset: useResource:usage: useResource:usage:stages: updateFence: waitForFence: updateFence:afterStages: waitForFence:beforeStages: setComputePipelineState: setBuffer:offset:atIndex: setBytes:length:atIndex: setTexture:atIndex: setDevice: setMaximumDrawableCount: setDisplaySyncEnabled: setFramebufferOnly: setAllowsNextDrawableTimeout: setPresentsWithTransaction: nextDrawable texture begin setDisableActions: gpuResourceID status error") {
 		*selPtrs[i] = objc.RegisterName(n)
 	}
 }

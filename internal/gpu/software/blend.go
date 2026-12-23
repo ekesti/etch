@@ -105,12 +105,20 @@ func resolveItemColor(it scene.Item, flags scene.ItemFlags, paramID scene.ParamI
 }
 
 func copyTargetRectClampedRGBA(dst []byte, dstStride int, src *renderTarget, ox, oy, w, h int) {
-	tr := src.rect()
-	if w <= 0 || h <= 0 || tr.Empty() {
+	if w <= 0 || h <= 0 || src == nil {
 		clear(dst)
 		return
 	}
-	inX0, inX1 := max(ox, tr.Min.X), min(ox+w, tr.Max.X)
+	tr := src.rect()
+	if tr.Empty() {
+		clear(dst)
+		return
+	}
+	if dstStride < w*4 || len(dst) < (h-1)*dstStride+w*4 {
+		return
+	}
+	inX0 := min(max(ox, tr.Min.X), ox+w)
+	inX1 := max(min(ox+w, tr.Max.X), ox)
 	for y := oy; y < oy+h; y++ {
 		sy := min(max(y, tr.Min.Y), tr.Max.Y-1)
 		srcRow := src.rowAt(sy)

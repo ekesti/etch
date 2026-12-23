@@ -106,6 +106,9 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	defer func() { poolPop(pool); runtime.UnlockOSThread() }()
 	// Guard repeated Render() calls without an intervening Present() so in-flight cmd/drawable never leak.
 	if r.curCmd != 0 {
+		if r.store != nil {
+			r.store.activeCmd = 0
+		}
 		msg0(r.curCmd, selCommit)
 		if r.isOffscreen {
 			r.finishSlot(r.curSlot, r.curCmd)
@@ -248,9 +251,12 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	}
 	psos, err := r.dev.ensurePSOSet(r.pixelFmt, tbdrAtts)
 	if err != nil {
+		r.store.endBlitIfOpen()
+		r.store.activeCmd = 0
 		msg0(cmd, selCommit)
 		r.finishCmd(cmd)
 		r.slotSeqs[r.curSlot] = 0
+		r.waitAllInFlight()
 		r.markCompleted(seq)
 		releaseObj(drawable)
 		return stats, err
@@ -379,6 +385,8 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 		r.slotRetireVals[r.curSlot] = rv
 		msg2(cmd, selEncodeSignalEventValue, uintptr(r.sharedEvent), uintptr(rv))
 	}
+	r.store.endBlitIfOpen()
+	r.store.activeCmd = 0
 	r.curCmd, r.curDrawable, r.curSync = cmd, drawable, !r.isOffscreen && (r.layerChanged || r.needFullFrame || inLive)
 	r.offscreenRendered, r.needFullFrame = r.offscreenRendered || r.isOffscreen, false
 	stats.EncodeNS = time.Since(tStart).Nanoseconds()
@@ -668,7 +676,7 @@ func (r *Renderer) encodeExportPass(cmd, targetTex id, tbdrAtts int, clearPSO id
 	if ert == nil || ert.w != w || ert.h != h || ert.tex == 0 {
 		if ert != nil {
 			r.store.retireObj(ert.tex)
-			r.store.retireIOSurface(ert.iosurf)
+			r.store.retireCFRef(ert.iosurf)
 		}
 		surf := CreateBGRAIOSurface(w, h)
 		tex := createIOSurfaceTexture2D(r.dev.mtlDev, mtlPixelFormatBGRA8Unorm, w, h, surf, 0)

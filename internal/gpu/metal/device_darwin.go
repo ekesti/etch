@@ -202,6 +202,7 @@ func NewDevice() (*Device, error) {
 		}
 		d.samplerLinear, d.samplerNearest = mkSamp(mtlSamplerMinMagFilterLinear), mkSamp(mtlSamplerMinMagFilterNearest)
 		d.dssDisabled, d.dssPassAWriteLess, d.dssPassBTestLE = mkDSS(mtlCompareFunctionAlways, 0), mkDSS(mtlCompareFunctionLess, 1), mkDSS(mtlCompareFunctionLess, 0)
+		updateCachedLinearAlign(mtlDev)
 		return d, nil
 	}
 }

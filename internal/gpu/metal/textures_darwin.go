@@ -60,6 +60,7 @@ type (
 		zeroStageBuf                                            umaBuffer
 		retiredObjs                                             [maxInFlight][]id
 		retiredIOSurfs                                          [maxInFlight][]uintptr
+		retiredCFRefs                                           [maxInFlight][]uintptr
 		stageOffset, lastEvictEpoch, lastExtEvictEpoch          uint64
 		stageSlot                                               int
 		atlasPages                                              [3][maxTrackedAtlasPages]gpuAtlasPage
@@ -88,12 +89,18 @@ func (s *stagedUploadStore) retireIOSurface(surf uintptr) {
 		s.retiredIOSurfs[s.stageSlot] = append(s.retiredIOSurfs[s.stageSlot], surf)
 	}
 }
+func (s *stagedUploadStore) retireCFRef(ref uintptr) {
+	if ref != 0 {
+		s.retiredCFRefs[s.stageSlot] = append(s.retiredCFRefs[s.stageSlot], ref)
+	}
+}
 var zeroTexStrip [65536]byte
 
 func (s *stagedUploadStore) retireExt(ext gpuExtTex) {
 	s.retireObj(ext.tex)
 	s.retireObj(ext.texUV)
 	s.retireObj(ext.texV)
+	s.retireObj(ext.syncEvent)
 	s.retireIOSurface(uintptr(ext.iosurf))
 }
 func (s *stagedUploadStore) drainSlot(slotIdx int) {
@@ -103,7 +110,10 @@ func (s *stagedUploadStore) drainSlot(slotIdx int) {
 	for _, surf := range s.retiredIOSurfs[slotIdx] {
 		ioSurfaceReleaseUse(surf)
 	}
-	s.retiredObjs[slotIdx], s.retiredIOSurfs[slotIdx] = s.retiredObjs[slotIdx][:0], s.retiredIOSurfs[slotIdx][:0]
+	for _, ref := range s.retiredCFRefs[slotIdx] {
+		cfRelease(ref)
+	}
+	s.retiredObjs[slotIdx], s.retiredIOSurfs[slotIdx], s.retiredCFRefs[slotIdx] = s.retiredObjs[slotIdx][:0], s.retiredIOSurfs[slotIdx][:0], s.retiredCFRefs[slotIdx][:0]
 }
 func (s *stagedUploadStore) destroy() {
 	s.endBlitIfOpen()
@@ -399,7 +409,7 @@ func (s *stagedUploadStore) ensureExternal(reg *gpu.TextureRegistry, texID uint1
 		return ext, true
 	}
 	d := entry.Desc
-	nxt := gpuExtTex{kind: d.Kind, w: d.Width, h: d.Height, fmt: d.Format, cs: d.ColorSpace, rng: d.Range, gen: entry.Gen, lastUsed: curFrame, syncEvent: id(d.SyncFence), syncValue: d.SyncValue}
+	nxt := gpuExtTex{kind: d.Kind, w: d.Width, h: d.Height, fmt: d.Format, cs: d.ColorSpace, rng: d.Range, gen: entry.Gen, lastUsed: curFrame}
 	switch d.Kind {
 	case gpu.ExternalHandleMTLTexture:
 		if nxt.tex = id(d.Handle); nxt.tex != 0 {
@@ -462,11 +472,15 @@ func (s *stagedUploadStore) ensureExternal(reg *gpu.TextureRegistry, texID uint1
 		}
 	}
 	if nxt.tex == 0 || (nxt.fmt == gpu.TexFormatNV12 && nxt.texUV == 0) || (nxt.fmt == gpu.TexFormatI420 && (nxt.texUV == 0 || nxt.texV == 0)) {
-		releaseObj(nxt.tex)
-		releaseObj(nxt.texUV)
-		releaseObj(nxt.texV)
+		s.resSet.releaseTex(nxt.tex)
+		s.resSet.releaseTex(nxt.texUV)
+		s.resSet.releaseTex(nxt.texV)
 		ioSurfaceReleaseUse(uintptr(nxt.iosurf))
 		return gpuExtTex{}, false
+	}
+	if d.SyncFence != 0 && d.BackendHint == gpu.BackendMetal && d.Kind != gpu.ExternalHandleSoftwareBuffer {
+		nxt.syncEvent, nxt.syncValue = id(d.SyncFence), d.SyncValue
+		msg0(nxt.syncEvent, selRetain)
 	}
 	for _, t := range [3]id{nxt.tex, nxt.texUV, nxt.texV} {
 		s.resSet.add(t)
@@ -480,8 +494,24 @@ func (s *stagedUploadStore) ensureExternal(reg *gpu.TextureRegistry, texID uint1
 func useSharedMode(mtlDev id) bool {
 	return mtlDev != 0 && msg0(mtlDev, selHasUnifiedMemory)&0xff != 0 && os.Getenv("ETCH_METAL_STAGED_BLIT") != "1"
 }
+func mtlPixelFormatBPP(pf uint64) int {
+	switch pf {
+	case mtlPixelFormatR8Unorm:
+		return 1
+	case mtlPixelFormatRG8Unorm:
+		return 2
+	default:
+		return 4
+	}
+}
 func createIOSurfaceTexture2D(mtlDev id, pf uint64, w, h int, surf uintptr, plane uint64) id {
-	if mtlDev == 0 || surf == 0 || w <= 0 || h <= 0 {
+	if mtlDev == 0 || surf == 0 || w <= 0 || h <= 0 || w > maxIOSurfaceDim || h > maxIOSurfaceDim {
+		return 0
+	}
+	bpr := ioSurfaceBytesPerRowOfPlane(surf, plane)
+	minRow := w * mtlPixelFormatBPP(pf)
+	align := rawLinearTextureAlignment(mtlDev, pf)
+	if bpr < minRow || (align > 1 && bpr%align != 0) {
 		return 0
 	}
 	desc := msg4(id(clsMTLTextureDescriptor), selTexture2DDescriptorWithPixelFormat, uintptr(pf), uintptr(w), uintptr(h), 0)

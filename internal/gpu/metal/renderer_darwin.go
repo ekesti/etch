@@ -25,6 +25,7 @@ const (
 	maxTrackedBufferAge    = 4
 	backdropReleaseFrames  = 60
 	privateDowngradeFrames = 180
+	unsetLoadAction        = ^uint64(0)
 )
 
 type waitEventRec struct {
@@ -153,7 +154,9 @@ func newRendererBase(dev *Device, offscreen, ioSurf bool, pf uint64, w, h int, s
 	store := newStagedUploadStoreWithMode(dev.mtlDev, useSharedMode(dev.mtlDev))
 	store.resSet, store.queue = rs, dev.queue
 	r := &Renderer{
-		dev: dev, isOffscreen: offscreen, isIOSurface: ioSurf, pixelFmt: pf, width: w, height: h, scale: scale,
+		dev: dev, isOffscreen: offscreen, isIOSurface: ioSurf, pixelFmt: pf,
+		mainColorLoad: unsetLoadAction, mainDepthLoad: unsetLoadAction, simpleLoad: unsetLoadAction,
+		width: w, height: h, scale: scale,
 		needFullFrame: true, residency: driver.ResidencyActive, resSet: rs, sharedEvent: msg0(dev.mtlDev, selNewSharedEvent),
 		store: store, perGroupRTs: make(map[int32]*transientTex, 4), cacheRTs: make(map[uint64]*cachedMetalRT, 8), exportRTs: make(map[uint16]*exportRT, 4),
 		targetSlots: make([]uint8, 64), blurTargetSlot: make([]int32, 64),
@@ -411,9 +414,17 @@ func (r *Renderer) ResetSession() {
 		}
 	}
 	r.atlasSync.Reset()
+	r.clearPassDescriptorTextures(true)
 	r.releaseBlurAndGroupTargets()
 	r.releaseTransientTargets()
+	for _, ert := range r.exportRTs {
+		r.resSet.releaseTex(ert.tex)
+		cfRelease(ert.iosurf)
+	}
+	clear(r.exportRTs)
 	if r.store != nil {
+		r.store.endBlitIfOpen()
+		r.store.activeCmd = 0
 		for k := range r.store.atlasPages {
 			for p := range r.store.atlasPages[k] {
 				r.store.resSet.releaseTex(r.store.atlasPages[k][p].tex)
@@ -433,6 +444,7 @@ func (r *Renderer) ResetSession() {
 		}
 		r.store.lastEvictEpoch, r.store.lastExtEvictEpoch = 0, 0
 	}
+	r.resSet.commit()
 }
 func (r *Renderer) Destroy() {
 	if r == nil {
@@ -490,6 +502,9 @@ func (r *Renderer) Present() error {
 	defer func() { poolPop(pool); runtime.UnlockOSThread() }()
 	cmd, drawable, sync := r.curCmd, r.curDrawable, r.curSync
 	r.curCmd, r.curDrawable, r.curSync = 0, 0, false
+	if r.store != nil {
+		r.store.activeCmd = 0
+	}
 	if r.isOffscreen {
 		msg0(cmd, selCommit)
 		r.finishSlot(r.curSlot, cmd)
@@ -667,9 +682,9 @@ func (r *Renderer) clearPassDescriptorTextures(all bool) {
 			msg1(a, selSetTexture, 0)
 		}
 	}
-	r.mainColorTex, r.simpleColorTex, r.mainColorLoad, r.simpleLoad = 0, 0, 0, 0
+	r.mainColorTex, r.simpleColorTex, r.mainColorLoad, r.simpleLoad = 0, 0, unsetLoadAction, unsetLoadAction
 	if all {
-		r.boundMemTex, r.mainDepthTex, r.mainDepthLoad = [4]id{}, 0, 0
+		r.boundMemTex, r.mainDepthTex, r.mainDepthLoad = [4]id{}, 0, unsetLoadAction
 	}
 }
 func allocPassAtt(rpd id, idx int, store uint64) id {
@@ -716,6 +731,9 @@ func (r *Renderer) updatePrivateStorageHysteresis(tbdrAtts int) {
 		r.depthPrivateIdle++
 		if r.depthPrivateIdle >= privateDowngradeFrames {
 			if r.depthTex != 0 {
+				if r.mainDepthAtt != 0 {
+					msg1(r.mainDepthAtt, selSetTexture, 0)
+				}
 				r.store.retireObj(r.depthTex)
 				r.depthTex = 0
 				r.mainDepthTex = 0
@@ -730,6 +748,9 @@ func (r *Renderer) updatePrivateStorageHysteresis(tbdrAtts int) {
 		if r.memPrivateIdle >= privateDowngradeFrames {
 			for i := range 4 {
 				if r.memColorTex[i] != 0 {
+					if r.memColorAtt[i] != 0 {
+						msg1(r.memColorAtt[i], selSetTexture, 0)
+					}
 					r.store.retireObj(r.memColorTex[i])
 					r.memColorTex[i] = 0
 					r.boundMemTex[i] = 0
@@ -756,6 +777,9 @@ func (r *Renderer) beginMainRenderPass(cmd, targetTex id, w, h int, cLoad uint64
 		// across animation start/end (with hysteresis in updatePrivateStorageHysteresis)
 		// while still using StoreActionDontCare when !mainPassStore for TBDR efficiency.
 		if r.depthTex != 0 && r.mainPassStore && !r.depthIsPrivate {
+			if r.mainDepthAtt != 0 {
+				msg1(r.mainDepthAtt, selSetTexture, 0)
+			}
 			r.store.retireObj(r.depthTex)
 			r.depthTex = 0
 			r.mainDepthTex = 0
@@ -791,6 +815,9 @@ func (r *Renderer) beginMainRenderPass(cmd, targetTex id, w, h int, cLoad uint64
 	if tbdrAtts > 0 && r.tbdrForcePrivate && !r.memIsPrivate {
 		for i := range 4 {
 			if r.memColorTex[i] != 0 {
+				if r.memColorAtt[i] != 0 {
+					msg1(r.memColorAtt[i], selSetTexture, 0)
+				}
 				r.store.retireObj(r.memColorTex[i])
 				r.memColorTex[i] = 0
 				r.boundMemTex[i] = 0
