@@ -190,7 +190,7 @@ func resolveInstanceProcs(inst vkInstance) instanceProcs {
 }
 
 type deviceProcs struct {
-	destroyDevice, deviceWaitIdle, getDeviceQueue, queueSubmit2                                                             uintptr
+	destroyDevice, deviceWaitIdle, queueWaitIdle, getDeviceQueue, queueSubmit2                                              uintptr
 	createCommandPool, destroyCommandPool, resetCommandPool, allocateCommandBuffers                                         uintptr
 	beginCommandBuffer, endCommandBuffer                                                                                    uintptr
 	createBuffer, destroyBuffer, getBufferMemoryReqs, bindBufferMemory                                                      uintptr
@@ -202,6 +202,7 @@ type deviceProcs struct {
 	allocateDescriptorSets, updateDescriptorSets, createPipelineLayout, destroyPipelineLayout                               uintptr
 	createGraphicsPipelines, createComputePipelines, destroyPipeline                                                        uintptr
 	createSemaphore, destroySemaphore, waitSemaphores, getSemaphoreCounterValue                                             uintptr
+	createFence, destroyFence, getFenceStatus, waitForFences, resetFences                                                   uintptr
 	cmdBeginRendering, cmdEndRendering, cmdBindPipeline, cmdSetViewport, cmdSetScissor                                      uintptr
 	cmdSetRenderingAttachmentLocations, cmdSetRenderingInputAttachmentIndices                                               uintptr
 	cmdBindDescriptorSets, cmdPushConstants, cmdDraw, cmdDrawIndirect, cmdDispatch, cmdClearAttachments, cmdClearColorImage uintptr
@@ -218,7 +219,7 @@ func resolveDeviceProcs(dev vkDevice, inst vkInstance) deviceProcs {
 		return p(b)
 	}
 	return deviceProcs{
-		p("vkDestroyDevice\x00"), p("vkDeviceWaitIdle\x00"), p("vkGetDeviceQueue\x00"), first("vkQueueSubmit2\x00", "vkQueueSubmit2KHR\x00"),
+		p("vkDestroyDevice\x00"), p("vkDeviceWaitIdle\x00"), p("vkQueueWaitIdle\x00"), p("vkGetDeviceQueue\x00"), first("vkQueueSubmit2\x00", "vkQueueSubmit2KHR\x00"),
 		p("vkCreateCommandPool\x00"), p("vkDestroyCommandPool\x00"), p("vkResetCommandPool\x00"), p("vkAllocateCommandBuffers\x00"),
 		p("vkBeginCommandBuffer\x00"), p("vkEndCommandBuffer\x00"),
 		p("vkCreateBuffer\x00"), p("vkDestroyBuffer\x00"), p("vkGetBufferMemoryRequirements\x00"), p("vkBindBufferMemory\x00"),
@@ -230,6 +231,7 @@ func resolveDeviceProcs(dev vkDevice, inst vkInstance) deviceProcs {
 		p("vkAllocateDescriptorSets\x00"), p("vkUpdateDescriptorSets\x00"), p("vkCreatePipelineLayout\x00"), p("vkDestroyPipelineLayout\x00"),
 		p("vkCreateGraphicsPipelines\x00"), p("vkCreateComputePipelines\x00"), p("vkDestroyPipeline\x00"),
 		p("vkCreateSemaphore\x00"), p("vkDestroySemaphore\x00"), first("vkWaitSemaphores\x00", "vkWaitSemaphoresKHR\x00"), first("vkGetSemaphoreCounterValue\x00", "vkGetSemaphoreCounterValueKHR\x00"),
+		p("vkCreateFence\x00"), p("vkDestroyFence\x00"), p("vkGetFenceStatus\x00"), p("vkWaitForFences\x00"), p("vkResetFences\x00"),
 		first("vkCmdBeginRendering\x00", "vkCmdBeginRenderingKHR\x00"), first("vkCmdEndRendering\x00", "vkCmdEndRenderingKHR\x00"), p("vkCmdBindPipeline\x00"), p("vkCmdSetViewport\x00"), p("vkCmdSetScissor\x00"),
 		first("vkCmdSetRenderingAttachmentLocationsKHR\x00", "vkCmdSetRenderingAttachmentLocations\x00"), first("vkCmdSetRenderingInputAttachmentIndicesKHR\x00", "vkCmdSetRenderingInputAttachmentIndices\x00"),
 		p("vkCmdBindDescriptorSets\x00"), p("vkCmdPushConstants\x00"), p("vkCmdDraw\x00"), p("vkCmdDrawIndirect\x00"), p("vkCmdDispatch\x00"), p("vkCmdClearAttachments\x00"), p("vkCmdClearColorImage\x00"),

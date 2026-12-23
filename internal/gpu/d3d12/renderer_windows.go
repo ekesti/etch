@@ -39,12 +39,13 @@ type (
 
 // Renderer executes GPUScene + RDGPlan on Direct3D 12 SM 5.1 using c0rt COM calls.
 type Renderer struct {
-	dev      *Device
-	host     driver.RenderHost
-	cal      CalConfig
-	isOffscr bool
-	composed bool
-	wideGam  bool
+	dev        *Device
+	ownsDevRef bool
+	host       driver.RenderHost
+	cal        CalConfig
+	isOffscr   bool
+	composed   bool
+	wideGam    bool
 
 	swapChain                uintptr
 	waitableObj              uintptr
@@ -91,6 +92,7 @@ type Renderer struct {
 	framePerGroupIdx   int
 	frameBlurIdx       int
 	exportRTs          map[uint16]*exportRT
+	pendingExportIDs   []uint16
 	cacheRTs           map[uint64]*cachedD3D12RT
 	cacheTargetHit     []bool
 
@@ -100,6 +102,7 @@ type Renderer struct {
 	retiredDescHeaps                      []retiredDescHeapRec
 	store                                 *stagedUploadStore
 	lastTexReg                            *gpu.TextureRegistry
+	texTimeline                           uint64
 	atlasSync                             gpu.AtlasSync
 	sceneUpload                           gpu.SceneUploadTracker
 	cpuCull                               scene.CPUDrawListBuilder
@@ -171,8 +174,10 @@ func NewOffscreenRenderer(w, h int, scale float32) (*Renderer, error) {
 	}
 	r, err := newRendererBase(dev, true, false, dxgiFormatR8G8B8A8Unorm, max(w, 1), max(h, 1), scale)
 	if err != nil {
+		dev.Release()
 		return nil, err
 	}
+	r.ownsDevRef = true
 	if err := r.Resize(max(w, 1), max(h, 1), scale); err != nil {
 		r.Destroy()
 		return nil, err
@@ -182,12 +187,17 @@ func NewOffscreenRenderer(w, h int, scale float32) (*Renderer, error) {
 
 func NewRenderer(dev *Device, host driver.RenderHost) (*Renderer, error) {
 	var err error
+	ownsDev := false
 	if dev == nil {
 		if dev, err = SharedDevice(); err != nil {
 			return nil, err
 		}
+		ownsDev = true
 	}
 	if host == nil || host.Native().HWND == 0 {
+		if ownsDev {
+			dev.Release()
+		}
 		return nil, fmt.Errorf("d3d12: RenderHost or HWND is nil")
 	}
 	w, h, scale := host.Size()
@@ -196,8 +206,12 @@ func NewRenderer(dev *Device, host driver.RenderHost) (*Renderer, error) {
 	composed := host.Native().Composed
 	r, err := newRendererBase(dev, false, composed, dxgiFormatB8G8R8A8Unorm, physW, physH, float32(scale))
 	if err != nil {
+		if ownsDev {
+			dev.Release()
+		}
 		return nil, err
 	}
+	r.ownsDevRef = ownsDev
 	r.host = host
 	if err := r.ensureDepthBuffer(physW, physH); err != nil {
 		r.Destroy()
@@ -436,10 +450,44 @@ func (r *Renderer) setRenderBusy(busy bool) {
 		r.renderGen.Add(1)
 	}
 }
+func (r *Renderer) ensureTexTimeline(reg *gpu.TextureRegistry) uint64 {
+	if reg == nil {
+		if r.store != nil {
+			r.store.texTimeline = 0
+		}
+		return 0
+	}
+	if r.lastTexReg == reg && r.texTimeline != 0 {
+		if r.store != nil {
+			r.store.texTimeline = r.texTimeline
+		}
+		return r.texTimeline
+	}
+	if r.lastTexReg != nil && r.lastTexReg != reg {
+		r.waitAllInFlight()
+		r.detachTexTimeline()
+	}
+	r.lastTexReg = reg
+	r.texTimeline = reg.RegisterTimeline()
+	if r.store != nil {
+		r.store.texTimeline = r.texTimeline
+	}
+	return r.texTimeline
+}
+func (r *Renderer) detachTexTimeline() {
+	r.completeLastTexReg()
+	if r.lastTexReg != nil && r.texTimeline != 0 {
+		r.lastTexReg.UnregisterTimeline(r.texTimeline)
+	}
+	r.lastTexReg, r.texTimeline = nil, 0
+	if r.store != nil {
+		r.store.texTimeline = 0
+	}
+}
 func (r *Renderer) completeLastTexReg() {
 	if r.lastTexReg != nil {
 		if f := r.lastSubmittedFence.Load(); f > 0 {
-			r.lastTexReg.CompleteFence(f)
+			r.lastTexReg.CompleteTimeline(r.texTimeline, f)
 		}
 	}
 }
@@ -491,9 +539,6 @@ func (r *Renderer) ensureDepthBuffer(w, h int) error {
 }
 
 func (r *Renderer) reallocDepthBuffer(bw, bh int) error {
-	r.retireTex(r.depthTex)
-	r.depthTex = gpuTex{}
-	r.depthOversizeSince = 0
 	t := createTex2D(r.dev.dev, nil, nil, dxgiFormatD32Float, bw, bh, d3d12ResFlagAllowDepthStencil|d3d12ResFlagDenyShaderResource, d3d12ResStateDepthWrite, d3d12BarrierLayoutDepthWrite, false, 0)
 	if t.res == 0 {
 		return fmt.Errorf("d3d12: failed to create %dx%d depth buffer", bw, bh)
@@ -508,7 +553,9 @@ func (r *Renderer) reallocDepthBuffer(bw, bh int) error {
 	}
 	dsvDesc := d3d12DSVDesc{Format: dxgiFormatD32Float, ViewDimension: d3d12DSVDimTexture2D}
 	com4(r.dev.dev, slotDevCreateDepthStencilView, t.res, uintptr(unsafe.Pointer(&dsvDesc)), r.dsvPool.cpuAt(r.depthDSV))
+	r.retireTex(r.depthTex)
 	r.depthTex = t
+	r.depthOversizeSince = 0
 	return nil
 }
 
@@ -742,6 +789,9 @@ func (r *Renderer) Resize(width, height int, scale float32) error {
 	if r == nil || r.dev == nil || r.dev.IsLost() {
 		return gpu.ErrDeviceLost
 	}
+	if err := r.checkDCompState(); err != nil {
+		return err
+	}
 	width, height = max(width, 1), max(height, 1)
 	scaleChanged := scale > 0 && scale != r.scale
 	if scale > 0 {
@@ -798,6 +848,14 @@ func (r *Renderer) Resize(width, height int, scale float32) error {
 		if hr := com6(r.swapChain, slotSwapResizeBuffers, swapBufferCount, uintptr(width), uintptr(height), uintptr(r.pixelFmt), uintptr(r.swapFlags)); failed(hr) {
 			return r.dev.checkDeviceLost("IDXGISwapChain::ResizeBuffers", hr)
 		}
+		if r.composed && r.dcompDev != 0 {
+			if hr := com1(r.dcompDev, slotDCompDevCommit); failed(hr) {
+				if r.dev != nil && r.dev.DeviceRemovedReason() != 0 {
+					r.dev.MarkLost()
+				}
+				return gpu.ErrDeviceLost
+			}
+		}
 		r.applySwapBackgroundColor()
 		r.swapGen++
 		r.swapPresentedAfterCreate = false
@@ -817,6 +875,7 @@ func (r *Renderer) SetResidency(tier gpu.ResidencyTier) {
 	if tier == gpu.ResidencyActive {
 		return
 	}
+	r.abortFrame()
 	if !r.isOffscr {
 		r.cancelWaiter()
 	}
@@ -841,7 +900,20 @@ func (r *Renderer) SetResidency(tier gpu.ResidencyTier) {
 		return
 	}
 	if tier >= gpu.ResidencyTier1B {
-		if wantDW, wantDH := bucketDepthDim(r.width), bucketDepthDim(r.height); r.depthTex.res != 0 && (r.depthTex.w > wantDW || r.depthTex.h > wantDH) {
+		if tier >= gpu.ResidencyHidden {
+			r.readbackBuf.destroy()
+			if r.depthTex.res != 0 {
+				r.retireTex(r.depthTex)
+				r.depthTex = gpuTex{}
+				r.depthOversizeSince = 0
+			}
+			for _, crt := range r.cacheRTs {
+				if crt != nil && crt.tex.res != 0 {
+					r.retireTex(crt.tex)
+				}
+			}
+			clear(r.cacheRTs)
+		} else if wantDW, wantDH := bucketDepthDim(r.width), bucketDepthDim(r.height); r.depthTex.res != 0 && (r.depthTex.w > wantDW || r.depthTex.h > wantDH) {
 			_ = r.reallocDepthBuffer(wantDW, wantDH)
 		}
 		r.store.retireTex(r.scratchTex, r.dstCopyTex, r.swapCopyTex, r.blurPingTex, r.customBackTex)
@@ -858,6 +930,10 @@ func (r *Renderer) SetResidency(tier gpu.ResidencyTier) {
 				}
 			}
 			if tier == gpu.ResidencyLowMemory {
+				for _, ext := range r.store.extImages {
+					r.store.retireExtTex(ext)
+				}
+				clear(r.store.extImages)
 				for k := range r.store.atlasPages {
 					for p := range r.store.atlasPages[k] {
 						if ap := &r.store.atlasPages[k][p]; ap.tex.res != 0 {
@@ -902,9 +978,10 @@ func (r *Renderer) ResetSession() {
 	r.abortFrame()
 	r.waitAllInFlight()
 	r.drainRetiredDescHeaps(0, true)
-	r.completeLastTexReg()
-	r.needFullFrame, r.firstSent, r.offscreenRendered, r.offscreenSignalVal, r.lastTexReg = true, false, false, 0, nil
+	r.detachTexTimeline()
+	r.needFullFrame, r.firstSent, r.offscreenRendered, r.offscreenSignalVal = true, false, false, 0
 	r.seenGen, r.seenSeq = [swapBufferCount]uint64{}, [swapBufferCount]uint64{}
+	r.pendingExportIDs = r.pendingExportIDs[:0]
 	r.sceneUpload.Reset()
 	for i := range r.slots {
 		r.slots[i].upload.Invalidate()
@@ -924,7 +1001,25 @@ func (r *Renderer) ResetSession() {
 		}
 	}
 	r.atlasSync.Reset()
+	r.readbackBuf.destroy()
 	if r.store != nil {
+		if r.depthTex.res != 0 {
+			r.store.retireTex(r.depthTex)
+			r.depthTex = gpuTex{}
+			r.depthOversizeSince = 0
+		}
+		for _, crt := range r.cacheRTs {
+			if crt != nil && crt.tex.res != 0 {
+				r.store.retireTex(crt.tex)
+			}
+		}
+		clear(r.cacheRTs)
+		for _, ert := range r.exportRTs {
+			if ert != nil && ert.tex.res != 0 {
+				r.store.retireTex(ert.tex)
+			}
+		}
+		clear(r.exportRTs)
 		r.store.retireTex(r.scratchTex, r.dstCopyTex, r.swapCopyTex, r.blurPingTex, r.customBackTex)
 		r.scratchTex, r.dstCopyTex, r.swapCopyTex, r.blurPingTex, r.customBackTex = gpuTex{}, gpuTex{}, gpuTex{}, gpuTex{}, gpuTex{}
 		r.retireTexPool(&r.blurPool)
@@ -971,6 +1066,8 @@ func (r *Renderer) Present() error {
 	if hr := com1(r.cl, slotCLClose); failed(hr) {
 		slot.upload.Invalidate()
 		r.setRenderBusy(false)
+		r.pendingExportIDs = r.pendingExportIDs[:0]
+		r.pendingExportSigVal = 0
 		r.retireOverflowPools(r.fenceSeq.Load())
 		r.needFullFrame = true
 		return r.dev.checkDeviceLost("CommandList::Close", hr)
@@ -986,6 +1083,8 @@ func (r *Renderer) Present() error {
 	if hr := com3(r.dev.queue, slotQueueSignal, r.fence, uintptr(slot.fenceVal)); failed(hr) {
 		slot.upload.Invalidate()
 		r.setRenderBusy(false)
+		r.pendingExportIDs = r.pendingExportIDs[:0]
+		r.pendingExportSigVal = 0
 		r.retireOverflowPools(slot.fenceVal)
 		r.needFullFrame = true
 		return r.dev.checkDeviceLost("CommandQueue::Signal", hr)
@@ -993,16 +1092,22 @@ func (r *Renderer) Present() error {
 	r.retireOverflowPools(slot.fenceVal)
 	r.lastSubmittedFence.Store(slot.fenceVal)
 	r.setRenderBusy(false)
-	if r.isOffscr && r.sharedFence != 0 && r.pendingExportSigVal == 0 {
-		r.pendingExportSigVal = r.exportFenceSeq.Add(1)
-	}
-	if r.pendingExportSigVal != 0 && r.sharedFence != 0 {
-		sigVal := r.pendingExportSigVal
-		if !failed(com3(r.dev.queue, slotQueueSignal, r.sharedFence, uintptr(sigVal))) && r.isOffscr {
-			r.offscreenSignalVal = sigVal
+	if (len(r.pendingExportIDs) > 0 || r.isOffscr) && r.sharedFence != 0 {
+		sigVal := r.exportFenceSeq.Load() + 1
+		if !failed(com3(r.dev.queue, slotQueueSignal, r.sharedFence, uintptr(sigVal))) {
+			r.exportFenceSeq.Store(sigVal)
+			if r.isOffscr {
+				r.offscreenSignalVal = sigVal
+			}
+			for _, expID := range r.pendingExportIDs {
+				if ert := r.exportRTs[expID]; ert != nil {
+					ert.signalVal = sigVal
+				}
+			}
 		}
-		r.pendingExportSigVal = 0
 	}
+	r.pendingExportIDs = r.pendingExportIDs[:0]
+	r.pendingExportSigVal = 0
 
 	var presentErr error
 	if r.isOffscr {
@@ -1267,8 +1372,7 @@ func (r *Renderer) Destroy() {
 		r.waitAllInFlight()
 		r.retireOverflowPools(0)
 		r.drainRetiredDescHeaps(0, true)
-		r.completeLastTexReg()
-		r.lastTexReg = nil
+		r.detachTexTimeline()
 		r.destroyed.Store(true)
 		if r.dev != nil {
 			r.dev.psoRetirer.Unregister(r, releaseCOM)
@@ -1327,6 +1431,10 @@ func (r *Renderer) Destroy() {
 		}
 		if r.dsvPool != nil {
 			r.dsvPool.destroy()
+		}
+		if r.ownsDevRef && r.dev != nil {
+			r.dev.Release()
+			r.ownsDevRef = false
 		}
 	})
 }

@@ -953,7 +953,21 @@ func (d *Device) destroyHandles(fn uintptr, handles ...uint64) {
 	}
 }
 
+func (d *Device) createFence() (vkFence, bool) {
+	if d == nil || d.dev == 0 || d.dp.createFence == 0 {
+		return 0, false
+	}
+	fci := vkFenceCreateInfo{vkStructureTypeFenceCreateInfo, 0, 0}
+	var f vkFence
+	res := vkCall4(d.dp.createFence, d.dev, uintptr(unsafe.Pointer(&fci)), 0, uintptr(unsafe.Pointer(&f)))
+	runtime.KeepAlive(&fci)
+	return f, res == vkSuccess && f != 0
+}
+
 func (d *Device) Close() { d.closeInternal(true) }
+
+func (d *Device) Closed() bool { return d == nil || d.closed.Load() }
+func (d *Device) Lost() bool   { return d != nil && d.lost.Load() }
 
 func (d *Device) waitIdle() {
 	if d != nil && d.dev != 0 && d.dp.deviceWaitIdle != 0 {
@@ -974,7 +988,13 @@ func (d *Device) closeInternal(detach bool) {
 		}
 		sharedMu.Unlock()
 	}
-	d.waitIdle()
+	// Hold queueMu from raw vkDeviceWaitIdle through vkDestroyDevice so external
+	// queue submissions (WithVulkanQueue) cannot race with vkDestroyDevice (VK-15).
+	// Never call d.waitIdle() here because it also locks queueMu (MT-09).
+	d.queueMu.Lock()
+	if d.dev != 0 && d.dp.deviceWaitIdle != 0 {
+		vkCall1(d.dp.deviceWaitIdle, d.dev)
+	}
 	d.releaseCustomPSOs()
 	d.psoMu.Lock()
 	for _, s := range d.psoSets {
@@ -987,7 +1007,7 @@ func (d *Device) closeInternal(detach bool) {
 		d.destroyHandles(d.dp.destroyShaderModule, m)
 	}
 	clear(d.shaders)
-	d.savePipelineCache()
+	cachePath, cacheData := d.snapshotPipelineCache()
 	d.destroyHandles(d.dp.destroyPipelineCache, d.pipelineCache)
 	d.destroyHandles(d.dp.destroyPipelineLayout, d.plScene, d.plCustom, d.plLayer, d.plLayerTBDR, d.plBlur)
 	d.destroyHandles(d.dp.destroyDescriptorSetLayout, d.dslScene, d.dslSceneTex, d.dslCustomTex, d.dslLayer, d.dslLayerTBDR, d.dslBlur)
@@ -997,6 +1017,8 @@ func (d *Device) closeInternal(detach bool) {
 		vkCall2(d.dp.destroyDevice, d.dev, 0)
 		d.dev = 0
 	}
+	d.queueMu.Unlock()
+	writePipelineCacheFile(cachePath, cacheData)
 	if d.debugMessenger != 0 && d.ip.destroyDebugUtilsMessengerEXT != 0 {
 		vkCall3(d.ip.destroyDebugUtilsMessengerEXT, d.inst, uintptr(d.debugMessenger), 0)
 	}

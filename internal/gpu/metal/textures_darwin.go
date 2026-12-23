@@ -61,7 +61,7 @@ type (
 		retiredObjs                                             [maxInFlight][]id
 		retiredIOSurfs                                          [maxInFlight][]uintptr
 		retiredCFRefs                                           [maxInFlight][]uintptr
-		stageOffset, lastEvictEpoch, lastExtEvictEpoch          uint64
+		stageOffset, lastEvictEpoch, lastExtEvictEpoch, texTimeline uint64
 		stageSlot                                               int
 		atlasPages                                              [3][maxTrackedAtlasPages]gpuAtlasPage
 		images                                                  map[uint16]gpuImageTex
@@ -217,7 +217,7 @@ func (s *stagedUploadStore) sweepEvicted(cache *gpu.ImageCache, reg *gpu.Texture
 	if reg != nil && len(s.extImages) > 0 && reg.EvictEpoch() != s.lastExtEvictEpoch {
 		s.lastExtEvictEpoch = reg.EvictEpoch()
 		for k, ext := range s.extImages {
-			if _, ok := reg.Get(k); !ok {
+			if !reg.Has(k) {
 				s.retireExt(ext)
 				delete(s.extImages, k)
 			}
@@ -399,7 +399,7 @@ func (s *stagedUploadStore) ensureExternal(reg *gpu.TextureRegistry, texID uint1
 	if reg == nil || texID == 0 {
 		return gpuExtTex{}, false
 	}
-	entry, ok := reg.Get(texID)
+	entry, ok := reg.GetOnTimeline(s.texTimeline, texID)
 	if !ok || !entry.HasCur {
 		return gpuExtTex{}, false
 	}

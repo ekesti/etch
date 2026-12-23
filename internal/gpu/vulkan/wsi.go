@@ -11,10 +11,12 @@ import (
 
 type (
 	retiredSwapchain struct {
-		swapchain vkSwapchainKHR
-		views     []vkImageView
-		sems      []vkSemaphore
-		retireVal uint64
+		swapchain      vkSwapchainKHR
+		views          []vkImageView
+		sems           []vkSemaphore
+		presentFences  []vkFence
+		retireVal      uint64
+		needsQueueIdle bool
 	}
 	vkSwapchainState struct {
 		surface, swapchain                                           vkSurfaceKHR
@@ -24,7 +26,7 @@ type (
 		format, colorSpace, presentMode                              uint32
 		width, height, fallbackMode                                  uint32
 		canSample, canTransferSrc, canInputAttachment, surfaceProbed bool
-		deferredAlloc, surfaceLost                                   bool
+		deferredAlloc, surfaceLost, presentFailed                    bool
 		chosenFormat                                                 vkSurfaceFormatKHR
 		supportedModes                                               uint8
 		images                                                       []vkImage
@@ -32,6 +34,7 @@ type (
 		layouts                                                      []uint32
 		lastFrames                                                   []uint64
 		renderDoneSems                                               []vkSemaphore
+		presentFences                                                []vkFence
 		retired                                                      []retiredSwapchain
 	}
 )
@@ -43,6 +46,25 @@ const (
 	maxRetiredSwapchains     = 16
 )
 
+func (s *vkSwapchainState) reapPresentFences(d *Device) {
+	if d == nil || d.dev == 0 || d.dp.getFenceStatus == 0 || len(s.presentFences) == 0 {
+		return
+	}
+	kept := s.presentFences[:0]
+	for _, f := range s.presentFences {
+		if f == 0 {
+			continue
+		}
+		res := vkCall2NoPtr(d.dp.getFenceStatus, d.dev, uintptr(f))
+		if res == vkSuccess || res < 0 {
+			d.destroyHandles(d.dp.destroyFence, f)
+		} else {
+			kept = append(kept, f)
+		}
+	}
+	s.presentFences = kept
+}
+
 func (s *vkSwapchainState) reclaimRetired(d *Device, completedVal uint64, all bool) {
 	if d == nil || d.dev == 0 || len(s.retired) == 0 {
 		return
@@ -50,6 +72,7 @@ func (s *vkSwapchainState) reclaimRetired(d *Device, completedVal uint64, all bo
 	if all {
 		d.waitIdle()
 		for _, r := range s.retired {
+			d.destroyHandles(d.dp.destroyFence, r.presentFences...)
 			d.destroyHandles(d.dp.destroyImageView, r.views...)
 			d.destroyHandles(d.dp.destroySemaphore, r.sems...)
 			d.destroyHandles(d.dp.destroySwapchainKHR, r.swapchain)
@@ -58,13 +81,49 @@ func (s *vkSwapchainState) reclaimRetired(d *Device, completedVal uint64, all bo
 		return
 	}
 	kept := s.retired[:0]
-	for _, r := range s.retired {
-		if completedVal >= r.retireVal+retiredSwapchainDrainLag {
+	didQueueIdle := false
+	for i := range s.retired {
+		r := &s.retired[i]
+		if len(r.presentFences) > 0 && d.dp.getFenceStatus != 0 {
+			keptF := r.presentFences[:0]
+			for _, f := range r.presentFences {
+				if f == 0 {
+					continue
+				}
+				res := vkCall2NoPtr(d.dp.getFenceStatus, d.dev, uintptr(f))
+				if res == vkSuccess || res < 0 {
+					d.destroyHandles(d.dp.destroyFence, f)
+				} else {
+					keptF = append(keptF, f)
+				}
+			}
+			r.presentFences = keptF
+		}
+		ready := false
+		if len(r.presentFences) == 0 && completedVal >= r.retireVal+retiredSwapchainDrainLag {
+			if r.needsQueueIdle && !didQueueIdle {
+				presentQ := s.presentQueue
+				if presentQ == 0 {
+					presentQ = d.queue
+				}
+				if d.dp.queueWaitIdle != 0 && presentQ != 0 {
+					d.queueMu.Lock()
+					vkCall1(d.dp.queueWaitIdle, presentQ)
+					d.queueMu.Unlock()
+				} else {
+					d.waitIdle()
+				}
+				didQueueIdle = true
+			}
+			ready = true
+		}
+		if ready {
+			d.destroyHandles(d.dp.destroyFence, r.presentFences...)
 			d.destroyHandles(d.dp.destroyImageView, r.views...)
 			d.destroyHandles(d.dp.destroySemaphore, r.sems...)
 			d.destroyHandles(d.dp.destroySwapchainKHR, r.swapchain)
 		} else {
-			kept = append(kept, r)
+			kept = append(kept, *r)
 		}
 	}
 	s.retired = kept
@@ -74,14 +133,16 @@ func (s *vkSwapchainState) destroySwapchain(d *Device) {
 	if d == nil {
 		return
 	}
-	if s.swapchain != 0 || len(s.renderDoneSems) > 0 || len(s.retired) > 0 {
+	if s.swapchain != 0 || len(s.renderDoneSems) > 0 || len(s.presentFences) > 0 || len(s.retired) > 0 {
 		d.waitIdle()
 	}
 	s.reclaimRetired(d, 0, true)
+	d.destroyHandles(d.dp.destroyFence, s.presentFences...)
 	d.destroyHandles(d.dp.destroyImageView, s.views...)
 	d.destroyHandles(d.dp.destroySemaphore, s.renderDoneSems...)
 	d.destroyHandles(d.dp.destroySwapchainKHR, s.swapchain)
-	s.swapchain, s.views, s.images, s.layouts, s.lastFrames, s.renderDoneSems = 0, s.views[:0], s.images[:0], s.layouts[:0], s.lastFrames[:0], s.renderDoneSems[:0]
+	s.swapchain, s.presentFailed = 0, false
+	s.views, s.images, s.layouts, s.lastFrames, s.renderDoneSems, s.presentFences = s.views[:0], s.images[:0], s.layouts[:0], s.lastFrames[:0], s.renderDoneSems[:0], s.presentFences[:0]
 }
 
 func (s *vkSwapchainState) destroyAll(d *Device) {
@@ -136,6 +197,10 @@ func (s *vkSwapchainState) probeSurface(d *Device) error {
 		s.presentQueue = d.queue
 	}
 	fmts, res := vkEnum[vkSurfaceFormatKHR](d.ip.getPhysicalDeviceSurfaceFormats, 4, d.pd, uintptr(s.surface))
+	if res == vkErrorSurfaceLostKHR {
+		s.surfaceLost = true
+		return d.vkErr("vkGetPhysicalDeviceSurfaceFormatsKHR", res)
+	}
 	if res < 0 || len(fmts) == 0 {
 		return fmt.Errorf("vulkan: surface format probe failed (res=%d)", res)
 	}
@@ -149,7 +214,11 @@ func (s *vkSwapchainState) probeSurface(d *Device) error {
 			chosen = f
 		}
 	}
-	modes, _ := vkEnum[uint32](d.ip.getPhysicalDeviceSurfaceModes, 4, d.pd, uintptr(s.surface))
+	modes, modeRes := vkEnum[uint32](d.ip.getPhysicalDeviceSurfaceModes, 4, d.pd, uintptr(s.surface))
+	if modeRes == vkErrorSurfaceLostKHR {
+		s.surfaceLost = true
+		return d.vkErr("vkGetPhysicalDeviceSurfacePresentModesKHR", modeRes)
+	}
 	var mask uint8
 	fb := uint32(vkPresentModeFIFOKHR)
 	if len(modes) > 0 {
@@ -160,14 +229,20 @@ func (s *vkSwapchainState) probeSurface(d *Device) error {
 			}
 		}
 	}
-	s.chosenFormat, s.supportedModes, s.fallbackMode, s.surfaceProbed = chosen, mask, fb, true
 	var caps vkSurfaceCapabilitiesKHR
-	if vkCall3(d.ip.getPhysicalDeviceSurfaceCaps, d.pd, uintptr(s.surface), uintptr(unsafe.Pointer(&caps))) == vkSuccess {
-		u := caps.SupportedUsageFlags
-		s.canSample = u&vkImageUsageSampledBit != 0
-		s.canTransferSrc = u&vkImageUsageTransferSrcBit != 0
-		s.canInputAttachment = d.hasLazilyAllocated && d.hasLocalRead && u&vkImageUsageInputAttachmentBit != 0
+	capsRes := vkCall3(d.ip.getPhysicalDeviceSurfaceCaps, d.pd, uintptr(s.surface), uintptr(unsafe.Pointer(&caps)))
+	if capsRes == vkErrorSurfaceLostKHR {
+		s.surfaceLost = true
+		return d.vkErr("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", capsRes)
 	}
+	if capsRes != vkSuccess {
+		return d.vkErr("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", capsRes)
+	}
+	u := caps.SupportedUsageFlags
+	s.canSample = u&vkImageUsageSampledBit != 0
+	s.canTransferSrc = u&vkImageUsageTransferSrcBit != 0
+	s.canInputAttachment = d.hasLazilyAllocated && d.hasLocalRead && u&vkImageUsageInputAttachmentBit != 0
+	s.chosenFormat, s.supportedModes, s.fallbackMode, s.surfaceProbed = chosen, mask, fb, true
 	return nil
 }
 
@@ -219,8 +294,14 @@ func (s *vkSwapchainState) initOrRebuild(d *Device, width, height uint32, opaque
 	} else if caps.SupportedCompositeAlpha&vkCompositeAlphaOpaqueBitKHR == 0 && caps.SupportedCompositeAlpha&vkCompositeAlphaInheritBitKHR != 0 {
 		compAlpha = vkCompositeAlphaInheritBitKHR
 	}
-	oldSC, oldViews, oldSems := s.swapchain, append([]vkImageView(nil), s.views...), append([]vkSemaphore(nil), s.renderDoneSems...)
-	s.views, s.renderDoneSems = s.views[:0], s.renderDoneSems[:0]
+	s.reapPresentFences(d)
+	oldSC := s.swapchain
+	oldViews := append([]vkImageView(nil), s.views...)
+	oldSems := append([]vkSemaphore(nil), s.renderDoneSems...)
+	oldFences := append([]vkFence(nil), s.presentFences...)
+	needsIdle := s.presentFailed || (!d.hasSwapchainMaint1 && len(oldSems) > 0)
+	s.swapchain, s.presentFailed = 0, false
+	s.images, s.views, s.layouts, s.lastFrames, s.renderDoneSems, s.presentFences = s.images[:0], s.views[:0], s.layouts[:0], s.lastFrames[:0], s.renderDoneSems[:0], s.presentFences[:0]
 	var scFlags uint32
 	deferred := d.hasSwapchainMaint1
 	if deferred {
@@ -241,46 +322,57 @@ func (s *vkSwapchainState) initOrRebuild(d *Device, width, height uint32, opaque
 	res := vkCall4(d.dp.createSwapchainKHR, d.dev, uintptr(unsafe.Pointer(&sci)), 0, uintptr(unsafe.Pointer(&newSC)))
 	runtime.KeepAlive(&qFams)
 	if oldSC != 0 {
-		// Defer destruction of oldSwapchain + views + semaphores until retireVal completes on timelineSem,
-		// avoiding synchronous vkDeviceWaitIdle() stalls on every resize event.
+		// Defer destruction of oldSwapchain + views + semaphores until both graphics
+		// timeline completion and presentation-engine completion (fences or queue idle).
 		s.retired = append(s.retired, retiredSwapchain{
-			swapchain: oldSC,
-			views:     oldViews,
-			sems:      oldSems,
-			retireVal: retireVal,
+			swapchain:      oldSC,
+			views:          oldViews,
+			sems:           oldSems,
+			presentFences:  oldFences,
+			retireVal:      retireVal,
+			needsQueueIdle: needsIdle,
 		})
 		if len(s.retired) >= maxRetiredSwapchains || res != vkSuccess || newSC == 0 {
 			s.reclaimRetired(d, 0, true)
 		}
 	}
 	if res != vkSuccess || newSC == 0 {
-		s.swapchain = 0
 		if res == vkErrorSurfaceLostKHR {
 			s.surfaceLost = true
 		}
 		return d.vkErr("vkCreateSwapchainKHR", res)
 	}
-	s.surfaceLost = false
-	s.swapchain, s.format, s.colorSpace, s.presentMode, s.width, s.height = newSC, chosen.Format, chosen.ColorSpace, pm, ext.Width, ext.Height
-	s.canSample, s.canTransferSrc, s.canInputAttachment, s.deferredAlloc = usage&vkImageUsageSampledBit != 0, usage&vkImageUsageTransferSrcBit != 0, usage&vkImageUsageInputAttachmentBit != 0, deferred
-	s.gen++
 	imgs, res := vkEnum[vkImage](d.dp.getSwapchainImagesKHR, 4, d.dev, uintptr(newSC))
 	if res < 0 || len(imgs) == 0 {
+		d.destroyHandles(d.dp.destroySwapchainKHR, newSC)
 		return d.vkErr("vkGetSwapchainImagesKHR", res)
 	}
-	s.images, s.views, s.layouts, s.lastFrames, s.renderDoneSems = imgs, make([]vkImageView, len(imgs)), make([]uint32, len(imgs)), make([]uint64, len(imgs)), make([]vkSemaphore, len(imgs))
+	views := make([]vkImageView, len(imgs))
+	sems := make([]vkSemaphore, len(imgs))
+	cleanupNew := func() {
+		d.destroyHandles(d.dp.destroyImageView, views...)
+		d.destroyHandles(d.dp.destroySemaphore, sems...)
+		d.destroyHandles(d.dp.destroySwapchainKHR, newSC)
+	}
 	sCI := vkSemaphoreCreateInfo{vkStructureTypeSemaphoreCreateInfo}
-	for i, img := range s.images {
+	for i, img := range imgs {
 		if !deferred {
 			var ok bool
-			if s.views[i], ok = d.newImageView(img, chosen.Format, vkImageAspectColorBit); !ok {
+			if views[i], ok = d.newImageView(img, chosen.Format, vkImageAspectColorBit); !ok {
+				cleanupNew()
 				return fmt.Errorf("vulkan: vkCreateImageView(swapchain) failed")
 			}
 		}
-		if err := d.vkErr("vkCreateSemaphore(renderDone)", vkCall4(d.dp.createSemaphore, d.dev, uintptr(unsafe.Pointer(&sCI)), 0, uintptr(unsafe.Pointer(&s.renderDoneSems[i])))); err != nil {
+		if err := d.vkErr("vkCreateSemaphore(renderDone)", vkCall4(d.dp.createSemaphore, d.dev, uintptr(unsafe.Pointer(&sCI)), 0, uintptr(unsafe.Pointer(&sems[i])))); err != nil {
+			cleanupNew()
 			return err
 		}
 	}
+	s.surfaceLost = false
+	s.swapchain, s.format, s.colorSpace, s.presentMode, s.width, s.height = newSC, chosen.Format, chosen.ColorSpace, pm, ext.Width, ext.Height
+	s.canSample, s.canTransferSrc, s.canInputAttachment, s.deferredAlloc = usage&vkImageUsageSampledBit != 0, usage&vkImageUsageTransferSrcBit != 0, usage&vkImageUsageInputAttachmentBit != 0, deferred
+	s.images, s.views, s.layouts, s.lastFrames, s.renderDoneSems = imgs, views, make([]uint32, len(imgs)), make([]uint64, len(imgs)), sems
+	s.gen++
 	return nil
 }
 

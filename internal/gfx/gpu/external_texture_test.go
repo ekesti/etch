@@ -507,3 +507,165 @@ func TestPSORetirerMultiRendererLifecycle(t *testing.T) {
 		t.Fatalf("expected 99 released on Unregister, got %v", released)
 	}
 }
+
+func TestTextureRegistryMultiTimelineIsolation(t *testing.T) {
+	t.Parallel()
+	r := NewTextureRegistry()
+	defer r.Close()
+
+	tA := r.RegisterTimeline()
+	tB := r.RegisterTimeline()
+	if tA == 0 || tB == 0 || tA == tB {
+		t.Fatalf("expected distinct non-zero timeline IDs, got tA=%d tB=%d", tA, tB)
+	}
+
+	var rel1, rel2 atomic.Int32
+	h1, ok := r.Register(ExternalTextureDesc{
+		Kind:      ExternalHandleIOSurface,
+		Width:     64,
+		Height:    64,
+		Format:    TexFormatBGRA8Premul,
+		OnRelease: func() { rel1.Add(1) },
+	})
+	if !ok {
+		t.Fatal("Register h1 failed")
+	}
+	id := TextureID(h1)
+
+	// Peek and Has must NOT latch any timeline bind.
+	if !r.Has(id) {
+		t.Fatal("Has(id) = false, want true")
+	}
+	if e, ok := r.Peek(id); !ok || e.Gen != 1 {
+		t.Fatalf("Peek(id) = (%+v, %v), want gen 1", e, ok)
+	}
+
+	// Renderer A is at fence 1000; Renderer B is at fence 1. Both sample gen 1.
+	if _, ok := r.GetOnTimeline(tA, id); !ok {
+		t.Fatal("GetOnTimeline(tA) failed")
+	}
+	r.RetireOnTimeline(tA, id, 1000)
+	if _, ok := r.GetOnTimeline(tB, id); !ok {
+		t.Fatal("GetOnTimeline(tB) failed")
+	}
+	r.RetireOnTimeline(tB, id, 1)
+
+	// Producer replaces gen 1 with gen 2.
+	h2, ok := r.Update(h1, ExternalTextureDesc{
+		Kind:      ExternalHandleIOSurface,
+		Width:     64,
+		Height:    64,
+		Format:    TexFormatBGRA8Premul,
+		OnRelease: func() { rel2.Add(1) },
+	})
+	if !ok {
+		t.Fatal("Update failed")
+	}
+
+	// Renderer A completing fence 1000 MUST NOT release gen 1 while Renderer B's fence 1 is still pending!
+	r.CompleteTimeline(tA, 1000)
+	for range 5 {
+		r.AdvanceFrame()
+	}
+	if rel1.Load() != 0 {
+		t.Fatalf("GFX-01 UAF: gen 1 released when only tA completed fence 1000 while tB fence 1 pending")
+	}
+
+	// Renderer B completes fence 1 -> gen 1 releases cleanly.
+	r.CompleteTimeline(tB, 1)
+	if rel1.Load() != 1 {
+		t.Fatalf("expected gen 1 released once both tA(1000) and tB(1) completed, got %d", rel1.Load())
+	}
+
+	// Now only Renderer B binds gen 2; UnregisterTimeline(tB) must unblock release without stalling on tA.
+	if _, ok := r.GetOnTimeline(tB, id); !ok {
+		t.Fatal("GetOnTimeline(tB, gen2) failed")
+	}
+	r.RetireOnTimeline(tB, id, 2)
+	if !r.DeleteHandle(h2) {
+		t.Fatal("DeleteHandle(h2) failed")
+	}
+	if rel2.Load() != 0 {
+		t.Fatalf("gen 2 released before tB completed or unregistered")
+	}
+	r.UnregisterTimeline(tB)
+	if rel2.Load() != 1 {
+		t.Fatalf("expected gen 2 released after UnregisterTimeline(tB), got %d", rel2.Load())
+	}
+	r.UnregisterTimeline(tA)
+}
+
+func TestTextureRegistryMultiTimelineAndReentrantFlushRace(t *testing.T) {
+	t.Parallel()
+	r := NewTextureRegistry()
+	defer r.Close()
+
+	tA := r.RegisterTimeline()
+	tB := r.RegisterTimeline()
+	defer r.UnregisterTimeline(tA)
+	defer r.UnregisterTimeline(tB)
+
+	var releases atomic.Int64
+	var reentrantRan atomic.Bool
+	h, ok := r.Register(ExternalTextureDesc{
+		Kind: ExternalHandleIOSurface, Width: 16, Height: 16, Format: TexFormatBGRA8Premul,
+		OnRelease: func() {
+			releases.Add(1)
+			if reentrantRan.CompareAndSwap(false, true) {
+				// Re-entrant FlushRetired / AdvanceFrame inside OnRelease must not deadlock or race.
+				r.FlushRetired()
+				r.AdvanceFrame()
+			}
+		},
+	})
+	if !ok {
+		t.Fatal("Register failed")
+	}
+	id := TextureID(h)
+
+	var wg sync.WaitGroup
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		cur := h
+		for range 80 {
+			next, ok := r.Update(cur, ExternalTextureDesc{
+				Kind: ExternalHandleIOSurface, Width: 16, Height: 16, Format: TexFormatBGRA8Premul,
+				OnRelease: func() { releases.Add(1) },
+			})
+			if ok {
+				cur = next
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for f := uint64(1); f <= 100; f++ {
+			_, _ = r.GetOnTimeline(tA, id)
+			r.RetireOnTimeline(tA, id, 1000+f)
+			r.CompleteTimeline(tA, 1000+f-1)
+		}
+		r.CompleteTimeline(tA, 1100)
+	}()
+	go func() {
+		defer wg.Done()
+		for f := uint64(1); f <= 100; f++ {
+			_, _ = r.GetOnTimeline(tB, id)
+			r.RetireOnTimeline(tB, id, f)
+			r.CompleteTimeline(tB, f-1)
+		}
+		r.CompleteTimeline(tB, 100)
+	}()
+	go func() {
+		defer wg.Done()
+		for range 120 {
+			r.FlushRetired()
+			r.AdvanceFrame()
+		}
+	}()
+	wg.Wait()
+	r.Close()
+	if got := releases.Load(); got != 81 {
+		t.Fatalf("expected all 81 OnRelease callbacks invoked, got %d", got)
+	}
+}

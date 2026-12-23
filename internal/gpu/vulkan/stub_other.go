@@ -36,6 +36,8 @@ func NewRenderer(_ *Device, _ driver.RenderHost) (*Renderer, error) { return nil
 func NewOffscreenRenderer(_, _ int, _ float32) (*Renderer, error)   { return nil, ErrUnsupported }
 
 func (*Device) Close()                    {}
+func (*Device) Closed() bool              { return true }
+func (*Device) Lost() bool                { return false }
 func (*Device) ValidationErrors() uint64  { return 0 }
 func (*Device) VkInstance() uintptr       { return 0 }
 func (*Device) VkPhysicalDevice() uintptr { return 0 }

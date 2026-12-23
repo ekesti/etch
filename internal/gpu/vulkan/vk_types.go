@@ -46,7 +46,7 @@ const (
 	vkWholeSize                                                                                                      uint64   = ^uint64(0)
 
 	vkStructureTypeApplicationInfo, vkStructureTypeInstanceCreateInfo, vkStructureTypeDeviceQueueCreateInfo, vkStructureTypeDeviceCreateInfo                                      = 0, 1, 2, 3
-	vkStructureTypeMemoryAllocateInfo, vkStructureTypeSemaphoreCreateInfo, vkStructureTypeBufferCreateInfo, vkStructureTypeImageCreateInfo                                        = 5, 9, 12, 14
+	vkStructureTypeMemoryAllocateInfo, vkStructureTypeFenceCreateInfo, vkStructureTypeSemaphoreCreateInfo, vkStructureTypeBufferCreateInfo, vkStructureTypeImageCreateInfo         = 5, 8, 9, 12, 14
 	vkStructureTypeImageViewCreateInfo, vkStructureTypeShaderModuleCreateInfo, vkStructureTypePipelineCacheCreateInfo, vkStructureTypePipelineShaderStageCreateInfo               = 15, 16, 17, 18
 	vkStructureTypePipelineVertexInputStateCreateInfo, vkStructureTypePipelineInputAssemblyStateCreateInfo, vkStructureTypePipelineViewportStateCreateInfo                        = 19, 20, 22
 	vkStructureTypePipelineRasterizationStateCreateInfo, vkStructureTypePipelineMultisampleStateCreateInfo, vkStructureTypePipelineDepthStencilStateCreateInfo                    = 23, 24, 25
@@ -61,7 +61,7 @@ const (
 	vkStructureTypeMemoryDedicatedRequirements, vkStructureTypeMemoryDedicatedAllocateInfo                                                                                                                                                          = 1000127000, 1000127001
 	vkStructureTypeDebugUtilsMessengerCreateInfoEXT, vkStructureTypeImageMemoryRequirementsInfo2, vkStructureTypeMemoryRequirements2, vkStructureTypeImageDrmFormatModifierExplicitCreateInfoEXT, vkStructureTypeDescriptorSetLayoutBindingFlagsCreateInfo = 1000128004, 1000146001, 1000146003, 1000158004, 1000161000
 	vkStructureTypeSemaphoreTypeCreateInfo, vkStructureTypeSemaphoreWaitInfo, vkStructureTypeMetalSurfaceCreateInfoEXT                                                            = 1000207002, 1000207004, 1000217000
-	vkStructureTypePhysicalDeviceSwapchainMaintenance1FeaturesEXT                                                                                                                 = 1000275000
+	vkStructureTypePhysicalDeviceSwapchainMaintenance1FeaturesEXT, vkStructureTypeSwapchainPresentFenceInfoEXT                                                                   = 1000275000, 1000275001
 	vkStructureTypeMemoryBarrier2, vkStructureTypeImageMemoryBarrier2, vkStructureTypeDependencyInfo, vkStructureTypeSubmitInfo2                                                  = 1000314000, 1000314002, 1000314003, 1000314004
 	vkStructureTypeSemaphoreSubmitInfo, vkStructureTypeCommandBufferSubmitInfo                                                                                                    = 1000314005, 1000314006
 	vkStructureTypePhysicalDeviceDynamicRenderingLocalReadFeatures, vkStructureTypeRenderingAttachmentLocationInfo, vkStructureTypeRenderingInputAttachmentIndexInfo              = 1000232000, 1000232001, 1000232002
@@ -289,6 +289,14 @@ type (
 		PNext                 uintptr
 		SwapchainMaintenance1 uint32
 		_                     uint32
+	}
+	vkSwapchainPresentFenceInfoEXT struct {
+		SType          uint32
+		_              uint32
+		PNext          uintptr
+		SwapchainCount uint32
+		_              uint32
+		PFences        uintptr
 	}
 	vkSemaphoreTypeCreateInfo     [4]uint64
 	vkSemaphoreWaitInfo           [5]uint64

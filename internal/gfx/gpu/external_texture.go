@@ -65,12 +65,24 @@ type regWatch struct {
 	fn func()
 }
 
+type timelineState struct {
+	completedFence uint64
+	activeMaxFence uint64
+}
+
+type timelineWait struct {
+	tid     uint64
+	fence   uint64
+	pending bool
+}
+
 type regSlot struct {
 	id              uint16
 	gen             uint32
 	hasCur          bool
 	retireFence     uint64
 	boundSinceFence atomic.Bool
+	waits           []timelineWait
 	desc            ExternalTextureDesc
 	watchers        []regWatch
 }
@@ -80,6 +92,8 @@ type retiredTexEntry struct {
 	onRelease   func()
 	retireFrame uint64
 	retireFence uint64
+	fenceGated  bool
+	waits       []timelineWait
 }
 
 // TextureRegistry manages external GPU and exported pass/surface textures by
@@ -94,19 +108,93 @@ type TextureRegistry struct {
 	evictEpoch     atomic.Uint64
 	nextID         uint16
 	nextWatch      uint64
+	nextTimeline   uint64
+	timelines      map[uint64]*timelineState
 	slots          map[uint16]*regSlot
 	retired        []retiredTexEntry
-	notifyBuf      []func()
-	releaseBuf     []func()
 	closed         bool
 }
 
 // NewTextureRegistry allocates an empty TextureRegistry.
 func NewTextureRegistry() *TextureRegistry {
 	return &TextureRegistry{
-		nextID: 1,
-		slots:  make(map[uint16]*regSlot, 16),
+		nextID:    1,
+		timelines: make(map[uint64]*timelineState, 4),
+		slots:     make(map[uint16]*regSlot, 16),
 	}
+}
+
+// RegisterTimeline allocates an independent monotonic GPU fence timeline ID (>= 1)
+// for a renderer sharing this TextureRegistry. Timeline 0 is reserved for legacy
+// untagged RetireOnFence/CompleteFence callers.
+func (r *TextureRegistry) RegisterTimeline() uint64 {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	r.nextTimeline++
+	if r.nextTimeline == 0 {
+		r.nextTimeline = 1
+	}
+	tid := r.nextTimeline
+	if r.timelines == nil {
+		r.timelines = make(map[uint64]*timelineState, 4)
+	}
+	r.timelines[tid] = &timelineState{}
+	r.mu.Unlock()
+	return tid
+}
+
+// UnregisterTimeline detaches a renderer's timeline after the renderer has drained
+// all in-flight GPU work on that timeline, releasing any retired textures whose
+// remaining waits are now satisfied.
+func (r *TextureRegistry) UnregisterTimeline(tid uint64) {
+	if r == nil || tid == 0 {
+		return
+	}
+	r.mu.Lock()
+	delete(r.timelines, tid)
+	for _, sl := range r.slots {
+		sl.waits = removeTimelineWait(sl.waits, tid)
+	}
+	for i := range r.retired {
+		r.retired[i].waits = removeTimelineWait(r.retired[i].waits, tid)
+	}
+	ready := r.drainReadyLocked(r.frame.Load())
+	r.mu.Unlock()
+	for _, fn := range ready {
+		fn()
+	}
+}
+
+func removeTimelineWait(ws []timelineWait, tid uint64) []timelineWait {
+	if len(ws) == 0 {
+		return ws
+	}
+	out := ws[:0]
+	for _, w := range ws {
+		if w.tid != tid {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func upsertTimelineWait(ws []timelineWait, tid, fence uint64, pending bool, clearPending bool) []timelineWait {
+	for i := range ws {
+		if ws[i].tid == tid {
+			if fence > ws[i].fence {
+				ws[i].fence = fence
+			}
+			if pending {
+				ws[i].pending = true
+			} else if clearPending {
+				ws[i].pending = false
+			}
+			return ws
+		}
+	}
+	return append(ws, timelineWait{tid: tid, fence: fence, pending: pending})
 }
 
 func (r *TextureRegistry) allocIDLocked() (uint16, bool) {
@@ -208,7 +296,8 @@ func (r *TextureRegistry) Update(h TextureHandle, desc ExternalTextureDesc) (Tex
 	return out, true
 }
 
-// Get returns a snapshot of the texture registered at id.
+// Get returns a snapshot of the texture registered at id and marks a pending
+// legacy-timeline bind so concurrent updates do not release before RetireOnFence.
 func (r *TextureRegistry) Get(id uint16) (TextureEntry, bool) {
 	if r == nil || id == 0 {
 		return TextureEntry{}, false
@@ -225,6 +314,60 @@ func (r *TextureRegistry) Get(id uint16) (TextureEntry, bool) {
 	entry := TextureEntry{ID: sl.id, Gen: sl.gen, HasCur: sl.hasCur, Desc: sl.desc}
 	r.mu.RUnlock()
 	return entry, true
+}
+
+// GetOnTimeline returns a snapshot of the texture registered at id and records an
+// in-flight bind on renderer timeline tid so concurrent Update/Delete calls wait for
+// tid's submission even if Update races between GetOnTimeline and RetireOnTimeline.
+// When tid == 0 it falls back to legacy Get.
+func (r *TextureRegistry) GetOnTimeline(tid uint64, id uint16) (TextureEntry, bool) {
+	if tid == 0 {
+		return r.Get(id)
+	}
+	if r == nil || id == 0 {
+		return TextureEntry{}, false
+	}
+	r.mu.Lock()
+	sl := r.slots[id]
+	if sl == nil {
+		r.mu.Unlock()
+		return TextureEntry{}, false
+	}
+	if sl.hasCur && r.timelines[tid] != nil {
+		sl.waits = upsertTimelineWait(sl.waits, tid, 0, true, false)
+	}
+	entry := TextureEntry{ID: sl.id, Gen: sl.gen, HasCur: sl.hasCur, Desc: sl.desc}
+	r.mu.Unlock()
+	return entry, true
+}
+
+// Peek returns a read-only snapshot of the texture registered at id without
+// latching any GPU fence or timeline pending-bind state (safe for synchronous
+// CPU/software consumers and cache eviction sweeps).
+func (r *TextureRegistry) Peek(id uint16) (TextureEntry, bool) {
+	if r == nil || id == 0 {
+		return TextureEntry{}, false
+	}
+	r.mu.RLock()
+	sl := r.slots[id]
+	if sl == nil {
+		r.mu.RUnlock()
+		return TextureEntry{}, false
+	}
+	entry := TextureEntry{ID: sl.id, Gen: sl.gen, HasCur: sl.hasCur, Desc: sl.desc}
+	r.mu.RUnlock()
+	return entry, true
+}
+
+// Has reports whether slot id is currently registered without mutating bind state.
+func (r *TextureRegistry) Has(id uint16) bool {
+	if r == nil || id == 0 {
+		return false
+	}
+	r.mu.RLock()
+	_, ok := r.slots[id]
+	r.mu.RUnlock()
+	return ok
 }
 
 // Delete retires and removes texture slot id from the registry.
@@ -259,6 +402,8 @@ func (r *TextureRegistry) deleteSlot(id uint16, gen uint32, checkGen bool) bool 
 
 func (r *TextureRegistry) retireSlotLocked(sl *regSlot) {
 	if !sl.hasCur || sl.desc.OnRelease == nil {
+		sl.boundSinceFence.Store(false)
+		sl.waits = sl.waits[:0]
 		return
 	}
 	rf := sl.retireFence
@@ -271,11 +416,90 @@ func (r *TextureRegistry) retireSlotLocked(sl *regSlot) {
 			}
 		}
 	}
-	r.retired = append(r.retired, retiredTexEntry{id: sl.id, onRelease: sl.desc.OnRelease, retireFrame: r.frame.Load() + inFlightRetireFrames, retireFence: rf})
+	var waits []timelineWait
+	if len(sl.waits) > 0 {
+		waits = make([]timelineWait, 0, len(sl.waits))
+		for _, w := range sl.waits {
+			tl := r.timelines[w.tid]
+			if tl == nil {
+				continue
+			}
+			wf := w.fence
+			if w.pending {
+				base := max(wf, max(tl.activeMaxFence, tl.completedFence))
+				if base < math.MaxUint64-1 {
+					wf = base + 1
+				}
+			}
+			if wf > 0 {
+				waits = append(waits, timelineWait{tid: w.tid, fence: wf})
+			}
+		}
+		sl.waits = sl.waits[:0]
+	}
+	r.retired = append(r.retired, retiredTexEntry{
+		id:          sl.id,
+		onRelease:   sl.desc.OnRelease,
+		retireFrame: r.frame.Load() + inFlightRetireFrames,
+		retireFence: rf,
+		fenceGated:  rf > 0 || len(waits) > 0,
+		waits:       waits,
+	})
 }
 
-// RetireOnFence binds a GPU submission fence to pending retired entries for id
-// and id's active slot so OnRelease waits until CompleteFence reaches fence.
+// RetireOnTimeline binds a per-renderer GPU submission fence on timeline tid to
+// pending retired entries for id and id's active slot so OnRelease waits until
+// CompleteTimeline(tid, ...) reaches fence (or tid unregisters after GPU drain).
+func (r *TextureRegistry) RetireOnTimeline(tid uint64, id uint16, fence uint64) {
+	if tid == 0 {
+		r.RetireOnFence(id, fence)
+		return
+	}
+	if r == nil || id == 0 || fence == 0 || fence == math.MaxUint64 {
+		return
+	}
+	r.mu.Lock()
+	tl := r.timelines[tid]
+	if tl == nil {
+		r.mu.Unlock()
+		return
+	}
+	tl.activeMaxFence = max(tl.activeMaxFence, fence)
+	if sl := r.slots[id]; sl != nil {
+		sl.waits = upsertTimelineWait(sl.waits, tid, fence, false, true)
+	}
+	for i := range r.retired {
+		if r.retired[i].id == id {
+			r.retired[i].waits = upsertTimelineWait(r.retired[i].waits, tid, fence, false, true)
+			r.retired[i].fenceGated = true
+		}
+	}
+	r.mu.Unlock()
+}
+
+// CompleteTimeline advances completedFence on renderer timeline tid and invokes
+// any retired OnRelease hooks whose fence/timeline waits are all satisfied.
+func (r *TextureRegistry) CompleteTimeline(tid uint64, completedFence uint64) {
+	if tid == 0 {
+		r.CompleteFence(completedFence)
+		return
+	}
+	if r == nil || completedFence == math.MaxUint64 {
+		return
+	}
+	r.mu.Lock()
+	if tl := r.timelines[tid]; tl != nil && completedFence > tl.completedFence {
+		tl.completedFence = completedFence
+	}
+	ready := r.drainReadyLocked(r.frame.Load())
+	r.mu.Unlock()
+	for _, fn := range ready {
+		fn()
+	}
+}
+
+// RetireOnFence binds a legacy timeline-0 GPU submission fence to pending retired
+// entries for id and id's active slot so OnRelease waits until CompleteFence reaches fence.
 func (r *TextureRegistry) RetireOnFence(id uint16, fence uint64) {
 	if r == nil || id == 0 || fence == 0 || fence == math.MaxUint64 {
 		return
@@ -289,12 +513,13 @@ func (r *TextureRegistry) RetireOnFence(id uint16, fence uint64) {
 	for i := range r.retired {
 		if r.retired[i].id == id {
 			r.retired[i].retireFence = max(r.retired[i].retireFence, fence)
+			r.retired[i].fenceGated = true
 		}
 	}
 	r.mu.Unlock()
 }
 
-// CompleteFence advances the completed GPU fence and invokes ready OnRelease hooks.
+// CompleteFence advances the legacy timeline-0 completed GPU fence and invokes ready OnRelease hooks.
 // Guarded against math.MaxUint64 poisoning on a shared TextureRegistry.
 func (r *TextureRegistry) CompleteFence(completedFence uint64) {
 	r.advanceAndDrain(false, completedFence)
@@ -302,6 +527,42 @@ func (r *TextureRegistry) CompleteFence(completedFence uint64) {
 
 // AdvanceFrame advances the GPU frame counter and invokes ready OnRelease hooks.
 func (r *TextureRegistry) AdvanceFrame() uint64 { return r.advanceAndDrain(true, 0) }
+
+func (r *TextureRegistry) isRetiredReadyLocked(e *retiredTexEntry, curFrame, legacyCF uint64) bool {
+	if !e.fenceGated {
+		return e.retireFrame <= curFrame
+	}
+	if e.retireFence > 0 && e.retireFence > legacyCF {
+		return false
+	}
+	for _, w := range e.waits {
+		if tl := r.timelines[w.tid]; tl != nil && w.fence > tl.completedFence {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *TextureRegistry) drainReadyLocked(curFrame uint64) []func() {
+	if len(r.retired) == 0 {
+		return nil
+	}
+	cf, kept := r.completedFence.Load(), r.retired[:0]
+	var ready []func()
+	for i := range r.retired {
+		e := &r.retired[i]
+		if r.isRetiredReadyLocked(e, curFrame, cf) {
+			if e.onRelease != nil {
+				ready = append(ready, e.onRelease)
+			}
+		} else {
+			kept = append(kept, *e)
+		}
+	}
+	clear(r.retired[len(kept):])
+	r.retired = kept
+	return ready
+}
 
 func (r *TextureRegistry) advanceAndDrain(incFrame bool, completedFence uint64) uint64 {
 	if r == nil {
@@ -313,26 +574,14 @@ func (r *TextureRegistry) advanceAndDrain(incFrame bool, completedFence uint64) 
 		f = r.frame.Add(1)
 	} else if completedFence == math.MaxUint64 {
 		// Never latch math.MaxUint64 into completedFence; if no live slots remain
-		// on the registry, safely advance up to activeMaxFence only.
+		// on the registry, safely advance legacy timeline 0 up to activeMaxFence only.
 		if len(r.slots) == 0 && r.activeMaxFence > r.completedFence.Load() && r.activeMaxFence < math.MaxUint64 {
 			r.completedFence.Store(r.activeMaxFence)
 		}
 	} else if completedFence > r.completedFence.Load() {
 		r.completedFence.Store(completedFence)
 	}
-	cf, kept := r.completedFence.Load(), r.retired[:0]
-	var ready []func()
-	for _, e := range r.retired {
-		if (e.retireFence == 0 && e.retireFrame <= f) || (e.retireFence > 0 && e.retireFence <= cf) {
-			if e.onRelease != nil {
-				ready = append(ready, e.onRelease)
-			}
-		} else {
-			kept = append(kept, e)
-		}
-	}
-	clear(r.retired[len(kept):])
-	r.retired = kept
+	ready := r.drainReadyLocked(f)
 	r.mu.Unlock()
 	for _, fn := range ready {
 		fn()
@@ -348,13 +597,12 @@ func (r *TextureRegistry) FlushRetired() {
 	r.mu.Lock()
 	var ready []func()
 	if len(r.retired) > 0 {
-		ready = r.releaseBuf[:0]
+		ready = make([]func(), 0, len(r.retired))
 		for i := range r.retired {
 			if r.retired[i].onRelease != nil {
 				ready = append(ready, r.retired[i].onRelease)
 			}
 		}
-		r.releaseBuf = ready[:0]
 		clear(r.retired)
 		r.retired = r.retired[:0]
 	}

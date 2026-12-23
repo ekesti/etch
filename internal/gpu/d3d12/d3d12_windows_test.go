@@ -190,6 +190,7 @@ func TestD3D12OffscreenRenderAndReadback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SharedDevice failed: %v", err)
 	}
+	defer dev.Release()
 	defer func() {
 		if errs := dumpD3D12InfoQueue(t, dev.dev); errs > 0 {
 			t.Errorf("D3D12 debug layer reported %d error(s)", errs)
@@ -303,6 +304,7 @@ func TestD3D12GlyphBackdropAndScratchLayer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SharedDevice failed: %v", err)
 	}
+	defer dev.Release()
 	defer func() {
 		if errs := dumpD3D12InfoQueue(t, dev.dev); errs > 0 {
 			t.Errorf("D3D12 debug layer reported %d error(s)", errs)
@@ -557,6 +559,7 @@ func TestD3D12WaitAllInFlightResizeAndDPIFastPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SharedDevice failed: %v", err)
 	}
+	defer dev.Release()
 	defer func() {
 		if errs := dumpD3D12InfoQueue(t, dev.dev); errs > 0 {
 			t.Errorf("D3D12 debug layer reported %d error(s)", errs)
@@ -610,6 +613,7 @@ func TestD3D12BlendNormalProgressiveBlurAndOverflowHeap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SharedDevice failed: %v", err)
 	}
+	defer dev.Release()
 	defer func() {
 		if errs := dumpD3D12InfoQueue(t, dev.dev); errs > 0 {
 			t.Errorf("D3D12 debug layer reported %d error(s)", errs)
@@ -825,6 +829,7 @@ func TestD3D12DeviceWaitIdle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SharedDevice failed: %v", err)
 	}
+	defer dev.Release()
 	defer func() {
 		if errs := dumpD3D12InfoQueue(t, dev.dev); errs > 0 {
 			t.Errorf("D3D12 debug layer reported %d error(s)", errs)
@@ -839,6 +844,7 @@ func TestD3D12OffscreenExportCompositeAndResizeZeroErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SharedDevice failed: %v", err)
 	}
+	defer dev.Release()
 	defer func() {
 		if errs := dumpD3D12InfoQueue(t, dev.dev); errs > 0 {
 			t.Errorf("D3D12 debug layer reported %d error(s)", errs)
@@ -1021,6 +1027,7 @@ func TestD3D12PerGroupRTPreservesEarlierSpansAcrossNestedLayer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SharedDevice failed: %v", err)
 	}
+	defer dev.Release()
 	defer func() {
 		if errs := dumpD3D12InfoQueue(t, dev.dev); errs > 0 {
 			t.Errorf("D3D12 debug layer reported %d error(s)", errs)
@@ -1137,6 +1144,7 @@ func TestD3D12OffscreenLayerMatchesDirectPixelGrid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SharedDevice failed: %v", err)
 	}
+	defer dev.Release()
 	defer func() {
 		if errs := dumpD3D12InfoQueue(t, dev.dev); errs > 0 {
 			t.Errorf("D3D12 debug layer reported %d error(s)", errs)
@@ -1389,6 +1397,7 @@ func TestD3D12EnsureExternalBadSyncFenceFailsWithoutAdvancingGen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SharedDevice: %v", err)
 	}
+	defer dev.Release()
 	r, err := NewOffscreenRenderer(32, 32, 1)
 	if err != nil {
 		t.Fatalf("NewOffscreenRenderer: %v", err)

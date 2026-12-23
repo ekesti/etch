@@ -67,22 +67,34 @@ type Device struct {
 	srvDescInc          uint32
 	rtvDescInc          uint32
 	dsvDescInc          uint32
+	refs                atomic.Int32
 	lost                atomic.Bool
 	closed              atomic.Bool
 }
 
-func PrewarmSharedDevice() { prewarmOnce.Do(func() { go func() { _, _ = SharedDevice() }() }) }
+func PrewarmSharedDevice() {
+	prewarmOnce.Do(func() {
+		go func() {
+			if dev, err := SharedDevice(); err == nil && dev != nil {
+				dev.Release()
+			}
+		}()
+	})
+}
 
 func SharedDevice() (*Device, error) {
 	sharedMu.Lock()
 	defer sharedMu.Unlock()
 	if sharedDevice != nil && !sharedDevice.closed.Load() && !sharedDevice.lost.Load() {
+		sharedDevice.refs.Add(1)
 		return sharedDevice, nil
 	}
 	dev, err := NewDevice()
 	if err != nil {
 		return nil, err
 	}
+	// Hold 1 ref for the sharedDevice singleton and 1 ref for the caller (D3D12-05 / MT-08).
+	dev.refs.Store(2)
 	sharedDevice = dev
 	return dev, nil
 }
@@ -143,13 +155,14 @@ func NewDevice() (*Device, error) {
 		psoSets:    make(map[uint32]*corePSOSet, 2),
 		customPSOs: make(map[customPSOKey]uintptr, 8),
 	}
+	d.refs.Store(1)
 	d.queryCapabilities()
 	if d.resourceBindingTier != 0 && d.resourceBindingTier < 2 {
-		d.Close()
+		d.closeInternal(false)
 		return nil, fmt.Errorf("d3d12: adapter ResourceBindingTier=%d < 2 (required for SM 5.1 dynamic indexing)", d.resourceBindingTier)
 	}
 	if err := d.initRootSigAndShaders(); err != nil {
-		d.Close()
+		d.closeInternal(false)
 		return nil, err
 	}
 	return d, nil
@@ -593,8 +606,12 @@ func createSharedTexture(pf uint32, width, height int) (res, sharedHandle, auxHa
 	}
 	dev, err := SharedDevice()
 	if err != nil || dev == nil || dev.dev == 0 {
+		if dev != nil {
+			dev.Release()
+		}
 		return 0, 0, 0
 	}
+	defer dev.Release()
 	t := createTex2D(dev.dev, nil, nil, pf, width, height, d3d12ResFlagAllowRenderTarget, d3d12ResStateCommon, d3d12BarrierLayoutCommon, true, d3d12DefaultCompMap4)
 	if t.res == 0 || t.sharedHandle == 0 {
 		ReleaseSharedTexture(t.res, t.sharedHandle)
@@ -618,14 +635,20 @@ func (d *Device) fastIsLost() bool {
 	return d == nil || d.closed.Load() || d.lost.Load()
 }
 func (d *Device) MarkLost() {
-	if d != nil {
-		d.lost.Store(true)
+	if d == nil {
+		return
 	}
+	dropSingleton := false
 	sharedMu.Lock()
+	d.lost.Store(true)
 	if sharedDevice == d {
 		sharedDevice = nil
+		dropSingleton = true
 	}
 	sharedMu.Unlock()
+	if dropSingleton {
+		d.Release()
+	}
 }
 func (d *Device) DeviceRemovedReason() uintptr {
 	if d == nil || d.dev == 0 {
@@ -643,12 +666,24 @@ func (d *Device) checkDeviceLost(op string, hr uintptr) error {
 	}
 	return hrErr(op, hr)
 }
-func (d *Device) Release() {} // Shared device lifecycle is managed by Close/process lifetime.
 
-// WaitIdle signals a fresh fence on d.queue and waits until all previously
-// submitted GPU and DXGI presentation work has completed.
-func (d *Device) WaitIdle() {
-	if d == nil || d.dev == 0 || d.queue == 0 || d.IsLost() {
+// Release drops one caller reference acquired via SharedDevice() and closes the
+// device once the final reference (including the detached singleton ref) drops.
+func (d *Device) Release() {
+	if d == nil {
+		return
+	}
+	if d.refs.Add(-1) == 0 {
+		d.Close()
+	}
+}
+
+// drainQueueLockedWait signals a fresh fence on d.queue and waits until all
+// submitted GPU work completes. Unlike WaitIdle, it does NOT bail out on
+// d.closed so Close() can safely drain the GPU after setting d.closed = true
+// (Gate G-04 / D3D12-06 / MT-09).
+func (d *Device) drainQueueForClose() {
+	if d == nil || d.dev == 0 || d.queue == 0 || d.lost.Load() || d.DeviceRemovedReason() != 0 {
 		return
 	}
 	d.idleMu.Lock()
@@ -665,35 +700,52 @@ func (d *Device) WaitIdle() {
 	waitFence(d.idleFence, d.idleVal)
 }
 
+// WaitIdle signals a fresh fence on d.queue and waits until all previously
+// submitted GPU and DXGI presentation work has completed.
+func (d *Device) WaitIdle() {
+	if d == nil || d.dev == 0 || d.queue == 0 || d.IsLost() {
+		return
+	}
+	d.drainQueueForClose()
+}
+
 // UploadToTexture2D uploads top-down BGRA8 pixels to a D3D12 Texture2D resource synchronously.
 func (d *Device) UploadToTexture2D(dstTex uintptr, pix []byte, stride, w, h int) error {
 	if d == nil {
 		return fmt.Errorf("d3d12: nil device for texture upload")
 	}
-	if d.IsLost() {
-		d.MarkLost()
-		return gpu.ErrDeviceLost
-	}
-	if dstTex == 0 || w <= 0 || h <= 0 || len(pix) == 0 {
+	if dstTex == 0 || w <= 0 || h <= 0 || w > 16384 || h > 16384 || len(pix) == 0 {
 		return fmt.Errorf("d3d12: invalid texture upload")
+	}
+	rowBytes := w * 4
+	if stride < rowBytes || int64(h-1)*int64(stride)+int64(rowBytes) > int64(len(pix)) {
+		return fmt.Errorf("d3d12: invalid texture upload stride/buffer size")
 	}
 	d.uploadMu.Lock()
 	defer d.uploadMu.Unlock()
+	if d.closed.Load() || d.lost.Load() || d.DeviceRemovedReason() != 0 {
+		d.MarkLost()
+		return gpu.ErrDeviceLost
+	}
 	if d.uploadAlloc == 0 {
-		if hr := com4(d.dev, slotDevCreateCommandAllocator, d3d12CmdListTypeDirect, uintptr(unsafe.Pointer(&iidID3D12CommandAllocator)), uintptr(unsafe.Pointer(&d.uploadAlloc))); failed(hr) {
+		var alloc, cl, fence uintptr
+		if hr := com4(d.dev, slotDevCreateCommandAllocator, d3d12CmdListTypeDirect, uintptr(unsafe.Pointer(&iidID3D12CommandAllocator)), uintptr(unsafe.Pointer(&alloc))); failed(hr) || alloc == 0 {
 			return d.checkDeviceLost("CreateCommandAllocator(upload)", hr)
 		}
-		if hr := com7(d.dev, slotDevCreateCommandList, 0, d3d12CmdListTypeDirect, d.uploadAlloc, 0, uintptr(unsafe.Pointer(&iidID3D12GraphicsCommandList)), uintptr(unsafe.Pointer(&d.uploadCL))); failed(hr) {
+		if hr := com7(d.dev, slotDevCreateCommandList, 0, d3d12CmdListTypeDirect, alloc, 0, uintptr(unsafe.Pointer(&iidID3D12GraphicsCommandList)), uintptr(unsafe.Pointer(&cl))); failed(hr) || cl == 0 {
+			releaseCOM(alloc)
 			return d.checkDeviceLost("CreateCommandList(upload)", hr)
 		}
-		_ = com1(d.uploadCL, slotCLClose)
-		if hr := com5(d.dev, slotDevCreateFence, 0, d3d12FenceFlagNone, uintptr(unsafe.Pointer(&iidID3D12Fence)), uintptr(unsafe.Pointer(&d.uploadFence))); failed(hr) {
+		_ = com1(cl, slotCLClose)
+		if hr := com5(d.dev, slotDevCreateFence, 0, d3d12FenceFlagNone, uintptr(unsafe.Pointer(&iidID3D12Fence)), uintptr(unsafe.Pointer(&fence))); failed(hr) || fence == 0 {
+			releaseCOM(cl)
+			releaseCOM(alloc)
 			return d.checkDeviceLost("CreateFence(upload)", hr)
 		}
+		d.uploadAlloc, d.uploadCL, d.uploadFence = alloc, cl, fence
 	}
-	rowBytes := w * 4
 	rowPitch := (rowBytes + 255) &^ 255
-	totBytes := uint64(rowPitch * h)
+	totBytes := uint64(rowPitch) * uint64(h)
 	if _, ok := d.uploadStageBuf.ensure(d.dev, totBytes, 256); !ok || d.uploadStageBuf.res == 0 || d.uploadStageBuf.ptr == nil || d.uploadStageBuf.capBytes < totBytes {
 		if d.DeviceRemovedReason() != 0 {
 			d.MarkLost()
@@ -734,12 +786,30 @@ func (d *Device) UploadToTexture2D(dstTex uintptr, pix []byte, stride, w, h int)
 	return nil
 }
 
-func (d *Device) Close() {
+func (d *Device) Close() { d.closeInternal(true) }
+
+func (d *Device) closeInternal(detach bool) {
 	if d == nil || !d.closed.CompareAndSwap(false, true) {
 		return
 	}
+	if detach {
+		sharedMu.Lock()
+		if sharedDevice == d {
+			sharedDevice = nil
+		}
+		sharedMu.Unlock()
+	}
+	// Wait for any in-flight UploadToTexture2D to finish, then drain the GPU queue
+	// BEFORE releasing COM objects (Gate G-04 / D3D12-06 / MT-09).
+	d.uploadMu.Lock()
+	d.uploadMu.Unlock()
+	d.drainQueueForClose()
 	d.uploadMu.Lock()
 	d.uploadStageBuf.destroy()
+	releaseCOM(d.uploadFence)
+	releaseCOM(d.uploadCL)
+	releaseCOM(d.uploadAlloc)
+	d.uploadFence, d.uploadCL, d.uploadAlloc = 0, 0, 0
 	d.uploadMu.Unlock()
 	d.idleMu.Lock()
 	releaseCOM(d.idleFence)
@@ -758,7 +828,7 @@ func (d *Device) Close() {
 	}
 	clear(d.psoSets)
 	d.psoMu.Unlock()
-	for _, p := range [11]*uintptr{&d.psoCull, &d.psoCullSpans, &d.psoCullScatter, &d.psoROIBlur, &d.cmdSig, &d.rootSig, &d.uploadFence, &d.uploadCL, &d.uploadAlloc, &d.queue, &d.dev} {
+	for _, p := range [8]*uintptr{&d.psoCull, &d.psoCullSpans, &d.psoCullScatter, &d.psoROIBlur, &d.cmdSig, &d.rootSig, &d.queue, &d.dev} {
 		releaseCOM(*p)
 		*p = 0
 	}

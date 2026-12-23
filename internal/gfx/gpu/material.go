@@ -60,7 +60,6 @@ type MaterialRegistry struct {
 	nextID     uint16
 	slots      map[uint16]*matSlot
 	retired    []retiredMatEntry
-	releaseBuf []func()
 	closed     bool
 }
 
@@ -303,13 +302,12 @@ func (r *MaterialRegistry) FlushRetired() {
 	r.mu.Lock()
 	var ready []func()
 	if len(r.retired) > 0 {
-		ready = r.releaseBuf[:0]
+		ready = make([]func(), 0, len(r.retired))
 		for i := range r.retired {
 			if r.retired[i].onRelease != nil {
 				ready = append(ready, r.retired[i].onRelease)
 			}
 		}
-		r.releaseBuf = ready[:0]
 		clear(r.retired)
 		r.retired = r.retired[:0]
 	}

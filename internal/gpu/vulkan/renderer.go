@@ -72,11 +72,13 @@ type (
 		wSet           vkWriteDescriptorSet
 		cbInfo         vkCommandBufferSubmitInfo
 		sub            vkSubmitInfo2
-		pi             vkPresentInfoKHR
-		presentRects   [16]vkRectLayerKHR
-		presentRegion  vkPresentRegionKHR
-		presentRegions vkPresentRegionsKHR
-		wi             vkSemaphoreWaitInfo
+		pi               vkPresentInfoKHR
+		presentRects     [16]vkRectLayerKHR
+		presentRegion    vkPresentRegionKHR
+		presentRegions   vkPresentRegionsKHR
+		presentFence     vkFence
+		presentFenceInfo vkSwapchainPresentFenceInfoEXT
+		wi               vkSemaphoreWaitInfo
 		wiSem          vkSemaphore
 		wiVal          uint64
 		imgBar         vkImageMemoryBarrier2
@@ -86,7 +88,7 @@ type (
 	Renderer struct {
 		dev                                                                                                                *Device
 		host                                                                                                               driver.RenderHost
-		isOffscreen, needFullFrame, offscreenRendered, offscreenExported                                                   bool
+		isOffscreen, needFullFrame, offscreenRendered, offscreenExported, passExported                                     bool
 		firstSent, motionActive, swapDirty, surfaceLost, mainOpened, mainOpen, scratchCleared, hasCustomItems, exportDirty bool
 		mainUseDepth, mainPreserveDepth                                                                                    bool
 		colorFmt, lastReportedAge                                                                                          uint32
@@ -107,6 +109,8 @@ type (
 		acqSems                                                                                                            []vkSemaphore
 		store                                                                                                              *vkUploadStore
 		lastTexReg                                                                                                         *gpu.TextureRegistry
+		texTimeline                                                                                                        uint64
+		pendingExportIDs                                                                                                   []uint16
 		atlasSync                                                                                                          gpu.AtlasSync
 		cpuCull                                                                                                            scene.CPUDrawListBuilder
 		drawList                                                                                                           scene.CPUDrawList
@@ -284,10 +288,46 @@ func (r *Renderer) setRenderBusy(busy bool) {
 		r.renderGen.Add(1)
 	}
 }
-func (r *Renderer) completeLastTexReg() {
+func (r *Renderer) ensureTexTimeline(reg *gpu.TextureRegistry) uint64 {
+	if reg == nil {
+		return 0
+	}
+	if r.lastTexReg != reg {
+		if r.lastTexReg != nil {
+			r.waitAllInFlight()
+		}
+		r.detachTexTimeline()
+		r.lastTexReg = reg
+		r.texTimeline = reg.RegisterTimeline()
+	} else if r.texTimeline == 0 {
+		r.texTimeline = reg.RegisterTimeline()
+	}
+	if r.store != nil {
+		r.store.texTimeline = r.texTimeline
+	}
+	return r.texTimeline
+}
+
+func (r *Renderer) detachTexTimeline() {
 	if r.lastTexReg != nil {
+		if r.texTimeline != 0 {
+			if f := r.lastSubmittedFence.Load(); f > 0 {
+				r.lastTexReg.CompleteTimeline(r.texTimeline, f)
+			}
+			r.lastTexReg.UnregisterTimeline(r.texTimeline)
+		}
+		r.lastTexReg = nil
+	}
+	r.texTimeline = 0
+	if r.store != nil {
+		r.store.texTimeline = 0
+	}
+}
+
+func (r *Renderer) completeLastTexReg() {
+	if r.lastTexReg != nil && r.texTimeline != 0 {
 		if f := r.lastSubmittedFence.Load(); f > 0 {
-			r.lastTexReg.CompleteFence(f)
+			r.lastTexReg.CompleteTimeline(r.texTimeline, f)
 		}
 	}
 }
@@ -517,8 +557,8 @@ func (r *Renderer) recreateSurface() error {
 }
 
 func (r *Renderer) rebuildSwapchain(w, h uint32) error {
-	if r.acquirer.invalidate() {
-		r.nextAcqSem = (r.nextAcqSem + 1) % len(r.acqSems)
+	if discardedSem, hadAcquired := r.acquirer.invalidate(); hadAcquired {
+		r.drainOrReplaceAcquireSem(discardedSem, true)
 	}
 	recreated := false
 	if r.surfaceLost {
@@ -629,19 +669,56 @@ func (r *Renderer) releaseTransients() uint64 {
 }
 
 func (r *Renderer) SetResidency(tier gpu.ResidencyTier) {
-	if r != nil {
-		r.residency = tier
-		if tier != gpu.ResidencyActive && !r.isOffscreen {
-			r.acquirer.invalidate()
+	if r == nil {
+		return
+	}
+	r.residency = tier
+	if tier != gpu.ResidencyActive {
+		r.abortFrame()
+		if !r.isOffscreen {
+			if discardedSem, hadAcquired := r.acquirer.invalidate(); hadAcquired {
+				r.drainOrReplaceAcquireSem(discardedSem, true)
+			}
 		}
-		applyResidency(r.dev, tier, r.frameSeq.Load(), r.store, &r.atlasSync, r.waitAllInFlight, r.releaseTransients)
-		if tier != gpu.ResidencyActive {
-			limit := uint64(bool2Int(tier < gpu.ResidencyHidden)) * maxIdleStagingBytes
-			for i := range r.slots {
-				if r.slots[i].stageBuf.capBytes > limit {
-					r.waitAllInFlight()
-					r.slots[i].stageBuf.destroy(r.dev)
-				}
+	}
+	applyResidency(r.dev, tier, r.frameSeq.Load(), r.store, &r.atlasSync, r.waitAllInFlight, r.releaseTransients)
+	if tier != gpu.ResidencyActive {
+		limit := uint64(bool2Int(tier < gpu.ResidencyHidden)) * maxIdleStagingBytes
+		for i := range r.slots {
+			if r.slots[i].stageBuf.capBytes > limit {
+				r.waitAllInFlight()
+				r.slots[i].stageBuf.destroy(r.dev)
+			}
+		}
+	}
+	if tier >= gpu.ResidencyHidden {
+		r.waitAllInFlight()
+		reclaimed := false
+		for _, c := range r.cacheRTs {
+			if c != nil && c.tex.img != 0 {
+				r.dev.destroyTexture(&c.tex)
+				reclaimed = true
+			}
+		}
+		clear(r.cacheRTs)
+		if r.depthTex.img != 0 {
+			r.dev.destroyTexture(&r.depthTex)
+			reclaimed = true
+		}
+		for i := range r.tbdrTex {
+			if r.tbdrTex[i].img != 0 {
+				r.dev.destroyTexture(&r.tbdrTex[i])
+				reclaimed = true
+			}
+		}
+		r.tbdrPrivate = false
+		r.swap.reclaimRetired(r.dev, 0, true)
+		if reclaimed {
+			for i := range r.dsSlots {
+				r.dsSlots[i].cachedTexValid = false
+			}
+			if r.store != nil {
+				r.store.viewGen++
 			}
 		}
 	}
@@ -655,11 +732,12 @@ func (r *Renderer) ResetSession() {
 	}
 	r.abortFrame()
 	r.waitAllInFlight()
-	if r.isOffscreen && r.offscreenExported {
+	if (r.isOffscreen && r.offscreenExported) || r.passExported {
 		r.dev.waitIdle()
 	}
-	r.completeLastTexReg()
-	r.needFullFrame, r.firstSent, r.offscreenRendered, r.lastTexReg = true, false, false, nil
+	r.detachTexTimeline()
+	r.needFullFrame, r.firstSent, r.offscreenRendered, r.exportDirty = true, false, false, false
+	r.pendingExportIDs = r.pendingExportIDs[:0]
 	clear(r.swap.lastFrames)
 	r.sceneUpload.Reset()
 	for i := range r.slots {
@@ -675,7 +753,7 @@ func (r *Renderer) ResetSession() {
 		}
 	}
 	r.atlasSync.Reset()
-	for _, p := range [4]*vkTex{&r.scratchTex, &r.dstCopyTex, &r.blurPingTex, &r.customBackTex} {
+	for _, p := range [5]*vkTex{&r.depthTex, &r.scratchTex, &r.dstCopyTex, &r.blurPingTex, &r.customBackTex} {
 		r.dev.destroyTexture(p)
 	}
 	for i := range r.tbdrTex {
@@ -684,6 +762,15 @@ func (r *Renderer) ResetSession() {
 	r.tbdrPrivate = false
 	r.destroyTexPool(&r.blurPool)
 	r.destroyTexPool(&r.perGroupPool)
+	for _, e := range r.exportRTs {
+		r.dev.destroyTexture(&e.tex)
+	}
+	clear(r.exportRTs)
+	r.passExported = false
+	for _, c := range r.cacheRTs {
+		r.dev.destroyTexture(&c.tex)
+	}
+	clear(r.cacheRTs)
 	if r.store != nil {
 		for k := range r.store.atlasPages {
 			for p := range r.store.atlasPages[k] {
@@ -711,14 +798,17 @@ func (r *Renderer) Destroy() {
 	r.destroyOnce.Do(func() {
 		r.abortFrame()
 		if !r.isOffscreen {
+			if discardedSem, hadAcquired := r.acquirer.invalidate(); hadAcquired {
+				r.drainOrReplaceAcquireSem(discardedSem, false)
+			}
 			r.acquirer.stop()
 		}
 		r.waitAllInFlight()
-		if r.isOffscreen && r.offscreenExported {
+		if (r.isOffscreen && r.offscreenExported) || r.passExported || len(r.acqSems) > 0 {
 			r.dev.waitIdle()
 		}
-		r.completeLastTexReg()
-		r.lastTexReg = nil
+		r.detachTexTimeline()
+		r.pendingExportIDs = nil
 		r.destroyed.Store(true)
 		if r.dev != nil {
 			r.dev.psoRetirer.Unregister(r, r.dev.destroyPipeline)
@@ -765,13 +855,14 @@ func (r *Renderer) ExportOffscreenTexture() (gpu.ExternalTextureDesc, bool) {
 		return gpu.ExternalTextureDesc{}, false
 	}
 	r.offscreenExported = true
-	return r.exportTexDesc(&r.offscreenTex, r.width, r.height, r.timelineSem, r.timelineVal.Load()), true
+	return r.exportTexDesc(&r.offscreenTex, r.width, r.height, r.timelineSem, r.lastSubmittedFence.Load()), true
 }
 
 func (r *Renderer) ExportPassTexture(exportID uint16) (gpu.ExternalTextureDesc, bool) {
 	if r == nil || exportID == 0 || r.exportRTs[exportID] == nil || r.exportRTs[exportID].tex.img == 0 {
 		return gpu.ExternalTextureDesc{}, false
 	}
+	r.passExported = true
 	e := r.exportRTs[exportID]
 	return r.exportTexDesc(&e.tex, e.w, e.h, r.exportSem, e.signalVal), true
 }
@@ -816,11 +907,10 @@ func (r *Renderer) readbackTexture(t *vkTex, w, h int, dst []byte) (int, int, in
 	bic := vkBufferImageCopy{ImageSubresource: vkImageSubresourceLayers{vkImageAspectColorBit, 0, 0, 1}, ImageExtent: vkExtent3D{uint32(w), uint32(h), 1}}
 	vkCall6(r.dev.dp.cmdCopyImageToBuffer, slot.cmd, uintptr(t.img), vkImageLayoutTransferSrcOptimal, uintptr(r.readbackBuf.buf), 1, uintptr(unsafe.Pointer(&bic)))
 	cmdImageBarrier2With(&r.sc.imgBar, &r.sc.dep, r.dev, slot.cmd, t.img, vkImageAspectColorBit, vkImageLayoutTransferSrcOptimal, vkImageLayoutShaderReadOnlyOptimal, vkPipelineStage2AllTransferBit, vkAccess2TransferReadBit, vkPipelineStage2FragmentShaderBit, vkAccess2ShaderSampledReadBit)
-	t.layout = vkImageLayoutShaderReadOnlyOptimal
 	if r.dev.vkErr("vkEndCommandBuffer", vkCall1(r.dev.dp.endCommandBuffer, slot.cmd)) != nil {
 		return stride, w, h, false
 	}
-	val := r.timelineVal.Add(1)
+	val := r.timelineVal.Load() + 1
 	r.sc.cbInfo = vkCommandBufferSubmitInfo{vkStructureTypeCommandBufferSubmitInfo, 0, uint64(slot.cmd)}
 	r.sigSemInfos[0] = vkSemaphoreSubmitInfo{vkStructureTypeSemaphoreSubmitInfo, 0, r.timelineSem, val, vkPipelineStage2AllCommandsBit}
 	r.sc.sub = vkSubmitInfo2{vkStructureTypeSubmitInfo2, 0, 0, 0, 1, uint64(uintptr(unsafe.Pointer(&r.sc.cbInfo))), 1, uint64(uintptr(unsafe.Pointer(&r.sigSemInfos[0])))}
@@ -830,6 +920,9 @@ func (r *Renderer) readbackTexture(t *vkTex, w, h int, dst []byte) (int, int, in
 	if r.dev.vkErr("vkQueueSubmit2", res) != nil {
 		return stride, w, h, false
 	}
+	r.timelineVal.Store(val)
+	r.lastSubmittedFence.Store(val)
+	t.layout = vkImageLayoutShaderReadOnlyOptimal
 	if r.waitTimeline(r.timelineSem, val) != nil {
 		return stride, w, h, false
 	}

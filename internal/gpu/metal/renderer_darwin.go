@@ -57,8 +57,8 @@ type Renderer struct {
 	lastCPUEncodeUS, lastGPUDurationUS                                                                                                                         float64
 	seenDrawableIDs                                                                                                                                            [maxTrackedDrawables]uint32
 	seenDrawableSeq                                                                                                                                            [maxTrackedDrawables]uint64
-	eventVal, frameSeq, startedSeq, completedSeq                                                                                                               atomic.Uint64
-	deviceLost                                                                                                                                                 atomic.Bool
+	eventVal, frameSeq, startedSeq, completedSeq, renderGen                                                                                                      atomic.Uint64
+	deviceLost, destroyed                                                                                                                                      atomic.Bool
 	destroyOnce                                                                                                                                                sync.Once
 	curFrameSeq                                                                                                                                                uint64
 	slotSeqs                                                                                                                                                   [maxInFlight]uint64
@@ -78,6 +78,7 @@ type Renderer struct {
 	cacheRTs                                                                                                                                                   map[uint64]*cachedMetalRT
 	cacheTargetHit                                                                                                                                             []bool
 	exportRTs                                                                                                                                                  map[uint16]*exportRT
+	pendingExportIDs                                                                                                                                           []uint16
 	boundTexs                                                                                                                                                  [maxBoundTextures]id
 	texMetasHost                                                                                                                                               [64]texMetaGPU
 	lastUni                                                                                                                                                    frameUniformsGPU
@@ -89,6 +90,7 @@ type Renderer struct {
 	targetSlots                                                                                                                                                []uint8
 	waitEvents                                                                                                                                                 []waitEventRec
 	lastTexReg                                                                                                                                                 *gpu.TextureRegistry
+	texTimeline                                                                                                                                                uint64
 	slotRetireVals                                                                                                                                             [maxInFlight]uint64
 	slots                                                                                                                                                      [maxInFlight]frameSlot
 	fetcher                                                                                                                                                    drawableFetcher
@@ -399,13 +401,31 @@ func (r *Renderer) ResetSession() {
 	runtime.LockOSThread()
 	pool := poolPush()
 	defer func() { poolPop(pool); runtime.UnlockOSThread() }()
+	// Abort any uncommitted command buffer before tearing down textures (METAL-14 / MT-15).
+	if r.curCmd != 0 {
+		if r.store != nil {
+			r.store.endBlitIfOpen()
+			r.store.activeCmd = 0
+		}
+		releaseObj(r.curCmd)
+		releaseObj(r.curDrawable)
+		r.curCmd, r.curDrawable, r.curSync = 0, 0, false
+		r.slotSeqs[r.curSlot] = 0
+		r.slotRetireVals[r.curSlot] = 0
+		r.pendingExportIDs = r.pendingExportIDs[:0]
+		r.setRenderBusy(false)
+	}
+	if !r.isOffscreen {
+		r.fetcher.drain()
+	}
 	r.waitAllInFlight()
-	r.needFullFrame, r.firstSent, r.offscreenRendered, r.lastTexReg, r.seenNext, r.lastQueriedSurfID, r.lastQueriedAge = true, false, false, nil, 0, 0, 0
+	r.detachTexTimeline()
+	r.needFullFrame, r.firstSent, r.offscreenRendered, r.seenNext, r.lastQueriedSurfID, r.lastQueriedAge = true, false, false, 0, 0, 0
 	r.seenDrawableIDs, r.seenDrawableSeq = [maxTrackedDrawables]uint32{}, [maxTrackedDrawables]uint64{}
 	r.sceneUpload.Reset()
 	for i := range r.slots {
 		r.slots[i].upload.Invalidate()
-		if r.slots[i].texSlotMap.ptr != nil && len(r.slots[i].texSlotClear) > 0 {
+		if !r.slots[i].texSlotMap.volatile && r.slots[i].texSlotMap.ptr != nil && len(r.slots[i].texSlotClear) > 0 {
 			sm := unsafe.Slice((*uint16)(r.slots[i].texSlotMap.ptr), 65536)
 			for _, k := range r.slots[i].texSlotClear {
 				sm[k] = 0
@@ -415,6 +435,11 @@ func (r *Renderer) ResetSession() {
 	}
 	r.atlasSync.Reset()
 	r.clearPassDescriptorTextures(true)
+	for _, p := range [5]*id{&r.depthTex, &r.memColorTex[0], &r.memColorTex[1], &r.memColorTex[2], &r.memColorTex[3]} {
+		r.resSet.releaseTex(*p)
+		*p = 0
+	}
+	r.depthIsPrivate, r.memIsPrivate, r.depthPrivateIdle, r.memPrivateIdle = false, false, 0, 0
 	r.releaseBlurAndGroupTargets()
 	r.releaseTransientTargets()
 	for _, ert := range r.exportRTs {
@@ -422,6 +447,7 @@ func (r *Renderer) ResetSession() {
 		cfRelease(ert.iosurf)
 	}
 	clear(r.exportRTs)
+	r.pendingExportIDs = r.pendingExportIDs[:0]
 	if r.store != nil {
 		r.store.endBlitIfOpen()
 		r.store.activeCmd = 0
@@ -457,7 +483,14 @@ func (r *Renderer) Destroy() {
 		if !r.isOffscreen {
 			r.fetcher.stop()
 		}
+		if r.curCmd != 0 {
+			r.pendingExportIDs = r.pendingExportIDs[:0]
+			r.setRenderBusy(false)
+		}
 		r.waitAllInFlight()
+		r.detachTexTimeline()
+		r.destroyed.Store(true)
+		r.setRenderBusy(false)
 		if r.dev != nil {
 			r.dev.psoRetirer.Unregister(r, releaseCustomPSO)
 		}
@@ -490,6 +523,24 @@ func (r *Renderer) Destroy() {
 		r.curSync = false
 	})
 }
+func (r *Renderer) stageExportSignal(cmd id) uint64 {
+	if len(r.pendingExportIDs) == 0 || r.sharedEvent == 0 {
+		return 0
+	}
+	ev := r.eventVal.Add(1)
+	msg2(cmd, selEncodeSignalEventValue, uintptr(r.sharedEvent), uintptr(ev))
+	return ev
+}
+func (r *Renderer) publishPendingExports(ev uint64) {
+	if ev != 0 {
+		for _, expID := range r.pendingExportIDs {
+			if ert := r.exportRTs[expID]; ert != nil {
+				ert.signalVal = ev
+			}
+		}
+	}
+	r.pendingExportIDs = r.pendingExportIDs[:0]
+}
 func (r *Renderer) Present() error {
 	if r.curCmd == 0 {
 		if r != nil && r.deviceLost.Load() {
@@ -505,8 +556,11 @@ func (r *Renderer) Present() error {
 	if r.store != nil {
 		r.store.activeCmd = 0
 	}
+	ev := r.stageExportSignal(cmd)
 	if r.isOffscreen {
 		msg0(cmd, selCommit)
+		r.publishPendingExports(ev)
+		r.setRenderBusy(false)
 		r.finishSlot(r.curSlot, cmd)
 		releaseObj(drawable)
 	} else {
@@ -517,6 +571,8 @@ func (r *Renderer) Present() error {
 			}
 		}
 		msg0(cmd, selCommit)
+		r.publishPendingExports(ev)
+		r.setRenderBusy(false)
 		if drawable != 0 && sync {
 			msg0(cmd, selWaitUntilScheduled)
 			msg0(drawable, selPresent)
@@ -541,8 +597,46 @@ func (r *Renderer) Present() error {
 	}
 	return nil
 }
+func (r *Renderer) setRenderBusy(busy bool) {
+	if r != nil && (r.renderGen.Load()&1 == 1) != busy {
+		r.renderGen.Add(1)
+	}
+}
+func (r *Renderer) ensureTexTimeline(reg *gpu.TextureRegistry) uint64 {
+	if reg == nil {
+		if r.store != nil {
+			r.store.texTimeline = 0
+		}
+		return 0
+	}
+	if r.lastTexReg == reg && r.texTimeline != 0 {
+		if r.store != nil {
+			r.store.texTimeline = r.texTimeline
+		}
+		return r.texTimeline
+	}
+	if r.lastTexReg != nil && r.lastTexReg != reg {
+		r.waitAllInFlight()
+		r.detachTexTimeline()
+	}
+	r.lastTexReg = reg
+	r.texTimeline = reg.RegisterTimeline()
+	if r.store != nil {
+		r.store.texTimeline = r.texTimeline
+	}
+	return r.texTimeline
+}
+func (r *Renderer) detachTexTimeline() {
+	if r.lastTexReg != nil && r.texTimeline != 0 {
+		r.lastTexReg.UnregisterTimeline(r.texTimeline)
+	}
+	r.lastTexReg, r.texTimeline = nil, 0
+	if r.store != nil {
+		r.store.texTimeline = 0
+	}
+}
 func (r *Renderer) FrameFenceState() (uint64, uint64, uint64, bool) {
-	return 0, r.startedSeq.Load(), r.completedSeq.Load(), true
+	return r.renderGen.Load(), r.startedSeq.Load(), r.completedSeq.Load(), !r.destroyed.Load()
 }
 func (r *Renderer) markCompleted(seq uint64) {
 	for cur := r.completedSeq.Load(); seq > cur && !r.completedSeq.CompareAndSwap(cur, seq); cur = r.completedSeq.Load() {
@@ -558,7 +652,7 @@ func (r *Renderer) finishSlot(slotIdx int, cmd id) {
 		}
 	}
 	if r.lastTexReg != nil && r.slotRetireVals[slotIdx] != 0 {
-		r.lastTexReg.CompleteFence(r.slotRetireVals[slotIdx])
+		r.lastTexReg.CompleteTimeline(r.texTimeline, r.slotRetireVals[slotIdx])
 		r.slotRetireVals[slotIdx] = 0
 	}
 }

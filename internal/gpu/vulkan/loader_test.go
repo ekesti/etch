@@ -90,6 +90,7 @@ func TestVulkanABILayoutSizes(t *testing.T) {
 		{"VkImageCopy", unsafe.Sizeof(vkImageCopy{}), 68},
 		{"VkImageBlit", unsafe.Sizeof(vkImageBlit{}), 80},
 		{"VkPresentInfoKHR", unsafe.Sizeof(vkPresentInfoKHR{}), 64},
+		{"VkSwapchainPresentFenceInfoEXT", unsafe.Sizeof(vkSwapchainPresentFenceInfoEXT{}), 32},
 		{"VkSemaphoreCreateInfo", unsafe.Sizeof(vkSemaphoreCreateInfo{}), 24},
 		{"VkFenceCreateInfo", unsafe.Sizeof(vkFenceCreateInfo{}), 24},
 		{"VkXlibSurfaceCreateInfoKHR", unsafe.Sizeof(vkXlibSurfaceCreateInfoKHR{}), 40},

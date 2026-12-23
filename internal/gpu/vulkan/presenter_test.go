@@ -28,11 +28,15 @@ func TestSwapchainAcquirerReadyDeferAndWake(t *testing.T) {
 
 	const fakeSC = vkSwapchainKHR(0x2001)
 	const fakeSem = vkSemaphore(0x3001)
-	a.start(fakeSC, fakeSem)
+	if !a.start(fakeSC, fakeSem) {
+		t.Fatal("initial start returned false, want true")
+	}
 	<-entered
 
-	// Duplicate start while fetching is a no-op.
-	a.start(fakeSC, fakeSem)
+	// Duplicate start while fetching is a no-op and returns false.
+	if a.start(fakeSC, vkSemaphore(0x3999)) {
+		t.Fatal("duplicate start returned true while fetching, want false")
+	}
 	if calls.Load() != 1 {
 		t.Fatalf("duplicate start issued %d acquires, want 1", calls.Load())
 	}
@@ -56,15 +60,15 @@ func TestSwapchainAcquirerReadyDeferAndWake(t *testing.T) {
 		t.Fatal("ready() = false after acquire completed")
 	}
 
-	idx, res, ok := a.take(fakeSC)
-	if !ok || res != vkSuccess || idx != 2 {
-		t.Fatalf("take() = (%d, %v, %v), want (2, vkSuccess, true)", idx, res, ok)
+	idx, sem, res, ok := a.take(fakeSC)
+	if !ok || res != vkSuccess || idx != 2 || sem != fakeSem {
+		t.Fatalf("take() = (%d, %#x, %v, %v), want (2, %#x, vkSuccess, true)", idx, sem, res, ok, fakeSem)
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("take refetched cached image: calls=%d", calls.Load())
 	}
 	// Consumed cache -> second take reports ok=false.
-	if _, _, ok := a.take(fakeSC); ok {
+	if _, _, _, ok := a.take(fakeSC); ok {
 		t.Fatal("second take reported ok=true after consumption")
 	}
 
@@ -95,20 +99,24 @@ func TestSwapchainAcquirerTimeoutCancelAndDirtySem(t *testing.T) {
 
 	const fakeSC = vkSwapchainKHR(0x2002)
 	const fakeSem = vkSemaphore(0x3002)
-	a.start(fakeSC, fakeSem)
+	if !a.start(fakeSC, fakeSem) {
+		t.Fatal("start failed")
+	}
 	<-entered
 	<-entered // proved vkTimeout retried
-	if a.invalidate() {
-		t.Fatal("expected discardedSignaled=false after vkTimeout cancellation")
+	if sem, discarded := a.invalidate(); discarded || sem != 0 {
+		t.Fatalf("expected (0, false) after vkTimeout cancellation, got (%#x, %v)", sem, discarded)
 	}
 
-	// Signaled cached result must report discardedSignaled=true on invalidate.
+	// Signaled cached result must report exact signaled semaphore on invalidate.
 	a2 := &swapchainAcquirer{
 		acquireFn: func(sc vkSwapchainKHR, sem vkSemaphore, timeoutNS uint64) (uint32, vkResult) {
 			return 1, vkSuccess
 		},
 	}
-	a2.start(fakeSC, fakeSem)
+	if !a2.start(fakeSC, fakeSem) {
+		t.Fatal("a2.start failed")
+	}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if a2.ready(fakeSC, nil) {
@@ -121,11 +129,11 @@ func TestSwapchainAcquirerTimeoutCancelAndDirtySem(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if !a2.invalidate() {
-		t.Fatal("expected discardedSignaled=true when cached vkSuccess is invalidated")
+	if sem, discarded := a2.invalidate(); !discarded || sem != fakeSem {
+		t.Fatalf("expected (%#x, true) when cached vkSuccess is invalidated, got (%#x, %v)", fakeSem, sem, discarded)
 	}
-	if a2.invalidate() {
-		t.Fatal("second invalidate must report discardedSignaled=false")
+	if sem, discarded := a2.invalidate(); discarded || sem != 0 {
+		t.Fatalf("second invalidate must report (0, false), got (%#x, %v)", sem, discarded)
 	}
 	a2.stop()
 
@@ -135,7 +143,9 @@ func TestSwapchainAcquirerTimeoutCancelAndDirtySem(t *testing.T) {
 			return 0, vkErrorOutOfDateKHR
 		},
 	}
-	a3.start(fakeSC, fakeSem)
+	if !a3.start(fakeSC, fakeSem) {
+		t.Fatal("a3.start failed")
+	}
 	for time.Now().Before(deadline) {
 		a3.mu.Lock()
 		has := a3.hasResult
@@ -145,8 +155,8 @@ func TestSwapchainAcquirerTimeoutCancelAndDirtySem(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if a3.invalidate() {
-		t.Fatal("expected discardedSignaled=false on cached vkErrorOutOfDateKHR")
+	if sem, discarded := a3.invalidate(); discarded || sem != 0 {
+		t.Fatalf("expected (0, false) on cached vkErrorOutOfDateKHR, got (%#x, %v)", sem, discarded)
 	}
 	a3.stop()
 }
@@ -181,6 +191,18 @@ func TestIncrementalPresentStructABI(t *testing.T) {
 	}
 	if off := unsafe.Offsetof(vkPhysicalDeviceSwapchainMaintenance1FeaturesEXT{}.SwapchainMaintenance1); off != 16 {
 		t.Fatalf("vkPhysicalDeviceSwapchainMaintenance1FeaturesEXT.SwapchainMaintenance1 offset = %d, want 16", off)
+	}
+	if sz := unsafe.Sizeof(vkSwapchainPresentFenceInfoEXT{}); sz != 32 {
+		t.Fatalf("vkSwapchainPresentFenceInfoEXT size = %d, want 32", sz)
+	}
+	if off := unsafe.Offsetof(vkSwapchainPresentFenceInfoEXT{}.PNext); off != 8 {
+		t.Fatalf("vkSwapchainPresentFenceInfoEXT.PNext offset = %d, want 8", off)
+	}
+	if off := unsafe.Offsetof(vkSwapchainPresentFenceInfoEXT{}.SwapchainCount); off != 16 {
+		t.Fatalf("vkSwapchainPresentFenceInfoEXT.SwapchainCount offset = %d, want 16", off)
+	}
+	if off := unsafe.Offsetof(vkSwapchainPresentFenceInfoEXT{}.PFences); off != 24 {
+		t.Fatalf("vkSwapchainPresentFenceInfoEXT.PFences offset = %d, want 24", off)
 	}
 }
 
@@ -230,5 +252,19 @@ func TestSwapchainReclaimRetiredDeferredDrain(t *testing.T) {
 	s.reclaimRetired(dev, 0, true)
 	if len(s.retired) != 0 {
 		t.Fatalf("retired not cleared on all=true: %d", len(s.retired))
+	}
+
+	// Retired swapchain with pending present fences must not be reclaimed early
+	// while fences are not signaled, and must be cleaned up on all=true.
+	s.retired = []retiredSwapchain{
+		{swapchain: 12, retireVal: 1, presentFences: []vkFence{0x555}},
+	}
+	s.reclaimRetired(dev, 100, false)
+	if len(s.retired) != 1 {
+		t.Fatalf("retired swapchain with unsignaled present fence reclaimed early: len=%d", len(s.retired))
+	}
+	s.reclaimRetired(dev, 0, true)
+	if len(s.retired) != 0 {
+		t.Fatalf("retired with present fence not cleared on all=true: %d", len(s.retired))
 	}
 }

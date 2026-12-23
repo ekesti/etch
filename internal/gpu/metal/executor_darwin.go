@@ -109,7 +109,10 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 		if r.store != nil {
 			r.store.activeCmd = 0
 		}
+		ev := r.stageExportSignal(r.curCmd)
 		msg0(r.curCmd, selCommit)
+		r.publishPendingExports(ev)
+		r.setRenderBusy(false)
 		if r.isOffscreen {
 			r.finishSlot(r.curSlot, r.curCmd)
 		} else {
@@ -124,6 +127,7 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	tbdrAtts, tbdrTier, tbdrNeedPrivate, mainNeedStore, needDrawableRead := analyzeMainPassPlan(sc, plan, res, r.dev.supportsFramebufferFetch)
 	var targetTex, drawable id
 	inLive := !r.isOffscreen && r.inLiveResize()
+	frameSync := false
 	if r.isOffscreen {
 		if targetTex = r.offscreenTex; targetTex == 0 {
 			return stats, gpu.ErrFrameSkipped
@@ -143,13 +147,14 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 			}
 		}
 		wantSync := r.layerChanged || r.needFullFrame || inLive
-		if inLive && !r.txMode {
+		if r.txMode != wantSync {
 			r.fetcher.drain()
+			if r.metalLayer != 0 {
+				msg1(r.metalLayer, selSetPresentsWithTransaction, uintptr(bool2Int(wantSync)))
+				r.txMode = wantSync
+			}
 		}
-		if r.metalLayer != 0 && r.txMode != wantSync {
-			msg1(r.metalLayer, selSetPresentsWithTransaction, uintptr(bool2Int(wantSync)))
-			r.txMode = wantSync
-		}
+		frameSync = wantSync
 		if drawable = r.fetcher.take(r.metalLayer); drawable == 0 {
 			return stats, gpu.ErrFrameSkipped
 		}
@@ -165,9 +170,7 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	r.curFrameSeq = seq
 	r.fence, r.computeFence, r.blitFence = slot.fence, slot.computeFence, slot.blitFence
 	slot.ensureAllStatic(r.dev.mtlDev, r.resSet)
-	if res.Textures != nil {
-		r.lastTexReg = res.Textures
-	}
+	texTimeline := r.ensureTexTimeline(res.Textures)
 	res.Textures.AdvanceFrame()
 	res.Materials.AdvanceFrame()
 	var canPartial bool
@@ -185,8 +188,10 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 		return stats, gpu.ErrDeviceLost
 	}
 	msg0(cmd, selRetain)
+	r.setRenderBusy(true)
 	r.startedSeq.Store(seq)
 	r.slotSeqs[r.curSlot] = seq
+	r.pendingExportIDs = r.pendingExportIDs[:0]
 	r.store.beginFrame(cmd, r.curSlot)
 	whiteTex, zeroTex := r.store.ensureWhiteTex(), r.store.ensureZeroTex()
 	if r.store.hasVolatileAtlas && reclaimVolatileAtlases(r.store, &r.atlasSync) {
@@ -228,7 +233,7 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	r.frameBlurIdx, r.waitEvents = 0, r.waitEvents[:0]
 	r.nextTexIdx, r.nextMetaIdx, r.backdropCount, r.curLayerDepth = 0, 8, 0, 0
 	r.hasCustomItems, r.mainRE, r.mainOpened, r.waitCompute, r.waitRenderFence, r.waitBlit, r.scratchCleared, r.uniBound = false, 0, false, false, false, false, false, false
-	r.resolveSceneTextures(sc, res, seq, slot, &mainNeedStore)
+	r.resolveSceneTextures(sc, res, texTimeline, seq, slot, &mainNeedStore)
 	r.tbdrForcePrivate, r.mainPassStore = tbdrNeedPrivate, mainNeedStore || tbdrNeedPrivate
 	r.updatePrivateStorageHysteresis(tbdrAtts)
 	var activeDirty []geom.RectF
@@ -253,11 +258,17 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	if err != nil {
 		r.store.endBlitIfOpen()
 		r.store.activeCmd = 0
+		r.pendingExportIDs = r.pendingExportIDs[:0]
 		msg0(cmd, selCommit)
+		r.setRenderBusy(false)
 		r.finishCmd(cmd)
 		r.slotSeqs[r.curSlot] = 0
 		r.waitAllInFlight()
 		r.markCompleted(seq)
+		if res.Textures != nil && texTimeline != 0 {
+			rv := r.eventVal.Add(1)
+			res.Textures.CompleteTimeline(texTimeline, rv)
+		}
 		releaseObj(drawable)
 		return stats, err
 	}
@@ -387,7 +398,7 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	}
 	r.store.endBlitIfOpen()
 	r.store.activeCmd = 0
-	r.curCmd, r.curDrawable, r.curSync = cmd, drawable, !r.isOffscreen && (r.layerChanged || r.needFullFrame || inLive)
+	r.curCmd, r.curDrawable, r.curSync = cmd, drawable, frameSync
 	r.offscreenRendered, r.needFullFrame = r.offscreenRendered || r.isOffscreen, false
 	stats.EncodeNS = time.Since(tStart).Nanoseconds()
 	r.lastCPUEncodeUS = float64(stats.EncodeNS) / 1000.0
@@ -715,15 +726,13 @@ func (r *Renderer) encodeExportPass(cmd, targetTex id, tbdrAtts int, clearPSO id
 		passCtx := activePassCtx{targetTex: ert.tex, w: ert.w, h: ert.h, pixelFmt: mtlPixelFormatBGRA8Unorm, isMain: false}
 		sre = r.encodeSpanRange(cmd, passCtx, sre, sc, useCPU, p, slot, bgraPSOs, bgraPSOs.unifiedNoDepth, 0, 1, 0, nil, stats, res)
 		msg0(sre, selEndEncoding)
-		ert.signalVal = r.eventVal.Add(1)
-		msg2(cmd, selEncodeSignalEventValue, uintptr(r.sharedEvent), uintptr(ert.signalVal))
+		r.pendingExportIDs = append(r.pendingExportIDs, td.ExportID)
 		return
 	}
 	r.ensureMainRE(cmd, targetTex, slot, tbdrAtts, clearPSO, dLoad, sc, nil, vpW, vpH, partialDirty, stats)
 	r.closeMainRE(true)
 	r.blitTextureCopy(cmd, targetTex, ert.tex, int(math.Floor(p.CopyROI.X*float64(r.scale))), int(math.Floor(p.CopyROI.Y*float64(r.scale))), ert.w, ert.h, r.dev.corePSO(psos, corePSOBlitBGRA8), stats)
-	ert.signalVal = r.eventVal.Add(1)
-	msg2(cmd, selEncodeSignalEventValue, uintptr(r.sharedEvent), uintptr(ert.signalVal))
+	r.pendingExportIDs = append(r.pendingExportIDs, td.ExportID)
 }
 func (r *Renderer) encodeLayerOp(cmd, targetTex id, tbdrAtts, tbdrTier int, dLoad uint64, clearPSO id, p *gpu.RDGPass, sc *scene.GPUScene, plan *gpu.RDGPlan, slot *frameSlot, psos *corePSOs, vpW, vpH float32, stats *gpu.FrameStats) {
 	alpha, cf, isMask := float32(1), [4]float32{}, false
@@ -1218,7 +1227,7 @@ func (r *Renderer) addWaitEvent(evt id, val uint64) {
 	}
 	r.waitEvents = append(r.waitEvents, waitEventRec{evt, val})
 }
-func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, seq uint64, slot *frameSlot, mainNeedStore *bool) {
+func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, texTimeline, seq uint64, slot *frameSlot, mainNeedStore *bool) {
 	if sc.SnapGen != 0 && len(sc.CustomBindings) == 0 && sc.SceneFlags&(scene.SceneFlagHasImages|scene.SceneFlagHasCustom) == 0 {
 		return
 	}
@@ -1256,7 +1265,7 @@ func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, s
 						if tid != 0 {
 							if ext, ok := r.store.ensureExternal(res.Textures, tid, seq); ok {
 								r.addWaitEvent(ext.syncEvent, ext.syncValue)
-								res.Textures.RetireOnFence(tid, retireVal)
+								res.Textures.RetireOnTimeline(texTimeline, tid, retireVal)
 							}
 						}
 					}
@@ -1285,7 +1294,7 @@ func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, s
 				tex = r.store.ensureImage(res.Images, pid, seq)
 			} else if ext, ok := r.store.ensureExternal(res.Textures, pid, seq); ok {
 				r.addWaitEvent(ext.syncEvent, ext.syncValue)
-				res.Textures.RetireOnFence(pid, retireVal)
+				res.Textures.RetireOnTimeline(texTimeline, pid, retireVal)
 				tex, texUV, texV = ext.tex, ext.texUV, ext.texV
 				csRange := [3]uint32{0, 1 << 3, 1 << 4}[min(int(ext.cs), 2)] | uint32(bool2Int(ext.rng == gpu.YCbCrRangeFull))<<5
 				if ext.fmt == gpu.TexFormatNV12 && texUV != 0 {

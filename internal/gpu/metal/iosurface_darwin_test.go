@@ -424,3 +424,77 @@ func TestEnsurePSOSetErrorClearsActiveCmd(t *testing.T) {
 		t.Fatalf("expected r.store.activeCmd == 0 after ensurePSOSet error, got %v", r.store.activeCmd)
 	}
 }
+
+func TestMetalRenderGenAndResetSessionAbortsUncommittedExport(t *testing.T) {
+	r, err := NewOffscreenRenderer(32, 32, 1)
+	if err != nil {
+		t.Fatalf("NewOffscreenRenderer: %v", err)
+	}
+	defer r.Destroy()
+
+	sc := &scene.GPUScene{
+		Scale: 1, LayoutWidth: 32, LayoutHeight: 32,
+		ClearColor: [4]float32{0.2, 0.4, 0.6, 1.0},
+		Spans:      []scene.SpanDesc{{FirstItem: 0, ItemCount: 0, LayerOpIdx: 0}},
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpExport, SpanIdx: 0, ExportID: 1, Bounds: geom.RectF{X: 0, Y: 0, W: 16, H: 16}},
+		},
+	}
+	var comp gpu.RDGCompiler
+	var plan gpu.RDGPlan
+	comp.Compile(sc, r.Caps(), scene.CullCPU, geom.RectF{W: 32, H: 32}, &plan)
+
+	// Frame 1: Render() must mark renderGen odd and keep ert.signalVal staged (0) until Present().
+	if _, err := r.Render(sc, &plan, gpu.Resources{}); err != nil {
+		t.Fatalf("Render(1): %v", err)
+	}
+	genMid, _, _, aliveMid := r.FrameFenceState()
+	if !aliveMid || genMid&1 == 0 {
+		t.Fatalf("FrameFenceState during uncommitted Render = (gen=%d, alive=%v), want odd gen & alive", genMid, aliveMid)
+	}
+	if descBefore, ok := r.ExportPassTexture(1); !ok || descBefore.SyncValue != 0 {
+		t.Fatalf("expected ert.signalVal == 0 before Present commit, got ok=%v desc=%+v", ok, descBefore)
+	}
+	if err := r.Present(); err != nil {
+		t.Fatalf("Present(1): %v", err)
+	}
+	genAfter, sub1, _, _ := r.FrameFenceState()
+	if genAfter&1 != 0 || sub1 == 0 {
+		t.Fatalf("FrameFenceState after Present(1) = (gen=%d, sub=%d), want even gen & sub>0", genAfter, sub1)
+	}
+	desc1, ok := r.ExportPassTexture(1)
+	if !ok || desc1.SyncValue == 0 {
+		t.Fatalf("expected non-zero SyncValue after Present(1), got ok=%v desc=%+v", ok, desc1)
+	}
+
+	// Frame 2: Render() without Present(), then ResetSession() must abort uncommitted curCmd
+	// without advancing ert.signalVal or zeroing monotonic counters.
+	prevEv := r.eventVal.Load()
+	prevSeq := r.frameSeq.Load()
+	if _, err := r.Render(sc, &plan, gpu.Resources{}); err != nil {
+		t.Fatalf("Render(2): %v", err)
+	}
+	r.ResetSession()
+	genReset, _, _, aliveReset := r.FrameFenceState()
+	if !aliveReset || genReset&1 != 0 {
+		t.Fatalf("FrameFenceState after ResetSession = (gen=%d, alive=%v), want even gen & alive", genReset, aliveReset)
+	}
+	if r.curCmd != 0 || len(r.pendingExportIDs) != 0 || len(r.exportRTs) != 0 {
+		t.Fatalf("ResetSession left dirty state: curCmd=%#x pendingExports=%d exportRTs=%d", r.curCmd, len(r.pendingExportIDs), len(r.exportRTs))
+	}
+	if r.eventVal.Load() < prevEv || r.frameSeq.Load() < prevSeq {
+		t.Fatalf("ResetSession regressed monotonic counters: eventVal=%d<%d frameSeq=%d<%d", r.eventVal.Load(), prevEv, r.frameSeq.Load(), prevSeq)
+	}
+
+	// Frame 3 after ResetSession must succeed cleanly with strictly higher SyncValue.
+	if _, err := r.Render(sc, &plan, gpu.Resources{}); err != nil {
+		t.Fatalf("Render(3 after ResetSession): %v", err)
+	}
+	if err := r.Present(); err != nil {
+		t.Fatalf("Present(3 after ResetSession): %v", err)
+	}
+	desc3, ok := r.ExportPassTexture(1)
+	if !ok || desc3.SyncValue <= desc1.SyncValue {
+		t.Fatalf("expected strictly increasing SyncValue after ResetSession, got %d <= %d", desc3.SyncValue, desc1.SyncValue)
+	}
+}

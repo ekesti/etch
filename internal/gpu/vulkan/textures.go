@@ -53,6 +53,7 @@ type (
 		dirtyTransfers              []*vkTex
 		pendingExtAcquires          []uint16
 		curRetireVal                uint64
+		texTimeline                 uint64
 		stageOff, lastImgEvict      uint64
 		lastExtEvict, frameUploaded uint64
 		viewGen                     uint64
@@ -387,7 +388,7 @@ func (s *vkUploadStore) sweepEvicted(cache *gpu.ImageCache, reg *gpu.TextureRegi
 	if reg != nil && len(s.extImages) > 0 && reg.EvictEpoch() != s.lastExtEvict {
 		s.lastExtEvict = reg.EvictEpoch()
 		for k, ext := range s.extImages {
-			if _, ok := reg.Get(k); !ok {
+			if !reg.Has(k) {
 				s.retireTex(ext.tex, ext.texUV, ext.texV)
 				delete(s.extImages, k)
 			}
@@ -440,7 +441,7 @@ func (s *vkUploadStore) ensureExternal(reg *gpu.TextureRegistry, texID uint16, c
 	if reg == nil || texID == 0 {
 		return gpuExtTex{}, false
 	}
-	entry, ok := reg.Get(texID)
+	entry, ok := reg.GetOnTimeline(s.texTimeline, texID)
 	if !ok || !entry.HasCur {
 		return gpuExtTex{}, false
 	}

@@ -24,6 +24,7 @@ type swapchainAcquirer struct {
 	gen                                             uint64
 	fetching, hasResult, dirtySem, started, stopped bool
 	imgIdx                                          uint32
+	sem                                             vkSemaphore
 	res                                             vkResult
 	wake                                            func()
 	acquireFn                                       func(sc vkSwapchainKHR, sem vkSemaphore, timeoutNS uint64) (uint32, vkResult)
@@ -63,23 +64,24 @@ func (f *swapchainAcquirer) ready(sc vkSwapchainKHR, wake func()) bool {
 	return false
 }
 
-func (f *swapchainAcquirer) start(sc vkSwapchainKHR, sem vkSemaphore) {
+func (f *swapchainAcquirer) start(sc vkSwapchainKHR, sem vkSemaphore) bool {
 	if sc == 0 || sem == 0 {
-		return
+		return false
 	}
 	f.lockInit()
 	if f.stopped || f.fetching || f.hasResult {
 		f.mu.Unlock()
-		return
+		return false
 	}
 	if !f.started {
 		f.started, f.fetchCh, f.doneCh = true, make(chan vkAcquireReq, 1), make(chan struct{})
 		go f.run(f.fetchCh, f.doneCh)
 	}
-	f.fetching = true
+	f.fetching, f.sem = true, sem
 	ch, req := f.fetchCh, vkAcquireReq{sc, sem, f.gen}
 	f.mu.Unlock()
 	ch <- req
+	return true
 }
 
 func (f *swapchainAcquirer) run(ch <-chan vkAcquireReq, done chan<- struct{}) {
@@ -94,6 +96,9 @@ func (f *swapchainAcquirer) run(ch <-chan vkAcquireReq, done chan<- struct{}) {
 			if f.gen != req.gen || f.stopped {
 				if res == vkSuccess || res == vkSuboptimalKHR {
 					f.dirtySem = true
+					f.sem = req.sem
+				} else {
+					f.sem = 0
 				}
 				stale = true
 				break
@@ -109,7 +114,7 @@ func (f *swapchainAcquirer) run(ch <-chan vkAcquireReq, done chan<- struct{}) {
 			f.mu.Unlock()
 			continue
 		}
-		f.imgIdx, f.res, f.hasResult, f.fetching = imgIdx, res, true, false
+		f.imgIdx, f.sem, f.res, f.hasResult, f.fetching = imgIdx, req.sem, res, true, false
 		cb := f.wake
 		f.wake = nil
 		f.cond.Broadcast()
@@ -137,27 +142,34 @@ func (f *swapchainAcquirer) waitIdleLocked() {
 	}
 }
 
-func (f *swapchainAcquirer) take(sc vkSwapchainKHR) (uint32, vkResult, bool) {
+func (f *swapchainAcquirer) take(sc vkSwapchainKHR) (uint32, vkSemaphore, vkResult, bool) {
 	f.lockInit()
 	f.waitIdleLocked()
 	if !f.hasResult || sc == 0 || f.stopped {
 		f.mu.Unlock()
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
-	imgIdx, res := f.imgIdx, f.res
-	f.hasResult, f.imgIdx, f.res = false, 0, 0
+	imgIdx, sem, res := f.imgIdx, f.sem, f.res
+	f.hasResult, f.imgIdx, f.sem, f.res = false, 0, 0, 0
 	f.mu.Unlock()
-	return imgIdx, res, true
+	return imgIdx, sem, res, true
 }
 
-func (f *swapchainAcquirer) invalidate() bool {
+// invalidate cancels any in-flight or cached acquire and returns (discardedSem, true)
+// iff an acquire completed with vkSuccess/vkSuboptimalKHR and left discardedSem signaled
+// with an unpresented swapchain image.
+func (f *swapchainAcquirer) invalidate() (vkSemaphore, bool) {
 	f.lockInit()
 	f.gen++
 	f.waitIdleLocked()
 	discarded := (f.hasResult && (f.res == vkSuccess || f.res == vkSuboptimalKHR)) || f.dirtySem
-	f.dirtySem, f.hasResult, f.imgIdx, f.res = false, false, 0, 0
+	var sem vkSemaphore
+	if discarded {
+		sem = f.sem
+	}
+	f.dirtySem, f.hasResult, f.imgIdx, f.sem, f.res = false, false, 0, 0, 0
 	f.mu.Unlock()
-	return discarded
+	return sem, discarded
 }
 
 func (f *swapchainAcquirer) stop() {
@@ -173,7 +185,7 @@ func (f *swapchainAcquirer) stop() {
 	}
 	f.stopped = true
 	f.waitIdleLocked()
-	f.hasResult, f.imgIdx, f.res, f.dirtySem = false, 0, 0, false
+	f.hasResult, f.imgIdx, f.sem, f.res, f.dirtySem = false, 0, 0, 0, false
 	var ch chan vkAcquireReq
 	var done chan struct{}
 	if f.started {

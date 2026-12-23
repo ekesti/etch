@@ -20,6 +20,28 @@ var (
 	dcompCreateProc *syscall.LazyProc
 )
 
+const (
+	slotDCompDevCommit           = 3
+	slotDCompDevCheckDeviceState = 26
+)
+
+func (r *Renderer) checkDCompState() error {
+	if r == nil || !r.composed || r.dcompDev == 0 {
+		return nil
+	}
+	var valid int32
+	hr := com2(r.dcompDev, slotDCompDevCheckDeviceState, uintptr(unsafe.Pointer(&valid)))
+	if failed(hr) || valid == 0 {
+		// D3D12-11: Do NOT call r.dev.MarkLost() unless the D3D12 device itself was
+		// removed; returning ErrDeviceLost recreates only this window's DComp tree.
+		if r.dev != nil && r.dev.DeviceRemovedReason() != 0 {
+			r.dev.MarkLost()
+		}
+		return gpu.ErrDeviceLost
+	}
+	return nil
+}
+
 func (r *Renderer) attachCompositionSwapChain(hwnd, sc1 uintptr) error {
 	dcompInitOnce.Do(func() {
 		k32 := syscall.NewLazyDLL("kernel32.dll")
@@ -177,6 +199,9 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 		}
 		return stats, nil
 	}
+	if err := r.checkDCompState(); err != nil {
+		return stats, err
+	}
 	r.updateSwapBackgroundColor(sc.ClearColor)
 
 	if r.hasPendingSubmit {
@@ -187,20 +212,29 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	if slot.fenceVal > 0 {
 		waitFence(r.fence, slot.fenceVal)
 		if r.lastTexReg != nil {
-			r.lastTexReg.CompleteFence(slot.fenceVal)
+			r.lastTexReg.CompleteTimeline(r.texTimeline, slot.fenceVal)
 		}
 		slot.fenceVal = 0
 	}
 	completedVal := r.completedFenceVal()
 	r.drainRetiredDescHeaps(completedVal, false)
 	r.dev.psoRetirer.Drain(false, releaseCOM)
+	texTimeline := r.ensureTexTimeline(res.Textures)
 	if res.Textures != nil {
-		r.lastTexReg = res.Textures
-		res.Textures.CompleteFence(completedVal)
+		res.Textures.CompleteTimeline(texTimeline, completedVal)
 	}
 	seq := r.frameSeq.Add(1)
 	res.Textures.AdvanceFrame()
 	res.Materials.AdvanceFrame()
+	if r.depthTex.res == 0 && r.width > 0 && r.height > 0 {
+		if err := r.ensureDepthBuffer(r.width, r.height); err != nil {
+			if r.dev.IsLost() {
+				r.dev.MarkLost()
+				return stats, gpu.ErrDeviceLost
+			}
+			return stats, err
+		}
+	}
 
 	var target *gpuTex
 	var bufAge uint32
@@ -249,6 +283,7 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 		}
 	}()
 	r.waitFences = r.waitFences[:0]
+	r.pendingExportIDs = r.pendingExportIDs[:0]
 	r.activeSRVPool = r.srvPool
 	r.srvPool.resetDynSlot(r.curSlot)
 	slot.cbv.reset(r.dev.dev)
@@ -300,7 +335,7 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	r.inGraphicsPass, r.inComputePass = false, false
 	r.lastCBV, r.lastSlotHeapBase = 0, uint32(r.curSlot*heapOffCountPerSlot)
 
-	r.resolveSceneTextures(sc, res, seq, slot)
+	r.resolveSceneTextures(sc, res, texTimeline, seq, slot)
 	if r.dev.fastIsLost() {
 		return stats, gpu.ErrDeviceLost
 	}
@@ -589,10 +624,7 @@ func (r *Renderer) abortFrame() {
 		r.store.dirtyTexs = r.store.dirtyTexs[:0]
 		r.store.allocFailed = false
 	}
-	if r.pendingExportSigVal != 0 && r.sharedFence != 0 {
-		// Unblock any consumer waiting on an export value from this aborted frame.
-		_ = com2(r.sharedFence, slotFenceSignal, uintptr(r.pendingExportSigVal))
-	}
+	r.pendingExportIDs = r.pendingExportIDs[:0]
 	r.retireOverflowPools(r.fenceSeq.Load())
 	r.hasPendingSubmit, r.waitFences, r.pendingExportSigVal, r.needFullFrame = false, r.waitFences[:0], 0, true
 	r.pendingBackBufIdx, r.pendingPartialDirty = -1, false
@@ -773,7 +805,7 @@ func (r *Renderer) bindPassTextures(slot *frameSlot, t0, t1, t2, t3 uint32) uint
 func (r *Renderer) beginRenderPass(rt *gpuTex, clearColor *[4]float32, useDepth, clearDepth, preserveDepth bool) {
 	rtvCPU := uint64(r.rtvPool.cpuAt(rt.rtvIdx))
 	var dsvPtr uintptr
-	if useDepth && r.depthDSV != 0 {
+	if useDepth && r.depthDSV != 0 && r.depthTex.res != 0 {
 		dsvPtr = r.dsvPool.cpuAt(r.depthDSV)
 	}
 	if r.cl4 != 0 {
@@ -1279,8 +1311,7 @@ func (r *Renderer) encodeExportPass(target *gpuTex, p *gpu.RDGPass, td gpu.RDGTa
 		r.endRenderPass()
 	}
 	r.transitionTex(&ert.tex, d3d12ResStateCommon, d3d12BarrierLayoutCommon, d3d12BarrierSyncAll, d3d12BarrierAccessCommon)
-	ert.signalVal = r.exportFenceSeq.Add(1)
-	r.pendingExportSigVal = ert.signalVal
+	r.pendingExportIDs = append(r.pendingExportIDs, td.ExportID)
 }
 
 func rtvPoolOrNil(p *descPool) *descPool { return p }
@@ -1724,7 +1755,7 @@ func (r *Renderer) drawCustomItem(targetTex, mainTarget *gpuTex, activeScissor *
 	stats.CustomDraws++
 }
 
-func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, seq uint64, slot *frameSlot) {
+func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, texTimeline, seq uint64, slot *frameSlot) {
 	if sc.SnapGen != 0 && sc.SceneFlags&(scene.SceneFlagHasImages|scene.SceneFlagHasCustom) == 0 && len(sc.CustomBindings) == 0 {
 		return
 	}
@@ -1743,7 +1774,7 @@ func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, s
 					if tid != 0 {
 						if ext, ok := r.store.ensureExternal(res.Textures, tid, seq); ok {
 							r.addWaitFence(ext.syncFence, ext.syncVal)
-							res.Textures.RetireOnFence(tid, retireVal)
+							res.Textures.RetireOnTimeline(texTimeline, tid, retireVal)
 						}
 					}
 				}
@@ -1769,7 +1800,7 @@ func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, s
 		} else if ext, ok := r.store.ensureExternal(res.Textures, pid, seq); ok {
 			tex, texUV, texV = ext.tex, ext.texUV, ext.texV
 			r.addWaitFence(ext.syncFence, ext.syncVal)
-			res.Textures.RetireOnFence(pid, retireVal)
+			res.Textures.RetireOnTimeline(texTimeline, pid, retireVal)
 			csFlags := [3]uint32{0, 1 << 3, 1 << 4}[min(int(ext.cs), 2)] | uint32(bool2Int(ext.rng == gpu.YCbCrRangeFull))<<5
 			if ext.fmt == gpu.TexFormatI420 && texUV.res != 0 && texV.res != 0 {
 				tf = (1 << 6) | csFlags

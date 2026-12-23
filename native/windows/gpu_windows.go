@@ -14,6 +14,7 @@ func D3D12Device() uintptr {
 	if err != nil || dev == nil {
 		return 0
 	}
+	defer dev.Release()
 	return dev.D3D12Device()
 }
 
@@ -24,6 +25,7 @@ func D3D12CommandQueue() uintptr {
 	if err != nil || dev == nil {
 		return 0
 	}
+	defer dev.Release()
 	return dev.CommandQueue()
 }
 
@@ -32,8 +34,12 @@ func D3D12CommandQueue() uintptr {
 func D3D12Handles() (D3D12Context, bool) {
 	dev, err := d3d12.SharedDevice()
 	if err != nil || dev == nil || dev.D3D12Device() == 0 {
+		if dev != nil {
+			dev.Release()
+		}
 		return D3D12Context{}, false
 	}
+	defer dev.Release()
 	return D3D12Context{
 		Device:       dev.D3D12Device(),
 		CommandQueue: dev.CommandQueue(),

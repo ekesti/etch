@@ -54,7 +54,9 @@ func makeExternalTexSampler(reg *gpu.TextureRegistry, texID uint16, uv [4]float3
 	if reg == nil || texID == 0 {
 		return texSampler{}
 	}
-	entry, ok := reg.Get(texID)
+	// Software reads CPU pixels synchronously within Render(), so use Peek to avoid
+	// latching pending GPU fence/timeline binds on shared TextureRegistries (GFX-01).
+	entry, ok := reg.Peek(texID)
 	d := entry.Desc
 	if !ok || !entry.HasCur {
 		return texSampler{}

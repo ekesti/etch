@@ -3,6 +3,8 @@ package gpu
 import (
 	"bytes"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	pubgpu "ekesti.dev/etch/gfx/gpu"
@@ -241,5 +243,57 @@ func TestShaderAssetBridgeAndMetadata(t *testing.T) {
 	autoHash := pubgpu.NewCompiledShader("auto_hash", 0, MaterialBlendPremul, 0, false, CompiledPayload{})
 	if !autoHash.Valid() || autoHash.Hash() == 0 {
 		t.Fatalf("expected valid auto-hashed ShaderAsset, got valid=%v hash=%x", autoHash.Valid(), autoHash.Hash())
+	}
+}
+
+func TestMaterialRegistryFlushRetiredConcurrentAndReentrant(t *testing.T) {
+	t.Parallel()
+	r := NewMaterialRegistry()
+	defer r.Close()
+
+	var releases atomic.Int64
+	var reentrant atomic.Bool
+	h, ok := r.Register(MaterialDesc{
+		Name: "m0",
+		OnRelease: func() {
+			releases.Add(1)
+			if reentrant.CompareAndSwap(false, true) {
+				r.FlushRetired()
+				r.AdvanceFrame()
+			}
+		},
+	})
+	if !ok {
+		t.Fatal("Register failed")
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		cur := h
+		for range 60 {
+			next, ok := r.Update(cur, MaterialDesc{
+				Name:      "m",
+				OnRelease: func() { releases.Add(1) },
+			})
+			if ok {
+				cur = next
+			}
+		}
+	}()
+	for range 2 {
+		go func() {
+			defer wg.Done()
+			for range 80 {
+				r.AdvanceFrame()
+				r.FlushRetired()
+			}
+		}()
+	}
+	wg.Wait()
+	r.Close()
+	if got := releases.Load(); got != 61 {
+		t.Fatalf("expected all 61 MaterialDesc OnRelease callbacks, got %d", got)
 	}
 }
