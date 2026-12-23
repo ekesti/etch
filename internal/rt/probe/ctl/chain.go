@@ -23,7 +23,7 @@ const (
 	minPollMS          = 10
 )
 
-func (s *Server) handleChain(_ []string, rawArgs string, depth int, observe bool) (any, error) {
+func (s *Server) handleChain(_ []string, rawArgs string, depth int, observe bool, origin execOrigin) (any, error) {
 	if depth >= maxChainDepth {
 		return nil, fmt.Errorf("chain: nesting depth %d exceeds limit %d", depth, maxChainDepth)
 	}
@@ -38,10 +38,10 @@ func (s *Server) handleChain(_ []string, rawArgs string, depth int, observe bool
 	if len(spec.Steps) == 0 {
 		return nil, errors.New("chain: at least one step is required")
 	}
-	return s.runChain(spec, nil, depth+1, observe)
+	return s.runChain(spec, nil, depth+1, observe, origin)
 }
 
-func (s *Server) runChain(spec ChainSpec, trigCtx *TemplateContext, depth int, observe bool) (ChainResult, error) {
+func (s *Server) runChain(spec ChainSpec, trigCtx *TemplateContext, depth int, observe bool, origin execOrigin) (ChainResult, error) {
 	if depth > maxChainDepth {
 		return ChainResult{}, fmt.Errorf("chain: nesting depth %d exceeds limit %d", depth, maxChainDepth)
 	}
@@ -162,7 +162,7 @@ func (s *Server) runChain(spec ChainSpec, trigCtx *TemplateContext, depth int, o
 		}
 
 		res.Executed++
-		stepRes, stepVal := s.execChainStep(i, step, ctx, deadline, depth, observe)
+		stepRes, stepVal := s.execChainStep(i, step, ctx, deadline, depth, observe, origin)
 		res.Steps = append(res.Steps, stepRes)
 		ctx.Prev = stepVal
 		ctx.Steps[strconv.Itoa(i)] = stepVal
@@ -206,7 +206,7 @@ func stepKind(st ChainStep) string {
 	}
 }
 
-func (s *Server) execChainStep(idx int, step ChainStep, ctx TemplateContext, chainDeadline time.Time, depth int, observe bool) (ChainStepResult, any) {
+func (s *Server) execChainStep(idx int, step ChainStep, ctx TemplateContext, chainDeadline time.Time, depth int, observe bool, origin execOrigin) (ChainStepResult, any) {
 	t0 := time.Now()
 	kind := stepKind(step)
 	out := ChainStepResult{
@@ -267,7 +267,7 @@ func (s *Server) execChainStep(idx int, step ChainStep, ctx TemplateContext, cha
 			Predicate:  "idle == true",
 			TimeoutMS:  step.WaitIdleMS,
 			IntervalMS: 40,
-		}, ctx, stepDeadline, depth, t0)
+		}, ctx, stepDeadline, depth, origin, t0)
 
 	case "wait_until":
 		ms := step.WaitUntil.TimeoutMS
@@ -278,7 +278,7 @@ func (s *Server) execChainStep(idx int, step ChainStep, ctx TemplateContext, cha
 		if chainDeadline.Before(stepDeadline) {
 			stepDeadline = chainDeadline
 		}
-		return s.execWaitUntil(out, step.WaitUntil, ctx, stepDeadline, depth, t0)
+		return s.execWaitUntil(out, step.WaitUntil, ctx, stepDeadline, depth, origin, t0)
 
 	default:
 		cmdLine := strings.TrimSpace(ExpandTemplate(step.Cmd, ctx))
@@ -286,7 +286,7 @@ func (s *Server) execChainStep(idx int, step ChainStep, ctx TemplateContext, cha
 		if cmdLine == "" {
 			return finishErr("empty command", nil)
 		}
-		resp := s.execLineObserved(cmdLine, depth, observe)
+		resp := s.execLineWithOrigin(cmdLine, depth, observe, origin)
 		if !resp.OK {
 			msg := resp.Error
 			if msg == "" {
@@ -312,7 +312,7 @@ func (s *Server) execChainStep(idx int, step ChainStep, ctx TemplateContext, cha
 	}
 }
 
-func (s *Server) execWaitUntil(out ChainStepResult, spec *WaitUntilSpec, ctx TemplateContext, deadline time.Time, depth int, t0 time.Time) (ChainStepResult, any) {
+func (s *Server) execWaitUntil(out ChainStepResult, spec *WaitUntilSpec, ctx TemplateContext, deadline time.Time, depth int, origin execOrigin, t0 time.Time) (ChainStepResult, any) {
 	cmdLine := strings.TrimSpace(ExpandTemplate(spec.Cmd, ctx))
 	out.Cmd = cmdLine
 	pred, err := CompileJSONPred(spec.Predicate)
@@ -334,7 +334,7 @@ func (s *Server) execWaitUntil(out ChainStepResult, spec *WaitUntilSpec, ctx Tem
 	var lastData jsontext.Value
 	var lastErr string
 	for {
-		resp := s.execLine(cmdLine, depth)
+		resp := s.execLineWithOrigin(cmdLine, depth, false, origin)
 		lastData = resp.Data
 		lastErr = resp.Error
 		if resp.OK {

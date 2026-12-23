@@ -419,3 +419,69 @@ func TestETCHFRM2I420TextureForwardsChromaV(t *testing.T) {
 		t.Fatalf("ApplyResources dropped CPUChromaV: ok=%v %+v", ok, e.Desc)
 	}
 }
+
+func TestApplyResourcesRejectsRawCrossProcessGPUHandlesAndDefaultsFDMinusOne(t *testing.T) {
+	t.Parallel()
+
+	res := gpu.Resources{Textures: gpu.NewTextureRegistry()}
+	defer res.Textures.Close()
+
+	// Seed slot 7 with a valid software buffer so we can also confirm raw handle updates evict stale slots.
+	ApplyResources(res, FrameResources{
+		Textures: []ExternalTextureDelta{{
+			ID: 7, Kind: gpu.ExternalHandleSoftwareBuffer, Format: gpu.TexFormatRGBA8Premul,
+			Width: 1, Height: 1, Gen: 1, Handle: 0xdeadbeef, AuxHandle: 0xcafebabe,
+			CPUStride: 4, CPUPixels: []byte{1, 2, 3, 255},
+		}},
+	})
+	swEntry, ok := res.Textures.Get(7)
+	if !ok {
+		t.Fatal("expected valid SoftwareBuffer texture to be applied")
+	}
+	if swEntry.Desc.FD != -1 {
+		t.Fatalf("SoftwareBuffer FD = %d, want -1", swEntry.Desc.FD)
+	}
+	if swEntry.Desc.Handle != 0 || swEntry.Desc.AuxHandle != 0 || swEntry.Desc.SyncFence != 0 || swEntry.Desc.SyncValue != 0 {
+		t.Fatalf("expected raw handles/sync cleared on IPC SoftwareBuffer, got %+v", swEntry.Desc)
+	}
+
+	// Reject every raw cross-process GPU handle kind (and DMA-BUF without SCM_RIGHTS FD).
+	rawKinds := []gpu.ExternalHandleKind{
+		gpu.ExternalHandleIOSurface,
+		gpu.ExternalHandleMTLTexture,
+		gpu.ExternalHandleDMABuf,
+		gpu.ExternalHandleVkImage,
+		gpu.ExternalHandleDXGIShared,
+	}
+	var deltas []ExternalTextureDelta
+	for i, kind := range rawKinds {
+		deltas = append(deltas, ExternalTextureDelta{
+			ID: uint16(100 + i), Kind: kind, Format: gpu.TexFormatBGRA8Premul,
+			Width: 4, Height: 4, Gen: 1, Handle: 0x12345678, AuxHandle: 0x87654321,
+		})
+	}
+	// Also attempt to replace slot 7 with a raw GPU handle and insert a truncated SoftwareBuffer on slot 200.
+	deltas = append(deltas,
+		ExternalTextureDelta{
+			ID: 7, Kind: gpu.ExternalHandleIOSurface, Format: gpu.TexFormatBGRA8Premul,
+			Width: 2, Height: 2, Gen: 2, Handle: 0xdeadbeef,
+		},
+		ExternalTextureDelta{
+			ID: 200, Kind: gpu.ExternalHandleSoftwareBuffer, Format: gpu.TexFormatRGBA8Premul,
+			Width: 4, Height: 4, Gen: 1, CPUStride: 16, CPUPixels: []byte{1, 2, 3, 4}, // truncated
+		},
+	)
+	ApplyResources(res, FrameResources{Textures: deltas})
+
+	for i, kind := range rawKinds {
+		if e, exists := res.Textures.Get(uint16(100 + i)); exists {
+			t.Fatalf("raw GPU handle kind %v unexpectedly accepted into TextureRegistry: %+v", kind, e.Desc)
+		}
+	}
+	if _, exists := res.Textures.Get(7); exists {
+		t.Fatal("raw GPU handle update on existing slot 7 should delete rather than keep/import")
+	}
+	if _, exists := res.Textures.Get(200); exists {
+		t.Fatal("truncated SoftwareBuffer should be rejected by ApplyResources")
+	}
+}

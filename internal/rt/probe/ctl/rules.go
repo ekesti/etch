@@ -64,15 +64,28 @@ type ruleJob struct {
 	doneCh  chan RuleFireRecord
 }
 
+type execOrigin uint8
+
+const (
+	execOriginDirect execOrigin = iota
+	execOriginWorker
+	execOriginPoll
+)
+
 type ruleEngine struct {
 	s *Server
 
 	hot atomic.Pointer[compiledRuleSet]
 
 	mu       sync.Mutex
+	closed   bool
 	nextID   uint64
 	rules    []*activeRule
 	obsUnsub func()
+
+	// wg tracks every spawned workerLoop and pollLoop goroutine so self-stopped
+	// goroutines are still joined cleanly during close().
+	wg sync.WaitGroup
 
 	workerRunning bool
 	jobCh         chan ruleJob
@@ -82,6 +95,15 @@ type ruleEngine struct {
 	pollRunning bool
 	pollStop    chan struct{}
 	pollDone    chan struct{}
+
+	// Coalescing async notifier for s.onRulesChanged (all fields protected by mu).
+	notifyRunning bool
+	notifyDirty   bool
+	notifyActive  bool
+	notifyMask    probe.Mask
+	notifyWake    chan struct{}
+	notifyStop    chan struct{}
+	notifyDone    chan struct{}
 
 	fireSeq atomic.Uint64
 
@@ -101,12 +123,14 @@ func newRuleEngine(s *Server) *ruleEngine {
 
 func (s *Server) getOrCreateRuleEngine() *ruleEngine {
 	s.rulesMu.Lock()
+	defer s.rulesMu.Unlock()
+	if s.closed.Load() {
+		return nil
+	}
 	if s.rules == nil {
 		s.rules = newRuleEngine(s)
 	}
-	e := s.rules
-	s.rulesMu.Unlock()
-	return e
+	return s.rules
 }
 
 func (s *Server) ruleEngine() *ruleEngine {
@@ -166,7 +190,7 @@ func (s *Server) closeRules() {
 	}
 }
 
-func (s *Server) handleRule(args []string, rawArgs string) (any, error) {
+func (s *Server) handleRule(args []string, rawArgs string, origin execOrigin) (any, error) {
 	sub := "list"
 	if len(args) > 0 {
 		sub = strings.ToLower(args[0])
@@ -188,7 +212,11 @@ func (s *Server) handleRule(args []string, rawArgs string) (any, error) {
 		if err := json.Unmarshal([]byte(payload), &spec); err != nil {
 			return nil, fmt.Errorf("rule add: invalid JSON: %w", err)
 		}
-		return s.getOrCreateRuleEngine().add(spec)
+		e := s.getOrCreateRuleEngine()
+		if e == nil {
+			return nil, errors.New("rule add: server closed")
+		}
+		return e.addWithOrigin(spec, origin)
 
 	case "get":
 		if len(args) < 2 {
@@ -208,7 +236,7 @@ func (s *Server) handleRule(args []string, rawArgs string) (any, error) {
 		if e == nil {
 			return nil, fmt.Errorf("rule %q not found", args[1])
 		}
-		return e.setEnabled(args[1], true)
+		return e.setEnabled(args[1], true, origin)
 
 	case "disable":
 		if len(args) < 2 {
@@ -218,7 +246,7 @@ func (s *Server) handleRule(args []string, rawArgs string) (any, error) {
 		if e == nil {
 			return nil, fmt.Errorf("rule %q not found", args[1])
 		}
-		return e.setEnabled(args[1], false)
+		return e.setEnabled(args[1], false, origin)
 
 	case "remove", "rm", "del", "delete":
 		if len(args) < 2 {
@@ -228,14 +256,14 @@ func (s *Server) handleRule(args []string, rawArgs string) (any, error) {
 		if e == nil {
 			return nil, fmt.Errorf("rule %q not found", args[1])
 		}
-		return e.remove(args[1])
+		return e.remove(args[1], origin)
 
 	case "clear":
 		e := s.ruleEngine()
 		if e == nil {
 			return map[string]any{"cleared": true, "removed": 0}, nil
 		}
-		n := e.clear()
+		n := e.clear(origin)
 		return map[string]any{"cleared": true, "removed": n}, nil
 
 	case "history":
@@ -262,7 +290,7 @@ func (s *Server) handleRule(args []string, rawArgs string) (any, error) {
 		if e == nil {
 			return nil, fmt.Errorf("rule %q not found", args[1])
 		}
-		return e.testFire(args[1])
+		return e.testFire(args[1], origin)
 
 	case "wait":
 		if len(args) < 2 {
@@ -296,6 +324,10 @@ func trimSubcommandPayload(rawArgs, firstWord string) string {
 }
 
 func (e *ruleEngine) add(spec RuleSpec) (RuleStatus, error) {
+	return e.addWithOrigin(spec, execOriginDirect)
+}
+
+func (e *ruleEngine) addWithOrigin(spec RuleSpec, origin execOrigin) (RuleStatus, error) {
 	if len(spec.Actions) == 0 {
 		return RuleStatus{}, errors.New("rule add: actions cannot be empty")
 	}
@@ -329,12 +361,11 @@ func (e *ruleEngine) add(spec RuleSpec) (RuleStatus, error) {
 		enabled:  !spec.Disabled,
 	}
 
-	var stopPollCh, donePollCh chan struct{}
-	var needCallback bool
-	var cbActive bool
-	var cbMask probe.Mask
-
 	e.mu.Lock()
+	if e.closed || e.s.closed.Load() {
+		e.mu.Unlock()
+		return RuleStatus{}, errors.New("rule add: server closed")
+	}
 	if spec.ID == "" {
 		for {
 			e.nextID++
@@ -350,14 +381,11 @@ func (e *ruleEngine) add(spec RuleSpec) (RuleStatus, error) {
 	}
 	e.rules = append(e.rules, ar)
 	e.ensureWorkerLocked()
-	stopPollCh, donePollCh, needCallback, cbActive, cbMask = e.rebuildLocked()
+	stopPollCh, donePollCh := e.rebuildLocked()
 	st := ar.status(false)
 	e.mu.Unlock()
 
-	finishPollStop(stopPollCh, donePollCh)
-	if needCallback && e.s.onRulesChanged != nil {
-		e.s.onRulesChanged(cbActive, cbMask)
-	}
+	finishPollStop(stopPollCh, donePollCh, origin == execOriginDirect)
 	return st, nil
 }
 
@@ -385,8 +413,12 @@ func (e *ruleEngine) get(id string) (RuleStatus, error) {
 	return ar.status(true), nil
 }
 
-func (e *ruleEngine) setEnabled(id string, on bool) (RuleStatus, error) {
+func (e *ruleEngine) setEnabled(id string, on bool, origin execOrigin) (RuleStatus, error) {
 	e.mu.Lock()
+	if e.closed || e.s.closed.Load() {
+		e.mu.Unlock()
+		return RuleStatus{}, errors.New("rule: server closed")
+	}
 	idx := e.findIndexLocked(id)
 	if idx < 0 {
 		e.mu.Unlock()
@@ -403,80 +435,107 @@ func (e *ruleEngine) setEnabled(id string, on bool) (RuleStatus, error) {
 	}
 	ar.mu.Unlock()
 	st := ar.status(false)
-	stopPollCh, donePollCh, needCallback, cbActive, cbMask := e.rebuildLocked()
+	stopPollCh, donePollCh := e.rebuildLocked()
 	e.mu.Unlock()
 
-	finishPollStop(stopPollCh, donePollCh)
-	if needCallback && e.s.onRulesChanged != nil {
-		e.s.onRulesChanged(cbActive, cbMask)
-	}
+	finishPollStop(stopPollCh, donePollCh, origin == execOriginDirect)
 	return st, nil
 }
 
-func (e *ruleEngine) remove(id string) (map[string]any, error) {
+func (e *ruleEngine) remove(id string, origin execOrigin) (map[string]any, error) {
 	e.mu.Lock()
+	if e.closed || e.s.closed.Load() {
+		e.mu.Unlock()
+		return nil, errors.New("rule remove: server closed")
+	}
 	idx := e.findIndexLocked(id)
 	if idx < 0 {
 		e.mu.Unlock()
 		return nil, fmt.Errorf("rule %q not found", id)
 	}
 	e.rules = slices.Delete(e.rules, idx, idx+1)
-	stopPollCh, donePollCh, needCallback, cbActive, cbMask := e.rebuildLocked()
+	stopPollCh, donePollCh := e.rebuildLocked()
+	var wStop, wDone chan struct{}
+	empty := len(e.rules) == 0
+	if empty {
+		wStop, wDone = e.detachWorkerLocked()
+	}
+	// Close waiters while holding e.mu (order: e.mu -> histMu) BEFORE joining
+	// pollLoop/workerLoop so any in-action or poll `rule wait` unblocks immediately.
+	e.closeWaiters(id)
+	if empty {
+		e.closeWaiters("")
+	}
 	e.mu.Unlock()
 
-	finishPollStop(stopPollCh, donePollCh)
-	if needCallback && e.s.onRulesChanged != nil {
-		e.s.onRulesChanged(cbActive, cbMask)
-	}
-	e.closeWaiters(id)
+	waitStop := origin == execOriginDirect
+	finishPollStop(stopPollCh, donePollCh, waitStop)
+	finishWorkerStop(wStop, wDone, waitStop)
 	return map[string]any{"removed": id}, nil
 }
 
-func (e *ruleEngine) clear() int {
+func (e *ruleEngine) clear(origin execOrigin) int {
 	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return 0
+	}
 	n := len(e.rules)
 	e.rules = nil
-	stopPollCh, donePollCh, needCallback, cbActive, cbMask := e.rebuildLocked()
+	stopPollCh, donePollCh := e.rebuildLocked()
 	wStop, wDone := e.detachWorkerLocked()
+	// Close all waiters BEFORE joining pollLoop/workerLoop so an in-action or
+	// poll `rule wait` cannot block direct `rule clear` until its timeout.
+	e.closeAllWaiters()
 	e.mu.Unlock()
 
-	finishPollStop(stopPollCh, donePollCh)
-	finishWorkerStop(wStop, wDone)
-	if needCallback && e.s.onRulesChanged != nil {
-		e.s.onRulesChanged(cbActive, cbMask)
-	}
+	waitStop := origin == execOriginDirect
+	finishPollStop(stopPollCh, donePollCh, waitStop)
+	finishWorkerStop(wStop, wDone, waitStop)
 	e.histMu.Lock()
 	e.histHead, e.histCount = 0, 0
-	for k, list := range e.waiters {
-		for _, ch := range list {
-			close(ch)
-		}
-		delete(e.waiters, k)
-	}
 	e.histMu.Unlock()
 	return n
 }
 
 func (e *ruleEngine) close() {
 	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return
+	}
+	e.closed = true
 	e.rules = nil
-	stopPollCh, donePollCh, needCallback, cbActive, cbMask := e.rebuildLocked()
-	wStop, wDone := e.detachWorkerLocked()
+	stopPollCh, _ := e.rebuildLocked()
+	wStop, _ := e.detachWorkerLocked()
+	e.closeAllWaiters()
 	e.mu.Unlock()
 
-	finishPollStop(stopPollCh, donePollCh)
-	finishWorkerStop(wStop, wDone)
-	if needCallback && e.s.onRulesChanged != nil {
-		e.s.onRulesChanged(cbActive, cbMask)
+	if stopPollCh != nil {
+		close(stopPollCh)
 	}
-	e.histMu.Lock()
-	for k, list := range e.waiters {
-		for _, ch := range list {
-			close(ch)
-		}
-		delete(e.waiters, k)
+	if wStop != nil {
+		close(wStop)
 	}
-	e.histMu.Unlock()
+	e.wg.Wait()
+
+	// Stop and drain the coalescing onRulesChanged notifier before Close() returns.
+	e.mu.Lock()
+	nStop := e.notifyStop
+	nDone := e.notifyDone
+	e.notifyRunning = false
+	e.notifyStop = nil
+	e.notifyDone = nil
+	e.notifyWake = nil
+	e.mu.Unlock()
+	if nStop != nil {
+		close(nStop)
+	}
+	if nDone != nil {
+		<-nDone
+	}
+
+	e.closeAllWaiters()
 }
 
 func (e *ruleEngine) findIndexLocked(id string) int {
@@ -489,13 +548,14 @@ func (e *ruleEngine) findIndexLocked(id string) int {
 }
 
 func (e *ruleEngine) ensureWorkerLocked() {
-	if e.workerRunning {
+	if e.workerRunning || e.closed {
 		return
 	}
 	e.jobCh = make(chan ruleJob, ruleJobQueueCap)
 	e.workerStop = make(chan struct{})
 	e.workerDone = make(chan struct{})
 	e.workerRunning = true
+	e.wg.Add(1)
 	go e.workerLoop(e.jobCh, e.workerStop, e.workerDone)
 }
 
@@ -512,25 +572,81 @@ func (e *ruleEngine) detachWorkerLocked() (stopCh, doneCh chan struct{}) {
 	return stopCh, doneCh
 }
 
-func finishWorkerStop(stopCh, doneCh chan struct{}) {
+func finishWorkerStop(stopCh, doneCh chan struct{}, wait bool) {
 	if stopCh != nil {
 		close(stopCh)
 	}
-	if doneCh != nil {
+	if wait && doneCh != nil {
 		<-doneCh
 	}
 }
 
-func finishPollStop(stopCh, doneCh chan struct{}) {
+func finishPollStop(stopCh, doneCh chan struct{}, wait bool) {
 	if stopCh != nil {
 		close(stopCh)
 	}
-	if doneCh != nil {
+	if wait && doneCh != nil {
 		<-doneCh
 	}
 }
 
-func (e *ruleEngine) rebuildLocked() (stopPollCh, donePollCh chan struct{}, needCallback, cbActive bool, cbMask probe.Mask) {
+func (e *ruleEngine) queueRulesChangedLocked(active bool, mask probe.Mask) {
+	if e.s.onRulesChanged == nil {
+		return
+	}
+	if e.closed && !e.notifyRunning {
+		return
+	}
+	e.notifyActive = active
+	e.notifyMask = mask
+	e.notifyDirty = true
+	if !e.notifyRunning {
+		e.notifyWake = make(chan struct{}, 1)
+		e.notifyStop = make(chan struct{})
+		e.notifyDone = make(chan struct{})
+		e.notifyRunning = true
+		go e.notifyLoop(e.notifyWake, e.notifyStop, e.notifyDone)
+	}
+	select {
+	case e.notifyWake <- struct{}{}:
+	default:
+	}
+}
+
+func (e *ruleEngine) notifyLoop(wakeCh, stopCh, doneCh chan struct{}) {
+	defer close(doneCh)
+	cb := e.s.onRulesChanged
+	for {
+		e.mu.Lock()
+		dirty := e.notifyDirty
+		active := e.notifyActive
+		mask := e.notifyMask
+		e.notifyDirty = false
+		e.mu.Unlock()
+
+		if dirty && cb != nil {
+			cb(active, mask)
+			continue
+		}
+
+		select {
+		case <-wakeCh:
+		case <-stopCh:
+			e.mu.Lock()
+			dirty = e.notifyDirty
+			active = e.notifyActive
+			mask = e.notifyMask
+			e.notifyDirty = false
+			e.mu.Unlock()
+			if dirty && cb != nil {
+				cb(active, mask)
+			}
+			return
+		}
+	}
+}
+
+func (e *ruleEngine) rebuildLocked() (stopPollCh, donePollCh chan struct{}) {
 	rs := &compiledRuleSet{}
 	var unionMask probe.Mask
 	enabledCount := 0
@@ -571,7 +687,7 @@ func (e *ruleEngine) rebuildLocked() (stopPollCh, donePollCh chan struct{}, need
 			e.obsUnsub()
 			e.obsUnsub = nil
 		}
-		if eventCount > 0 {
+		if eventCount > 0 && !e.closed {
 			hasF := len(rs.frame) > 0
 			hasI := len(rs.input) > 0
 			hasS := len(rs.scope) > 0
@@ -591,10 +707,11 @@ func (e *ruleEngine) rebuildLocked() (stopPollCh, donePollCh chan struct{}, need
 	}
 
 	// Manage lazy poll goroutine (stopped outside e.mu).
-	if len(rs.poll) > 0 && !e.pollRunning {
+	if len(rs.poll) > 0 && !e.pollRunning && !e.closed {
 		e.pollStop = make(chan struct{})
 		e.pollDone = make(chan struct{})
 		e.pollRunning = true
+		e.wg.Add(1)
 		go e.pollLoop(e.pollStop, e.pollDone)
 	} else if len(rs.poll) == 0 && e.pollRunning {
 		stopPollCh = e.pollStop
@@ -604,23 +721,27 @@ func (e *ruleEngine) rebuildLocked() (stopPollCh, donePollCh chan struct{}, need
 		e.pollDone = nil
 	}
 
-	return stopPollCh, donePollCh, e.s.onRulesChanged != nil, active && eventCount > 0, unionMask
+	e.queueRulesChangedLocked(active && eventCount > 0, unionMask)
+	return stopPollCh, donePollCh
 }
 
 func (e *ruleEngine) syncAfterAutoDisable() {
 	e.mu.Lock()
-	stopPollCh, donePollCh, needCallback, cbActive, cbMask := e.rebuildLocked()
-	e.mu.Unlock()
-	finishPollStop(stopPollCh, donePollCh)
-	if needCallback && e.s.onRulesChanged != nil {
-		e.s.onRulesChanged(cbActive, cbMask)
+	if e.closed {
+		e.mu.Unlock()
+		return
 	}
+	stopPollCh, donePollCh := e.rebuildLocked()
+	e.mu.Unlock()
+	// Never block on donePollCh (may be invoked on pollLoop or render/stream goroutine);
+	// pollLoop is tracked by e.wg and joined on close().
+	finishPollStop(stopPollCh, donePollCh, false)
 }
 
 func (e *ruleEngine) enqueue(job ruleJob) bool {
 	e.mu.Lock()
 	ch := e.jobCh
-	running := e.workerRunning
+	running := e.workerRunning && !e.closed && !e.s.closed.Load()
 	if running && ch != nil {
 		select {
 		case ch <- job:
@@ -639,8 +760,33 @@ func (e *ruleEngine) enqueue(job ruleJob) bool {
 }
 
 func (e *ruleEngine) workerLoop(jobCh <-chan ruleJob, stopCh, doneCh chan struct{}) {
+	defer e.wg.Done()
 	defer close(doneCh)
+	defer func() {
+		// Drain any queued jobs so blocked testFire callers unblock cleanly
+		// rather than hanging until Server.Close().
+		for {
+			select {
+			case job, ok := <-jobCh:
+				if !ok {
+					return
+				}
+				if job.doneCh != nil {
+					close(job.doneCh)
+				}
+			default:
+				return
+			}
+		}
+	}()
 	for {
+		select {
+		case <-stopCh:
+			return
+		case <-e.s.done:
+			return
+		default:
+		}
 		select {
 		case <-stopCh:
 			return
@@ -667,7 +813,7 @@ func (e *ruleEngine) executeJob(job ruleJob) {
 	chainRes, err := e.s.runChain(ChainSpec{
 		Steps:     job.actions,
 		StopOnErr: job.stopErr,
-	}, &trigCtx, 1, true)
+	}, &trigCtx, 1, true, execOriginWorker)
 	if err != nil {
 		chainRes = ChainResult{OK: false, Error: err.Error()}
 	}
@@ -933,12 +1079,20 @@ func (e *ruleEngine) onScope(attr probe.ScopeAttribution) {
 }
 
 func (e *ruleEngine) pollLoop(stopCh, doneCh chan struct{}) {
+	defer e.wg.Done()
 	defer close(doneCh)
 	lastPolled := make(map[string]time.Time)
 	ticker := time.NewTicker(time.Duration(minRulePollMS) * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
+		select {
+		case <-stopCh:
+			return
+		case <-e.s.done:
+			return
+		default:
+		}
 		select {
 		case <-stopCh:
 			return
@@ -951,13 +1105,20 @@ func (e *ruleEngine) pollLoop(stopCh, doneCh chan struct{}) {
 			}
 			autoDisableNeeded := false
 			for _, ar := range rs.poll {
+				select {
+				case <-stopCh:
+					return
+				case <-e.s.done:
+					return
+				default:
+				}
 				interval := time.Duration(max(ar.spec.PollMS, minRulePollMS)) * time.Millisecond
 				if prev, ok := lastPolled[ar.spec.ID]; ok && now.Sub(prev) < interval {
 					continue
 				}
 				lastPolled[ar.spec.ID] = now
 
-				resp := e.s.execLine(ar.spec.PollCmd, 1)
+				resp := e.s.execLineWithOrigin(ar.spec.PollCmd, 1, false, execOriginPoll)
 				if !resp.OK || !ar.pred.EvalPollJSON(resp.Data) {
 					continue
 				}
@@ -1056,8 +1217,15 @@ func (e *ruleEngine) history(ruleID string, limit int) []RuleFireRecord {
 	return out
 }
 
-func (e *ruleEngine) testFire(id string) (RuleFireRecord, error) {
+func (e *ruleEngine) testFire(id string, origin execOrigin) (RuleFireRecord, error) {
+	if origin == execOriginWorker {
+		return RuleFireRecord{}, errors.New("rule test: cannot invoke from inside a rule action")
+	}
 	e.mu.Lock()
+	if e.closed || e.s.closed.Load() {
+		e.mu.Unlock()
+		return RuleFireRecord{}, errors.New("rule test: server closed")
+	}
 	idx := e.findIndexLocked(id)
 	if idx < 0 {
 		e.mu.Unlock()
@@ -1089,7 +1257,10 @@ func (e *ruleEngine) testFire(id string) (RuleFireRecord, error) {
 		return RuleFireRecord{}, fmt.Errorf("rule test %q: action queue full or closed", id)
 	}
 	select {
-	case rec := <-doneCh:
+	case rec, ok := <-doneCh:
+		if !ok {
+			return RuleFireRecord{}, fmt.Errorf("rule test %q: canceled (rules cleared or closed)", id)
+		}
 		return rec, nil
 	case <-e.s.done:
 		return RuleFireRecord{}, errors.New("rule test: server closed")
@@ -1097,17 +1268,22 @@ func (e *ruleEngine) testFire(id string) (RuleFireRecord, error) {
 }
 
 func (e *ruleEngine) waitNext(id string, timeout time.Duration) (RuleFireRecord, error) {
+	ch := make(chan RuleFireRecord, 1)
 	e.mu.Lock()
+	if e.closed || e.s.closed.Load() {
+		e.mu.Unlock()
+		return RuleFireRecord{}, errors.New("rule wait: server closed")
+	}
 	if id != "" && e.findIndexLocked(id) < 0 {
 		e.mu.Unlock()
 		return RuleFireRecord{}, fmt.Errorf("rule %q not found", id)
 	}
-	e.mu.Unlock()
-
-	ch := make(chan RuleFireRecord, 1)
+	// Register waiter while still holding e.mu (order: e.mu -> histMu) so a
+	// concurrent remove/clear/close cannot miss closing ch.
 	e.histMu.Lock()
 	e.waiters[id] = append(e.waiters[id], ch)
 	e.histMu.Unlock()
+	e.mu.Unlock()
 
 	defer func() {
 		e.histMu.Lock()
@@ -1148,6 +1324,17 @@ func (e *ruleEngine) closeWaiters(id string) {
 			close(ch)
 		}
 		delete(e.waiters, id)
+	}
+	e.histMu.Unlock()
+}
+
+func (e *ruleEngine) closeAllWaiters() {
+	e.histMu.Lock()
+	for k, list := range e.waiters {
+		for _, ch := range list {
+			close(ch)
+		}
+		delete(e.waiters, k)
 	}
 	e.histMu.Unlock()
 }

@@ -37,7 +37,12 @@ func (c *clientConn) close() {
 		return
 	}
 	if c.closed.CompareAndSwap(false, true) {
-		_ = c.conn.Close()
+		if c.done != nil {
+			close(c.done)
+		}
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
 	}
 }
 
@@ -48,23 +53,21 @@ func (h *Host) acceptLoop() {
 		if err != nil {
 			return
 		}
+		h.clientMu.Lock()
+		h.nextClientGen++
 		cc := &clientConn{
+			gen:  h.nextClientGen,
 			conn: conn,
 			fw:   proto.NewFrameWriter(conn),
+			done: make(chan struct{}),
 		}
-		h.clientMu.Lock()
 		prev := h.client
 		h.client = cc
 		h.clientMu.Unlock()
 		if prev != nil {
-			if prev.hadFrame.Load() {
-				h.needReset.Store(true)
-			}
 			h.failAllSyncWaiters()
 			h.postMain(h.closeTransientWindowsOnMain)
 			prev.close()
-		} else if h.hasAppFrame.Load() {
-			h.needReset.Store(true)
 		}
 		h.wg.Add(1)
 		go h.serveClient(cc)
@@ -74,9 +77,6 @@ func (h *Host) acceptLoop() {
 func (h *Host) serveClient(cc *clientConn) {
 	defer h.wg.Done()
 	defer func() {
-		if cc.hadFrame.Load() {
-			h.needReset.Store(true)
-		}
 		cc.close()
 		h.clientMu.Lock()
 		wasActive := h.client == cc
@@ -94,6 +94,9 @@ func (h *Host) serveClient(cc *clientConn) {
 	for {
 		kind, payload, err := fr.ReadFrame()
 		if err != nil {
+			return
+		}
+		if !h.isClientActive(cc) {
 			return
 		}
 		switch kind {
@@ -114,12 +117,12 @@ func (h *Host) serveClient(cc *clientConn) {
 			}
 		case proto.MsgSurfaceOp:
 			if op, err := proto.DecodeJSON[proto.SurfaceOp](payload); err == nil {
-				h.handleSurfaceOp(op)
+				h.handleSurfaceOp(cc, op)
 			}
 		case proto.MsgPopupMenu:
 			if req, err := proto.DecodeJSON[proto.PopupMenuReq](payload); err == nil {
 				h.postMain(func() {
-					if h.cfg.Backend == nil {
+					if !h.isClientActive(cc) || h.cfg.Backend == nil {
 						return
 					}
 					var pw driver.Window
@@ -133,8 +136,11 @@ func (h *Host) serveClient(cc *clientConn) {
 			}
 		case proto.MsgSetAppMenu:
 			if req, err := proto.DecodeJSON[proto.SetAppMenuReq](payload); err == nil {
-				h.setCachedAppMenu(req.Menu)
 				h.postMain(func() {
+					if !h.isClientActive(cc) {
+						return
+					}
+					h.setCachedAppMenu(req.Menu)
 					if h.cfg.Backend != nil {
 						h.cfg.Backend.SetApplicationMenu(req.Menu)
 					}
@@ -142,8 +148,11 @@ func (h *Host) serveClient(cc *clientConn) {
 			}
 		case proto.MsgSetWindowMenu:
 			if req, err := proto.DecodeJSON[proto.SetWindowMenuReq](payload); err == nil {
-				h.setCachedWindowMenu(req.WinID, req.Menu)
 				h.postMain(func() {
+					if !h.isClientActive(cc) {
+						return
+					}
+					h.setCachedWindowMenu(req.WinID, req.Menu)
 					if w := h.wins[req.WinID]; w != nil {
 						w.SetMenu(req.Menu)
 					}
@@ -151,8 +160,11 @@ func (h *Host) serveClient(cc *clientConn) {
 			}
 		case proto.MsgUpdateMenuItem:
 			if req, err := proto.DecodeJSON[proto.UpdateMenuItemReq](payload); err == nil {
-				h.updateCachedMenuItem(req.Item)
 				h.postMain(func() {
+					if !h.isClientActive(cc) {
+						return
+					}
+					h.updateCachedMenuItem(req.Item)
 					if h.cfg.Backend != nil && req.Item != nil {
 						h.cfg.Backend.UpdateMenuItem(req.Item)
 					}
@@ -164,10 +176,15 @@ func (h *Host) serveClient(cc *clientConn) {
 			}
 		case proto.MsgSyncReply:
 			if sr, err := proto.DecodeSyncReply(payload); err == nil {
-				h.resolveSyncWaiter(sr)
+				if h.isClientActive(cc) {
+					h.resolveSyncWaiter(sr)
+				}
 			}
 		case proto.MsgStatePut:
 			if sp, err := proto.DecodeStatePut(payload); err == nil {
+				if !h.isClientActive(cc) {
+					return
+				}
 				if sp.Delete {
 					h.vault.Delete(sp.Key)
 				} else {
@@ -176,6 +193,9 @@ func (h *Host) serveClient(cc *clientConn) {
 			}
 		case proto.MsgStateGet:
 			if sg, err := proto.DecodeStateGet(payload); err == nil {
+				if !h.isClientActive(cc) {
+					return
+				}
 				rep := proto.StateReply{ReqID: sg.ReqID}
 				if sg.All {
 					rep.Entries = h.vault.GetAll()
@@ -187,6 +207,9 @@ func (h *Host) serveClient(cc *clientConn) {
 				_ = cc.sendMsg(proto.MsgStateReply, proto.EncodeStateReply(rep))
 			}
 		case proto.MsgStateClear:
+			if !h.isClientActive(cc) {
+				return
+			}
 			h.vault.Clear()
 		case proto.MsgFrame:
 			ready, inline, err := proto.DecodeFrameReady(payload)
@@ -201,6 +224,9 @@ func (h *Host) serveClient(cc *clientConn) {
 }
 
 func (h *Host) handleHello(cc *clientConn, hello proto.Hello) error {
+	if !h.isClientActive(cc) {
+		return net.ErrClosed
+	}
 	hostRecvNS := int64(driver.MonotonicNow())
 	if cc != nil && hello.ClientMonoNS > 0 {
 		cc.clockOffsetNS.Store(hostRecvNS - hello.ClientMonoNS)
@@ -209,10 +235,15 @@ func (h *Host) handleHello(cc *clientConn, hello proto.Hello) error {
 	if h.cfg.Backend != nil {
 		select {
 		case <-h.backendReady:
+		case <-cc.doneChan():
+			return net.ErrClosed
 		case <-h.quitCh:
 			return net.ErrClosed
 		case <-time.After(3 * time.Second):
 		}
+	}
+	if !h.isClientActive(cc) {
+		return net.ErrClosed
 	}
 	ack, ok := runOnMainResult(h, func() proto.HelloAck {
 		out := proto.HelloAck{
@@ -258,15 +289,26 @@ func (h *Host) handleHello(cc *clientConn, hello proto.Hello) error {
 		ack.SHMSlotSize = shm.SlotSize()
 	}
 	h.shmMu.RUnlock()
+	if !h.isClientActive(cc) {
+		return net.ErrClosed
+	}
 	return cc.sendJSON(proto.MsgHelloAck, ack)
 }
 
 func (h *Host) handleCreateWindow(cc *clientConn, cw proto.CreateWindow) {
+	if !h.isClientActive(cc) {
+		return
+	}
 	select {
 	case <-h.backendReady:
+	case <-cc.doneChan():
+		return
 	case <-h.quitCh:
 		return
 	case <-time.After(3 * time.Second):
+	}
+	if !h.isClientActive(cc) {
+		return
 	}
 
 	type winRes struct {
@@ -277,7 +319,9 @@ func (h *Host) handleCreateWindow(cc *clientConn, cw proto.CreateWindow) {
 	}
 	ch := make(chan winRes, 1)
 	h.postMain(func() {
-		if h.closedOrQuitting() {
+		// Always signal ch on early return so serveClient never blocks forever.
+		if h.closedOrQuitting() || !h.isClientActive(cc) {
+			ch <- winRes{err: net.ErrClosed}
 			return
 		}
 		if h.cfg.Backend == nil {
@@ -421,11 +465,16 @@ func (h *Host) handleCreateWindow(cc *clientConn, cw proto.CreateWindow) {
 	var res winRes
 	select {
 	case res = <-ch:
+	case <-cc.doneChan():
+		return
 	case <-h.quitCh:
 		return
 	}
 	if res.err != nil {
 		_ = cc.sendJSON(proto.MsgWindowCreated, proto.WindowCreated{Error: res.err.Error()})
+		return
+	}
+	if !h.isClientActive(cc) {
 		return
 	}
 	if cc != nil && res.winID == 1 {
@@ -436,7 +485,7 @@ func (h *Host) handleCreateWindow(cc *clientConn, cw proto.CreateWindow) {
 		Reused:  res.reused,
 		Metrics: res.metrics,
 	})
-	if res.reused && res.winID == 1 && res.metrics.Visible {
+	if res.reused && res.winID == 1 && res.metrics.Visible && h.isClientActive(cc) {
 		// Kick an immediate SurfaceFrame so newly swapped Process B paints onto the reused window.
 		h.forwardSurfaceEvent(1, driver.SurfaceEvent{
 			Kind:      driver.SurfaceFrame,
@@ -484,7 +533,13 @@ func snapshotMetrics(w driver.Window, opts *driver.WindowOptions) proto.WindowMe
 }
 
 func (h *Host) handleWindowOp(cc *clientConn, op proto.WindowOp) {
+	if !h.isClientActive(cc) {
+		return
+	}
 	h.postMain(func() {
+		if !h.isClientActive(cc) {
+			return
+		}
 		if op.Kind == proto.WinOpClose {
 			cc.releaseWin(op.WinID)
 			w := h.wins[op.WinID]
@@ -645,8 +700,14 @@ var (
 	}
 )
 
-func (h *Host) handleSurfaceOp(op proto.SurfaceOp) {
+func (h *Host) handleSurfaceOp(cc *clientConn, op proto.SurfaceOp) {
+	if !h.isClientActive(cc) {
+		return
+	}
 	h.postMain(func() {
+		if !h.isClientActive(cc) {
+			return
+		}
 		w := h.wins[op.WinID]
 		if w == nil && op.WinID == 1 {
 			w = h.primaryWindowOnMain()
@@ -741,8 +802,15 @@ func (h *Host) handleSurfaceOp(op proto.SurfaceOp) {
 						if res.Err != nil {
 							errText = res.Err.Error()
 						}
-						if c := h.activeClient(); c != nil {
-							_ = c.sendJSON(proto.MsgDragDone, proto.DragDone{
+						if !h.isClientActive(cc) {
+							return
+						}
+						target := cc
+						if target == nil {
+							target = h.activeClient()
+						}
+						if target != nil {
+							_ = target.sendJSON(proto.MsgDragDone, proto.DragDone{
 								WinID: winID, Operation: res.Operation, Canceled: res.Canceled, Escaped: res.Escaped,
 								PointX: res.Point.X, PointY: res.Point.Y, Err: errText,
 							})
@@ -839,7 +907,13 @@ func (h *Host) handleClipboardSubRPC(b driver.Backend, req proto.HostRPCReq, rep
 }
 
 func (h *Host) handleHostRPC(cc *clientConn, req proto.HostRPCReq) {
+	if !h.isClientActive(cc) {
+		return
+	}
 	h.postMain(func() {
+		if !h.isClientActive(cc) {
+			return
+		}
 		rep := proto.HostRPCReply{ReqID: req.ReqID}
 		b := h.cfg.Backend
 		if b == nil {

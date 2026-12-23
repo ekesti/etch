@@ -606,12 +606,19 @@ func (r *RemoteRenderer) collectTextureDeltas(res gpu.Resources) {
 		if e.ID == 0 || !e.HasCur {
 			return true
 		}
+		// Cross-process ETCHFRM2 frames cannot safely transport raw process-local
+		// GPU handles/pointers or DMA-BUF FDs. Only serialize textures with valid
+		// CPU fallback planes, downgraded to ExternalHandleSoftwareBuffer with
+		// zeroed raw handles.
+		if _, hasCPU := gpu.CPUPlanes(&e.Desc); !hasCPU {
+			return true
+		}
 		r.liveTexIDs[e.ID] = struct{}{}
 		if prevGen, ok := r.sentTextures[e.ID]; !ok || prevGen != e.Gen {
 			r.sentTextures[e.ID] = e.Gen
 			r.pkt.Resources.Textures = append(r.pkt.Resources.Textures, proto.ExternalTextureDelta{
 				ID:              e.ID,
-				Kind:            e.Desc.Kind,
+				Kind:            gpu.ExternalHandleSoftwareBuffer,
 				Format:          e.Desc.Format,
 				ColorSpace:      e.Desc.ColorSpace,
 				Range:           e.Desc.Range,
@@ -619,8 +626,8 @@ func (r *RemoteRenderer) collectTextureDeltas(res gpu.Resources) {
 				Width:           e.Desc.Width,
 				Height:          e.Desc.Height,
 				Gen:             e.Gen,
-				Handle:          uint64(e.Desc.Handle),
-				AuxHandle:       uint64(e.Desc.AuxHandle),
+				Handle:          0,
+				AuxHandle:       0,
 				CPUStride:       e.Desc.CPUStride,
 				CPUPixels:       e.Desc.CPUPixels,
 				CPUChromaStride: e.Desc.CPUChromaStride,

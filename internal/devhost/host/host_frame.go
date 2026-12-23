@@ -87,6 +87,9 @@ func (h *Host) wakeDrawableForPrimary() {
 // to VSync-paced swapchains (preventing multi-frame D3D12/Vulkan/Metal queue pileup)
 // and receives the exact next-slot BufferAge for partial-damage preservation.
 func (h *Host) handleFrameAsync(cc *clientConn, ready proto.FrameReady, inline []byte) {
+	if !h.isClientActive(cc) {
+		return
+	}
 	if ready.WinID <= 1 {
 		h.primaryFrameForwardedNS.Store(0)
 	}
@@ -199,12 +202,13 @@ func (h *Host) sendFrameAck(cc *clientConn, ack proto.FrameAck) {
 }
 
 func (h *Host) processStagedFrameOnMain(cc *clientConn, ready proto.FrameReady, rawBytes []byte, queueWait int64) (proto.FrameAck, bool) {
-	if cc != nil && cc != h.activeClient() {
+	if !h.isClientActive(cc) {
 		return proto.FrameAck{Contended: true}, false
 	}
 
 	isFullReset := (proto.FrameFlags2(ready.Flags) & proto.FrameFlagFullReset) != 0
-	if h.needReset.CompareAndSwap(true, false) || (isFullReset && h.hasAppFrame.Load() && cc != nil && !cc.hadFrame.Load()) {
+	isClientSwap := cc != nil && cc.gen != 0 && h.lastRenderedClientGen != 0 && h.lastRenderedClientGen != cc.gen
+	if isClientSwap || h.needReset.CompareAndSwap(true, false) || (isFullReset && h.hasAppFrame.Load() && cc != nil && !cc.hadFrame.Load()) {
 		h.resetAppStateForNewClientOnMain(true)
 	} else if isFullReset && h.hasAppFrame.Load() {
 		h.resetAppStateForNewClientOnMain(false)
@@ -217,6 +221,9 @@ func (h *Host) processStagedFrameOnMain(cc *clientConn, ready proto.FrameReady, 
 	}
 	if cc != nil {
 		cc.hadFrame.Store(true)
+		if cc.gen != 0 {
+			h.lastRenderedClientGen = cc.gen
+		}
 	}
 	h.hasPkt = true
 	h.hasAppFrame.Store(true)
@@ -320,7 +327,7 @@ func (h *Host) processStagedFrameOnMain(cc *clientConn, ready proto.FrameReady, 
 }
 
 func (h *Host) processChildFrameOnMain(cc *clientConn, ready proto.FrameReady, rawBytes []byte, queueWait int64) (proto.FrameAck, bool) {
-	if cc != nil && cc != h.activeClient() {
+	if !h.isClientActive(cc) {
 		return proto.FrameAck{WinID: ready.WinID, FrameSeq: ready.FrameSeq, Contended: true}, false
 	}
 	win := h.wins[ready.WinID]

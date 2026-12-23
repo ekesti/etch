@@ -316,3 +316,234 @@ func TestHostPresentFrameSkippedArmsWaiterWithoutRenderError(t *testing.T) {
 		t.Fatal("expected ErrFrameSkipped on Present() to arm FrameWaiter.Ready(wake)")
 	}
 }
+
+func TestStaleServeClientDeferDoesNotWipeActiveClient2(t *testing.T) {
+	h, err := New(Config{GPUPref: "software"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer h.Quit()
+
+	c1a, c1b := net.Pipe()
+	defer c1a.Close()
+	defer c1b.Close()
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			if _, err := c1b.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+
+	c2a, c2b := net.Pipe()
+	defer c2a.Close()
+	defer c2b.Close()
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			if _, err := c2b.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+
+	cc1 := &clientConn{gen: 1, conn: c1a, fw: proto.NewFrameWriter(c1a), done: make(chan struct{})}
+	cc2 := &clientConn{gen: 2, conn: c2a, fw: proto.NewFrameWriter(c2a), done: make(chan struct{})}
+
+	// Client 1 connects and renders Frame #1 with image ID 10.
+	h.clientMu.Lock()
+	h.client = cc1
+	h.clientMu.Unlock()
+
+	pkt1 := sampleScenePacket(1)
+	pkt1.Resources.Images = []proto.ImageDelta{{
+		ID: 10, Format: gpu.FormatRGBA8Premul, Width: 1, Height: 1, Stride: 4, Gen: 1, Pix: []byte{255, 0, 0, 255},
+	}}
+	raw1 := proto.EncodeETCHFRM2(&pkt1)
+	if ok, _ := runOnMainResult(h, func() bool {
+		_, ok := h.processStagedFrameOnMain(cc1, proto.FrameReady{WinID: 1, FrameSeq: 1, Flags: uint32(proto.FrameFlagFullReset)}, raw1, 0)
+		return ok
+	}); !ok {
+		t.Fatal("client 1 frame 1 failed")
+	}
+
+	// Client 2 replaces Client 1 before Client 1's serveClient defer runs.
+	h.clientMu.Lock()
+	h.client = cc2
+	h.clientMu.Unlock()
+
+	// Client 2 delivers Frame #1 with image ID 20 -> must reset Client 1's state ONCE.
+	pkt2a := sampleScenePacket(1)
+	pkt2a.Resources.Images = []proto.ImageDelta{{
+		ID: 20, Format: gpu.FormatRGBA8Premul, Width: 1, Height: 1, Stride: 4, Gen: 1, Pix: []byte{0, 255, 0, 255},
+	}}
+	raw2a := proto.EncodeETCHFRM2(&pkt2a)
+	var genAfterC2F1 uint64
+	if ok, _ := runOnMainResult(h, func() bool {
+		_, ok := h.processStagedFrameOnMain(cc2, proto.FrameReady{WinID: 1, FrameSeq: 1, Flags: uint32(proto.FrameFlagFullReset)}, raw2a, 0)
+		genAfterC2F1 = h.genOffset
+		return ok
+	}); !ok {
+		t.Fatal("client 2 frame 1 failed")
+	}
+	if genAfterC2F1 == 0 {
+		t.Fatal("expected client swap to bump genOffset on client 2 frame 1")
+	}
+	if _, hasOld := h.res.Images.Get(10, 0); hasOld {
+		t.Fatal("client 1 image 10 survived swap onto client 2")
+	}
+	if _, hasNew := h.res.Images.Get(20, 0); !hasNew {
+		t.Fatal("client 2 image 20 missing after client 2 frame 1")
+	}
+
+	// Simulate stale serveClient(cc1) exiting AFTER client 2 Frame #1.
+	cc1.close()
+	h.wg.Add(1)
+	go h.serveClient(cc1) // returns immediately on closed conn, running defer
+	time.Sleep(30 * time.Millisecond)
+
+	// Client 2 delivers incremental Frame #2 (no resources) -> MUST NOT reset/wipe image 20!
+	pkt2b := sampleScenePacket(2)
+	raw2b := proto.EncodeETCHFRM2(&pkt2b)
+	var genAfterC2F2 uint64
+	if ok, _ := runOnMainResult(h, func() bool {
+		_, ok := h.processStagedFrameOnMain(cc2, proto.FrameReady{WinID: 1, FrameSeq: 2}, raw2b, 0)
+		genAfterC2F2 = h.genOffset
+		return ok
+	}); !ok {
+		t.Fatal("client 2 frame 2 failed")
+	}
+	if genAfterC2F2 != genAfterC2F1 {
+		t.Fatalf("stale serveClient(cc1) defer wiped client 2 mid-session: genOffset %d -> %d", genAfterC2F1, genAfterC2F2)
+	}
+	if _, hasNew := h.res.Images.Get(20, 0); !hasNew {
+		t.Fatal("stale serveClient(cc1) defer wiped client 2 image 20 on incremental frame 2")
+	}
+}
+
+func TestStaleClientOpsGatedAndCreateWindowNeverBlocks(t *testing.T) {
+	h, err := New(Config{GPUPref: "software"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer h.Quit()
+
+	c1a, c1b := net.Pipe()
+	defer c1a.Close()
+	defer c1b.Close()
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			if _, err := c1b.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+
+	c2a, c2b := net.Pipe()
+	defer c2a.Close()
+	defer c2b.Close()
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			if _, err := c2b.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+
+	cc1 := &clientConn{gen: 1, conn: c1a, fw: proto.NewFrameWriter(c1a), done: make(chan struct{})}
+	cc2 := &clientConn{gen: 2, conn: c2a, fw: proto.NewFrameWriter(c2a), done: make(chan struct{})}
+
+	// Install cc2 as the active client and simulate an active primary window + forwarded timestamp.
+	h.clientMu.Lock()
+	h.client = cc2
+	h.clientMu.Unlock()
+
+	spy := &dragSpyWindow{surf: &dragSpySurface{w: 640, h: 480, sc: 1}}
+	h.runOnMainSafe(func() {
+		h.setPrimaryWindowOnMain(spy)
+		h.winCreated = true
+	})
+
+	// 1. Stale handleCreateWindow must return promptly without blocking (even when cc1.done is NOT closed)
+	// and must not claim windows or mutate h.winMetrics.
+	doneCreate := make(chan struct{})
+	go func() {
+		h.handleCreateWindow(cc1, proto.CreateWindow{Width: 300, Height: 200})
+		close(doneCreate)
+	}()
+	select {
+	case <-doneCreate:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stale handleCreateWindow blocked forever")
+	}
+	if cc1.ownsWin(1) || cc1.ownsWin(2) {
+		t.Fatal("stale client unexpectedly claimed a window")
+	}
+
+	// 2. Also test TOCTOU race: cc1 is active when handleCreateWindow enters, then becomes stale
+	// BEFORE the postMain closure runs (main thread blocked temporarily). Must still signal ch and unblock!
+	blockMain := make(chan struct{})
+	inMain := make(chan struct{})
+	h.postMain(func() {
+		close(inMain)
+		<-blockMain
+	})
+	<-inMain
+
+	h.clientMu.Lock()
+	h.client = cc1
+	h.clientMu.Unlock()
+
+	toctouDone := make(chan struct{})
+	go func() {
+		h.handleCreateWindow(cc1, proto.CreateWindow{Width: 320, Height: 240, Panel: true})
+		close(toctouDone)
+	}()
+	// Wait briefly so handleCreateWindow posts its closure onto postQ, then swap active client to cc2
+	// WITHOUT closing cc1.done, and release the main thread!
+	time.Sleep(30 * time.Millisecond)
+	h.clientMu.Lock()
+	h.client = cc2
+	h.clientMu.Unlock()
+	close(blockMain)
+
+	select {
+	case <-toctouDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handleCreateWindow deadlocked when client became stale before postMain ran (missing ch write)")
+	}
+	if cc1.ownsWin(2) {
+		t.Fatal("stale TOCTOU handleCreateWindow leaked a child window")
+	}
+
+	// 3. Stale WinOpClose / WinOpStartDrag must NOT close or mutate active client's primary window.
+	h.handleWindowOp(cc1, proto.WindowOp{WinID: 1, Kind: proto.WinOpStartDrag})
+	h.handleWindowOp(cc1, proto.WindowOp{WinID: 1, Kind: proto.WinOpClose})
+	h.handleSurfaceOp(cc1, proto.SurfaceOp{WinID: 1, Kind: proto.SurfOpRequestFrame, Urgency: driver.FrameImmediate})
+	h.runOnMainSafe(func() {})
+	if spy.startDrags.Load() != 0 {
+		t.Fatalf("stale WinOpStartDrag reached active window: %d", spy.startDrags.Load())
+	}
+	stillAlive, _ := runOnMainResult(h, func() bool {
+		return h.wins[1] == spy
+	})
+	if !stillAlive {
+		t.Fatal("stale WinOpClose tore down active client's primary window")
+	}
+
+	// 4. Stale handleFrameAsync must NOT clear primaryFrameForwardedNS or bump pendingFrames.
+	h.primaryFrameForwardedNS.Store(999999)
+	pkt := sampleScenePacket(9)
+	raw := proto.EncodeETCHFRM2(&pkt)
+	h.handleFrameAsync(cc1, proto.FrameReady{WinID: 1, Slot: -1, ByteLen: uint32(len(raw)), FrameSeq: 9}, raw)
+	h.runOnMainSafe(func() {})
+	if got := h.primaryFrameForwardedNS.Load(); got != 999999 {
+		t.Fatalf("stale handleFrameAsync cleared primaryFrameForwardedNS: got %d, want 999999", got)
+	}
+	if got := h.pendingFrames.Load(); got != 0 {
+		t.Fatalf("stale handleFrameAsync left pendingFrames=%d, want 0", got)
+	}
+}

@@ -981,3 +981,66 @@ func TestRemoteRendererStreamsInPlaceImageUpdate(t *testing.T) {
 		t.Fatalf("same-gen host mirror PutSnapshot unexpectedly bumped EvictEpoch: %d -> %d", evictBefore, dstImgs.EvictEpoch())
 	}
 }
+
+func TestRemoteRendererDropsRawGPUHandlesAndDowngradesCPUFallback(t *testing.T) {
+	t.Parallel()
+
+	rr := NewWindowRenderer(nil, 1)
+	srcTex := gpu.NewTextureRegistry()
+	defer srcTex.Close()
+
+	// 1. GPU-only handle with no CPU fallback planes must NOT be serialized across IPC.
+	gpuOnlyHandle, ok := srcTex.Register(gpu.ExternalTextureDesc{
+		Kind:      gpu.ExternalHandleIOSurface,
+		Width:     4,
+		Height:    4,
+		Format:    gpu.TexFormatBGRA8Premul,
+		Handle:    0xdeadbeef,
+		AuxHandle: 0x1234,
+	})
+	if !ok {
+		t.Fatal("Register gpuOnlyHandle failed")
+	}
+	gpuOnlyID, _ := gpu.TextureHandleParts(gpuOnlyHandle)
+
+	// 2. GPU handle carrying valid CPU fallback planes must be downgraded to SoftwareBuffer with zeroed handles.
+	fallbackHandle, ok := srcTex.Register(gpu.ExternalTextureDesc{
+		Kind:      gpu.ExternalHandleIOSurface,
+		Width:     1,
+		Height:    1,
+		Format:    gpu.TexFormatRGBA8Premul,
+		Handle:    0xcafebabe,
+		AuxHandle: 0x5678,
+		CPUStride: 4,
+		CPUPixels: []byte{10, 20, 30, 255},
+	})
+	if !ok {
+		t.Fatal("Register fallbackHandle failed")
+	}
+	fallbackID, _ := gpu.TextureHandleParts(fallbackHandle)
+
+	rr.pkt.Resources.Textures = rr.pkt.Resources.Textures[:0]
+	rr.collectTextureDeltas(gpu.Resources{Textures: srcTex})
+
+	if len(rr.pkt.Resources.Textures) != 1 {
+		t.Fatalf("serialized textures = %d, want 1: %+v", len(rr.pkt.Resources.Textures), rr.pkt.Resources.Textures)
+	}
+	tx := rr.pkt.Resources.Textures[0]
+	if tx.ID == gpuOnlyID || tx.ID != fallbackID {
+		t.Fatalf("unexpected serialized texture ID %d (want fallbackID=%d, gpuOnlyID=%d)", tx.ID, fallbackID, gpuOnlyID)
+	}
+	if tx.Kind != gpu.ExternalHandleSoftwareBuffer {
+		t.Fatalf("downgraded texture Kind = %v, want ExternalHandleSoftwareBuffer", tx.Kind)
+	}
+	if tx.Handle != 0 || tx.AuxHandle != 0 {
+		t.Fatalf("downgraded texture leaked raw handles: Handle=%#x AuxHandle=%#x", tx.Handle, tx.AuxHandle)
+	}
+
+	dstTex := gpu.NewTextureRegistry()
+	defer dstTex.Close()
+	proto.ApplyResources(gpu.Resources{Textures: dstTex}, rr.pkt.Resources)
+	got, exists := dstTex.Get(fallbackID)
+	if !exists || got.Desc.Kind != gpu.ExternalHandleSoftwareBuffer || got.Desc.FD != -1 || got.Desc.Handle != 0 {
+		t.Fatalf("host mirror texture mismatch: exists=%v desc=%+v", exists, got.Desc)
+	}
+}

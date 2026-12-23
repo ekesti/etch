@@ -311,7 +311,6 @@ func (s *Server) Close() error {
 		return nil
 	}
 	close(s.done)
-	s.closeRules()
 	err := s.ln.Close()
 	s.mu.Lock()
 	for c := range s.conns {
@@ -319,6 +318,7 @@ func (s *Server) Close() error {
 	}
 	s.mu.Unlock()
 	s.wg.Wait()
+	s.closeRules()
 	if s.unixPath != "" {
 		_ = os.Remove(s.unixPath)
 	}
@@ -505,10 +505,14 @@ func responseErr(err error) Response {
 }
 
 func (s *Server) execLine(rawLine string, depth int) Response {
-	return s.execLineObserved(rawLine, depth, false)
+	return s.execLineWithOrigin(rawLine, depth, false, execOriginDirect)
 }
 
 func (s *Server) execLineObserved(rawLine string, depth int, observe bool) Response {
+	return s.execLineWithOrigin(rawLine, depth, observe, execOriginDirect)
+}
+
+func (s *Server) execLineWithOrigin(rawLine string, depth int, observe bool, origin execOrigin) Response {
 	started := time.Now()
 	trimmed := strings.TrimSpace(rawLine)
 	if trimmed == "" {
@@ -523,7 +527,7 @@ func (s *Server) execLineObserved(rawLine string, depth int, observe bool) Respo
 		rest = strings.TrimSpace(trimmed[idx+1:])
 	}
 
-	resp := s.execLineCore(cmd, args, rest, trimmed, depth, observe)
+	resp := s.execLineCore(cmd, args, rest, trimmed, depth, observe, origin)
 	if observe && s.onExternalCommand != nil {
 		// Valid external chains notify each executed command step in real time;
 		// only emit the top-level chain event if parsing/setup failed before steps ran.
@@ -542,7 +546,7 @@ func (s *Server) execLineObserved(rawLine string, depth int, observe bool) Respo
 	return resp
 }
 
-func (s *Server) execLineCore(cmd string, args []string, rest, trimmed string, depth int, observe bool) Response {
+func (s *Server) execLineCore(cmd string, args []string, rest, trimmed string, depth int, observe bool, origin execOrigin) Response {
 	if fn := s.localCmds[cmd]; fn != nil {
 		v, err := fn(args, rest)
 		if err != nil {
@@ -583,14 +587,14 @@ func (s *Server) execLineCore(cmd string, args []string, rest, trimmed string, d
 		})
 
 	case CmdChain:
-		v, err := s.handleChain(args, rest, depth, observe)
+		v, err := s.handleChain(args, rest, depth, observe, origin)
 		if err != nil {
 			return responseErr(err)
 		}
 		return responseOK(v)
 
 	case CmdRule:
-		v, err := s.handleRule(args, rest)
+		v, err := s.handleRule(args, rest, origin)
 		if err != nil {
 			return responseErr(err)
 		}

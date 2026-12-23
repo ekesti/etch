@@ -1,9 +1,12 @@
 package host
 
 import (
+	"encoding/json/v2"
 	"math"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"ekesti.dev/etch/internal/devhost/proto"
 	"ekesti.dev/etch/internal/gfx/gpu"
@@ -298,5 +301,156 @@ func TestBridgeHighlightCommand(t *testing.T) {
 	resp = b.srv.ExecCommand("highlight bogus")
 	if resp.OK {
 		t.Fatalf("expected invalid highlight id to fail, got %+v", resp)
+	}
+}
+
+func TestCtlBridgeRulePumpMaxFiresNoSelfDeadlock(t *testing.T) {
+	recUp := probe.NewRecorderMask(probe.MaskAll)
+	upSrv, err := ctl.ListenWithOptions("127.0.0.1:0", recUp, ctl.ServerOptions{
+		DisableGlobals: true,
+	})
+	if err != nil {
+		t.Fatalf("upstream Listen: %v", err)
+	}
+	defer upSrv.Close()
+
+	h, cli := newTestLiveHost(t, upSrv.Addr())
+
+	// Register a one-shot frame rule (max_fires: 1) on the LiveHost ctlBridge.
+	// Previously, firing this rule synchronously called syncRulePump(false, 0) from
+	// inside runRuleStreamPump, permanently deadlocking on <-doneCh.
+	spec := ctl.RuleSpec{
+		ID:       "live-jank-once",
+		When:     "frame.jank",
+		MaxFires: 1,
+		Actions:  []ctl.ChainStep{{Cmd: "ping"}},
+	}
+	raw, _ := json.Marshal(spec)
+	var st ctl.RuleStatus
+	if err := cli.DoJSON("rule add "+string(raw), &st); err != nil {
+		t.Fatalf("rule add: %v", err)
+	}
+
+	// Wait until the pump connects and starts streaming from upSrv.
+	waitDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		h.bridge.pumpCliMu.Lock()
+		connected := h.bridge.pumpCurCli != nil
+		h.bridge.pumpCliMu.Unlock()
+		if connected {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Emit a jank frame on upstream Process B.
+	recUp.Record(probe.FrameRecord{Frame: 1, Total: 30 * time.Millisecond, FrameBudget: 16 * time.Millisecond})
+
+	// Wait for rule to fire and auto-disable.
+	fireDeadline := time.Now().Add(3 * time.Second)
+	fired := false
+	for time.Now().Before(fireDeadline) {
+		var hist []ctl.RuleFireRecord
+		if err := cli.DoJSON("rule history live-jank-once 5", &hist); err == nil && len(hist) == 1 {
+			fired = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !fired {
+		t.Fatal("timed out waiting for live-jank-once rule to fire via stream pump")
+	}
+
+	// Pump reconciler must stop runRuleStreamPump cleanly without deadlocking.
+	stopDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(stopDeadline) {
+		h.bridge.pumpCliMu.Lock()
+		stopped := h.bridge.pumpCurStop == nil && h.bridge.pumpCurCli == nil
+		h.bridge.pumpCliMu.Unlock()
+		if stopped {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	h.bridge.pumpCliMu.Lock()
+	stillRunning := h.bridge.pumpCurStop != nil || h.bridge.pumpCurCli != nil
+	h.bridge.pumpCliMu.Unlock()
+	if stillRunning {
+		t.Fatal("stream pump failed to stop after max_fires auto-disable (possible self-deadlock)")
+	}
+
+	// Closing ctlBridge must complete promptly.
+	closedCh := make(chan struct{})
+	go func() {
+		_ = h.bridge.Close()
+		close(closedCh)
+	}()
+	select {
+	case <-closedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ctlBridge.Close() deadlocked after max_fires auto-disable")
+	}
+}
+
+func TestCtlBridgeConcurrentUpstreamAndRulesNoOrphanedPump(t *testing.T) {
+	rec1 := probe.NewRecorderMask(probe.MaskAll)
+	up1, err := ctl.ListenWithOptions("127.0.0.1:0", rec1, ctl.ServerOptions{DisableGlobals: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer up1.Close()
+
+	rec2 := probe.NewRecorderMask(probe.MaskAll)
+	up2, err := ctl.ListenWithOptions("127.0.0.1:0", rec2, ctl.ServerOptions{DisableGlobals: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer up2.Close()
+
+	b, err := newCtlBridge(nil, "127.0.0.1:0", up1.Addr(), nil)
+	if err != nil {
+		t.Fatalf("newCtlBridge: %v", err)
+	}
+
+	addrs := []string{up1.Addr(), up2.Addr(), ""}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range 30 {
+			b.SetUpstream(addrs[i%len(addrs)])
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		spec := ctl.RuleSpec{ID: "r-churn", When: "frame.jank", Actions: []ctl.ChainStep{{Cmd: "ping"}}}
+		raw, _ := json.Marshal(spec)
+		for i := range 20 {
+			if i%2 == 0 {
+				_ = b.srv.ExecCommand("rule add " + string(raw))
+			} else {
+				_ = b.srv.ExecCommand("rule clear")
+			}
+			time.Sleep(3 * time.Millisecond)
+		}
+	}()
+	wg.Wait()
+
+	closeDone := make(chan struct{})
+	go func() {
+		_ = b.Close()
+		close(closeDone)
+	}()
+	select {
+	case <-closeDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("ctlBridge.Close() timed out after concurrent SetUpstream/rule mutations")
+	}
+	b.pumpCliMu.Lock()
+	leaked := b.pumpCurStop != nil || b.pumpCurCli != nil
+	b.pumpCliMu.Unlock()
+	if leaked {
+		t.Fatal("ctlBridge leaked active pump state after Close()")
 	}
 }

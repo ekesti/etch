@@ -54,12 +54,15 @@ type ctlBridge struct {
 	getMount func() ctl.MountConfig
 
 	pumpMu      sync.Mutex
-	pumpActive  bool
-	pumpMask    probe.Mask
-	pumpAddr    string
-	pumpStop    chan struct{}
+	pumpClosed  bool
+	pumpStarted bool
+	pumpWake    chan struct{}
 	pumpDone    chan struct{}
-	pumpCli     *ctl.Client
+
+	pumpCliMu   sync.Mutex
+	pumpCurStop chan struct{}
+	pumpCurCli  *ctl.Client
+
 	rulesWanted atomic.Bool
 	rulesMask   atomic.Uint32
 
@@ -158,8 +161,8 @@ func (b *ctlBridge) SetUpstream(addr string) {
 		b.h.mount.syncOverlayUpstreamAsync()
 		b.h.mount.ScheduleRefresh(devtools.RefreshMaskAll)
 	}
-	if changed && b.rulesWanted.Load() {
-		b.syncRulePump(true, probe.Mask(b.rulesMask.Load()))
+	if changed {
+		b.requestRulePumpUpdate()
 	}
 }
 
@@ -209,55 +212,150 @@ func (b *ctlBridge) hasUpstream() bool { return b.upstreamAddr() != "" }
 func (b *ctlBridge) onRulesChanged(active bool, needMask probe.Mask) {
 	b.rulesWanted.Store(active)
 	b.rulesMask.Store(uint32(needMask))
-	b.syncRulePump(active, needMask)
+	b.requestRulePumpUpdate()
 }
 
-func (b *ctlBridge) syncRulePump(active bool, needMask probe.Mask) {
+// requestRulePumpUpdate coalesces desired-state updates onto a single dedicated
+// pump reconciler goroutine without blocking the caller (never waits on <-doneCh).
+func (b *ctlBridge) requestRulePumpUpdate() {
 	if b == nil {
 		return
 	}
-	addr := ""
-	if active && !b.closed.Load() {
-		addr = b.upstreamAddr()
+	wantActive := !b.closed.Load() && b.rulesWanted.Load()
+	wantAddr := ""
+	if wantActive {
+		wantAddr = b.upstreamAddr()
 	}
+	needStart := wantActive && wantAddr != ""
 
 	b.pumpMu.Lock()
-	alreadySame := b.pumpActive && addr != "" && b.pumpAddr == addr && (needMask&^b.pumpMask) == 0
-	if !active || addr == "" || !alreadySame {
-		stopCh, doneCh, cli := b.pumpStop, b.pumpDone, b.pumpCli
-		b.pumpActive, b.pumpAddr, b.pumpMask = false, "", 0
-		b.pumpStop, b.pumpDone, b.pumpCli = nil, nil, nil
-		if stopCh != nil || doneCh != nil {
-			b.pumpMu.Unlock()
-			if stopCh != nil {
-				close(stopCh)
-			}
-			if cli != nil {
-				_ = cli.Close()
-			}
-			if doneCh != nil {
-				<-doneCh
-			}
-			b.pumpMu.Lock()
-		}
-	} else {
+	if b.pumpClosed {
 		b.pumpMu.Unlock()
 		return
 	}
-
-	if active && addr != "" && !b.closed.Load() {
-		stopCh, doneCh := make(chan struct{}), make(chan struct{})
-		b.pumpActive, b.pumpAddr, b.pumpMask = true, addr, needMask
-		b.pumpStop, b.pumpDone = stopCh, doneCh
-		go b.runRuleStreamPump(addr, needMask, stopCh, doneCh)
+	if needStart && !b.pumpStarted {
+		b.pumpWake = make(chan struct{}, 1)
+		b.pumpDone = make(chan struct{})
+		b.pumpStarted = true
+		go b.pumpReconcileLoop(b.pumpWake, b.pumpDone)
 	}
+	wake := b.pumpWake
 	b.pumpMu.Unlock()
+
+	if wake != nil {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
 }
 
-func (b *ctlBridge) stopRulePump() { b.syncRulePump(false, 0) }
+func (b *ctlBridge) stopRulePump() {
+	if b == nil {
+		return
+	}
+	b.pumpMu.Lock()
+	b.pumpClosed = true
+	wake := b.pumpWake
+	done := b.pumpDone
+	b.pumpMu.Unlock()
+
+	if wake != nil {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+func (b *ctlBridge) pumpReconcileLoop(wakeCh, doneCh chan struct{}) {
+	defer close(doneCh)
+
+	var (
+		curActive bool
+		curAddr   string
+		curMask   probe.Mask
+		curStop   chan struct{}
+		curDone   chan struct{}
+	)
+
+	stopCurrent := func() {
+		if !curActive {
+			return
+		}
+		close(curStop)
+		b.pumpCliMu.Lock()
+		cli := b.pumpCurCli
+		b.pumpCurStop = nil
+		b.pumpCurCli = nil
+		b.pumpCliMu.Unlock()
+		if cli != nil {
+			_ = cli.Close()
+		}
+		<-curDone
+		curActive = false
+		curAddr = ""
+		curMask = 0
+		curStop = nil
+		curDone = nil
+	}
+
+	for {
+		b.pumpMu.Lock()
+		stopping := b.pumpClosed
+		b.pumpMu.Unlock()
+
+		wantActive := !stopping && !b.closed.Load() && b.rulesWanted.Load()
+		wantMask := probe.Mask(b.rulesMask.Load())
+		wantAddr := ""
+		if wantActive {
+			wantAddr = b.upstreamAddr()
+		}
+		if wantAddr == "" {
+			wantActive = false
+		}
+
+		alreadySame := curActive && wantActive && curAddr == wantAddr && (wantMask&^curMask) == 0
+		if curActive && (!wantActive || !alreadySame) {
+			stopCurrent()
+		}
+		if wantActive && !curActive {
+			stopCh := make(chan struct{})
+			pDone := make(chan struct{})
+			b.pumpCliMu.Lock()
+			b.pumpCurStop = stopCh
+			b.pumpCurCli = nil
+			b.pumpCliMu.Unlock()
+			curActive = true
+			curAddr = wantAddr
+			curMask = wantMask
+			curStop = stopCh
+			curDone = pDone
+			go b.runRuleStreamPump(wantAddr, wantMask, stopCh, pDone)
+		}
+
+		if stopping {
+			stopCurrent()
+			return
+		}
+
+		<-wakeCh
+	}
+}
 
 func (b *ctlBridge) runRuleStreamPump(addr string, needMask probe.Mask, stopCh, doneCh chan struct{}) {
 	defer close(doneCh)
+	clearCli := func(cli *ctl.Client) {
+		b.pumpCliMu.Lock()
+		if b.pumpCurCli == cli {
+			b.pumpCurCli = nil
+		}
+		b.pumpCliMu.Unlock()
+		_ = cli.Close()
+	}
 	for {
 		select {
 		case <-stopCh:
@@ -278,12 +376,12 @@ func (b *ctlBridge) runRuleStreamPump(addr string, needMask probe.Mask, stopCh, 
 				continue
 			}
 		}
-		b.pumpMu.Lock()
-		stillValid := b.pumpStop == stopCh && !b.closed.Load()
+		b.pumpCliMu.Lock()
+		stillValid := b.pumpCurStop == stopCh && !b.closed.Load()
 		if stillValid {
-			b.pumpCli = cli
+			b.pumpCurCli = cli
 		}
-		b.pumpMu.Unlock()
+		b.pumpCliMu.Unlock()
 		if !stillValid {
 			_ = cli.Close()
 			return
@@ -292,7 +390,7 @@ func (b *ctlBridge) runRuleStreamPump(addr string, needMask probe.Mask, stopCh, 
 			_, _ = cli.Command("probe mask add " + formatPumpMask(needMask))
 		}
 		if err := cli.StartStream(50, 0); err != nil {
-			_ = cli.Close()
+			clearCli(cli)
 			timer := time.NewTimer(100 * time.Millisecond)
 			select {
 			case <-stopCh:
@@ -310,7 +408,7 @@ func (b *ctlBridge) runRuleStreamPump(addr string, needMask probe.Mask, stopCh, 
 		for {
 			select {
 			case <-stopCh:
-				_ = cli.Close()
+				clearCli(cli)
 				return
 			default:
 			}
@@ -335,7 +433,7 @@ func (b *ctlBridge) runRuleStreamPump(addr string, needMask probe.Mask, stopCh, 
 				b.srv.NotifyScope(sc)
 			}
 		}
-		_ = cli.Close()
+		clearCli(cli)
 	}
 }
 

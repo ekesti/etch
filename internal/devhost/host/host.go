@@ -77,8 +77,9 @@ type Host struct {
 	wg           sync.WaitGroup
 
 	// Leaf-only lock for active client connection state (never held across OS/GPU/I/O).
-	clientMu     sync.Mutex
-	client       *clientConn
+	clientMu      sync.Mutex
+	nextClientGen uint64
+	client        *clientConn
 	syncMu       sync.Mutex
 	nextSyncID   uint64
 	pendingSync  map[uint64]chan proto.SyncReply
@@ -107,6 +108,7 @@ type Host struct {
 	res                   gpu.Resources
 	curPkt                proto.FramePacket
 	hasPkt                bool
+	lastRenderedClientGen uint64
 	genOffset             uint64
 	lastPix               []byte
 	bgraScratch           []byte
@@ -230,8 +232,10 @@ func newHostResources() gpu.Resources {
 }
 
 type clientConn struct {
+	gen            uint64
 	conn           net.Conn
 	fw             *proto.FrameWriter
+	done           chan struct{}
 	sendMu         sync.Mutex
 	closed         atomic.Bool
 	reusedStartup  atomic.Bool
@@ -241,6 +245,23 @@ type clientConn struct {
 
 	winMu sync.Mutex
 	wins  map[uint32]bool
+}
+
+func (c *clientConn) doneChan() <-chan struct{} {
+	if c == nil {
+		return nil
+	}
+	return c.done
+}
+
+// isClientActive reports whether cc is currently the active client connection.
+// A nil cc (used by direct in-process unit-test helpers) is treated as active.
+func (h *Host) isClientActive(cc *clientConn) bool {
+	if cc == nil {
+		return true
+	}
+	active := h.activeClient()
+	return active != nil && active == cc && active.gen == cc.gen
 }
 
 func (c *clientConn) ownsWin(id uint32) bool {

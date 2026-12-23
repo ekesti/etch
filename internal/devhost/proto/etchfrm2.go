@@ -849,6 +849,13 @@ func ApplyResourcesWithOffset(dst gpu.Resources, rf FrameResources, genOffset ui
 				dst.Textures.Delete(tx.ID)
 				continue
 			}
+			// Reject cross-process raw GPU handles/pointers and unpassed DMA-BUF FDs;
+			// only validated CPU-backed ExternalHandleSoftwareBuffer textures are safe
+			// across ETCHFRM2 IPC (Process A's in-process overlay texture bypasses IPC).
+			if tx.Kind != gpu.ExternalHandleSoftwareBuffer {
+				dst.Textures.Delete(tx.ID)
+				continue
+			}
 			var pixCopy, chromaCopy, chromaVCopy []byte
 			if len(tx.CPUPixels) > 0 {
 				pixCopy = append([]byte(nil), tx.CPUPixels...)
@@ -859,21 +866,29 @@ func ApplyResourcesWithOffset(dst gpu.Resources, rf FrameResources, genOffset ui
 			if len(tx.CPUChromaV) > 0 {
 				chromaVCopy = append([]byte(nil), tx.CPUChromaV...)
 			}
-			dst.Textures.PutSnapshot(tx.ID, gpu.ExternalTextureDesc{
-				Kind:            tx.Kind,
+			desc := gpu.ExternalTextureDesc{
+				Kind:            gpu.ExternalHandleSoftwareBuffer,
 				Width:           tx.Width,
 				Height:          tx.Height,
 				Format:          tx.Format,
 				ColorSpace:      tx.ColorSpace,
 				Range:           tx.Range,
-				Handle:          uintptr(tx.Handle),
-				AuxHandle:       uintptr(tx.AuxHandle),
+				FD:              -1,
+				Handle:          0,
+				AuxHandle:       0,
+				SyncFence:       0,
+				SyncValue:       0,
 				CPUPixels:       pixCopy,
 				CPUStride:       tx.CPUStride,
 				CPUChroma:       chromaCopy,
 				CPUChromaV:      chromaVCopy,
 				CPUChromaStride: tx.CPUChromaStride,
-			})
+			}
+			if _, ok := gpu.CPUPlanes(&desc); !ok {
+				dst.Textures.Delete(tx.ID)
+				continue
+			}
+			dst.Textures.PutSnapshot(tx.ID, desc)
 		}
 	}
 }
