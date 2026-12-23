@@ -89,6 +89,8 @@ var (
 	msgSetRateRange  func(obj id, sel objc.SEL, r caFrameRateRange)
 	msgTimer         func(cls id, sel objc.SEL, interval float64, target id, selector objc.SEL, info id, repeats bool) id
 	msgDraggingFrame func(obj id, sel objc.SEL, r NSRect, contents id)
+	msgRange         func(obj id, sel objc.SEL) nsRange
+	msgCheckSpelling func(obj id, sel objc.SEL, str id, start int, lang id, wrap bool, tag int, wordCount *int) nsRange
 )
 
 //c0:c noreenter

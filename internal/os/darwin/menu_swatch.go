@@ -154,7 +154,7 @@ func (b *Backend) buildSwatchRow(it *driver.MenuItem, owner int, action objc.SEL
 		msgSetFloat(discLayer, sel("setBorderWidth:"), 0.5)
 		send(discLayer, "setBorderColor:", uintptr(rim))
 		if !sw.Enabled {
-			msgSetFloat(discLayer, sel("setOpacity:"), 0.4)
+			msgSetFloat32(discLayer, sel("setOpacity:"), 0.4)
 		}
 		send(layer, "addSublayer:", uintptr(discLayer))
 

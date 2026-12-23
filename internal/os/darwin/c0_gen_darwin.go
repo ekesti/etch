@@ -22,7 +22,7 @@ func init() {
 	cfRunLoopAddSource = func(rl uintptr, src uintptr, mode uintptr) { c0rt.GP3(uintptr(symCFRunLoopAddSource), rl, src, mode) }
 	cfRunLoopSourceSignal = func(src uintptr) { c0rt.GP1(uintptr(symCFRunLoopSourceSignal), src) }
 	cfRunLoopWakeUp = func(rl uintptr) { c0rt.GP1(uintptr(symCFRunLoopWakeUp), rl) }
-	cfRelease = func(obj uintptr) { c0rt.ReenterGP1(uintptr(symCFRelease), obj) }
+	rawCFRelease = func(obj uintptr) { c0rt.ReenterGP1(uintptr(symCFRelease), obj) }
 	lsSetDefaultHandlerForURLScheme = func(scheme id, bundleID id) int32 {
 		return int32(c0rt.GP2(uintptr(symLSSetDefaultHandlerForURLScheme), uintptr(scheme), uintptr(bundleID)))
 	}
@@ -584,6 +584,36 @@ func init() {
 			_c0_hf.Frame = c0rt.Frame{Fn: uintptr(msgSendAddr), GP: [8]uintptr{uintptr(obj), uintptr(sel), uintptr(contents)}, Stack: _c0_bp, StackSz: 32}
 			_c0_hf.Exec()
 			c0rt.Release(_c0_hf)
+		}
+	}
+	msgRange = func(obj id, sel objc.SEL) nsRange {
+		_c0_hf := c0rt.Acquire()
+		_c0_hf.Frame = c0rt.Frame{Fn: uintptr(msgSendAddr), GP: [8]uintptr{uintptr(obj), uintptr(sel)}}
+		_c0_hf.Exec()
+		_c0_ret := *(*nsRange)(unsafe.Pointer(&_c0_hf.GR[0]))
+		c0rt.Release(_c0_hf)
+		return _c0_ret
+	}
+	msgCheckSpelling = func(obj id, sel objc.SEL, str id, start int, lang id, wrap bool, tag int, wordCount *int) nsRange {
+		if runtime.GOARCH == "arm64" {
+			_c0_hf := c0rt.Acquire()
+			_c0_hf.Pins[0] = unsafe.Pointer(wordCount)
+			_c0_hf.Frame = c0rt.Frame{Fn: uintptr(msgSendAddr), GP: [8]uintptr{uintptr(obj), uintptr(sel), uintptr(str), uintptr(start), uintptr(lang), c0rt.Bool(wrap), uintptr(tag), uintptr(unsafe.Pointer(wordCount))}}
+			_c0_hf.Exec()
+			_c0_ret := *(*nsRange)(unsafe.Pointer(&_c0_hf.GR[0]))
+			c0rt.Release(_c0_hf)
+			return _c0_ret
+		} else {
+			_c0_hf := c0rt.Acquire()
+			_c0_bp := unsafe.Pointer(&_c0_hf.Buf[0])
+			c0rt.WriteU64(_c0_bp, 0, 8, uint64(uintptr(tag)))
+			_c0_hf.Pins[0] = unsafe.Pointer(wordCount)
+			c0rt.WriteU64(_c0_bp, 8, 8, uint64(uintptr(unsafe.Pointer(wordCount))))
+			_c0_hf.Frame = c0rt.Frame{Fn: uintptr(msgSendAddr), GP: [8]uintptr{uintptr(obj), uintptr(sel), uintptr(str), uintptr(start), uintptr(lang), c0rt.Bool(wrap)}, Stack: _c0_bp, StackSz: 16}
+			_c0_hf.Exec()
+			_c0_ret := *(*nsRange)(unsafe.Pointer(&_c0_hf.GR[0]))
+			c0rt.Release(_c0_hf)
+			return _c0_ret
 		}
 	}
 	caCurrentMediaTime = func() float64 {

@@ -5,6 +5,7 @@ package windows
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -679,6 +680,7 @@ func (a appController) Package() (driver.PackageInfo, bool) {
 		return driver.PackageInfo{}, false
 	}
 	data := make([]byte, size)
+	defer runtime.KeepAlive(data)
 	if r, _, _ := procGetFileVersionInfoW.Call(uintptr(unsafe.Pointer(path)), 0, size, uintptr(unsafe.Pointer(&data[0]))); r == 0 {
 		return driver.PackageInfo{}, false
 	}

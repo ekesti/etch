@@ -78,3 +78,44 @@ func checkTransferDataStream(t *testing.T, format uint16, clipboard bool, payloa
 		t.Fatalf("clipboard=%t: oleDataBytes returned %d bytes: %v; want %d", clipboard, len(got), err, len(payload))
 	}
 }
+
+// TestDragCOMCallbackUpper32BitGarbage verifies WIN-02: 32-bit BOOL/DWORD/ULONG
+// parameters in OLE drag/data COM callbacks ignore upper-32-bit register garbage.
+func TestDragCOMCallbackUpper32BitGarbage(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	dropOnce.Do(initDropTarget)
+
+	const hiGarbage = uintptr(0xFFFF_FFFF_0000_0000)
+
+	object := newTransferData(transfer.TextData("hello"), "", false, false)
+	defer release(object)
+
+	// IDataObject::EnumFormatEtc: DWORD dwDirection == 1 with upper-32-bit garbage.
+	var enum uintptr
+	if hr := comCall(object, dataEnumFormatEtc, hiGarbage|1, uintptr(unsafe.Pointer(&enum))); hr != sOK || enum == 0 {
+		t.Fatalf("EnumFormatEtc(hiGarbage|1) = hr=%#x enum=%#x, want sOK + non-zero", hr, enum)
+	}
+	defer release(enum)
+
+	// IEnumFormatEtc::Next: ULONG celt == 1 with sign bit set in upper 32 bits (must not panic).
+	var f formatEtc
+	var fetched uint32
+	if hr := comCall(enum, 3, hiGarbage|1, uintptr(unsafe.Pointer(&f)), uintptr(unsafe.Pointer(&fetched))); hr != sOK || fetched != 1 {
+		t.Fatalf("IEnumFormatEtc::Next(hiGarbage|1) = hr=%#x fetched=%d, want sOK + 1", hr, fetched)
+	}
+
+	// IEnumFormatEtc::Skip: ULONG celt == 1 with upper-32-bit garbage.
+	if hr := comCall(enum, 4, hiGarbage|1); hr != sOK && hr != sFalse {
+		t.Fatalf("IEnumFormatEtc::Skip(hiGarbage|1) = hr=%#x, want sOK or sFalse", hr)
+	}
+
+	// IDropSource::QueryContinueDrag: BOOL fEscapePressed == FALSE with upper-32-bit garbage.
+	source := &oleDragSource{vtbl: &dragSourceVtbl, refs: 1}
+	sp := uintptr(unsafe.Pointer(source))
+	dragSources[sp] = source
+	defer delete(dragSources, sp)
+	if hr := comCall(sp, 3, hiGarbage|0, hiGarbage|1); hr != sOK {
+		t.Fatalf("QueryContinueDrag(escape=hiGarbage|0, keys=hiGarbage|1) = %#x, want sOK", hr)
+	}
+}

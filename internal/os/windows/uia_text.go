@@ -508,7 +508,7 @@ func initTextRanges() {
 		return r
 	}
 	endpoint := func(r *textRange, end uintptr) int {
-		if end != 0 {
+		if int32(end) != 0 {
 			return r.end
 		}
 		return r.start
@@ -570,7 +570,7 @@ func initTextRanges() {
 			if r == nil {
 				return hr
 			}
-			r.expand(int(unit))
+			r.expand(int(int32(unit)))
 			return sOK
 		}),
 		cb(func(this, attr, val, backward, p uintptr) uintptr { // FindAttribute
@@ -590,14 +590,14 @@ func initTextRanges() {
 				pieces = append(pieces, [2]int{at, to})
 				at = to
 			}
-			if backward != 0 {
+			if int32(backward) != 0 {
 				for i, j := 0, len(pieces)-1; i < j; i, j = i+1, j-1 {
 					pieces[i], pieces[j] = pieces[j], pieces[i]
 				}
 			}
 			for _, piece := range pieces {
 				probe := &textRange{e: r.e, start: piece[0], end: piece[1]}
-				v, ok := probe.formatOf(int(attr))
+				v, ok := probe.formatOf(int(int32(attr)))
 				match := ok && sameVariant(v, want)
 				if v.VT == vtBSTR {
 					procSysFreeString.Call(uintptr(v.Val))
@@ -618,11 +618,11 @@ func initTextRanges() {
 			}
 			text := r.text()
 			hay, needle := string(text[r.start:r.end]), bstrString(s)
-			if ignoreCase != 0 {
+			if int32(ignoreCase) != 0 {
 				hay, needle = strings.ToLower(hay), strings.ToLower(needle)
 			}
 			i := strings.Index(hay, needle)
-			if backward != 0 {
+			if int32(backward) != 0 {
 				i = strings.LastIndex(hay, needle)
 			}
 			if needle == "" || i < 0 {
@@ -640,7 +640,7 @@ func initTextRanges() {
 				*v = variant{}
 				return hr
 			}
-			if value, ok := r.formatOf(int(attr)); ok {
+			if value, ok := r.formatOf(int(int32(attr))); ok {
 				*v = value
 			} else {
 				*v = notSupported()
@@ -705,7 +705,7 @@ func initTextRanges() {
 			if r == nil {
 				return hr
 			}
-			n, u := int(int32(count)), int(unit)
+			n, u := int(int32(count)), int(int32(unit))
 			moved := 0
 			switch {
 			case n == 0:
@@ -748,7 +748,7 @@ func initTextRanges() {
 			if r == nil {
 				return hr
 			}
-			*(*int32)(native(p)) = int32(r.moveEndpoint(ep != 0, int(unit), int(int32(count))))
+			*(*int32)(native(p)) = int32(r.moveEndpoint(int32(ep) != 0, int(int32(unit)), int(int32(count))))
 			return sOK
 		}),
 		cb(func(this, ep, q, qep uintptr) uintptr { // MoveEndpointByRange
@@ -763,7 +763,7 @@ func initTextRanges() {
 				return eInvalidArg
 			}
 			at := endpoint(o, qep)
-			if ep != 0 {
+			if int32(ep) != 0 {
 				r.end, r.start = at, min(r.start, at)
 			} else {
 				r.start, r.end = at, max(r.end, at)

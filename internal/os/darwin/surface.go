@@ -1073,7 +1073,7 @@ func registerSurfaceClass() {
 				s.forced = false
 				return
 			}
-			if sendInt(ev, "stageTransition") <= 0 || s.forced || !forceClickLooksUp() {
+			if msgFloat(ev, sel("stageTransition")) <= 0 || s.forced || !forceClickLooksUp() {
 				return
 			}
 			s.forced = true

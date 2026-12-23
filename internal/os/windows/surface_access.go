@@ -154,7 +154,7 @@ var uiaIIDs = [uiaIfaces]GUID{
 }
 
 // Pattern identifiers of UI Automation, by interface.
-var uiaPatterns = map[uintptr]int{10000: ifaceInvoke, 10001: ifaceSelection, 10002: ifaceValue, 10003: ifaceRangeValue,
+var uiaPatterns = map[int32]int{10000: ifaceInvoke, 10001: ifaceSelection, 10002: ifaceValue, 10003: ifaceRangeValue,
 	10005: ifaceExpandCollapse, 10006: ifaceGrid, 10007: ifaceGridItem, 10010: ifaceSelectionItem, 10012: ifaceTable,
 	10013: ifaceTableItem, 10014: ifaceText, 10015: ifaceToggle, 10017: ifaceScrollItem}
 
@@ -1176,7 +1176,7 @@ func initUIA() {
 			if e == nil {
 				return hr
 			}
-			if i, ok := uiaPatterns[pattern]; ok && e.supports(i) {
+			if i, ok := uiaPatterns[int32(pattern)]; ok && e.supports(i) {
 				return out(p, e, i)
 			}
 			return sOK
@@ -1190,7 +1190,7 @@ func initUIA() {
 			if e == nil {
 				return hr
 			}
-			e.property(int(property), v)
+			e.property(int(int32(property)), v)
 			return sOK
 		}),
 		cb(func(this, p uintptr) uintptr { // get_HostRawElementProvider
@@ -1230,7 +1230,7 @@ func initUIA() {
 				}
 				return nil
 			}
-			switch direction {
+			switch int32(direction) {
 			case 0: // NavigateDirection_Parent
 				if !e.root {
 					to = e.parent

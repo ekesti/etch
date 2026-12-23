@@ -63,7 +63,7 @@ func (darwinSpelling) CheckText(text string, grammar bool) []driver.TextIssue {
 		hasSpelling := false
 		for _, r := range arrayItems(results) {
 			kind := sendInt(r, "resultType")
-			rg := objc.Send[nsRange](r, sel("range"))
+			rg := msgRange(r, sel("range"))
 			switch kind {
 			case nsTextCheckingTypeSpelling:
 				hasSpelling = true
@@ -74,7 +74,7 @@ func (darwinSpelling) CheckText(text string, grammar bool) []driver.TextIssue {
 					if v == 0 {
 						continue
 					}
-					dr := objc.Send[nsRange](v, sel("rangeValue"))
+					dr := msgRange(v, sel("rangeValue"))
 					out = append(out, driver.TextIssue{
 						From: byteAt(offs, dr.Location), To: byteAt(offs, dr.Location+dr.Length), Grammar: true,
 						Description: goString(send(d, "objectForKey:", uintptr(nsString("NSGrammarUserDescription")))),
@@ -176,9 +176,8 @@ func langActive(checker id, lang string) bool {
 	}
 	langActiveMu.Unlock()
 
-	var words int
-	rg := objc.Send[nsRange](checker, sel("checkSpellingOfString:startingAt:language:wrap:inSpellDocumentWithTag:wordCount:"),
-		uintptr(nsString("zxqjvkpw")), uintptr(0), uintptr(nsString(lang)), uintptr(0), uintptr(0), uintptr(unsafe.Pointer(&words)))
+	rg := msgCheckSpelling(checker, sel("checkSpellingOfString:startingAt:language:wrap:inSpellDocumentWithTag:wordCount:"),
+		nsString("zxqjvkpw"), 0, nsString(lang), false, 0, nil)
 	active := rg.Location != nsNotFound && rg.Length > 0
 
 	langActiveMu.Lock()
@@ -192,9 +191,8 @@ func checkSpellingInLanguage(checker, nsText id, units int, offs []offset, lang 
 	var out []driver.TextIssue
 	start := uint(0)
 	for start < uint(units) {
-		var words int
-		rg := objc.Send[nsRange](checker, sel("checkSpellingOfString:startingAt:language:wrap:inSpellDocumentWithTag:wordCount:"),
-			uintptr(nsText), uintptr(start), uintptr(nsLang), uintptr(0), uintptr(0), uintptr(unsafe.Pointer(&words)))
+		rg := msgCheckSpelling(checker, sel("checkSpellingOfString:startingAt:language:wrap:inSpellDocumentWithTag:wordCount:"),
+			nsText, int(start), nsLang, false, 0, nil)
 		if rg.Location == nsNotFound || rg.Length == 0 || rg.Location+rg.Length > uint(units) {
 			break
 		}
@@ -403,7 +401,7 @@ func initPredictBlock() {
 				items := arrayItems(candidates)
 				cands = make([]rawCandidate, 0, len(items))
 				for _, r := range items {
-					rg := objc.Send[nsRange](r, sel("range"))
+					rg := msgRange(r, sel("range"))
 					repl := goString(send(r, "replacementString"))
 					cands = append(cands, rawCandidate{loc: rg.Location, length: rg.Length, repl: repl})
 				}

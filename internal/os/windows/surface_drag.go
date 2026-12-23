@@ -182,7 +182,7 @@ func initDataSource() {
 			if !validDataFormat(f) || m.Tymed != tymedHGlobal {
 				return dvFormatEtc
 			}
-			if owned == 0 {
+			if int32(owned) == 0 {
 				h, _, _ := procOleDuplicateData.Call(m.Handle, uintptr(f.Format), 0)
 				if h == 0 {
 					return eFail
@@ -200,7 +200,7 @@ func initDataSource() {
 		}),
 		syscall.NewCallback(func(this, direction, out uintptr) uintptr {
 			*(*uintptr)(native(out)) = 0
-			if direction != 1 {
+			if uint32(direction) != 1 {
 				return eNotImpl
 			}
 			var formats []formatEtc
@@ -231,11 +231,11 @@ func initDataSource() {
 			return uintptr(s.refs)
 		}),
 		syscall.NewCallback(func(this, escape, keys uintptr) uintptr {
-			if escape != 0 || dragSources[this].canceled {
+			if int32(escape) != 0 || dragSources[this].canceled {
 				dragSources[this].escaped = true
 				return dragDropCancel
 			}
-			if keys&1 == 0 {
+			if uint32(keys)&1 == 0 {
 				return dragDropDrop
 			}
 			return sOK
@@ -254,23 +254,30 @@ func initDataSource() {
 			return uintptr(e.refs)
 		}),
 		syscall.NewCallback(func(this, count, out, fetched uintptr) uintptr {
+			want := int(uint32(count))
+			if want > 0 && out == 0 {
+				return eInvalidArg
+			}
 			e := formatEnums[this]
-			n := min(int(count), len(e.formats)-e.n)
-			copy(unsafe.Slice((*formatEtc)(native(out)), n), e.formats[e.n:e.n+n])
-			e.n += n
+			n := min(want, len(e.formats)-e.n)
+			if n > 0 {
+				copy(unsafe.Slice((*formatEtc)(native(out)), n), e.formats[e.n:e.n+n])
+				e.n += n
+			}
 			if fetched != 0 {
 				*(*uint32)(native(fetched)) = uint32(n)
 			}
-			if n < int(count) {
+			if n < want {
 				return sFalse
 			}
 			return sOK
 		}),
 		syscall.NewCallback(func(this, count uintptr) uintptr {
+			want := int(uint32(count))
 			e := formatEnums[this]
-			n := min(int(count), len(e.formats)-e.n)
+			n := min(want, len(e.formats)-e.n)
 			e.n += n
-			if n < int(count) {
+			if n < want {
 				return sFalse
 			}
 			return sOK

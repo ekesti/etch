@@ -668,3 +668,64 @@ func TestUIAAccessLeaseAndConcurrency(t *testing.T) {
 		t.Fatalf("expected AccessibilityOff, got %v", got)
 	}
 }
+
+// TestUIACOMCallbackUpper32BitGarbage verifies WIN-02: 32-bit UIA pattern,
+// property, navigation, and text-range parameters ignore upper-32-bit garbage.
+func TestUIACOMCallbackUpper32BitGarbage(t *testing.T) {
+	const hiGarbage = uintptr(0xDEAD_BEEF_0000_0000)
+
+	tree := newTestTree(t, true)
+	tree.update(&driver.AccessTree{
+		Nodes: []driver.AccessNode{
+			{ID: 1, Parent: -1, Role: driver.RoleList},
+			{ID: 2, Parent: 0, Role: driver.RoleTextField, Value: "hello world"},
+		},
+	})
+	el := tree.nodes[2]
+	if el == nil {
+		t.Fatal("missing text field element")
+	}
+
+	// IRawElementProviderSimple::GetPatternProvider (TextPattern = 10014).
+	var pat uintptr
+	if hr := comCall(el.ptr(ifaceSimple), 4, hiGarbage|10014, uintptr(unsafe.Pointer(&pat))); hr != sOK || pat == 0 {
+		t.Fatalf("GetPatternProvider(hiGarbage|10014) = hr=%#x pat=%#x, want sOK + non-zero", hr, pat)
+	}
+	release(pat)
+
+	// IRawElementProviderSimple::GetPropertyValue (ControlType = 30003).
+	var v variant
+	if hr := comCall(el.ptr(ifaceSimple), 5, hiGarbage|uiaControlTypeProperty, uintptr(unsafe.Pointer(&v))); hr != sOK || v.VT != vtI4 {
+		t.Fatalf("GetPropertyValue(hiGarbage|ControlType) = hr=%#x vt=%d, want sOK + vtI4", hr, v.VT)
+	}
+
+	// IRawElementProviderFragment::Navigate (FirstChild = 3).
+	var child uintptr
+	if hr := comCall(tree.root.ptr(ifaceFragment), 3, hiGarbage|3, uintptr(unsafe.Pointer(&child))); hr != sOK || child == 0 {
+		t.Fatalf("Navigate(hiGarbage|FirstChild) = hr=%#x child=%#x, want sOK + non-zero", hr, child)
+	}
+	release(child)
+
+	// ITextRangeProvider callbacks with polluted 32-bit enum/BOOL arguments.
+	r := newTextRange(el, 0, 5)
+	defer r.release()
+	rp := r.ptr()
+
+	var cmp int32
+	if hr := comCall(rp, 5, hiGarbage|1, rp, hiGarbage|0, uintptr(unsafe.Pointer(&cmp))); hr != sOK || cmp != 5 {
+		t.Fatalf("CompareEndpoints(hiGarbage|1, hiGarbage|0) = hr=%#x cmp=%d, want sOK + 5", hr, cmp)
+	}
+	if hr := comCall(rp, 6, hiGarbage|uintptr(unitWord)); hr != sOK {
+		t.Fatalf("ExpandToEnclosingUnit(hiGarbage|unitWord) = %#x, want sOK", hr)
+	}
+	var moved int32
+	if hr := comCall(rp, 13, hiGarbage|uintptr(unitCharacter), hiGarbage|1, uintptr(unsafe.Pointer(&moved))); hr != sOK || moved != 1 {
+		t.Fatalf("Move(hiGarbage|unitCharacter, hiGarbage|1) = hr=%#x moved=%d, want sOK + 1", hr, moved)
+	}
+	if hr := comCall(rp, 14, hiGarbage|0, hiGarbage|uintptr(unitCharacter), hiGarbage|1, uintptr(unsafe.Pointer(&moved))); hr != sOK || moved != 1 {
+		t.Fatalf("MoveEndpointByUnit(hiGarbage|0, hiGarbage|unitCharacter, hiGarbage|1) = hr=%#x moved=%d, want sOK + 1", hr, moved)
+	}
+	if hr := comCall(rp, 15, hiGarbage|0, rp, hiGarbage|1); hr != sOK || r.start != r.end {
+		t.Fatalf("MoveEndpointByRange(hiGarbage|0, hiGarbage|1) = hr=%#x start=%d end=%d, want collapsed", hr, r.start, r.end)
+	}
+}

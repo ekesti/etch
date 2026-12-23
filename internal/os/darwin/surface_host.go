@@ -771,15 +771,24 @@ func (s *surface) PresentPixels(pix []byte, stride, width, height int) {
 	}
 	n := min(len(pix), stride*height)
 	data, _, _ := purego.SyscallN(cfDataCreate, 0, uintptr(unsafe.Pointer(&pix[0])), uintptr(n))
+	if data == 0 {
+		return
+	}
+	defer cfRelease(data)
 	provider, _, _ := purego.SyscallN(cgProviderCreate, data)
+	if provider == 0 {
+		return
+	}
+	defer purego.SyscallN(cgProviderRelease, provider)
 	const bitmapInfo = 2 | 2<<12 // premultiplied alpha first, 32-bit little endian: BGRA
 	img, _, _ := purego.SyscallN(cgImageCreate, uintptr(width), uintptr(height), 8, 32, uintptr(stride), cgColorSpaceSRGB, bitmapInfo, provider, 0, 0, 0)
+	if img == 0 {
+		return
+	}
+	defer purego.SyscallN(cgImageRelease, img)
 	layer := send(s.view, "layer")
 	msgSetFloat(layer, sel("setContentsScale:"), s.scale())
 	send(layer, "setContents:", img)
-	purego.SyscallN(cgImageRelease, img)
-	purego.SyscallN(cgProviderRelease, provider)
-	cfRelease(data)
 }
 
 // SyncCompositor diffs layer state cleanly with zero allocations and falls back

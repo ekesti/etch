@@ -3,8 +3,10 @@
 package darwin
 
 import (
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"ekesti.dev/etch/internal/os/driver"
@@ -142,5 +144,43 @@ func TestSpellingRussianCheckAndGuesses(t *testing.T) {
 	corr := sp.Correction(ruLine, from, to)
 	if corr == "" {
 		t.Logf("Correction(%q, %q) returned empty (macOS lexicon choice)", ruLine, ruWord)
+	}
+}
+
+// TestSpellingC0ConcurrentAndNilWordCount verifies DARWIN-03: c0 bindings
+// msgRange and msgCheckSpelling work safely across concurrent goroutines and GC
+// without passing unpinned Go stack pointers to objc.Send.
+func TestSpellingC0ConcurrentAndNilWordCount(t *testing.T) {
+	sp := New().Spelling()
+	const sample = "This is teh wrng speling."
+	var wg sync.WaitGroup
+	errs := make(chan string, 16)
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 8 {
+				runtime.GC()
+				issues := sp.CheckText(sample, false)
+				if len(issues) == 0 {
+					errs <- "CheckText returned no issues"
+					return
+				}
+				checking(func() {
+					checker := spellChecker()
+					offs := utf16Offsets(sample)
+					units := offs[len(offs)-1].units
+					langIssues := checkSpellingInLanguage(checker, nsString(sample), units, offs, "en")
+					if len(langIssues) == 0 {
+						errs <- "checkSpellingInLanguage(en) returned no issues"
+					}
+				})
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for msg := range errs {
+		t.Fatal(msg)
 	}
 }

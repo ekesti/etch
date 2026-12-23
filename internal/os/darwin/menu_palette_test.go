@@ -3,6 +3,7 @@
 package darwin
 
 import (
+	"math"
 	"testing"
 
 	"github.com/ebitengine/purego/objc"
@@ -79,6 +80,44 @@ func TestMenuSwatchRow(t *testing.T) {
 		dropOwner(owner)
 		if swatchRows[view] != nil {
 			t.Error("the row is held once its menu is let go of")
+		}
+	})
+}
+
+// TestMenuSwatchDisabledOpacity verifies DARWIN-05: CALayer.opacity is a 32-bit
+// float property and must be set with msgSetFloat32 (not msgSetFloat, which
+// writes float64 bits that decode as ~0 and hide disabled swatches).
+func TestMenuSwatchDisabledOpacity(t *testing.T) {
+	load()
+	registerMenuTarget()
+	withPool(func() {
+		red := driver.Color{R: 220, A: 255}
+		blue := driver.Color{B: 220, A: 255}
+		m := &driver.Menu{Items: []*driver.MenuItem{{
+			ID: 2, Label: "Color", Type: driver.MenuItemSubmenu, Visible: true, Enabled: true,
+			Submenu: &driver.Menu{Palette: true, Items: []*driver.MenuItem{
+				{ID: 3, Label: "Enabled", Type: driver.MenuItemRadio, Visible: true, Enabled: true, Swatch: &red, Icon: driver.SwatchIcon(red)},
+				{ID: 4, Label: "Disabled", Type: driver.MenuItemRadio, Visible: true, Enabled: false, Swatch: &blue, Icon: driver.SwatchIcon(blue)},
+			}},
+		}}}
+		b := &Backend{}
+		owner := newOwner()
+		defer dropOwner(owner)
+		menu := b.buildMenu(m, "", owner)
+		item := send(menu, "itemAtIndex:", 0)
+		view := send(item, "view")
+		layer := send(view, "layer")
+		sublayers := arrayItems(send(layer, "sublayers"))
+		if len(sublayers) < 4 {
+			t.Fatalf("expected at least 4 sublayers (2 ring/disc pairs), got %d", len(sublayers))
+		}
+		enabledDisc := sublayers[1]
+		disabledDisc := sublayers[3]
+		if got := msgFloat32(enabledDisc, sel("opacity")); math.Abs(float64(got)-1.0) > 1e-3 {
+			t.Errorf("enabled swatch disc opacity = %v, want 1.0", got)
+		}
+		if got := msgFloat32(disabledDisc, sel("opacity")); math.Abs(float64(got)-0.4) > 1e-2 {
+			t.Errorf("disabled swatch disc opacity = %v, want ~0.4", got)
 		}
 	})
 }

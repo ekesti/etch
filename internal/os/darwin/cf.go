@@ -45,7 +45,7 @@ var (
 	//c0:fn symCFRunLoopWakeUp
 	cfRunLoopWakeUp func(rl uintptr)
 	//c0:fn symCFRelease reenter
-	cfRelease func(obj uintptr)
+	rawCFRelease func(obj uintptr)
 
 	// LaunchServices.
 	//c0:fn symLSSetDefaultHandlerForURLScheme
@@ -85,6 +85,12 @@ var (
 	//c0:fn symGetEventParameter
 	getEventParameter func(event uintptr, name, typ uint32, outType uintptr, size uintptr, outSize uintptr, data unsafe.Pointer) int32
 )
+
+func cfRelease(obj uintptr) {
+	if obj != 0 {
+		rawCFRelease(obj)
+	}
+}
 
 type eventHotKeyID struct {
 	Signature uint32
