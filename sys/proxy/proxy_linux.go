@@ -18,11 +18,18 @@ const (
 	gsettingsCommandTimeout = 500 * time.Millisecond
 )
 
+type linuxProxyFlight struct {
+	done chan struct{}
+	cfg  desktopProxyConfig
+	err  error
+}
+
 var (
 	linuxCacheMu sync.Mutex
 	linuxCache   struct {
-		cfg     desktopProxyConfig
-		expires time.Time
+		cfg      desktopProxyConfig
+		expires  time.Time
+		inFlight *linuxProxyFlight
 	}
 )
 
@@ -38,6 +45,9 @@ func resolveSystem(ctx context.Context, target *url.URL) (*url.URL, error) {
 }
 
 func loadLinuxDesktopProxy(ctx context.Context) (desktopProxyConfig, error) {
+	if err := ctx.Err(); err != nil {
+		return desktopProxyConfig{}, err
+	}
 	now := time.Now()
 	linuxCacheMu.Lock()
 	if now.Before(linuxCache.expires) {
@@ -45,18 +55,42 @@ func loadLinuxDesktopProxy(ctx context.Context) (desktopProxyConfig, error) {
 		linuxCacheMu.Unlock()
 		return cfg, nil
 	}
-	linuxCacheMu.Unlock()
+	flight := linuxCache.inFlight
+	if flight == nil {
+		flight = &linuxProxyFlight{done: make(chan struct{})}
+		linuxCache.inFlight = flight
+		linuxCacheMu.Unlock()
 
-	cfg, err := readLinuxDesktopProxy(ctx)
-	if err != nil {
-		return desktopProxyConfig{}, err
+		// Run the single-flight gsettings/KDE probe under its own bounded
+		// context so one caller canceling does not poison other waiters.
+		go func() {
+			probeCtx, cancel := context.WithTimeout(context.Background(), gsettingsCommandTimeout*2)
+			defer cancel()
+			cfg, err := readLinuxDesktopProxy(probeCtx)
+
+			linuxCacheMu.Lock()
+			if err == nil {
+				linuxCache.cfg = cfg
+				linuxCache.expires = time.Now().Add(linuxDesktopCacheTTL)
+			}
+			flight.cfg = cfg
+			flight.err = err
+			if linuxCache.inFlight == flight {
+				linuxCache.inFlight = nil
+			}
+			close(flight.done)
+			linuxCacheMu.Unlock()
+		}()
+	} else {
+		linuxCacheMu.Unlock()
 	}
 
-	linuxCacheMu.Lock()
-	linuxCache.cfg = cfg
-	linuxCache.expires = time.Now().Add(linuxDesktopCacheTTL)
-	linuxCacheMu.Unlock()
-	return cfg, nil
+	select {
+	case <-flight.done:
+		return flight.cfg, flight.err
+	case <-ctx.Done():
+		return desktopProxyConfig{}, ctx.Err()
+	}
 }
 
 func readLinuxDesktopProxy(ctx context.Context) (desktopProxyConfig, error) {

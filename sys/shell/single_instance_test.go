@@ -450,13 +450,13 @@ func TestSingleInstanceSocketPermissionsAndFallbackDir(t *testing.T) {
 	singleInstance.path = filepath.Join(privateDir, "app.sock")
 	singleInstance.listener = nil
 	singleInstance.socket = nil
-	listenSecondInstances()
+	listenErr := listenSecondInstances()
 	ln := singleInstance.listener
 	sockPath := singleInstance.path
 	singleInstance.path, singleInstance.listener, singleInstance.socket = origPath, origLn, origSock
 	singleInstance.Unlock()
-	if ln == nil {
-		t.Fatal("listenSecondInstances did not start listener")
+	if listenErr != nil || ln == nil {
+		t.Fatalf("listenSecondInstances failed: err=%v ln=%v", listenErr, ln)
 	}
 	defer func() {
 		ln.Close()

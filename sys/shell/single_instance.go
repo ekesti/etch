@@ -51,7 +51,9 @@ func RequestSingleInstanceLock() (bool, error) {
 	defer singleInstance.Unlock()
 	if singleInstance.lock != nil {
 		if singleInstance.listener == nil {
-			listenSecondInstances()
+			if err := listenSecondInstances(); err != nil {
+				return false, err
+			}
 		}
 		return true, nil
 	}
@@ -76,7 +78,12 @@ func RequestSingleInstanceLock() (bool, error) {
 		}
 		if lock != nil {
 			singleInstance.lock, singleInstance.path = lock, path
-			listenSecondInstances()
+			if err := listenSecondInstances(); err != nil {
+				_ = lock.Close()
+				singleInstance.lock = nil
+				singleInstance.path = ""
+				return false, err
+			}
 			host.OnQuit(stopSecondInstances)
 			return true, nil
 		}
@@ -142,26 +149,25 @@ func readSecondInstance(conn net.Conn) (secondInstanceMessage, error) {
 	return msg, nil
 }
 
-func listenSecondInstances() {
+func listenSecondInstances() error {
 	path := singleInstance.path
 	_ = os.Remove(path)
 	ln, err := net.Listen("unix", path)
 	if err != nil {
-		log.Printf("etch: later instances cannot hand their command line over: %v (RequestSingleInstanceLock)", err)
-		return
+		return fmt.Errorf("etch: single-instance listener failed on %q: %w", path, err)
 	}
 	ln.(*net.UnixListener).SetUnlinkOnClose(false)
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(path, 0o600); err != nil {
 			ln.Close()
 			_ = os.Remove(path)
-			log.Printf("etch: later instances cannot hand their command line over: %v (RequestSingleInstanceLock)", err)
-			return
+			return fmt.Errorf("etch: single-instance socket chmod failed on %q: %w", path, err)
 		}
 	}
 	singleInstance.socket, _ = os.Stat(path)
 	singleInstance.listener = ln
 	go acceptSecondInstances(ln)
+	return nil
 }
 
 // OnSecondInstance is called in the first instance when a subsequent instance launches.
@@ -233,18 +239,27 @@ func prepareSingleInstanceDir(socketPath string) error {
 func singleInstanceSocketFor(goos, xdgRuntime, tempDir string, uid int, name string) string {
 	sum := sha256.Sum256([]byte(name))
 	if goos == "windows" {
+		dirs := []string{tempDir}
+		if sysRoot := os.Getenv("SystemRoot"); sysRoot != "" {
+			dirs = append(dirs, filepath.Join(sysRoot, "Temp"))
+		}
+		for _, dir := range dirs {
+			if dir == "" {
+				continue
+			}
+			for _, file := range []string{
+				"etch-" + hex.EncodeToString(sum[:6]) + ".sock",
+				"e" + hex.EncodeToString(sum[:4]) + ".s",
+				hex.EncodeToString(sum[:3]) + ".s",
+			} {
+				if p := filepath.Join(dir, file); len(p) < 100 {
+					return p
+				}
+			}
+		}
 		dir := tempDir
 		if dir == "" {
 			dir = "."
-		}
-		for _, file := range []string{
-			"etch-" + hex.EncodeToString(sum[:6]) + ".sock",
-			"e" + hex.EncodeToString(sum[:4]) + ".s",
-			hex.EncodeToString(sum[:3]) + ".s",
-		} {
-			if p := filepath.Join(dir, file); len(p) < 100 {
-				return p
-			}
 		}
 		return filepath.Join(dir, hex.EncodeToString(sum[:3])+".s")
 	}

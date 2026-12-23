@@ -82,6 +82,7 @@ func (p *PowerModule) KeepRunning(reason string) (release func()) {
 
 // IsOnBattery reports whether the computer runs on battery power.
 func (p *PowerModule) IsOnBattery() bool {
+	host.NeedsApp("Power.IsOnBattery")
 	return host.OnMainValue(func() bool { return host.Backend().Power().OnBattery() })
 }
 

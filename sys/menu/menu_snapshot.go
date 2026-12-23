@@ -20,11 +20,9 @@ func menuColor(s string) *driver.Color {
 	return &c
 }
 
-// refreshMenus relabels role items, updates recent-document submenus, and
-// re-installs menus in use.
-func refreshMenus() {
-	relabelMenus()
-	syncRecentMenus()
+// reinstallMenus pushes updated app, window, and tray menu snapshots to the
+// native backend without re-statting recent documents on disk.
+func reinstallMenus() {
 	if host.IsReady == nil || !host.IsReady() {
 		return
 	}
@@ -39,15 +37,23 @@ func refreshMenus() {
 				}
 			}
 		}
+		if host.RefreshTrayMenus != nil {
+			host.RefreshTrayMenus()
+		}
 	})
 }
 
-func recentMenuItems() []*MenuItem {
-	var items []*MenuItem
-	if host.RecentMenuEntries == nil {
-		return items
-	}
-	for _, entry := range host.RecentMenuEntries() {
+// refreshMenus relabels role items, updates recent-document submenus, and
+// re-installs menus in use (including live tray menus via SetMenu).
+func refreshMenus() {
+	relabelMenus()
+	syncRecentMenus()
+	reinstallMenus()
+}
+
+func menuItemsFromEntries(entries []host.MenuEntry) []*MenuItem {
+	items := make([]*MenuItem, 0, len(entries))
+	for _, entry := range entries {
 		if entry.Label == "-" {
 			items = append(items, Separator())
 			continue
@@ -67,6 +73,13 @@ func recentMenuItems() []*MenuItem {
 	return items
 }
 
+func recentMenuItems() []*MenuItem {
+	if host.RecentMenuEntries == nil {
+		return nil
+	}
+	return menuItemsFromEntries(host.RecentMenuEntries())
+}
+
 func syncRecentMenus() {
 	if host.IsReady == nil || !host.IsReady() {
 		return
@@ -79,21 +92,39 @@ func syncRecentMenus() {
 			}
 		}
 	}
+	if host.TrayMenus != nil {
+		for _, raw := range host.TrayMenus() {
+			if tm, ok := raw.(*Menu); ok && tm != nil {
+				menus = append(menus, tm)
+			}
+		}
+	}
+	var targets []*MenuItem
 	for _, m := range menus {
 		walkMenu(m, func(it *MenuItem) {
-			if it.Role != RoleOpenRecent {
-				return
+			if it.Role == RoleOpenRecent {
+				targets = append(targets, it)
 			}
-			items := recentMenuItems()
-			menuMu.Lock()
-			sub := &Menu{}
-			for _, child := range items {
-				sub.items = append(sub.items, prepareItem(child, sub))
-			}
-			it.Submenu, it.sub = items, sub
-			menuMu.Unlock()
 		})
 	}
+	if len(targets) == 0 {
+		return
+	}
+	// Fetch recent entries once outside menuMu so disk I/O never blocks menu locks.
+	var entries []host.MenuEntry
+	if host.RecentMenuEntries != nil {
+		entries = host.RecentMenuEntries()
+	}
+	menuMu.Lock()
+	for _, it := range targets {
+		items := menuItemsFromEntries(entries)
+		sub := &Menu{}
+		for _, child := range items {
+			sub.items = append(sub.items, prepareItemWithRecent(child, sub, entries))
+		}
+		it.Submenu, it.sub = items, sub
+	}
+	menuMu.Unlock()
 }
 
 func (m *Menu) snapshot() *driver.Menu {

@@ -18,4 +18,6 @@ func init() {
 	host.NotificationClicked = notificationClicked
 	host.HandlesScheme = handlesRegisteredScheme
 	host.RecentMenuEntries = recentMenuEntries
+	host.TrayMenus = activeTrayMenus
+	host.RefreshTrayMenus = refreshTrayMenus
 }

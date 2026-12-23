@@ -178,6 +178,7 @@ type Watcher struct {
 	fatalOnce sync.Once
 
 	be        backend
+	stopMu    sync.Mutex
 	stopAfter func() bool
 
 	closeOnce sync.Once
@@ -236,9 +237,11 @@ func Open(ctx context.Context, roots []string, opts ...Option) (*Watcher, error)
 	go w.pump()
 
 	if ctx.Done() != nil {
+		w.stopMu.Lock()
 		w.stopAfter = context.AfterFunc(ctx, func() {
 			_ = w.Close()
 		})
+		w.stopMu.Unlock()
 	}
 	return w, nil
 }
@@ -265,8 +268,12 @@ func (w *Watcher) Err() error {
 func (w *Watcher) Close() error {
 	w.closeOnce.Do(func() {
 		defer close(w.closeDone)
-		if w.stopAfter != nil {
-			w.stopAfter()
+		w.stopMu.Lock()
+		stop := w.stopAfter
+		w.stopAfter = nil
+		w.stopMu.Unlock()
+		if stop != nil {
+			stop()
 		}
 		w.mu.Lock()
 		w.closed = true
@@ -430,12 +437,31 @@ func (w *Watcher) pumpCoalesced() {
 	}
 	defer stopTimer()
 
+	maxPending := max(w.bufCap, 1)
+	shrinkThreshold := max(w.bufCap*2, 512)
+
 	merge := func(ev Event) {
 		if prev, ok := pending[ev.Path]; ok {
 			prev.Op |= ev.Op
 			prev.IsDir = prev.IsDir || ev.IsDir
 			prev.Overflow = prev.Overflow || ev.Overflow
 			pending[ev.Path] = prev
+			return
+		}
+		// Enforce the buffer cap inside the coalescing window too, while always
+		// admitting overflow events (and folding excess paths into their root's
+		// overflow event) so overflow notifications can never be dropped.
+		if !ev.Overflow && len(pending) >= maxPending {
+			root := w.rootForPath(ev.Path)
+			if prev, ok := pending[root]; ok {
+				prev.Op |= OpOverflow
+				prev.IsDir = true
+				prev.Overflow = true
+				pending[root] = prev
+				return
+			}
+			order = append(order, root)
+			pending[root] = Event{Path: root, Op: OpOverflow, IsDir: true, Overflow: true}
 			return
 		}
 		order = append(order, ev.Path)
@@ -466,8 +492,13 @@ func (w *Watcher) pumpCoalesced() {
 				return false
 			}
 		}
-		order = order[:0]
-		clear(pending)
+		if len(pending) > shrinkThreshold || cap(order) > shrinkThreshold {
+			order = nil
+			pending = make(map[string]Event)
+		} else {
+			order = order[:0]
+			clear(pending)
+		}
 		return true
 	}
 
@@ -517,14 +548,12 @@ func (w *Watcher) rootForPath(p string) string {
 	return p
 }
 
-// isIgnored reports whether p or any ancestor directory strictly below its
-// watched root matches the configured ignore predicate.
-func (w *Watcher) isIgnored(p string, isDir bool) bool {
+// isAncestorIgnored reports whether any ancestor directory strictly below p's
+// watched root matches the configured ignore predicate (without evaluating p
+// itself, allowing callers to skip os.Lstat on entries inside ignored subtrees).
+func (w *Watcher) isAncestorIgnored(p string) bool {
 	if w.ignore == nil {
 		return false
-	}
-	if w.ignore(p, isDir) {
-		return true
 	}
 	root := ""
 	for _, r := range w.roots {
@@ -549,6 +578,18 @@ func (w *Watcher) isIgnored(p string, isDir bool) bool {
 		}
 	}
 	return false
+}
+
+// isIgnored reports whether p or any ancestor directory strictly below its
+// watched root matches the configured ignore predicate.
+func (w *Watcher) isIgnored(p string, isDir bool) bool {
+	if w.ignore == nil {
+		return false
+	}
+	if w.ignore(p, isDir) {
+		return true
+	}
+	return w.isAncestorIgnored(p)
 }
 
 func normalizeRoots(roots []string, pruneDescendants bool) ([]watchedRoot, error) {

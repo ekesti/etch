@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -29,6 +28,7 @@ const (
 		unix.IN_MOVED_FROM |
 		unix.IN_MOVED_TO |
 		unix.IN_ONLYDIR |
+		unix.IN_DONT_FOLLOW |
 		unix.IN_EXCL_UNLINK
 )
 
@@ -131,6 +131,12 @@ func (b *linuxBackend) addWatchDir(realDir string) (wd32 int32, existed bool, er
 		}
 		return wd32, true, nil
 	}
+	// If realDir was previously mapped to a different watch descriptor (e.g. a
+	// directory was moved out and immediately recreated at the same path with a
+	// new inode), remove the stale old subtree watches before installing wd32.
+	if oldWD, hasOld := b.realToWD[realDir]; hasOld && oldWD != wd32 {
+		b.removeWatchedPrefixExcept(realDir, wd32)
+	}
 	b.wdToReal[wd32] = realDir
 	b.realToWD[realDir] = wd32
 	return wd32, false, nil
@@ -166,26 +172,44 @@ func (b *linuxBackend) renameWatchedPrefix(oldPrefix, newPrefix string) {
 	}
 }
 
-func (b *linuxBackend) removeWatchedPrefix(prefix string) {
-	var toRemove []struct {
-		wd   int32
-		path string
-	}
+func (b *linuxBackend) collectWatchedWDs(prefix string) []int32 {
+	var wds []int32
 	for wd, p := range b.wdToReal {
 		if p == prefix || hasPathPrefix(p, prefix) {
-			toRemove = append(toRemove, struct {
-				wd   int32
-				path string
-			}{wd, p})
+			wds = append(wds, wd)
 		}
 	}
-	for _, item := range toRemove {
-		delete(b.wdToReal, item.wd)
-		if b.realToWD[item.path] == item.wd {
-			delete(b.realToWD, item.path)
+	return wds
+}
+
+func (b *linuxBackend) removeWDs(wds []int32) {
+	for _, wd := range wds {
+		p, ok := b.wdToReal[wd]
+		if !ok {
+			continue
 		}
-		_, _ = unix.InotifyRmWatch(b.inotifyFD, uint32(item.wd))
+		delete(b.wdToReal, wd)
+		if b.realToWD[p] == wd {
+			delete(b.realToWD, p)
+		}
+		if b.inotifyFD >= 0 {
+			_, _ = unix.InotifyRmWatch(b.inotifyFD, uint32(wd))
+		}
 	}
+}
+
+func (b *linuxBackend) removeWatchedPrefixExcept(prefix string, keepWD int32) {
+	var wds []int32
+	for wd, p := range b.wdToReal {
+		if wd != keepWD && (p == prefix || hasPathPrefix(p, prefix)) {
+			wds = append(wds, wd)
+		}
+	}
+	b.removeWDs(wds)
+}
+
+func (b *linuxBackend) removeWatchedPrefix(prefix string) {
+	b.removeWDs(b.collectWatchedWDs(prefix))
 }
 
 // watchTree registers inotify watches on realRoot and all non-ignored
@@ -309,7 +333,6 @@ type parsedInotify struct {
 
 func (b *linuxBackend) processEvents(data []byte) {
 	var parsed []parsedInotify
-	movedToCookies := make(map[uint32]struct{})
 
 	offset := 0
 	for offset+unix.SizeofInotifyEvent <= len(data) {
@@ -329,17 +352,20 @@ func (b *linuxBackend) processEvents(data []byte) {
 		}
 		offset += nameLen
 
-		ev := parsedInotify{
+		parsed = append(parsed, parsedInotify{
 			wd:     raw.Wd,
 			mask:   raw.Mask,
 			cookie: raw.Cookie,
 			name:   name,
-		}
-		parsed = append(parsed, ev)
-		if raw.Mask&unix.IN_MOVED_TO != 0 && raw.Cookie != 0 {
-			movedToCookies[raw.Cookie] = struct{}{}
-		}
+		})
 	}
+
+	// Track WDs captured at IN_MOVED_FROM time by cookie so that:
+	//  - Moving a directory to an ignored destination immediately drops its old
+	//    watches (preventing ghost events under stale paths and WD leaks).
+	//  - Moving a directory out and immediately recreating a new directory at
+	//    the same path drops only the old inode's WDs without touching the new one.
+	var pendingMovedFrom map[uint32][]int32
 
 	for _, raw := range parsed {
 		if raw.mask&unix.IN_Q_OVERFLOW != 0 {
@@ -390,11 +416,14 @@ func (b *linuxBackend) processEvents(data []byte) {
 		ignored := b.w.isIgnored(absPath, isDir)
 
 		if isDir && raw.name != "" && (raw.mask&unix.IN_MOVED_FROM != 0) {
-			// If no matching IN_MOVED_TO in this batch, the directory may have
-			// moved outside the watched tree; drop its watches if it is gone.
-			if _, movedInside := movedToCookies[raw.cookie]; !movedInside {
-				if _, statErr := os.Lstat(realPath); errors.Is(statErr, os.ErrNotExist) {
-					b.removeWatchedPrefix(realPath)
+			if wds := b.collectWatchedWDs(realPath); len(wds) > 0 {
+				if raw.cookie != 0 {
+					if pendingMovedFrom == nil {
+						pendingMovedFrom = make(map[uint32][]int32)
+					}
+					pendingMovedFrom[raw.cookie] = append(pendingMovedFrom[raw.cookie], wds...)
+				} else {
+					b.removeWDs(wds)
 				}
 			}
 		}
@@ -408,11 +437,35 @@ func (b *linuxBackend) processEvents(data []byte) {
 			})
 		}
 
-		// Auto-watch newly created or moved-in subdirectories (including
-		// catching up on entries created before InotifyAddWatch ran).
-		if isDir && raw.name != "" && !ignored && (raw.mask&(unix.IN_CREATE|unix.IN_MOVED_TO) != 0) {
+		if isDir && raw.name != "" && (raw.mask&unix.IN_MOVED_TO != 0) {
+			if ignored {
+				// Renamed into an ignored path: drop the captured source WDs
+				// immediately so subsequent changes on the moved inode cannot
+				// emit ghost events under the old path.
+				if raw.cookie != 0 && pendingMovedFrom != nil {
+					if wds, has := pendingMovedFrom[raw.cookie]; has {
+						b.removeWDs(wds)
+						delete(pendingMovedFrom, raw.cookie)
+					}
+				}
+			} else {
+				_ = b.watchTree(realPath, true)
+				if raw.cookie != 0 && pendingMovedFrom != nil {
+					delete(pendingMovedFrom, raw.cookie)
+				}
+			}
+		} else if isDir && raw.name != "" && !ignored && (raw.mask&unix.IN_CREATE != 0) {
+			// Auto-watch newly created subdirectories (including catching up on
+			// entries created before InotifyAddWatch ran).
 			_ = b.watchTree(realPath, true)
 		}
+	}
+
+	// Any IN_MOVED_FROM still pending had no non-ignored IN_MOVED_TO in this
+	// batch (moved outside the watched tree or into an already-ignored parent):
+	// remove the exact captured old WDs.
+	for _, wds := range pendingMovedFrom {
+		b.removeWDs(wds)
 	}
 }
 

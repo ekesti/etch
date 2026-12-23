@@ -34,12 +34,50 @@ type NotificationSender struct {
 type Notification struct {
 	id      string
 	opts    NotificationOptions
-	onClick host.Listeners[func()]
+	onClick *host.Listeners[func()]
 }
+
+type notificationEntry struct {
+	id      string
+	onClick *host.Listeners[func()]
+}
+
+const maxTrackedNotifications = 1024
 
 var notifications struct {
 	sync.Mutex
-	byID map[string]*Notification
+	byID  map[string]*notificationEntry
+	order []string
+}
+
+func (n *Notification) clickListeners() *host.Listeners[func()] {
+	if n.onClick != nil {
+		return n.onClick
+	}
+	notifications.Lock()
+	if n.onClick == nil {
+		n.onClick = &host.Listeners[func()]{}
+	}
+	l := n.onClick
+	notifications.Unlock()
+	return l
+}
+
+func evictNotificationsLocked() {
+	for len(notifications.byID) > maxTrackedNotifications && len(notifications.order) > 0 {
+		oldest := notifications.order[0]
+		notifications.order = notifications.order[1:]
+		delete(notifications.byID, oldest)
+	}
+	if len(notifications.order) > maxTrackedNotifications*2 {
+		compacted := make([]string, 0, len(notifications.byID))
+		for _, id := range notifications.order {
+			if _, ok := notifications.byID[id]; ok {
+				compacted = append(compacted, id)
+			}
+		}
+		notifications.order = compacted
+	}
 }
 
 // NotificationsSupported reports whether desktop notifications can be shown.
@@ -61,7 +99,7 @@ func NewNotification(opts NotificationOptions) *Notification {
 		sender.Avatar = slices.Clone(sender.Avatar)
 		opts.Sender = &sender
 	}
-	return &Notification{id: id, opts: opts}
+	return &Notification{id: id, opts: opts, onClick: &host.Listeners[func()]{}}
 }
 
 // ID returns the notification's ID.
@@ -81,12 +119,20 @@ func (n *Notification) ShowContext(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Store only a lightweight click-dispatch record (not *Notification), so
+	// Image and Sender.Avatar buffers can be GC'd as soon as the caller drops n,
+	// while n.Show() remains repeatable and OnClick listeners keep working.
+	entry := &notificationEntry{id: n.id, onClick: n.clickListeners()}
 	notifications.Lock()
 	if notifications.byID == nil {
-		notifications.byID = map[string]*Notification{}
+		notifications.byID = map[string]*notificationEntry{}
 	}
 	previous, shown := notifications.byID[n.id]
-	notifications.byID[n.id] = n
+	notifications.byID[n.id] = entry
+	if !shown {
+		notifications.order = append(notifications.order, n.id)
+		evictNotificationsLocked()
+	}
 	notifications.Unlock()
 	ch := make(chan error, 1)
 	var completeOnce sync.Once
@@ -126,7 +172,7 @@ func (n *Notification) ShowContext(ctx context.Context) error {
 						delete(notifications.byID, n.id)
 					}
 					notifications.Unlock()
-					if current == nil || current == n || (shown && current == previous) {
+					if current == nil || current == entry || (shown && current == previous) {
 						host.Backend().RemoveNotification(n.id)
 					}
 				})
@@ -144,7 +190,7 @@ func (n *Notification) ShowContext(ctx context.Context) error {
 	}
 	if err != nil {
 		notifications.Lock()
-		if notifications.byID[n.id] == n {
+		if notifications.byID[n.id] == entry {
 			if shown {
 				notifications.byID[n.id] = previous
 			} else {
@@ -180,6 +226,7 @@ func ClearNotifications() {
 	}
 	notifications.Lock()
 	clear(notifications.byID)
+	notifications.order = nil
 	notifications.Unlock()
 	if host.Initialized == nil || !host.Initialized() || host.OnMain == nil || host.Backend == nil {
 		return
@@ -188,14 +235,14 @@ func ClearNotifications() {
 }
 
 // OnClick is called when the user clicks the notification.
-func (n *Notification) OnClick(fn func()) (off func()) { return n.onClick.Add(fn, false) }
+func (n *Notification) OnClick(fn func()) (off func()) { return n.clickListeners().Add(fn, false) }
 
 func notificationClicked(id string) {
 	notifications.Lock()
-	n := notifications.byID[id]
+	entry := notifications.byID[id]
 	notifications.Unlock()
-	if n != nil {
-		host.Fire(&n.onClick)
+	if entry != nil && entry.onClick != nil {
+		host.Fire(entry.onClick)
 	}
 	if host.FireNotificationClick != nil {
 		host.FireNotificationClick(id)

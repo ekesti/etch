@@ -95,6 +95,8 @@ var (
 	NotificationClicked   func(id string)
 	HandlesScheme         func(scheme string) bool
 	RecentMenuEntries     func() []MenuEntry
+	TrayMenus             func() []any
+	RefreshTrayMenus      func()
 	ThemeInvalidate       func()
 	ThemeApply            func()
 	ThemeChanged          func()

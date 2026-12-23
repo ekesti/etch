@@ -260,7 +260,9 @@ func FormatRelativeTime(locale string, value float64, unit RelativeTimeUnit, opt
 }
 
 func appendRelativeQty(dst []byte, locale string, abs float64) []byte {
-	if abs == math.Trunc(abs) && abs <= float64(math.MaxInt64) {
+	// float64(math.MaxInt64) rounds up to 2^63 (math.Ldexp(1, 63)); require
+	// strictly < math.Ldexp(1, 63) so int64(abs) never overflows to MinInt64.
+	if abs == math.Trunc(abs) && abs < math.Ldexp(1, 63) {
 		n := int64(abs)
 		groupSep := ""
 		if n >= 1000 {

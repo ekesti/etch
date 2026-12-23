@@ -111,7 +111,7 @@ func startBackend(w *Watcher, _ config) (backend, error) {
 	ready := make(chan error, len(be.watches))
 	for i := range be.watches {
 		be.wg.Add(1)
-		go be.watchRoot(be.watches[i], ready)
+		go be.watchRoot(&be.watches[i], ready)
 	}
 	var startErr error
 	for range be.watches {
@@ -126,17 +126,24 @@ func startBackend(w *Watcher, _ config) (backend, error) {
 	return be, nil
 }
 
-func (b *windowsBackend) watchRoot(rw winRootWatch, ready chan<- error) {
+const maxWinKnownDirs = 4096
+
+func (b *windowsBackend) watchRoot(rw *winRootWatch, ready chan<- error) {
 	// Keep the goroutine pinned to one OS thread while overlapped I/O is
 	// pending: Windows cancels a thread's in-flight overlapped requests if the
 	// issuing OS thread exits.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	// Defer wg.Done BEFORE handle cleanup so LIFO closes and zeroes rw.handle
+	// and rw.ioEvent strictly before wg.Wait() returns in b.close() (preventing
+	// double-closing reused Win32 handles and releasing deleted-root locks
+	// immediately instead of holding STATUS_DELETE_PENDING until Watcher.Close).
 	defer b.wg.Done()
 
 	buf := make([]byte, winBufferSize)
 	ov := new(windows.Overlapped)
 	handles := [2]windows.Handle{b.stopEvent, rw.ioEvent}
+	knownDirs := make(map[string]struct{})
 
 	armed := false
 	signalReady := func(err error) {
@@ -148,8 +155,24 @@ func (b *windowsBackend) watchRoot(rw winRootWatch, ready chan<- error) {
 
 	var rootErr error
 	defer func() {
+		if rw.ioEvent != 0 {
+			_ = windows.CloseHandle(rw.ioEvent)
+			rw.ioEvent = 0
+		}
+		if rw.handle != 0 && rw.handle != windows.InvalidHandle {
+			_ = windows.CloseHandle(rw.handle)
+			rw.handle = 0
+		}
 		signalReady(nil)
 		if rootErr != nil && !b.stopping.Load() {
+			// Notify consumers immediately when one root fails while sibling
+			// roots remain active (matching macOS RootChanged / Linux DELETE_SELF).
+			b.w.push(Event{
+				Path:     rw.root.abs,
+				Op:       OpRemove | OpOverflow,
+				IsDir:    true,
+				Overflow: true,
+			})
 			b.errMu.Lock()
 			if b.firstErr == nil {
 				b.firstErr = rootErr
@@ -165,6 +188,14 @@ func (b *windowsBackend) watchRoot(rw winRootWatch, ready chan<- error) {
 			}
 		}
 	}()
+
+	cancelOverlapped := func() {
+		_ = windows.CancelIoEx(rw.handle, ov)
+		var ignored uint32
+		_ = windows.GetOverlappedResult(rw.handle, ov, &ignored, true)
+		runtime.KeepAlive(buf)
+		runtime.KeepAlive(ov)
+	}
 
 	for {
 		if b.stopping.Load() {
@@ -212,6 +243,9 @@ func (b *windowsBackend) watchRoot(rw winRootWatch, ready chan<- error) {
 
 		idx, waitErr := windows.WaitForMultipleObjects(handles[:], false, windows.INFINITE)
 		if waitErr != nil {
+			// Overlapped ReadDirectoryChanges is still in flight; cancel and
+			// drain completion before closing rw.handle or freeing buf/ov.
+			cancelOverlapped()
 			if !b.stopping.Load() {
 				rootErr = fmt.Errorf("watch: WaitForMultipleObjects: %w", waitErr)
 			}
@@ -220,11 +254,7 @@ func (b *windowsBackend) watchRoot(rw winRootWatch, ready chan<- error) {
 		if idx == windows.WAIT_OBJECT_0 {
 			// Stop requested: cancel the in-flight overlapped request and wait
 			// for the kernel to release ov and buf before returning.
-			_ = windows.CancelIoEx(rw.handle, ov)
-			var ignored uint32
-			_ = windows.GetOverlappedResult(rw.handle, ov, &ignored, true)
-			runtime.KeepAlive(buf)
-			runtime.KeepAlive(ov)
+			cancelOverlapped()
 			return
 		}
 
@@ -249,7 +279,7 @@ func (b *windowsBackend) watchRoot(rw winRootWatch, ready chan<- error) {
 			b.emitOverflow(rw.root.abs)
 			continue
 		}
-		b.parseNotifications(rw.root, buf[:bytesReturned])
+		b.parseNotifications(rw.root, buf[:bytesReturned], knownDirs)
 	}
 }
 
@@ -262,7 +292,7 @@ func (b *windowsBackend) emitOverflow(root string) {
 	})
 }
 
-func (b *windowsBackend) parseNotifications(root watchedRoot, data []byte) {
+func (b *windowsBackend) parseNotifications(root watchedRoot, data []byte, knownDirs map[string]struct{}) {
 	const headerSize = int(unsafe.Offsetof(windows.FileNotifyInformation{}.FileName))
 	offset := 0
 	for {
@@ -288,17 +318,29 @@ func (b *windowsBackend) parseNotifications(root watchedRoot, data []byte) {
 
 		op := windowsActionToOp(info.Action)
 		if op != 0 {
+			// Skip entries inside ignored ancestor directories before calling
+			// os.Lstat, avoiding unnecessary syscalls for ignored subtrees.
+			if b.w.ignore != nil && b.w.isAncestorIgnored(full) {
+				goto nextEntry
+			}
 			isDir := false
-			if b.w.ignore != nil {
-				if b.w.isIgnored(full, false) {
-					goto nextEntry
-				}
-				if fi, err := os.Lstat(full); err == nil && fi.IsDir() {
+			removed := info.Action == windows.FILE_ACTION_REMOVED || info.Action == windows.FILE_ACTION_RENAMED_OLD_NAME
+			if removed {
+				if _, wasDir := knownDirs[full]; wasDir {
 					isDir = true
-					if b.w.isIgnored(full, true) {
-						goto nextEntry
-					}
+					delete(knownDirs, full)
 				}
+			} else if fi, err := os.Lstat(full); err == nil && fi.IsDir() {
+				isDir = true
+				if knownDirs != nil {
+					if len(knownDirs) >= maxWinKnownDirs {
+						clear(knownDirs)
+					}
+					knownDirs[full] = struct{}{}
+				}
+			}
+			if b.w.ignore != nil && b.w.ignore(full, isDir) {
+				goto nextEntry
 			}
 			b.w.push(Event{
 				Path:  full,

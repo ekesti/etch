@@ -25,14 +25,17 @@ func RegisterURLScheme(scheme string) error {
 		return fmt.Errorf("etch: invalid URL scheme %q", scheme)
 	}
 	scheme = strings.ToLower(scheme)
+	id, name := appID(), host.AppName()
+	if err := runAppCall(func() error { return host.Backend().App().RegisterURLScheme(scheme, id, name) }); err != nil {
+		return err
+	}
 	registeredSchemes.Lock()
 	if registeredSchemes.set == nil {
 		registeredSchemes.set = map[string]bool{}
 	}
 	registeredSchemes.set[scheme] = true
 	registeredSchemes.Unlock()
-	id, name := appID(), host.AppName()
-	return runAppCall(func() error { return host.Backend().App().RegisterURLScheme(scheme, id, name) })
+	return nil
 }
 
 // UnregisterURLScheme unregisters scheme for this app (Linux, Windows).
@@ -41,11 +44,14 @@ func UnregisterURLScheme(scheme string) error {
 		return fmt.Errorf("etch: invalid URL scheme %q", scheme)
 	}
 	scheme = strings.ToLower(scheme)
+	id, name := appID(), host.AppName()
+	if err := runAppCall(func() error { return host.Backend().App().UnregisterURLScheme(scheme, id, name) }); err != nil {
+		return err
+	}
 	registeredSchemes.Lock()
 	delete(registeredSchemes.set, scheme)
 	registeredSchemes.Unlock()
-	id, name := appID(), host.AppName()
-	return runAppCall(func() error { return host.Backend().App().UnregisterURLScheme(scheme, id, name) })
+	return nil
 }
 
 // IsURLSchemeRegistered reports whether the system opens scheme URLs with this app.

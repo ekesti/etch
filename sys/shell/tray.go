@@ -36,6 +36,47 @@ func (h trayHandler) Clicked()           { host.Fire(&h.t.onClick) }
 func (h trayHandler) RightClicked()      { host.Fire(&h.t.onRight) }
 func (h trayHandler) AppearanceChanged() { host.Fire(&h.t.onAppearance) }
 
+var liveTrays struct {
+	mu  sync.Mutex
+	set map[*Tray]struct{}
+}
+
+func activeTrayMenus() []any {
+	liveTrays.mu.Lock()
+	trays := make([]*Tray, 0, len(liveTrays.set))
+	for t := range liveTrays.set {
+		trays = append(trays, t)
+	}
+	liveTrays.mu.Unlock()
+	var out []any
+	for _, t := range trays {
+		if m := t.Menu(); m != nil {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// refreshTrayMenus re-snapshots and calls SetMenu on every live tray on the
+// main thread so dynamic submenu changes (such as RoleOpenRecent) rebuild
+// native submenus across macOS, Windows, and Linux.
+func refreshTrayMenus() {
+	liveTrays.mu.Lock()
+	trays := make([]*Tray, 0, len(liveTrays.set))
+	for t := range liveTrays.set {
+		trays = append(trays, t)
+	}
+	liveTrays.mu.Unlock()
+	for _, t := range trays {
+		if t.native == nil {
+			continue
+		}
+		if m := t.Menu(); m != nil {
+			t.native.SetMenu(host.MenuSnapshot(m))
+		}
+	}
+}
+
 // NewTray adds an icon to the menu bar or notification area.
 func NewTray(opts TrayOptions) (*Tray, error) {
 	if !host.IsMainThread() {
@@ -79,6 +120,12 @@ func NewTray(opts TrayOptions) (*Tray, error) {
 	if t.native == nil {
 		return nil, host.ErrLoopStopped
 	}
+	liveTrays.mu.Lock()
+	if liveTrays.set == nil {
+		liveTrays.set = map[*Tray]struct{}{}
+	}
+	liveTrays.set[t] = struct{}{}
+	liveTrays.mu.Unlock()
 	return t, nil
 }
 
@@ -142,6 +189,9 @@ func (t *Tray) Bounds() etch.Rectangle {
 
 // Destroy removes the tray icon.
 func (t *Tray) Destroy() {
+	liveTrays.mu.Lock()
+	delete(liveTrays.set, t)
+	liveTrays.mu.Unlock()
 	host.OnMain(func() {
 		if t.native != nil {
 			t.native.Destroy()

@@ -88,10 +88,14 @@ func editRoleCommand(role MenuRole) string {
 	}
 }
 
+// roleSpeechMenu is an internal role for macOS's Edit -> Speech submenu so
+// relabelMenus updates its label on runtime locale switches.
+const roleSpeechMenu MenuRole = "speechMenu"
+
 var macOnlyRoles = map[MenuRole]bool{
 	RoleAbout: true, RoleHide: true, RoleHideOthers: true, RoleUnhide: true, RoleFront: true,
 	RoleServices: true, RoleStartSpeaking: true, RoleStopSpeaking: true, RoleAppMenu: true,
-	RolePasteAndMatchStyle: true, RoleWindow: true, RoleHelp: true,
+	RolePasteAndMatchStyle: true, RoleWindow: true, RoleHelp: true, roleSpeechMenu: true,
 }
 
 func menuAppName() string {
@@ -174,6 +178,8 @@ func roleDefaults(r MenuRole) (label, accel string) {
 		return tx.MenuEdit(), ""
 	case RoleViewMenu:
 		return tx.MenuView(), ""
+	case roleSpeechMenu:
+		return tx.MenuSpeech(), ""
 	}
 	return string(r), ""
 }
@@ -216,7 +222,7 @@ func roleSubmenu(r MenuRole) []*MenuItem {
 				&MenuItem{Role: RoleDelete},
 				&MenuItem{Role: RoleSelectAll},
 				Separator(),
-				&MenuItem{Label: menuMessages().MenuSpeech(), Submenu: []*MenuItem{
+				&MenuItem{Role: roleSpeechMenu, Submenu: []*MenuItem{
 					{Role: RoleStartSpeaking},
 					{Role: RoleStopSpeaking},
 				}},

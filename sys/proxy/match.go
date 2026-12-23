@@ -135,7 +135,18 @@ func matchRule(raw, targetScheme, targetHost, targetPort string, targetIP netip.
 // shorthand IPv4 prefixes such as "169.254/16" or "10/8".
 func parseCIDRRule(s string) (netip.Prefix, bool) {
 	if p, err := netip.ParsePrefix(s); err == nil {
-		return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()), true
+		if p.Addr().Is4In6() {
+			if p.Bits() >= 96 {
+				unmapped := netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+				return unmapped, unmapped.IsValid()
+			}
+			// A prefix shorter than /96 on an IPv4-mapped IPv6 address covers
+			// the entire ::ffff:0:0/96 IPv4 space if it contains ::ffff:0.0.0.0.
+			if p.Contains(netip.MustParseAddr("::ffff:0.0.0.0")) {
+				return netip.PrefixFrom(netip.AddrFrom4([4]byte{}), 0), true
+			}
+		}
+		return p, p.IsValid()
 	}
 	ipPart, bitsPart, ok := strings.Cut(s, "/")
 	if !ok || strings.Contains(ipPart, ":") {

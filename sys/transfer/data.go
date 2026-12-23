@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -298,11 +299,11 @@ func (d Data) Files() ([]string, error) {
 	var paths []string
 	for _, raw := range urls {
 		u, err := url.Parse(raw)
-		if err != nil || u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") || strings.ContainsRune(u.Path, 0) {
+		if err != nil || u.Scheme != "file" || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) || strings.ContainsRune(u.Path, 0) {
 			continue
 		}
 		p := u.Path
-		if len(p) > 3 && p[0] == '/' && p[2] == ':' {
+		if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && isASCIIAlpha(p[1]) && p[2] == ':' && (len(p) == 3 || p[3] == '/') {
 			p = p[1:]
 		}
 		p = filepath.FromSlash(p)
@@ -311,4 +312,8 @@ func (d Data) Files() ([]string, error) {
 		}
 	}
 	return paths, nil
+}
+
+func isASCIIAlpha(b byte) bool {
+	return ('A' <= b && b <= 'Z') || ('a' <= b && b <= 'z')
 }

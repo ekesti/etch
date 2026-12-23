@@ -355,13 +355,17 @@ func WindowMenu(w *etch.Window) *Menu {
 //		{Role: menu.RoleEditMenu},
 //	})
 func NewMenu(items []*MenuItem) *Menu {
+	var recentEntries []host.MenuEntry
+	if itemsNeedRecentEntries(items) && host.RecentMenuEntries != nil {
+		recentEntries = host.RecentMenuEntries()
+	}
 	m := &Menu{}
 	menuMu.Lock()
 	for _, it := range items {
 		if it == nil {
 			continue
 		}
-		m.items = append(m.items, prepareItem(it, m))
+		m.items = append(m.items, prepareItemWithRecent(it, m, recentEntries))
 	}
 	menuMu.Unlock()
 	return m
@@ -382,13 +386,17 @@ func (m *Menu) Append(items ...*MenuItem) {
 	if m == nil {
 		return
 	}
+	var recentEntries []host.MenuEntry
+	if itemsNeedRecentEntries(items) && host.RecentMenuEntries != nil {
+		recentEntries = host.RecentMenuEntries()
+	}
 	menuMu.Lock()
 	added := false
 	for _, it := range items {
 		if it == nil {
 			continue
 		}
-		m.items = append(m.items, prepareItem(it, m))
+		m.items = append(m.items, prepareItemWithRecent(it, m, recentEntries))
 		added = true
 	}
 	menuMu.Unlock()
@@ -402,9 +410,13 @@ func (m *Menu) Insert(pos int, item *MenuItem) {
 	if m == nil || item == nil {
 		return
 	}
+	var recentEntries []host.MenuEntry
+	if itemsNeedRecentEntries([]*MenuItem{item}) && host.RecentMenuEntries != nil {
+		recentEntries = host.RecentMenuEntries()
+	}
 	menuMu.Lock()
 	pos = min(max(pos, 0), len(m.items))
-	m.items = append(m.items[:pos], append([]*MenuItem{prepareItem(item, m)}, m.items[pos:]...)...)
+	m.items = append(m.items[:pos], append([]*MenuItem{prepareItemWithRecent(item, m, recentEntries)}, m.items[pos:]...)...)
 	menuMu.Unlock()
 	m.refresh()
 }
@@ -429,10 +441,11 @@ func (m *Menu) remove(ids []string) {
 	}
 }
 
-// refresh re-installs the menus in use after m's items changed.
+// refresh re-installs the menus in use after m's items changed without
+// re-statting recent documents on every unrelated menu mutation.
 func (m *Menu) refresh() {
 	if !m.transient {
-		refreshMenus()
+		reinstallMenus()
 	}
 }
 
@@ -704,8 +717,27 @@ func (it *MenuItem) uncheckRadioSiblings() {
 	}
 }
 
+func itemsNeedRecentEntries(items []*MenuItem) bool {
+	for _, it := range items {
+		if it == nil {
+			continue
+		}
+		if it.Role == RoleOpenRecent && it.Submenu == nil {
+			return true
+		}
+		if len(it.Submenu) > 0 && itemsNeedRecentEntries(it.Submenu) {
+			return true
+		}
+	}
+	return false
+}
+
 // prepareItem registers an item and expands its role. menuMu must be held.
 func prepareItem(it *MenuItem, parent *Menu) *MenuItem {
+	return prepareItemWithRecent(it, parent, nil)
+}
+
+func prepareItemWithRecent(it *MenuItem, parent *Menu, recentEntries []host.MenuEntry) *MenuItem {
 	it.parent = parent
 	if it.uid == 0 {
 		if menuItems.byID == nil {
@@ -731,7 +763,11 @@ func prepareItem(it *MenuItem, parent *Menu) *MenuItem {
 			it.Accelerator = accel
 		}
 		if it.Submenu == nil {
-			it.Submenu = roleSubmenu(it.Role)
+			if it.Role == RoleOpenRecent {
+				it.Submenu = menuItemsFromEntries(recentEntries)
+			} else {
+				it.Submenu = roleSubmenu(it.Role)
+			}
 		}
 		if runtime.GOOS != "darwin" && macOnlyRoles[it.Role] {
 			it.Hidden = true
@@ -749,7 +785,7 @@ func prepareItem(it *MenuItem, parent *Menu) *MenuItem {
 			if child == nil {
 				continue
 			}
-			sub.items = append(sub.items, prepareItem(child, sub))
+			sub.items = append(sub.items, prepareItemWithRecent(child, sub, recentEntries))
 		}
 		it.sub = sub
 	}

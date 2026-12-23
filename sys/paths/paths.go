@@ -140,8 +140,18 @@ func defaultPath(name Name) (path string, create bool, err error) {
 		if err != nil {
 			return "", false, err
 		}
-		wd, err := os.Getwd()
-		return resourcesDir(exe, wd), false, err
+		realExe := exe
+		if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
+			realExe = resolved
+		}
+		var wd string
+		if goBuildTemp(filepath.Dir(realExe)) {
+			wd, err = os.Getwd()
+			if err != nil {
+				return "", false, err
+			}
+		}
+		return resourcesDir(realExe, wd), false, nil
 	case Exe:
 		exe, err := os.Executable()
 		return exe, false, err
