@@ -26,12 +26,18 @@ func (s *System) IntrinsicWidths(p Params) (minW, maxW float32) {
 		return maxW, maxW
 	}
 
-	indent := max(p.Indent, 0)
+	indent := posFloat32(p.Indent)
+	pads := padded(p.Spans)
 	firstSegLine0 := true
 	for li := range l.Lines {
 		line := &l.Lines[li]
 		var wordW float32
+		wordSpan := -1
 		flushWord := func() {
+			if pads && wordSpan >= 0 {
+				wordW += padEnd(p.Spans, wordSpan)
+				wordSpan = -1
+			}
 			if li == 0 && firstSegLine0 && indent > 0 {
 				wordW += indent
 				firstSegLine0 = false
@@ -41,23 +47,35 @@ func (s *System) IntrinsicWidths(p Params) (minW, maxW float32) {
 			}
 			wordW = 0
 		}
-		for gi := range line.Glyphs {
+		ng := len(line.Glyphs)
+		for step := range ng {
+			gi := step
+			if line.RTL {
+				// Traverse from the logical start (visual right) on RTL lines so
+				// line-0 Indent attaches to the logical first word (TXTCORE-14).
+				gi = ng - 1 - step
+			}
 			g := &line.Glyphs[gi]
 			adv := g.Advance
 			if math.IsNaN(float64(adv)) || adv < 0 {
 				adv = 0
 			}
+			c := line.GlyphCluster(*g)
 			if g.Object {
 				flushWord()
 				wordW = adv
+				if pads && c >= 0 {
+					j := spanIndex(p.Spans, c)
+					wordW += padBegin(p.Spans, j) + padEnd(p.Spans, j)
+				}
 				flushWord()
 				continue
 			}
 			var r rune
-			if c := line.GlyphCluster(*g); c >= 0 && c < len(l.Runes) {
+			if c >= 0 && c < len(l.Runes) {
 				r = l.Runes[c]
 			}
-			if unicode.IsSpace(r) {
+			if hangs(r) && r != '\u202f' && r != '\u2007' {
 				flushWord()
 				if li == 0 && firstSegLine0 {
 					firstSegLine0 = false
@@ -67,8 +85,21 @@ func (s *System) IntrinsicWidths(p Params) (minW, maxW float32) {
 			if StandsAlone(r) && g.Runes <= 1 {
 				flushWord()
 				wordW = adv
+				if pads && c >= 0 {
+					j := spanIndex(p.Spans, c)
+					wordW += padBegin(p.Spans, j) + padEnd(p.Spans, j)
+				}
 				flushWord()
 				continue
+			}
+			if pads && c >= 0 {
+				if j := spanIndex(p.Spans, c); j != wordSpan {
+					if wordSpan >= 0 {
+						wordW += padEnd(p.Spans, wordSpan)
+					}
+					wordW += padBegin(p.Spans, j)
+					wordSpan = j
+				}
 			}
 			wordW += adv
 		}
@@ -169,7 +200,11 @@ func metricsOf(f *Font, style Style) lineMetrics {
 func isRTL(para []rune, neutral bool) bool {
 	for _, r := range para {
 		switch {
-		case unicode.In(r, unicode.Hebrew, unicode.Arabic, unicode.Syriac, unicode.Thaana, unicode.Nko, unicode.Samaritan, unicode.Mandaic, unicode.Adlam):
+		case r == '\u200f', r == '\u061c': // RLM, ALM
+			return true
+		case r == '\u200e': // LRM
+			return false
+		case unicode.IsLetter(r) && unicode.In(r, unicode.Hebrew, unicode.Arabic, unicode.Syriac, unicode.Thaana, unicode.Nko, unicode.Samaritan, unicode.Mandaic, unicode.Adlam):
 			return true
 		case unicode.IsLetter(r):
 			return false

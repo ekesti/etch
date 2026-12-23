@@ -40,12 +40,13 @@ const (
 	pangoGlyphEmpty  = 0x0FFFFFFF
 	pangoGlyphUnknow = 0x10000000
 
-	pangoWrapWord     = 0
-	pangoWrapWordChar = 2
-	pangoStyleNormal  = 0
-	pangoStyleItalic  = 2
-	pangoDirLTR       = 0
-	pangoDirRTL       = 1
+	pangoWrapWord      = 0
+	pangoWrapWordChar  = 2
+	pangoStyleNormal   = 0
+	pangoStyleItalic   = 2
+	pangoStretchNormal = 4
+	pangoDirLTR        = 0
+	pangoDirRTL        = 1
 
 	cairoFormatARGB32          = 0
 	cairoAntialiasDefault      = 0
@@ -154,6 +155,8 @@ var pangoLib struct {
 	descGetFamily             func(desc uintptr) *byte
 	descGetWeight             func(desc uintptr) int32
 	descGetStyle              func(desc uintptr) int32
+	descGetStretch            func(desc uintptr) int32
+	descGetVariations         func(desc uintptr) *byte // Pango 1.42
 	layoutNew                 func(context uintptr) uintptr
 	tabArrayNew               func(size, pixels int32) uintptr
 	tabArraySetTab            func(tabs uintptr, index, align, location int32)
@@ -173,10 +176,11 @@ var pangoLib struct {
 	languageGetDefault        func() uintptr
 	fontMapConfigChanged      func(fontMap uintptr)
 	fontMapSetConfig          func(fontMap, fcConfig uintptr)
-	cairoFontOptionsCreate    func() uintptr
-	cairoFontOptionsDestroy   func(options uintptr)
-	cairoFontOptionsAntialias func(options uintptr, antialias int32)
-	cairoFontOptionsHintMets  func(options uintptr, hint int32)
+	cairoFontOptionsCreate       func() uintptr
+	cairoFontOptionsDestroy      func(options uintptr)
+	cairoFontOptionsAntialias    func(options uintptr, antialias int32)
+	cairoFontOptionsGetAntialias func(options uintptr) int32
+	cairoFontOptionsHintMets     func(options uintptr, hint int32)
 	cairoFontOptionsHintStyle func(options uintptr, style int32)
 	cairoFontOptionsSubpixel  func(options uintptr, order int32)
 	cairoScaledFontFace       func(font uintptr) uintptr
@@ -363,6 +367,7 @@ func loadPango() error {
 	bind(cairo, &l.cairoFontOptionsCreate, "cairo_font_options_create")
 	bind(cairo, &l.cairoFontOptionsDestroy, "cairo_font_options_destroy")
 	bind(cairo, &l.cairoFontOptionsAntialias, "cairo_font_options_set_antialias")
+	bind(cairo, &l.cairoFontOptionsGetAntialias, "cairo_font_options_get_antialias")
 	bind(cairo, &l.cairoFontOptionsHintMets, "cairo_font_options_set_hint_metrics")
 	bind(cairo, &l.cairoFontOptionsHintStyle, "cairo_font_options_set_hint_style")
 	bind(cairo, &l.cairoFontOptionsSubpixel, "cairo_font_options_set_subpixel_order")
@@ -399,6 +404,8 @@ func loadPango() error {
 	bind(pango, &l.descGetFamily, "pango_font_description_get_family")
 	bind(pango, &l.descGetWeight, "pango_font_description_get_weight")
 	bind(pango, &l.descGetStyle, "pango_font_description_get_style")
+	bind(pango, &l.descGetStretch, "pango_font_description_get_stretch")
+	bind(pango, &l.descGetVariations, "pango_font_description_get_variations")
 	bind(cairo, &l.cairoScaledFontTextExtent, "cairo_scaled_font_text_extents")
 	if hb, err := open("libharfbuzz.so.0"); err == nil {
 		bind(hb, &l.hbNominalGlyph, "hb_font_get_nominal_glyph")
@@ -567,10 +574,14 @@ func (e *pangoEngine) setFontRendering(r FontRendering) {
 		e.subpixels = 0
 	}
 	e.applyOptions()
+	e.resetScratchCr()
+	clear(e.inkCache[:])
 	for _, sf := range e.scaled {
 		pangoLib.cairoScaledFontDestroy(sf)
 	}
 	clear(e.scaled)
+	clear(e.fonts)
+	e.dropScratch()
 }
 
 // applyOptions gives the context the desktop's antialiasing, hint style

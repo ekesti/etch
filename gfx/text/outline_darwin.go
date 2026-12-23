@@ -19,7 +19,7 @@ var (
 )
 
 func glyphPath(f *Font, id uint32) []PathSeg {
-	if f == nil || f.native == 0 {
+	if f == nil || f.native == 0 || f.Size <= 0 || f.isColor() || id > 0xFFFF {
 		return nil
 	}
 	defer runtime.KeepAlive(f)

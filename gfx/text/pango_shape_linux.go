@@ -337,8 +337,19 @@ func (e *pangoEngine) attributes(style Style, spans []Span, text []rune, kept []
 		}
 		return l.attrLetterSpacingNew(int32(math.Round(float64(v) * pangoScale)))
 	}
+	spanOverridesFeatures := false
+	if style.Features != "" {
+		for _, sp := range spans {
+			if sp.Features != "" {
+				spanOverridesFeatures = true
+				break
+			}
+		}
+	}
 	add(spacing(style.LetterSpacing, false), 0, 0)
-	add(features(style.Features), 0, 0)
+	if !spanOverridesFeatures {
+		add(features(style.Features), 0, 0)
+	}
 	if style.Lang != "" {
 		add(l.attrLanguageNew(e.language(style.Lang)), 0, 0)
 	}
@@ -377,7 +388,11 @@ func (e *pangoEngine) attributes(style Style, spans []Span, text []rune, kept []
 			add(l.attrStyleNew(pangoStyleNormal), b0, b1)
 		}
 		add(spacing(sp.LetterSpacing, sp.SpacingSet), b0, b1)
-		add(features(sp.Features), b0, b1)
+		if sp.Features != "" {
+			add(features(sp.Features), b0, b1)
+		} else if spanOverridesFeatures {
+			add(features(style.Features), b0, b1)
+		}
 		if sp.ObjectWidth > 0 {
 			// Each rune an inline object: a shape of its size standing on
 			// the baseline, its descent below it, in its own attribute.
@@ -387,6 +402,9 @@ func (e *pangoEngine) attributes(style Style, spans []Span, text []rune, kept []
 				add(l.attrShapeNew(&box, &box), at[k], at[k+1])
 			}
 		}
+	}
+	if spanOverridesFeatures && from < len(text) {
+		add(features(style.Features), at[from], at[len(text)])
 	}
 	// The runs in other languages, over the whole text's: an attribute
 	// added later over a range wins.

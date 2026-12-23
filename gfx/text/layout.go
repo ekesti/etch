@@ -1,6 +1,7 @@
 package text
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -52,10 +53,65 @@ func (s Style) weight() int {
 
 // FontSize returns the size in DIPs.
 func (s Style) FontSize() float32 {
-	if s.Size <= 0 {
+	if !(s.Size > 0) || math.IsInf(float64(s.Size), 0) {
 		return 14
 	}
 	return s.Size
+}
+
+func cleanFloat32(v float32) float32 {
+	if v == 0 || math.IsNaN(float64(v)) {
+		return 0
+	}
+	return v
+}
+
+func posFloat32(v float32) float32 {
+	if !(v > 0) {
+		return 0
+	}
+	return v
+}
+
+func spanNeedsSanitize(sp Span) bool {
+	bad := func(v float32) bool {
+		return math.IsNaN(float64(v)) || (v == 0 && math.Signbit(float64(v)))
+	}
+	return bad(sp.Size) || bad(sp.LetterSpacing) ||
+		bad(sp.ObjectWidth) || bad(sp.ObjectHeight) || bad(sp.ObjectDescent) ||
+		bad(sp.BaselineShift) || bad(sp.PaddingX) || bad(sp.PaddingStart)
+}
+
+// sanitizeParams canonicalizes NaN and -0.0 float fields to +0.0 so layoutKey
+// map lookups and deletes never strand undeletable NaN entries in s.layouts
+// (TXTCORE-12) and hashParams stays strictly consistent with Params.Equal.
+func sanitizeParams(p Params) Params {
+	p.Width = cleanFloat32(p.Width)
+	p.Indent = cleanFloat32(p.Indent)
+	p.Style.Size = cleanFloat32(p.Style.Size)
+	p.Style.LineHeight = cleanFloat32(p.Style.LineHeight)
+	p.Style.LetterSpacing = cleanFloat32(p.Style.LetterSpacing)
+	p.Style.TabSize = cleanFloat32(p.Style.TabSize)
+	p.Style.tabStop = cleanFloat32(p.Style.tabStop)
+	for i := range p.Spans {
+		if spanNeedsSanitize(p.Spans[i]) {
+			spans := slices.Clone(p.Spans)
+			for j := i; j < len(spans); j++ {
+				sp := &spans[j]
+				sp.Size = cleanFloat32(sp.Size)
+				sp.LetterSpacing = cleanFloat32(sp.LetterSpacing)
+				sp.ObjectWidth = cleanFloat32(sp.ObjectWidth)
+				sp.ObjectHeight = cleanFloat32(sp.ObjectHeight)
+				sp.ObjectDescent = cleanFloat32(sp.ObjectDescent)
+				sp.BaselineShift = cleanFloat32(sp.BaselineShift)
+				sp.PaddingX = cleanFloat32(sp.PaddingX)
+				sp.PaddingStart = cleanFloat32(sp.PaddingStart)
+			}
+			p.Spans = spans
+			break
+		}
+	}
+	return p
 }
 
 // Align is the horizontal alignment of the lines of a layout.
@@ -367,6 +423,7 @@ func (s *System) Measure(p Params) (width, height, baseline float32, singleLine 
 	if s == nil || s.closed.Load() {
 		return 0, 0, 0, true
 	}
+	p = sanitizeParams(p)
 	s.mu.Lock()
 	if s.closed.Load() {
 		s.mu.Unlock()
@@ -450,6 +507,7 @@ func (s *System) LayoutFrom(l *Layout, p Params) *Layout {
 	if s == nil || s.closed.Load() {
 		return nil
 	}
+	p = sanitizeParams(p)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed.Load() {
@@ -769,6 +827,7 @@ func (s *System) Shape(p Params) *Layout {
 	if s == nil || s.closed.Load() {
 		return nil
 	}
+	p = sanitizeParams(p)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed.Load() {

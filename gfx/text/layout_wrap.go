@@ -48,7 +48,7 @@ func (s *System) layout(p Params) *cached {
 		}
 		start = end + 1
 	}
-	indent := max(p.Indent, 0)
+	indent := posFloat32(p.Indent)
 	for i, line := range l.Lines {
 		if i == 0 {
 			line.Width += indent
@@ -202,10 +202,10 @@ func (s *System) paragraph(out []Line, p Params, spans []Span, runes []rune, sta
 	var shaped []shapedLine
 	indent := float32(0)
 	if start == 0 {
-		indent = max(p.Indent, 0)
+		indent = posFloat32(p.Indent)
 	}
 	if len(text) > 0 {
-		width := max(p.Width, 0)
+		width := posFloat32(p.Width)
 		if p.NoWrap {
 			width = 0
 		}

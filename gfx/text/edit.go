@@ -174,7 +174,7 @@ func (l *Layout) AppendSelection(dst []Rect, start, end int, on bool) []Rect {
 			if r.W <= 0 {
 				continue
 			}
-			if n := len(out); n > len(dst) && out[n-1].Y == r.Y && out[n-1].X+out[n-1].W >= r.X-0.01 {
+			if n := len(out); n > len(dst) && out[n-1].Y == r.Y && out[n-1].X <= r.X+0.01 && out[n-1].X+out[n-1].W >= r.X-0.01 {
 				out[n-1].W = max(out[n-1].X+out[n-1].W, r.X+r.W) - out[n-1].X
 			} else {
 				out = append(out, r)
@@ -196,13 +196,14 @@ func (l *Layout) AppendLineRangeRects(dst []Rect, li, start, end int) []Rect {
 	if line.Start >= end || line.End < start {
 		return dst
 	}
+	base := len(dst)
 	var buf [16]Rect
 	pieces := l.appendLineVisualPieces(buf[:0], li, start, end, false)
 	for _, r := range pieces {
 		if r.W <= 0 {
 			continue
 		}
-		if n := len(dst); n > 0 && dst[n-1].Y == r.Y && dst[n-1].X+dst[n-1].W >= r.X-0.01 {
+		if n := len(dst); n > base && dst[n-1].Y == r.Y && dst[n-1].X <= r.X+0.01 && dst[n-1].X+dst[n-1].W >= r.X-0.01 {
 			dst[n-1].W = max(dst[n-1].X+dst[n-1].W, r.X+r.W) - dst[n-1].X
 		} else {
 			dst = append(dst, r)
@@ -346,6 +347,7 @@ func (b *Boundaries) PrevGrapheme(i int) int {
 // Each ideograph and kana is a word (see WordBoundary).
 func (b *Boundaries) NextWord(i int) int {
 	n := len(b.runes)
+	i = max(0, min(i, n))
 	for i < n && !IsWordRune(b.runes[i]) {
 		i++
 	}
@@ -360,6 +362,7 @@ func (b *Boundaries) NextWord(i int) int {
 
 // PrevWord returns the start of the word before i.
 func (b *Boundaries) PrevWord(i int) int {
+	i = max(0, min(i, len(b.runes)))
 	for i > 0 && !IsWordRune(b.runes[i-1]) {
 		i--
 	}
@@ -379,7 +382,7 @@ func (b *Boundaries) WordAt(i int) (start, end int) {
 	if n == 0 {
 		return 0, 0
 	}
-	i = min(i, n-1)
+	i = max(0, min(i, n-1))
 	start, end = i, i
 	for start > 0 && b.runes[start-1] != '\n' && !WordBoundary(b.runes[start-1], b.runes[start]) {
 		start--

@@ -76,6 +76,10 @@ func init() {
 		_c0_f := c0rt.Frame{Fn: uintptr(ctSym.attributedSet), GP: [8]uintptr{attributed, uintptr(c0rt.ReadU64(unsafe.Pointer(&r), 0, 8)), uintptr(c0rt.ReadU64(unsafe.Pointer(&r), 8, 8)), name, value}}
 		_c0_f.Exec()
 	}
+	cfAttributedRemove = func(attributed uintptr, r cfRange, name uintptr) {
+		_c0_f := c0rt.Frame{Fn: uintptr(ctSym.attributedRemove), GP: [8]uintptr{attributed, uintptr(c0rt.ReadU64(unsafe.Pointer(&r), 0, 8)), uintptr(c0rt.ReadU64(unsafe.Pointer(&r), 8, 8)), name}}
+		_c0_f.Exec()
+	}
 	cfDataCreate = func(alloc uintptr, bytes *byte, n int) uintptr {
 		_c0_r := c0rt.GP3(uintptr(ctSym.dataCreate), alloc, uintptr(unsafe.Pointer(bytes)), uintptr(n))
 		runtime.KeepAlive(bytes)
@@ -104,6 +108,7 @@ func init() {
 		runtime.KeepAlive(matrix)
 		return _c0_gr
 	}
+	ctFontCopyDescriptor = func(font uintptr) uintptr { return c0rt.GP1(uintptr(ctSym.fontCopyDescriptor), font) }
 	ctDescriptorWithAttrs = func(attrs uintptr) uintptr { return c0rt.GP1(uintptr(ctSym.descriptorWithAttrs), attrs) }
 	ctDescriptorMatching = func(desc uintptr, mandatory uintptr) uintptr {
 		return c0rt.GP2(uintptr(ctSym.descriptorMatching), desc, mandatory)

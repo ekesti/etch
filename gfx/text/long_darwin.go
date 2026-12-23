@@ -129,7 +129,11 @@ func sameSpansFrom(a, b []Span, na, nb int, fromEnd bool) int {
 		if sa != sb {
 			return d
 		}
-		d += max(min(la, lb), 1)
+		step := max(min(la, lb), 1)
+		d += step
+		if (sa.PaddingX > 0 || sa.PaddingStart > 0) && la != lb {
+			return min(d, n)
+		}
 	}
 	return n
 }

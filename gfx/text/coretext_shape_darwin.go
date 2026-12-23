@@ -68,10 +68,14 @@ func (e *coreText) styleSpans(attributed uintptr, style Style, spans []Span, tex
 			cfAttributedSet(styled, r, ct.trackingName, tracking)
 			cfRelease(tracking)
 		}
-		if noKerning(sp.Features) && ct.kernName != 0 {
-			zero := cfFloat(0)
-			cfAttributedSet(styled, r, ct.kernName, zero)
-			cfRelease(zero)
+		if sp.Features != "" && ct.kernName != 0 {
+			if noKerning(sp.Features) {
+				zero := cfFloat(0)
+				cfAttributedSet(styled, r, ct.kernName, zero)
+				cfRelease(zero)
+			} else if noKerning(style.Features) && ctSym.attributedRemove != 0 {
+				cfAttributedRemove(styled, r, ct.kernName)
+			}
 		}
 		if s.Lang != style.Lang && s.Lang != "" && ct.languageName != 0 {
 			tag := cfString(s.Lang)

@@ -627,3 +627,66 @@ func TestPangoEagerColorFontDetection(t *testing.T) {
 		t.Fatal("ef.Color() reverted to false after monochrome/empty glyph")
 	}
 }
+
+// TXTPLAT-11 / TXTPLAT-14: verify pangoEngine.positions returns (4, true) for
+// antialiased non-color glyphs below 48px and (1, true) for aliased, full-hint,
+// color, and >=48px glyphs; and verify setFontRendering clears e.fonts,
+// e.inkCache, e.scaled, and e.scratchCr.
+func TestPangoPositionsAndSetFontRenderingInvalidation(t *testing.T) {
+	t.Parallel()
+	e, err := newPango()
+	if err != nil {
+		t.Skip(err)
+	}
+	defer e.close()
+
+	monoSmall := &Font{Size: 14, colorState: fontColorMono}
+	monoLarge := &Font{Size: 48, colorState: fontColorMono}
+	colorSmall := &Font{Size: 16, colorState: fontColorEmoji}
+
+	e.setFontRendering(FontRendering{Antialias: AntialiasGray, Hinting: HintingSlight})
+	if n, round := e.positions(monoSmall, 1, false); n != 4 || !round {
+		t.Fatalf("positions(14px gray slight) = (%d, %v), want (4, true)", n, round)
+	}
+	if n, round := e.positions(monoSmall, 4, false); n != 1 || !round {
+		t.Fatalf("positions(14px*4=56px) = (%d, %v), want (1, true)", n, round)
+	}
+	if n, round := e.positions(monoLarge, 1, false); n != 1 || !round {
+		t.Fatalf("positions(48px) = (%d, %v), want (1, true)", n, round)
+	}
+	if n, round := e.positions(colorSmall, 1, false); n != 1 || !round {
+		t.Fatalf("positions(color) = (%d, %v), want (1, true)", n, round)
+	}
+
+	e.setFontRendering(FontRendering{Antialias: AntialiasNone, Hinting: HintingSlight})
+	if n, round := e.positions(monoSmall, 1, false); n != 1 || !round {
+		t.Fatalf("positions(aliased) = (%d, %v), want (1, true)", n, round)
+	}
+
+	e.setFontRendering(FontRendering{Antialias: AntialiasGray, Hinting: HintingFull})
+	if n, round := e.positions(monoSmall, 1, false); n != 1 || !round {
+		t.Fatalf("positions(full hinting) = (%d, %v), want (1, true)", n, round)
+	}
+
+	// Populate e.fonts, e.scaled, e.inkCache, e.scratchCr, then verify setFontRendering clears them.
+	lines := e.shape([]rune("Hello"), Style{Size: 16}, nil, 0, false, false)
+	if len(lines) == 0 || len(lines[0].runs) == 0 || len(lines[0].runs[0].glyphs) == 0 {
+		t.Fatal("missing shaped glyphs")
+	}
+	f := lines[0].runs[0].font
+	gid := lines[0].runs[0].glyphs[0].ID
+	_, _, _ = e.ink(f, gid)
+	_ = e.glyph(f, gid, 1, 0, 0, false)
+	if len(e.fonts) == 0 || len(e.scaled) == 0 {
+		t.Fatalf("expected populated caches before setFontRendering: fonts=%d scaled=%d", len(e.fonts), len(e.scaled))
+	}
+	e.setFontRendering(FontRendering{Antialias: AntialiasGray, Hinting: HintingNone})
+	if len(e.fonts) != 0 || len(e.scaled) != 0 || e.scratchCr != 0 {
+		t.Fatalf("setFontRendering left stale caches: fonts=%d scaled=%d scratchCr=%#x", len(e.fonts), len(e.scaled), e.scratchCr)
+	}
+	for i, ce := range e.inkCache {
+		if ce.font != 0 {
+			t.Fatalf("setFontRendering left stale inkCache[%d]: %+v", i, ce)
+		}
+	}
+}

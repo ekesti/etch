@@ -57,8 +57,9 @@ type shapeCacheFont struct {
 }
 
 type segSpan struct {
-	start int
-	end   int
+	start     int
+	end       int
+	coalesced bool
 }
 
 type segLinePlan struct {
@@ -109,9 +110,11 @@ func appendBreakSegments(dst []segSpan, text []rune, it func(yield func(start, e
 			prevLast := text[prev.end-1]
 			curFirst := text[start]
 			// Coalesce adjacent non-space, non-CJK sub-segments (e.g. hyphenated compounds)
-			// so intra-word kerning matches full-line shaping cleanly.
+			// so intra-word kerning matches full-line shaping cleanly; mark coalesced so
+			// wrapping across such a segment delegates to CoreText (TXTCORE-16).
 			if prevLast != ' ' && (!isBreakableScriptRune(prevLast) || !isBreakableScriptRune(curFirst)) {
 				prev.end = end
+				prev.coalesced = true
 				return
 			}
 		}
@@ -131,15 +134,24 @@ func canSegmentShapeCacheHeader(text []rune, style Style, spans []Span, width fl
 
 func canSegmentShapeCacheRunes(text []rune) bool {
 	for _, r := range text {
-		// Delegate control chars, tabs, combining/Bidi formatting, and contextual CJK punctuation
-		// squeezing (palt/chws) to the full system shaper.
+		// Delegate control chars, tabs, combining/Bidi formatting, non-ASCII
+		// spaces, dictionary-broken SE Asian scripts, and contextual CJK
+		// punctuation squeezing (palt/chws) to the full system shaper.
 		if r < 0x80 {
 			if r < 0x20 {
 				return false
 			}
 			continue
 		}
-		if isCJKPunct(r) || unicode.In(r, unicode.Cf, unicode.Bidi_Control) {
+		if unicode.IsSpace(r) || isCJKPunct(r) || unicode.In(r, unicode.Cf, unicode.Bidi_Control) {
+			return false
+		}
+		switch {
+		case r >= 0x0E00 && r <= 0x0EFF, // Thai, Lao
+			r >= 0x1000 && r <= 0x109F, // Myanmar
+			r >= 0x1780 && r <= 0x17FF, // Khmer
+			r >= 0xA9E0 && r <= 0xA9FF, // Myanmar Extended-B
+			r >= 0xAA60 && r <= 0xAADF: // Myanmar Extended-A, Tai Viet
 			return false
 		}
 	}

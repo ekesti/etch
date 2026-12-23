@@ -3,6 +3,7 @@
 package text
 
 import (
+	"fmt"
 	"math"
 	"testing"
 )
@@ -126,6 +127,66 @@ func TestShapeCacheZeroAllocSteadyReflow(t *testing.T) {
 		})
 		if allocs != 0 {
 			t.Fatalf("%s steady reflow allocs = %.1f, want 0", tc.name, allocs)
+		}
+	}
+}
+
+// TXTCORE-16 / TXTPLAT-16: after segCache warms past wrapCheckedFirst, wrapping
+// across coalesced break points (hyphens, slashes, CJK-Latin) or non-ASCII
+// spaces / Thai must still match CoreText exactly without setting disagreed.
+func TestShapeCacheCoalescedWrapAndNonASCIISpacesPostWarmupParity(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.closeEngine()
+	ref := New()
+	defer ref.closeEngine()
+
+	style := Style{Size: 14}
+	_ = ref.Layout(Params{Text: "warmup", Style: style})
+	if ct, ok := ref.eng.(*coreText); ok {
+		font := ct.ctFont(style)
+		ct.simpleRuns[numberKey{font, false}] = &simpleRunFont{disagreed: true}
+		ct.segCache.fonts = map[shapeCacheFontKey]*shapeCacheFont{{font: font}: {disagreed: true}}
+	}
+
+	// Warm segCache beyond wrapCheckedFirst with plain space-separated prose so
+	// verification is skipped on subsequent paragraphs #17..#255.
+	for i := range wrapCheckedFirst + 4 {
+		_ = s.Layout(Params{
+			Text:  fmt.Sprintf("Warmup paragraph %d with plain ASCII words separated by ordinary spaces for cache priming.", i),
+			Style: style,
+			Width: 150,
+		})
+	}
+
+	cases := []struct {
+		name  string
+		text  string
+		width float32
+	}{
+		{"hyphen_wrap", "alpha well-known-hyphenated-identifier omega", 110},
+		{"slash_url_wrap", "visit https://example.com/very/long/path/segment now", 125},
+		{"cjk_latin_boundary", "prefix hello日本語世界テスト suffix", 105},
+		{"en_space", "word1\u2002word2\u2002word3\u2002word4\u2002word5", 85},
+		{"thai_words", "ภาษาไทยทดสอบการตัดคำยาวมากในบรรทัดแคบ", 90},
+	}
+	for _, tc := range cases {
+		got := s.Layout(Params{Text: tc.text, Style: style, Width: tc.width})
+		want := ref.Layout(Params{Text: tc.text, Style: style, Width: tc.width})
+		if len(got.Lines) != len(want.Lines) {
+			t.Fatalf("%s: line count got=%d want=%d", tc.name, len(got.Lines), len(want.Lines))
+		}
+		for li := range got.Lines {
+			if got.Lines[li].Start != want.Lines[li].Start || got.Lines[li].End != want.Lines[li].End {
+				t.Fatalf("%s line %d: range got=%d..%d want=%d..%d",
+					tc.name, li, got.Lines[li].Start, got.Lines[li].End, want.Lines[li].Start, want.Lines[li].End)
+			}
+		}
+	}
+	if ct, ok := s.eng.(*coreText); ok {
+		font := ct.ctFont(style)
+		if f := ct.segCache.fonts[shapeCacheFontKey{font: font}]; f != nil && f.disagreed {
+			t.Fatal("segCache unexpectedly flagged disagreed on coalesced wrap cases")
 		}
 	}
 }

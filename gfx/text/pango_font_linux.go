@@ -204,7 +204,22 @@ func (e *pangoEngine) fontOf(font uintptr) *Font {
 		f.Size = float32(l.descGetSize(d)) / pangoScale
 		if l.descGetFamily != nil && l.descGetWeight != nil && l.descGetStyle != nil {
 			if fam := cString(l.descGetFamily(d)); fam != "" {
-				descName = fmt.Sprintf("%s:%d:%d", fam, l.descGetWeight(d), l.descGetStyle(d))
+				stretch := int32(pangoStretchNormal)
+				if l.descGetStretch != nil {
+					stretch = l.descGetStretch(d)
+				}
+				var vars string
+				if l.descGetVariations != nil {
+					vars = cString(l.descGetVariations(d))
+				}
+				switch {
+				case vars != "":
+					descName = fmt.Sprintf("%s:%d:%d:%d:%s", fam, l.descGetWeight(d), l.descGetStyle(d), stretch, vars)
+				case stretch != pangoStretchNormal:
+					descName = fmt.Sprintf("%s:%d:%d:%d", fam, l.descGetWeight(d), l.descGetStyle(d), stretch)
+				default:
+					descName = fmt.Sprintf("%s:%d:%d", fam, l.descGetWeight(d), l.descGetStyle(d))
+				}
 			}
 		}
 		l.descFree(d)

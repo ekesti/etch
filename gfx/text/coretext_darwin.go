@@ -59,6 +59,7 @@ const (
 
 	ctFontUIFontSystem         = 2
 	ctFontItalicTrait          = 1 << 0
+	ctFontBoldTrait            = 1 << 1
 	ctFontMonoSpaceTrait       = 1 << 10
 	ctFontColorGlyphsTrait     = 1 << 13
 	ctFontOrientationDefault   = 0
@@ -101,9 +102,9 @@ var ctSym struct {
 	stringWithCharacters, stringWithBytes, stringGetLength, stringGetCharacters             uintptr
 	dictionaryCreate, dictionaryGetValue, arrayGetCount, arrayGetValueAtIndex               uintptr
 	setCreate, arrayCreate, numberCreate, numberGetValue                                    uintptr
-	attributedString, attributedMutable, attributedSubstring, attributedSet                 uintptr
-	dataCreate, dataGetLength, dataGetBytePtr                                               uintptr
-	fontWithDescriptor, uiFontForLanguage, fontWithTraits, fontWithAttrs                    uintptr
+	attributedString, attributedMutable, attributedSubstring, attributedSet, attributedRemove uintptr
+	dataCreate, dataGetLength, dataGetBytePtr                                                 uintptr
+	fontWithDescriptor, uiFontForLanguage, fontWithTraits, fontWithAttrs, fontCopyDescriptor  uintptr
 	descriptorWithAttrs, descriptorMatching, descriptorAttribute, descriptorsFromData       uintptr
 	availableFamilyNames                                                                    uintptr
 	fontGetAscent, fontGetDescent, fontGetLeading, fontGetSize, fontGetMatrix               uintptr
@@ -163,6 +164,8 @@ var (
 	cfAttributedSubstring func(alloc, attributed uintptr, r cfRange) uintptr
 	//c0:fn ctSym.attributedSet
 	cfAttributedSet func(attributed uintptr, r cfRange, name, value uintptr)
+	//c0:fn ctSym.attributedRemove
+	cfAttributedRemove func(attributed uintptr, r cfRange, name uintptr)
 	//c0:fn ctSym.dataCreate
 	cfDataCreate func(alloc uintptr, bytes *byte, n int) uintptr
 	//c0:fn ctSym.dataGetLength
@@ -177,6 +180,8 @@ var (
 	ctFontWithTraits func(font uintptr, size float64, matrix uintptr, value, mask uint32) uintptr
 	//c0:fn ctSym.fontWithAttrs
 	ctFontWithAttrs func(font uintptr, size float64, matrix *cgAffineTransform, desc uintptr) uintptr
+	//c0:fn ctSym.fontCopyDescriptor
+	ctFontCopyDescriptor func(font uintptr) uintptr
 	//c0:fn ctSym.descriptorWithAttrs
 	ctDescriptorWithAttrs func(attrs uintptr) uintptr
 	//c0:fn ctSym.descriptorMatching
@@ -347,6 +352,7 @@ func loadCoreText() error {
 	ctSym.attributedMutable = addr(cf, "CFAttributedStringCreateMutableCopy")
 	ctSym.attributedSubstring = addr(cf, "CFAttributedStringCreateWithSubstring")
 	ctSym.attributedSet = addr(cf, "CFAttributedStringSetAttribute")
+	ctSym.attributedRemove = addr(cf, "CFAttributedStringRemoveAttribute")
 	ctSym.dataCreate = addr(cf, "CFDataCreate")
 	ctSym.dataGetLength = addr(cf, "CFDataGetLength")
 	ctSym.dataGetBytePtr = addr(cf, "CFDataGetBytePtr")
@@ -354,6 +360,7 @@ func loadCoreText() error {
 	ctSym.uiFontForLanguage = addr(text, "CTFontCreateUIFontForLanguage")
 	ctSym.fontWithTraits = addr(text, "CTFontCreateCopyWithSymbolicTraits")
 	ctSym.fontWithAttrs = addr(text, "CTFontCreateCopyWithAttributes")
+	ctSym.fontCopyDescriptor = addr(text, "CTFontCopyFontDescriptor")
 	ctSym.descriptorWithAttrs = addr(text, "CTFontDescriptorCreateWithAttributes")
 	ctSym.descriptorMatching = addr(text, "CTFontDescriptorCreateMatchingFontDescriptor")
 	ctSym.descriptorAttribute = addr(text, "CTFontDescriptorCopyAttribute")

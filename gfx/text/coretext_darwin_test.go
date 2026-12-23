@@ -957,3 +957,137 @@ func TestCoreTextCacheInvalidationAndMidCallForgetPrimary(t *testing.T) {
 		t.Fatal("long span layout triggering mid-call forgetPrimary returned 0 lines")
 	}
 }
+
+// TXTPLAT-12 / MT-16: verify macOS generic fallback families (e.g. "Custom, monospace")
+// are preserved in kCTFontCascadeListAttribute, "serif" adds Lang-ordered CJK serif
+// cascade entries keyed by Lang in e.primary, and emoji stay color (not stolen by cascade).
+func TestCoreTextGenericFallbackAndCJKSerifCascadeByLang(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.closeEngine()
+
+	// 1. Generic fallback family after a non-CJK font: "Times New Roman, monospace"
+	// and "EtchUnknownFamily, monospace" must resolve monospace cleanly.
+	monoFallback := s.Layout(Params{Text: "iiii", Style: Style{Family: "EtchUnknownFamily, monospace", Size: 18}})
+	monoWide := s.Layout(Params{Text: "mmmm", Style: Style{Family: "EtchUnknownFamily, monospace", Size: 18}})
+	if math.Abs(float64(monoFallback.Width-monoWide.Width)) > 0.5 {
+		t.Fatalf("generic fallback monospace not monospaced: iiii=%v mmmm=%v", monoFallback.Width, monoWide.Width)
+	}
+
+	// 2. "serif" CJK cascade must select CJK serif fonts and keep distinct per-Lang
+	// entries in e.primary (zh-Hans vs ja vs zh-Hant must not poison one another).
+	psFor := func(lang, sample string) string {
+		l := s.Layout(Params{Text: sample, Style: Style{Family: "serif", Size: 20, Lang: lang}})
+		if len(l.Lines) == 0 || len(l.Lines[0].Glyphs) == 0 {
+			t.Fatalf("empty layout for lang=%q sample=%q", lang, sample)
+		}
+		return l.Lines[0].Glyphs[0].Font.face.faceName
+	}
+	psHans := psFor("zh-Hans", "衬线体")
+	psJa := psFor("ja", "明朝体")
+	psHant := psFor("zh-Hant", "明體字")
+	if strings.Contains(psHans, "PingFang") || strings.Contains(psHans, "HiraginoSans") {
+		t.Errorf("zh-Hans serif fell back to sans-serif %q instead of CJK serif", psHans)
+	}
+	if strings.Contains(psJa, "PingFang") || strings.Contains(psJa, "HiraginoSans") {
+		t.Errorf("ja serif fell back to sans-serif %q instead of CJK serif", psJa)
+	}
+	if psHans == psJa {
+		t.Errorf("zh-Hans (%q) and ja (%q) serif resolved to identical font (e.primary Lang key missing?)", psHans, psJa)
+	}
+	if psHant == psJa {
+		t.Errorf("zh-Hant (%q) and ja (%q) serif resolved to identical font", psHant, psJa)
+	}
+
+	// 3. Emoji safety: CJK serif and monospace cascades must NOT steal UTS #51 color emoji.
+	for _, fam := range []string{"serif", "Helvetica, serif", "Helvetica, monospace"} {
+		le := s.Layout(Params{Text: "A 😀 ⭐ ❤️", Style: Style{Family: fam, Size: 20, Lang: "zh-Hans"}})
+		colorCount := 0
+		for _, g := range le.Lines[0].Glyphs {
+			if g.Font != nil && g.Font.Color() {
+				colorCount++
+			}
+		}
+		if colorCount < 3 {
+			t.Errorf("family %q rendered only %d/3 color emoji glyphs (cascade stole emoji?)", fam, colorCount)
+		}
+	}
+}
+
+// TXTPLAT-13: verify macOS namedDesc weight/bold trait matching, Span.Features
+// kerning restoration (removing kern=0), and outline_darwin.go guards.
+func TestCoreTextNamedDescSpanFeaturesAndOutlineGuards(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.closeEngine()
+
+	// 1. namedDesc weights across Helvetica Neue: 700 must have bold trait and
+	// 400/500/700 must not all collapse to the same PostScript face.
+	psWeight := func(w int, italic bool) (string, uint32) {
+		l := s.Layout(Params{Text: "Ag", Style: Style{Family: "Helvetica Neue", Size: 20, Weight: w, Italic: italic}})
+		f := l.Lines[0].Glyphs[0].Font
+		return f.face.faceName, ctFontGetSymbolicTraits(f.native)
+	}
+	ps400, tr400 := psWeight(400, false)
+	ps500, _ := psWeight(500, false)
+	ps700, tr700 := psWeight(700, false)
+	if tr400&ctFontBoldTrait != 0 {
+		t.Errorf("Helvetica Neue 400 unexpectedly has bold trait: %q", ps400)
+	}
+	if tr700&ctFontBoldTrait == 0 {
+		t.Errorf("Helvetica Neue 700 missing bold trait: %q", ps700)
+	}
+	if ps400 == ps700 {
+		t.Errorf("Helvetica Neue 400 and 700 collapsed to same face %q", ps400)
+	}
+	if ps500 == ps700 {
+		t.Errorf("Helvetica Neue 500 snapped to 700 (%q)", ps500)
+	}
+
+	// 2. Span.Features "kern=1" must remove base Style's "kern=0" attribute while
+	// an empty Span.Features continues inheriting "kern=0".
+	sample := "AVAVAVAV"
+	baseKernOff := s.Layout(Params{Text: sample, Style: Style{Family: "Times New Roman", Size: 48, Features: "kern=0"}})
+	baseKernOn := s.Layout(Params{Text: sample, Style: Style{Family: "Times New Roman", Size: 48}})
+	if baseKernOff.Width <= baseKernOn.Width+0.5 {
+		t.Skipf("Times New Roman kerning delta too small on host: off=%v on=%v", baseKernOff.Width, baseKernOn.Width)
+	}
+	spanRestored := s.Layout(Params{
+		Text:  sample,
+		Style: Style{Family: "Times New Roman", Size: 48, Features: "kern=0"},
+		Spans: []Span{{End: len(sample), Features: "kern=1"}},
+	})
+	if math.Abs(float64(spanRestored.Width-baseKernOn.Width)) > 0.5 {
+		t.Fatalf("Span.Features kern=1 did not restore kerning: got=%v want=%v (kern=0 was %v)",
+			spanRestored.Width, baseKernOn.Width, baseKernOff.Width)
+	}
+	spanInherited := s.Layout(Params{
+		Text:  sample,
+		Style: Style{Family: "Times New Roman", Size: 48, Features: "kern=0"},
+		Spans: []Span{{End: len(sample)}},
+	})
+	if math.Abs(float64(spanInherited.Width-baseKernOff.Width)) > 0.5 {
+		t.Fatalf("empty Span.Features failed to inherit base kern=0: got=%v want=%v",
+			spanInherited.Width, baseKernOff.Width)
+	}
+
+	// 3. outline_darwin.go guards: Size<=0, color font, and id > 0xFFFF must return nil.
+	l := s.Layout(Params{Text: "H", Style: Style{Size: 24}})
+	g := l.Lines[0].Glyphs[0]
+	if segs := GlyphPath(g.Font, g.ID); len(segs) == 0 {
+		t.Fatal("expected valid outline for 'H'")
+	}
+	if segs := GlyphPath(g.Font, 0x10000); segs != nil {
+		t.Fatalf("GlyphPath(id=0x10000) returned %d segs, want nil", len(segs))
+	}
+	zeroSize := *g.Font
+	zeroSize.Size = 0
+	if segs := GlyphPath(&zeroSize, g.ID); segs != nil {
+		t.Fatalf("GlyphPath(Size=0) returned %d segs, want nil", len(segs))
+	}
+	colorCopy := *g.Font
+	colorCopy.setColor(true)
+	if segs := GlyphPath(&colorCopy, g.ID); segs != nil {
+		t.Fatalf("GlyphPath(color=true) returned %d segs, want nil", len(segs))
+	}
+}

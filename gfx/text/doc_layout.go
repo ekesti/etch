@@ -78,9 +78,9 @@ func NewDocLayout(sys *System, params Params, src *Source) *DocLayout {
 		src = NewSource(params.Text)
 		owns = true
 	}
-	storedParams := params
+	storedParams := sanitizeParams(params)
 	storedParams.Text = ""
-	storedParams.Spans = cloneSpans(params.Spans)
+	storedParams.Spans = cloneSpans(storedParams.Spans)
 	d := &DocLayout{
 		sys:        sys,
 		src:        src,
@@ -136,6 +136,7 @@ func (d *DocLayout) SetParams(p Params) {
 	if p.Text != "" && d.ownsSource {
 		d.ApplyStringDiff(d.src.String(), p.Text)
 	}
+	p = sanitizeParams(p)
 	p.Text = ""
 	if d.params.Equal(p) && (d.sys == nil || d.gen == d.sys.Generation()) {
 		return

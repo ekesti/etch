@@ -267,3 +267,128 @@ func TestLayoutFromLargeDocBypassCache(t *testing.T) {
 	}
 	assertLayoutBitExact(t, "large_doc_edit2", l2, sys.Shape(p2))
 }
+
+// TXTCORE-12: verify padded span split/merge invalidation in incremental layout,
+// indented+justified width accounting, and NaN float sanitization in LayoutFrom / PreLayoutBatch.
+func TestIncrementalPaddedSpansIndentJustifyAndNaNParams(t *testing.T) {
+	t.Parallel()
+	sys := newSystem()
+	defer sys.closeEngine()
+
+	// 1. Splitting one padded span into two adjacent identical padded spans must invalidate the affected paragraph.
+	txt := "Line one\nHelloWorld\nLine three"
+	pMerged := Params{
+		Text:  txt,
+		Style: Style{Size: 14},
+		Width: 300,
+		Spans: []Span{
+			{End: 9},
+			{End: 19, PaddingX: 6},
+			{End: len(txt)},
+		},
+	}
+	pSplit := Params{
+		Text:  txt,
+		Style: Style{Size: 14},
+		Width: 300,
+		Spans: []Span{
+			{End: 9},
+			{End: 14, PaddingX: 6},
+			{End: 19, PaddingX: 6},
+			{End: len(txt)},
+		},
+	}
+	lMerged := sys.LayoutFrom(nil, pMerged)
+	lSplit := sys.LayoutFrom(lMerged, pSplit)
+	wantSplit := sys.Shape(pSplit)
+	assertLayoutBitExact(t, "padded_span_split", lSplit, wantSplit)
+	if lSplit.Lines[1].Width <= lMerged.Lines[1].Width+10 {
+		t.Fatalf("split padded span did not add extra pad edges: merged=%v split=%v", lMerged.Lines[1].Width, lSplit.Lines[1].Width)
+	}
+
+	// 2. Incremental edit on paragraph 0 with Indent > 0 and Justify: true must include indent in l.Width.
+	pJust0 := Params{
+		Text:    "alpha beta gamma delta epsilon zeta eta theta iota\nsecond paragraph",
+		Style:   Style{Size: 14},
+		Width:   180,
+		Indent:  24,
+		Justify: true,
+	}
+	pJust1 := pJust0
+	pJust1.Text = "alpha beta gamma delta epsilon zeta eta theta kappa\nsecond paragraph"
+	lj0 := sys.LayoutFrom(nil, pJust0)
+	lj1 := sys.LayoutFrom(lj0, pJust1)
+	wantJ1 := sys.Shape(pJust1)
+	assertLayoutBitExact(t, "indent_justify_incremental", lj1, wantJ1)
+
+	// 3. NaN float parameters must be sanitized so s.layouts never accumulates undeletable entries.
+	nanSys := newSystem()
+	nanSys.eng = &stubEngine{}
+	nan := float32(math.NaN())
+	for i := range 20 {
+		l := nanSys.Layout(Params{
+			Text:   fmt.Sprintf("nan-%d", i),
+			Width:  nan,
+			Indent: nan,
+			Style:  Style{Size: nan, LineHeight: nan, LetterSpacing: nan, TabSize: nan},
+			Spans:  []Span{{End: 3, Size: nan, PaddingX: nan, BaselineShift: nan}},
+		})
+		if l == nil || math.IsNaN(float64(l.Width)) || math.IsNaN(float64(l.Height)) {
+			t.Fatalf("NaN layout produced invalid dimensions: %+v", l)
+		}
+	}
+	nanSys.clearLayouts()
+	if len(nanSys.layouts) != 0 || nanSys.layoutBytes != 0 {
+		t.Fatalf("NaN params left undeletable entries in s.layouts: len=%d bytes=%d", len(nanSys.layouts), nanSys.layoutBytes)
+	}
+	// Evicting via removeLayout must actually reduce len(s.layouts).
+	nanP := Params{Text: "evict-me", Width: nan, Style: Style{Size: nan}}
+	_ = nanSys.Layout(nanP)
+	if len(nanSys.layouts) != 1 {
+		t.Fatalf("expected 1 cached entry, got %d", len(nanSys.layouts))
+	}
+	nanSys.removeLayout(nanSys.oldest)
+	if len(nanSys.layouts) != 0 {
+		t.Fatalf("removeLayout failed to delete sanitized NaN entry: len=%d", len(nanSys.layouts))
+	}
+
+	// 4. hashParams must distinguish all Params/Style fields and canonicalize -0.0 to +0.0 (TXTCORE-17).
+	negZero := float32(math.Copysign(0, -1))
+	base := Params{Text: "hash-check", Width: 0, Indent: 0, Style: Style{Size: 14, LineHeight: 0, LetterSpacing: 0, TabSize: 0}}
+	negP := Params{Text: "hash-check", Width: negZero, Indent: negZero, Style: Style{Size: 14, LineHeight: negZero, LetterSpacing: negZero, TabSize: negZero}}
+	if hashParams(base) != hashParams(negP) {
+		t.Fatal("hashParams disagreed between +0.0 and -0.0")
+	}
+	hBase := hashParams(base)
+	variants := []Params{
+		func() Params { p := base; p.Style.Italic = true; return p }(),
+		func() Params { p := base; p.MaxLines = 2; return p }(),
+		func() Params { p := base; p.RTL = true; return p }(),
+		func() Params { p := base; p.NoWrap = true; return p }(),
+		func() Params { p := base; p.Ellipsis = "..."; return p }(),
+		func() Params { p := base; p.Indent = 10; return p }(),
+		func() Params { p := base; p.Justify = true; return p }(),
+		func() Params { p := base; p.Style.LetterSpacing = 1; return p }(),
+		func() Params { p := base; p.Style.Features = "tnum"; return p }(),
+		func() Params { p := base; p.Style.Lang = "ja"; return p }(),
+		func() Params { p := base; p.Style.TabSize = 4; return p }(),
+	}
+	for i, vp := range variants {
+		if hashParams(vp) == hBase {
+			t.Errorf("hashParams variant %d collided with base hash", i)
+		}
+	}
+
+	// 5. decoratedLocal must bound l.decoCache size to maxLayoutDecoCache (TXTCORE-17).
+	ld := sys.Layout(Params{Text: "Decoration cache cap", Style: Style{Size: 14}})
+	for i := range maxLayoutDecoCache + 32 {
+		_ = sys.decoratedLocal(ld, 0, 0, len(ld.Lines[0].Glyphs), float32(1)+float32(i)*0.01, Underline, LineStyle{})
+	}
+	mu := ld.lazyLocker()
+	mu.Lock()
+	decoLen := len(ld.decoCache)
+	mu.Unlock()
+	if decoLen > maxLayoutDecoCache {
+		t.Fatalf("l.decoCache grew past cap: got %d, want <= %d", decoLen, maxLayoutDecoCache)
+	}
+}

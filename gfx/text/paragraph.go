@@ -534,23 +534,26 @@ func justifyLine(line *Line, runes []rune, width float32) (left float32, ok bool
 		return 0, false
 	}
 	each := extra / float32(len(opps))
-	// Each glyph moves by the room the clusters left of it gain: a cluster
-	// right of the line's content, as whitespace ending it, moves too.
-	// Lines have few of them: each glyph counts those left of it, rather
-	// than a sort, which would grow every app.
+	// Each glyph moves by the room the clusters left of it gain: sort opps and
+	// binary search for O(G log S) while remaining bit-exact with a linear count
+	// even on non-monotonic bidi/combining midpoints (TXTCORE-17).
+	slices.Sort(opps)
 	for i := range line.Glyphs {
 		g := &line.Glyphs[i]
 		mid := g.X + g.Advance/2
 		if c := g.Cluster - line.Start; c >= 0 && c < len(clusters) && seen[c] {
 			mid = (clusters[c].x0 + clusters[c].x1) / 2
 		}
-		n := 0
-		for _, o := range opps {
-			if o < mid {
-				n++
+		lo, hi := 0, len(opps)
+		for lo < hi {
+			m := int(uint(lo+hi) >> 1)
+			if opps[m] < mid {
+				lo = m + 1
+			} else {
+				hi = m
 			}
 		}
-		g.X += each * float32(n)
+		g.X += each * float32(lo)
 	}
 	for c := range clusters {
 		if seen[c] && c != last && stretches(runes[line.Start+c]) {

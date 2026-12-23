@@ -124,7 +124,10 @@ func namedDesc(family string, weight int, italic bool) uintptr {
 	defer cfRelease(name)
 	symbolic := int32(0)
 	if italic {
-		symbolic = ctFontItalicTrait
+		symbolic |= ctFontItalicTrait
+	}
+	if weight >= 700 {
+		symbolic |= ctFontBoldTrait
 	}
 	w := cfFloat(nsWeight(weight))
 	defer cfRelease(w)
@@ -145,9 +148,68 @@ func namedDesc(family string, weight int, italic bool) uintptr {
 	return ctDescriptorMatching(desc, set)
 }
 
+func hasSerifFamily(families []string) bool {
+	for _, f := range families {
+		if generic(f) == "serif" {
+			return true
+		}
+	}
+	return false
+}
+
+// macCJKSerifLang normalizes a BCP 47 tag to the CJK serif cascade order bucket
+// so e.primary caches separate serif cascades per CJK script (TXTPLAT-12 / MT-16).
+func macCJKSerifLang(lang string) string {
+	low := strings.ToLower(lang)
+	switch {
+	case strings.HasPrefix(low, "ja"):
+		return "ja"
+	case strings.HasPrefix(low, "ko"):
+		return "ko"
+	case strings.Contains(low, "hant") || strings.Contains(low, "-tw") || strings.Contains(low, "-hk") || strings.Contains(low, "-mo"):
+		return "zh-Hant"
+	case strings.HasPrefix(low, "zh") || strings.HasPrefix(low, "yue") || strings.HasPrefix(low, "cmn"):
+		return "zh-Hans"
+	default:
+		return ""
+	}
+}
+
+func macCJKSerifFamilies(lang string) []string {
+	switch lang {
+	case "ja":
+		return []string{"Hiragino Mincho ProN", "Songti SC", "Songti TC", "AppleMyungjo"}
+	case "ko":
+		return []string{"AppleMyungjo", "Songti SC", "Hiragino Mincho ProN", "Songti TC"}
+	case "zh-Hant":
+		return []string{"Songti TC", "Songti SC", "Hiragino Mincho ProN", "AppleMyungjo"}
+	default:
+		return []string{"Songti SC", "Songti TC", "Hiragino Mincho ProN", "AppleMyungjo"}
+	}
+}
+
+func (e *coreText) appendCJKSerifCascade(descs []uintptr, key Style, added *bool) []uintptr {
+	if *added {
+		return descs
+	}
+	*added = true
+	for _, name := range macCJKSerifFamilies(key.Lang) {
+		if d := e.cachedNamedDesc(name, key.Weight, key.Italic); d != 0 {
+			cfRetain(d)
+			descs = append(descs, d)
+		}
+	}
+	return descs
+}
+
 // ctFont returns the CTFont of a style.
 func (e *coreText) ctFont(style Style) uintptr {
-	key := Style{Family: style.Family, Size: style.FontSize(), Weight: style.weight(), Italic: style.Italic, Features: style.Features}
+	families := familyList(style.Family)
+	var serifLang string
+	if hasSerifFamily(families) {
+		serifLang = macCJKSerifLang(style.Lang)
+	}
+	key := Style{Family: style.Family, Size: style.FontSize(), Weight: style.weight(), Italic: style.Italic, Features: style.Features, Lang: serifLang}
 	if f, ok := e.primary[key]; ok {
 		return f
 	}
@@ -168,10 +230,13 @@ func (e *coreText) ctFont(style Style) uintptr {
 		return font
 	}
 	var font uintptr
-	families, chosen := familyList(key.Family), -1
+	chosen := -1
+	chosenGeneric := ""
 	for i, family := range families {
 		chosen = i
-		switch generic(family) {
+		g := generic(family)
+		chosenGeneric = g
+		switch g {
 		case "system-ui", "sans-serif":
 			font = e.systemFont(key.Size, key.Weight, key.Italic, false)
 		case "monospace":
@@ -196,20 +261,52 @@ func (e *coreText) ctFont(style Style) uintptr {
 	if font == 0 {
 		font = e.systemFont(key.Size, key.Weight, key.Italic, false)
 	} else if ct.cascadeList != 0 {
-		// The families after it come before the system's for what it
-		// lacks.
+		// The families after it (including generic fallbacks and CJK serif)
+		// come before the system's default cascade for what it lacks.
 		var descs []uintptr
+		serifCJKAdded := false
+		if chosenGeneric == "serif" {
+			descs = e.appendCJKSerifCascade(descs, key, &serifCJKAdded)
+		}
 		for _, family := range families[chosen+1:] {
-			if generic(family) != "" {
-				continue
-			}
-			if faces, ok := e.registered[strings.ToLower(family)]; ok {
-				d := registeredDesc(faces, key)
-				cfRetain(d)
-				descs = append(descs, d)
-			} else if d := e.cachedNamedDesc(family, key.Weight, key.Italic); d != 0 {
-				cfRetain(d)
-				descs = append(descs, d)
+			switch g := generic(family); g {
+			case "system-ui", "sans-serif":
+				if ctFontCopyDescriptor != nil {
+					if tmp := e.systemFont(key.Size, key.Weight, key.Italic, false); tmp != 0 {
+						if d := ctFontCopyDescriptor(tmp); d != 0 {
+							descs = append(descs, d) // already owned (+1)
+						}
+						cfRelease(tmp)
+					}
+				}
+			case "monospace":
+				if ctFontCopyDescriptor != nil {
+					if tmp := e.systemFont(key.Size, key.Weight, key.Italic, true); tmp != 0 {
+						if d := ctFontCopyDescriptor(tmp); d != 0 {
+							descs = append(descs, d) // already owned (+1)
+						}
+						cfRelease(tmp)
+					}
+				}
+			case "serif":
+				for _, name := range []string{"Times New Roman", "Times", "Georgia"} {
+					if d := e.cachedNamedDesc(name, key.Weight, key.Italic); d != 0 {
+						cfRetain(d)
+						descs = append(descs, d)
+						break
+					}
+				}
+				descs = e.appendCJKSerifCascade(descs, key, &serifCJKAdded)
+			default:
+				if faces, ok := e.registered[strings.ToLower(family)]; ok {
+					if d := registeredDesc(faces, key); d != 0 {
+						cfRetain(d)
+						descs = append(descs, d)
+					}
+				} else if d := e.cachedNamedDesc(family, key.Weight, key.Italic); d != 0 {
+					cfRetain(d)
+					descs = append(descs, d)
+				}
 			}
 		}
 		if len(descs) > 0 {

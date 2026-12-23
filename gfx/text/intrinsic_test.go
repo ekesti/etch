@@ -76,6 +76,52 @@ func TestIntrinsicWidths(t *testing.T) {
 	if minRTL <= 0 || !(minRTL < maxRTL) {
 		t.Fatalf("RTL IntrinsicWidths = (%v, %v), want 0 < minW < maxW", minRTL, maxRTL)
 	}
+
+	// TXTCORE-14: Non-breaking spaces (NBSP, NNBSP, Figure Space) must not break minW.
+	for _, tc := range []struct {
+		name string
+		txt  string
+	}{
+		{"NBSP", "100\u00A0km"},
+		{"NNBSP", "100\u202Fkm"},
+		{"FigureSpace", "100\u2007km"},
+	} {
+		minNB, maxNB := sys.IntrinsicWidths(text.Params{Text: tc.txt, Style: text.Style{Size: 16}})
+		if minNB <= 0 || minNB < maxNB-0.5 {
+			t.Errorf("%s IntrinsicWidths(%q) = (%v, %v), want minW == maxW (unbreakable)", tc.name, tc.txt, minNB, maxNB)
+		}
+	}
+
+	// TXTCORE-14: Padded spans must include PaddingX and PaddingStart in minW.
+	pPlainChip := text.Params{Text: "Tag", Style: text.Style{Size: 14}}
+	_, chipTextW := sys.IntrinsicWidths(pPlainChip)
+	minChip, maxChip := sys.IntrinsicWidths(text.Params{
+		Text:  "Tag",
+		Style: text.Style{Size: 14},
+		Spans: []text.Span{{End: 3, PaddingX: 8, PaddingStart: 4}},
+	})
+	if minChip < chipTextW+19 || maxChip < chipTextW+19 {
+		t.Errorf("padded chip IntrinsicWidths = (%v, %v), want >= %v+20", minChip, maxChip, chipTextW)
+	}
+
+	// TXTCORE-14: RTL Indent on line 0 must attach to the logical first word, not the visually leftmost word.
+	rtlShort := "ش"
+	rtlLong := "بالعالمالعربي"
+	_, shortW := sys.IntrinsicWidths(text.Params{Text: rtlShort, Style: text.Style{Size: 16}, RTL: true})
+	_, longW := sys.IntrinsicWidths(text.Params{Text: rtlLong, Style: text.Style{Size: 16}, RTL: true})
+	const ind = float32(30)
+	if shortW+ind < longW {
+		minRTLInd, _ := sys.IntrinsicWidths(text.Params{
+			Text:   rtlShort + " " + rtlLong,
+			Style:  text.Style{Size: 16},
+			RTL:    true,
+			Indent: ind,
+		})
+		// Since rtlShort+indent < longW, minW should stay ~longW, NOT longW+indent!
+		if minRTLInd > longW+5 {
+			t.Errorf("RTL Indent attached to visually leftmost word: minW=%v, longW=%v (indent=%v)", minRTLInd, longW, ind)
+		}
+	}
 }
 
 func BenchmarkIntrinsicWidthsCached(b *testing.B) {

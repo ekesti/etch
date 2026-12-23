@@ -8,6 +8,24 @@ import (
 // ellipsis ends text cut short, unless Params.Ellipsis gives another.
 var ellipsis = []rune{'…'}
 
+// ellipsisSpan strips inline-object, padding, and baseline-shift box fields
+// from sp so the ellipsis inherits adjacent typography without turning into an
+// invisible inline object box or absorbing span padding (TXTCORE-10).
+func ellipsisSpan(sp Span, end int) Span {
+	sp.End = end
+	sp.ObjectWidth = 0
+	sp.ObjectHeight = 0
+	sp.ObjectDescent = 0
+	sp.PaddingX = 0
+	sp.PaddingStart = 0
+	sp.BaselineShift = 0
+	return sp
+}
+
+func hasBoxSpanFields(sp Span) bool {
+	return sp.ObjectWidth > 0 || sp.PaddingX != 0 || sp.PaddingStart != 0 || sp.BaselineShift != 0
+}
+
 // ellipsize lays out the paragraph text from rune start on one line ending
 // with an ellipsis: as many of its graphemes as fit width with it (all of
 // them for 0), or nothing where width leaves no room for the ellipsis
@@ -16,11 +34,22 @@ var ellipsis = []rune{'…'}
 // finds room for it.
 func (s *System) ellipsize(text []rune, spans []Span, start int, p Params, width float32, rtl bool) shapedLine {
 	mark := markOf(p)
-	var ellipsis float32
+	rest := text[start:]
+	restSpans := spansIn(spans, start, len(text))
+	var baseEllipsis float32
 	if width > 0 {
-		ellipsis = s.markWidth(p, mark, rtl)
-		if ellipsis > width {
-			return shapedLine{start: start, end: start, mark: start}
+		baseEllipsis = s.markWidthStyle(p.Style, p.Ellipsis, mark, rtl)
+		if baseEllipsis > width {
+			fitsAnySpan := false
+			for _, sp := range restSpans {
+				if s.markWidthStyle(sp.style(p.Style), p.Ellipsis, mark, rtl) <= width {
+					fitsAnySpan = true
+					break
+				}
+			}
+			if !fitsAnySpan {
+				return shapedLine{start: start, end: start, mark: start}
+			}
 		}
 	}
 	if (p.TruncateMiddle || p.TruncateStart) && width > 0 {
@@ -32,8 +61,6 @@ func (s *System) ellipsize(text []rune, spans []Span, start int, p Params, width
 	if e == nil {
 		return shapedLine{start: start, end: start, mark: start}
 	}
-	rest := text[start:]
-	restSpans := spansIn(spans, start, len(text))
 	cut := len(rest)
 	var cuts []int
 	if width > 0 {
@@ -45,6 +72,7 @@ func (s *System) ellipsize(text []rune, spans []Span, start int, p Params, width
 		// The padding of the spans' pieces before the cut, and the span of
 		// the last, which the ellipsis ends.
 		pads, k := padded(restSpans), -1
+		hasSpans := len(restSpans) > 0
 		for cut < len(rest) {
 			next := b.NextGrapheme(cut)
 			gw := float32(0)
@@ -52,12 +80,17 @@ func (s *System) ellipsize(text []rune, spans []Span, start int, p Params, width
 				gw += a
 			}
 			j := k
-			if pads {
-				if j = spanIndex(restSpans, cut); j != k {
+			if pads || hasSpans {
+				j = spanIndex(restSpans, cut)
+				if pads && j != k {
 					gw += padEnd(restSpans, k) + padBegin(restSpans, j)
 				}
 			}
-			if w+gw+padEnd(restSpans, j)+ellipsis > width {
+			ellW := baseEllipsis
+			if hasSpans && j >= 0 && j < len(restSpans) {
+				ellW = s.markWidthStyle(restSpans[j].style(p.Style), p.Ellipsis, mark, rtl)
+			}
+			if w+gw+padEnd(restSpans, j)+ellW > width {
 				break
 			}
 			cuts = append(cuts, cut)
@@ -73,10 +106,17 @@ func (s *System) ellipsize(text []rune, spans []Span, start int, p Params, width
 		t := append(append(s.ellipsized[:0], rest[:cut]...), mark...)
 		s.ellipsized = t
 		out := shapedLine{start: start, end: start + cut, mark: start + cut}
-		// The ellipsis takes the style of the text it ends.
+		// The ellipsis takes the typographic style of the text it ends without
+		// inheriting inline-object/padding/baseline-shift box fields.
 		tSpans := spansIn(restSpans, 0, cut)
 		if n := len(tSpans); n > 0 && tSpans[n-1].End == cut {
-			tSpans[n-1].End += len(mark)
+			if hasBoxSpanFields(tSpans[n-1]) {
+				tSpans = append(tSpans, ellipsisSpan(tSpans[n-1], cut+len(mark)))
+			} else {
+				tSpans[n-1].End += len(mark)
+			}
+		} else if cut == 0 && len(restSpans) > 0 && restSpans[0].End > 0 {
+			tSpans = append(tSpans, ellipsisSpan(restSpans[0], len(mark)))
 		}
 		for _, l := range e.shape(t, p.Style, tSpans, 0, rtl, false) {
 			for _, run := range l.runs {
@@ -133,7 +173,17 @@ func (s *System) ellipsizeInside(text []rune, spans []Span, start int, p Params,
 	rest := text[start:]
 	restSpans := spansIn(spans, start, len(text))
 	mark := markOf(p)
-	room := width - s.markWidth(p, mark, rtl)
+	markStyle := p.Style
+	if len(restSpans) > 0 {
+		if p.TruncateStart {
+			if idx := spanIndex(restSpans, max(len(rest)-1, 0)); idx < len(restSpans) {
+				markStyle = restSpans[idx].style(p.Style)
+			}
+		} else if restSpans[0].End > 0 {
+			markStyle = restSpans[0].style(p.Style)
+		}
+	}
+	room := width - s.markWidthStyle(markStyle, p.Ellipsis, mark, rtl)
 	advances := s.clusterAdvances(rest, restSpans, p, rtl)
 	var b Boundaries
 	b.Reset(rest)
@@ -182,6 +232,11 @@ func (s *System) ellipsizeInside(text []rune, spans []Span, start int, p Params,
 			break
 		}
 	}
+	// When the entire paragraph fits (head == tail), only following paragraphs
+	// are cut, so leave ellipsis at line end per Params documentation.
+	if head == tail {
+		return shapedLine{}, false
+	}
 	shapeInside := func(head, tail int) (shapedLine, bool) {
 		// The ellipsis takes the place of the spaces beside it.
 		cut, resume := g[head], g[tail]
@@ -191,19 +246,34 @@ func (s *System) ellipsizeInside(text []rune, spans []Span, start int, p Params,
 		for resume < len(rest) && unicode.IsSpace(rest[resume]) {
 			resume++
 		}
-		if head == tail || resume == len(rest) {
+		if head == tail {
+			return shapedLine{}, false
+		}
+		if resume == len(rest) && !p.TruncateStart && head > 0 {
 			return shapedLine{}, false
 		}
 		t := append(append(append(s.ellipsized[:0], rest[:cut]...), mark...), rest[resume:]...)
 		s.ellipsized = t
-		// The ellipsis takes the style of the text before it, or of the text
-		// after it where it starts the line, as it takes that of the text it
-		// ends at the end of one; the text after it keeps its own.
+		// The ellipsis takes the typographic style of the text before it, or of
+		// the text after it where it starts the line, without inheriting
+		// inline-object/padding/baseline-shift box fields; the text after it
+		// keeps its own.
 		shift := cut + len(mark)
 		tSpans := spansIn(restSpans, 0, cut)
 		after := spansIn(restSpans, resume, len(rest))
 		if k := len(tSpans); k > 0 && tSpans[k-1].End == cut {
-			tSpans[k-1].End = shift
+			if hasBoxSpanFields(tSpans[k-1]) {
+				tSpans = append(tSpans, ellipsisSpan(tSpans[k-1], shift))
+			} else {
+				tSpans[k-1].End = shift
+			}
+		} else if cut == 0 && len(after) > 0 {
+			tSpans = append(tSpans, ellipsisSpan(after[0], shift))
+		} else if cut == 0 && len(restSpans) > 0 {
+			idx := spanIndex(restSpans, max(len(rest)-1, 0))
+			if idx < len(restSpans) {
+				tSpans = append(tSpans, ellipsisSpan(restSpans[idx], shift))
+			}
 		} else if len(after) > 0 && cut > 0 {
 			tSpans = append(tSpans, Span{End: shift})
 		}
@@ -254,6 +324,9 @@ func (s *System) ellipsizeInside(text []rune, spans []Span, start int, p Params,
 			tailW -= advance(tail)
 			tail++
 		default:
+			if p.TruncateStart {
+				return shapedLine{start: start, end: start, mark: start}, true
+			}
 			return shapedLine{}, false
 		}
 	}
@@ -271,11 +344,15 @@ func markOf(p Params) []rune {
 // markWidth returns the advance of mark, the ellipsis of p, kept for its
 // style and direction.
 func (s *System) markWidth(p Params, mark []rune, rtl bool) float32 {
-	key := markKey{style: p.Style, mark: p.Ellipsis, rtl: rtl}
+	return s.markWidthStyle(p.Style, p.Ellipsis, mark, rtl)
+}
+
+func (s *System) markWidthStyle(style Style, markStr string, mark []rune, rtl bool) float32 {
+	key := markKey{style: style, mark: markStr, rtl: rtl}
 	w, ok := s.marks[key]
 	if !ok {
 		if eng := s.engine(); eng != nil {
-			for _, l := range eng.shape(mark, p.Style, nil, 0, rtl, false) {
+			for _, l := range eng.shape(mark, style, nil, 0, rtl, false) {
 				w = max(w, advance(l))
 			}
 		}

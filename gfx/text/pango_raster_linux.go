@@ -38,20 +38,45 @@ func (e *pangoEngine) scaledFont(f *Font, scale float32, subpixel bool) uintptr 
 	identity := cairoMatrix{xx: 1, yy: 1}
 	opts := l.cairoFontOptionsCreate()
 	l.cairoScaledFontOptions(src, opts)
-	if !subpixel && e.antialias != cairoAntialiasNone {
-		// Also where the desktop's settings leave antialiasing to
-		// fontconfig (cairo's default), which may give the font subpixel
-		// antialiasing (rgba): cairo would draw the glyph so, and draw
-		// would take its colored coverage for a color glyph's, white
-		// whatever the text's color (#1426). Fonts fontconfig draws
-		// without antialiasing keep it off.
-		l.cairoFontOptionsAntialias(opts, cairoAntialiasGray)
+	srcAA := int32(cairoAntialiasDefault)
+	if l.cairoFontOptionsGetAntialias != nil {
+		srcAA = l.cairoFontOptionsGetAntialias(opts)
 	}
+	var original uintptr
+	if l.gObjectGetPointer != nil {
+		l.gObjectGetPointer(f.native, "pattern", &original, 0)
+	}
+	fcNoAA := false
+	if original != 0 && l.fcPatternGetBool != nil {
+		var aaVal int32
+		if l.fcPatternGetBool(original, "antialias", 0, &aaVal) == fcResultMatch && aaVal == 0 {
+			fcNoAA = true
+		}
+	}
+	// Apply current engine rendering options onto opts so caller-retained
+	// Fonts immediately reflect SetFontRendering changes, while preserving
+	// fontconfig antialias=false and never allowing subpixel AA on !subpixel
+	// draws (#1426, TXTPLAT-11).
+	l.cairoFontOptionsHintStyle(opts, e.hintStyle)
+	l.cairoFontOptionsSubpixel(opts, e.subpixels)
+	l.cairoFontOptionsHintMets(opts, cairoHintMetricsOff)
+	aa := e.antialias
+	switch {
+	case aa == cairoAntialiasNone || fcNoAA:
+		aa = cairoAntialiasNone
+	case !subpixel:
+		if aa == cairoAntialiasDefault && srcAA == cairoAntialiasNone {
+			aa = cairoAntialiasNone
+		} else {
+			aa = cairoAntialiasGray
+		}
+	default:
+		aa = cairoAntialiasSubpixel
+	}
+	l.cairoFontOptionsAntialias(opts, aa)
 	face := l.cairoScaledFontFace(src)
 	// The grayscale face has no fontconfig subpixel order.
 	if !subpixel && l.fcPatternAddInteger != nil {
-		var original uintptr
-		l.gObjectGetPointer(f.native, "pattern", &original, 0)
 		if original == 0 {
 			l.cairoFontOptionsDestroy(opts)
 			return 0
@@ -90,9 +115,18 @@ func (e *pangoEngine) textParams() (textParams, bool) {
 	return textParams{}, e.antialias == cairoAntialiasSubpixel
 }
 
-// positions puts glyphs on whole pixels, as GTK does: Pango rounds their
-// positions, and labels sit on whole pixels.
-func (e *pangoEngine) positions(*Font, float32, bool) (int, bool) { return 1, true }
+// positions returns quarter-pixel horizontal phases for antialiased glyphs
+// below 48px (matching Pango's unrounded fractional shaping) while snapping
+// aliased, full-hinted, color, and large glyphs to whole pixels (TXTPLAT-14).
+func (e *pangoEngine) positions(f *Font, scale float32, _ bool) (int, bool) {
+	if e.antialias == cairoAntialiasNone || e.hintStyle == cairoHintStyleFull {
+		return 1, true
+	}
+	if f == nil || f.isColor() || f.Size*scale >= 48 {
+		return 1, true
+	}
+	return 4, true
+}
 
 // decorate places underlines and strikethroughs as GTK draws a label's
 // (PangoRenderer): at the positions and thicknesses of the run's font,

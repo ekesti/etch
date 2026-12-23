@@ -143,6 +143,8 @@ func (s *System) Decorate(l *Layout, li, i, j int, x, y, scale float32, d Decora
 	return strokes
 }
 
+const maxLayoutDecoCache = 256
+
 func (s *System) decoratedLocal(l *Layout, li, i, j int, scale float32, d Decoration, ls LineStyle) []Stroke {
 	if s == nil || s.closed.Load() || l == nil || li < 0 || li >= len(l.Lines) || !(scale > 0) || math.IsInf(float64(scale), 0) {
 		return nil
@@ -156,10 +158,10 @@ func (s *System) decoratedLocal(l *Layout, li, i, j int, scale float32, d Decora
 		li:     li,
 		i:      i,
 		j:      j,
-		scale:  math.Float32bits(scale),
+		scale:  math.Float32bits(cleanFloat32(scale)),
 		d:      d,
-		thick:  math.Float32bits(ls.Thick),
-		offset: math.Float32bits(ls.Offset),
+		thick:  math.Float32bits(cleanFloat32(ls.Thick)),
+		offset: math.Float32bits(cleanFloat32(ls.Offset)),
 		hasOff: ls.HasOffset && d != Strikethrough,
 	}
 	mu := l.lazyLocker()
@@ -182,6 +184,9 @@ func (s *System) decoratedLocal(l *Layout, li, i, j int, scale float32, d Decora
 	if prev, ok := l.decoCache[key]; ok {
 		mu.Unlock()
 		return prev
+	}
+	if len(l.decoCache) >= maxLayoutDecoCache {
+		clear(l.decoCache)
 	}
 	l.decoCache[key] = stored
 	mu.Unlock()

@@ -107,8 +107,10 @@ func (e *coreText) shapeCachedSegments(text []rune, style Style, spans []Span, w
 		for endSeg < len(segs) {
 			seg := segs[endSeg]
 			if pen+seg.trimWidth > limit {
-				if endSeg == startSeg || !hasContent {
-					// Segment exceeds full line width or only whitespace preceded it; let CoreText handle intra-word wrapping.
+				if endSeg == startSeg || !hasContent || spansBuf[endSeg].coalesced {
+					// Segment exceeds full line width, only whitespace preceded it, or
+					// merged UAX #14 break points (e.g. hyphen, slash, CJK/Latin) that
+					// CoreText may break inside; let CoreText handle wrapping.
 					e.segCache.linePlans = plans[:0]
 					return nil
 				}

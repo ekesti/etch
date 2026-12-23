@@ -62,14 +62,64 @@ func fnv1aString(s string) uint64 {
 
 func hashParams(p Params) uint64 {
 	const prime64 = 1099511628211
+	f32 := func(v float32) uint64 {
+		return uint64(math.Float32bits(cleanFloat32(v)))
+	}
 	h := fnv1aString(p.Text)
-	h = (h ^ uint64(math.Float32bits(p.Width))) * prime64
-	h = (h ^ uint64(math.Float32bits(p.Style.Size))) * prime64
+	h = (h ^ f32(p.Width)) * prime64
+	h = (h ^ f32(p.Indent)) * prime64
+	h = (h ^ uint64(p.MaxLines)) * prime64
+	h = (h ^ f32(p.Style.Size)) * prime64
 	h = (h ^ uint64(p.Style.Weight)) * prime64
-	h = (h ^ uint64(math.Float32bits(p.Style.LineHeight))) * prime64
-	h = (h ^ uint64(p.Align)) * prime64
+	h = (h ^ f32(p.Style.LineHeight)) * prime64
+	h = (h ^ f32(p.Style.LetterSpacing)) * prime64
+	h = (h ^ f32(p.Style.TabSize)) * prime64
+	var flags uint64 = uint64(p.Align)
+	if p.Style.Italic {
+		flags |= 1 << 4
+	}
+	if p.TruncateMiddle {
+		flags |= 1 << 5
+	}
+	if p.TruncateStart {
+		flags |= 1 << 6
+	}
+	if p.NoWrap {
+		flags |= 1 << 7
+	}
+	if p.RTL {
+		flags |= 1 << 8
+	}
+	if p.KeepSpaces {
+		flags |= 1 << 9
+	}
+	if p.NoBreakWords {
+		flags |= 1 << 10
+	}
+	if p.Justify {
+		flags |= 1 << 11
+	}
+	if p.Balance {
+		flags |= 1 << 12
+	}
+	if p.Pretty {
+		flags |= 1 << 13
+	}
+	h = (h ^ flags) * prime64
+	if p.Ellipsis != "" {
+		h ^= fnv1aString(p.Ellipsis)
+		h *= prime64
+	}
 	if p.Style.Family != "" {
 		h ^= fnv1aString(p.Style.Family)
+		h *= prime64
+	}
+	if p.Style.Features != "" {
+		h ^= fnv1aString(p.Style.Features)
+		h *= prime64
+	}
+	if p.Style.Lang != "" {
+		h ^= fnv1aString(p.Style.Lang)
 		h *= prime64
 	}
 	if len(p.Spans) > 0 {
@@ -310,7 +360,7 @@ func (s *System) PreLayoutBatch(params []Params) {
 	misses := s.batchMisses[:0]
 	missHashes := s.batchMissHashes[:0]
 	for i := range params {
-		p := params[i]
+		p := sanitizeParams(params[i])
 		if p.Text == "" {
 			continue
 		}

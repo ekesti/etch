@@ -50,7 +50,12 @@ func commonSpanPrefixSuffix(a, b []Span, na, nb int) (head, tail int) {
 		if sa != sb {
 			break
 		}
-		head += max(min(la, lb), 1)
+		step := max(min(la, lb), 1)
+		head += step
+		// Splitting or merging adjacent identical padded spans changes pad edges.
+		if (sa.PaddingX > 0 || sa.PaddingStart > 0) && la != lb {
+			break
+		}
 	}
 	head = min(head, n)
 	rem := n - head
@@ -60,7 +65,11 @@ func commonSpanPrefixSuffix(a, b []Span, na, nb int) (head, tail int) {
 		if sa != sb {
 			break
 		}
-		tail += max(min(la, lb), 1)
+		step := max(min(la, lb), 1)
+		tail += step
+		if (sa.PaddingX > 0 || sa.PaddingStart > 0) && la != lb {
+			break
+		}
 	}
 	tail = min(tail, rem)
 	return head, tail
@@ -317,7 +326,11 @@ func (s *System) layoutIncremental(prev *Layout, p Params) *cached {
 		line := &lines[i]
 		last := line.End == len(newRunes) || newRunes[line.End] == '\n'
 		if alignLine(line, newRunes, workP, i, box, indent, justify, last) {
-			l.Width = max(l.Width, line.Width)
+			w := line.Width
+			if i == 0 {
+				w += indent
+			}
+			l.Width = max(l.Width, w)
 		}
 	}
 
