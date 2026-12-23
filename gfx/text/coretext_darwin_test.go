@@ -879,3 +879,81 @@ func TestCoreTextGlyphAndPathKeepAliveUnderGC(t *testing.T) {
 		}
 	}
 }
+
+// TXTPLAT-03: verify forgetPrimary, forgetFonts, and trimFonts clear stale
+// CTFontRef / *Font entries from simpleRuns, segCache, typesetters, and long,
+// and mid-call forgetPrimary inside shapeText with >256 span styles is safe.
+func TestCoreTextCacheInvalidationAndMidCallForgetPrimary(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.closeEngine()
+
+	// Warm simpleRuns, segCache, and typesetters.
+	_ = s.Layout(Params{Text: "Simple run label", Style: Style{Size: 14}})
+	_ = s.Layout(Params{Text: "Segment cache wrapped line with multiple words across width.", Style: Style{Size: 14}, Width: 120})
+	_ = s.Layout(Params{Text: "Typesetter kept paragraph\u00a0with non-breaking space wrapping.", Style: Style{Size: 14}, Width: 110})
+
+	s.mu.Lock()
+	ct := s.engine().(*coreText)
+	if len(ct.simpleRuns) == 0 && len(ct.segCache.fonts) == 0 {
+		s.mu.Unlock()
+		t.Fatal("expected simpleRuns or segCache.fonts to be populated")
+	}
+	prevFontID := ct.segCache.nextFontID
+	ct.forgetPrimary()
+	if len(ct.simpleRuns) != 0 || len(ct.segCache.fonts) != 0 || len(ct.typesetters) != 0 {
+		s.mu.Unlock()
+		t.Fatalf("forgetPrimary left stale caches: simpleRuns=%d segCache.fonts=%d typesetters=%d",
+			len(ct.simpleRuns), len(ct.segCache.fonts), len(ct.typesetters))
+	}
+	if ct.segCache.nextFontID < prevFontID {
+		s.mu.Unlock()
+		t.Fatalf("segCache.nextFontID regressed: %d -> %d", prevFontID, ct.segCache.nextFontID)
+	}
+	s.mu.Unlock()
+
+	// Re-warm and verify forgetFonts clears simpleRuns, segCache, and typesetters.
+	_ = s.Layout(Params{Text: "Simple run again", Style: Style{Size: 15}})
+	_ = s.Layout(Params{Text: "Another wrapped paragraph for segCache warmup.", Style: Style{Size: 15}, Width: 120})
+	s.mu.Lock()
+	ct.forgetFonts()
+	if len(ct.simpleRuns) != 0 || len(ct.segCache.fonts) != 0 || len(ct.typesetters) != 0 || len(ct.long) != 0 {
+		s.mu.Unlock()
+		t.Fatalf("forgetFonts left stale caches: simpleRuns=%d segCache.fonts=%d typesetters=%d long=%d",
+			len(ct.simpleRuns), len(ct.segCache.fonts), len(ct.typesetters), len(ct.long))
+	}
+	s.mu.Unlock()
+
+	// Re-warm and verify trimFonts clears segCache and drops evicted typesetter/long refs.
+	for i := range 20 {
+		_ = s.Layout(Params{Text: "Trim warmup line with wrapping words.", Style: Style{Size: float32(10 + i)}, Width: 100})
+	}
+	s.mu.Lock()
+	evicted := ct.trimFonts(2)
+	if len(evicted) == 0 {
+		s.mu.Unlock()
+		t.Fatal("expected trimFonts(2) to evict fonts")
+	}
+	if len(ct.segCache.fonts) != 0 || len(ct.segCache.entries) != 0 || len(ct.segCache.paras) != 0 {
+		s.mu.Unlock()
+		t.Fatalf("trimFonts left segCache populated: fonts=%d entries=%d paras=%d",
+			len(ct.segCache.fonts), len(ct.segCache.entries), len(ct.segCache.paras))
+	}
+	s.mu.Unlock()
+
+	// Mid-call forgetPrimary inside long shapeText with >256 distinct span sizes must not UAF.
+	var sb strings.Builder
+	var spans []Span
+	for i := range 270 {
+		s0 := sb.Len()
+		sb.WriteString("abcdefghij abcdefghij abcdefghij ")
+		spans = append(spans, Span{End: s0 + 33, Size: 10 + float32(i)*0.1})
+	}
+	if sb.Len() <= typesetLong {
+		sb.WriteString(strings.Repeat("x ", (typesetLong-sb.Len())/2+10))
+	}
+	lLong := s.Layout(Params{Text: sb.String(), Style: Style{Size: 14}, Width: 300, Spans: spans})
+	if len(lLong.Lines) == 0 {
+		t.Fatal("long span layout triggering mid-call forgetPrimary returned 0 lines")
+	}
+}

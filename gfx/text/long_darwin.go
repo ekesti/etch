@@ -11,7 +11,9 @@ import "sort"
 
 // longKey is all that typesets a long text but its runes and spans.
 type longKey struct {
-	font                    uintptr
+	family                  string
+	size                    float32
+	weight                  int
 	rtl, italic, noKern     bool
 	lang, features          string
 	spacing, tabStop, width float32

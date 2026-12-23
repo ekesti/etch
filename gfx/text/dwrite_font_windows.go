@@ -549,6 +549,9 @@ func (e *dwrite) trimFonts(keep int) []*Font {
 		delete(e.fonts, item.k)
 		evicted = append(evicted, item.f)
 	}
+	clear(e.numbers)
+	clear(e.wholes)
+	clear(e.wrapFonts)
 	e.dropScratch()
 	return evicted
 }

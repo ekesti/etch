@@ -416,7 +416,7 @@ func (s *System) Measure(p Params) (width, height, baseline float32, singleLine 
 
 const largeIncrementalBypassBytes = 16 << 10
 
-func realignCached(l *Layout, p Params) *cached {
+func realignCached(l *Layout, p Params, forCache bool) *cached {
 	c := &cached{
 		layout: Layout{
 			Params:    l.Params,
@@ -432,7 +432,11 @@ func realignCached(l *Layout, p Params) *cached {
 		bytes: int(unsafe.Sizeof(cached{})),
 	}
 	c.layout.Params.Width, c.layout.Params.Justify, c.layout.Params.Balance, c.layout.Params.Pretty = p.Width, p.Justify, p.Balance, p.Pretty
-	c.bytes += realign(&c.layout, l)
+	if forCache && !l.inCache {
+		c.layout.Params = cloneParamsStrings(c.layout.Params, true)
+	}
+	realign(&c.layout, l)
+	c.bytes = layoutBytes(c)
 	return c
 }
 
@@ -469,7 +473,7 @@ func (s *System) LayoutFrom(l *Layout, p Params) *Layout {
 			return &cInc.layout
 		}
 		if alike(l, p) {
-			return &realignCached(l, clonedP).layout
+			return &realignCached(l, clonedP, false).layout
 		}
 		c := s.layout(clonedP)
 		return &c.layout
@@ -481,8 +485,8 @@ func (s *System) LayoutFrom(l *Layout, p Params) *Layout {
 	}
 	var c *cached
 	var superseded *cached
-	if l != nil && alike(l, p) {
-		c = realignCached(l, p)
+	if l != nil && l.gen == s.gen && alike(l, p) {
+		c = realignCached(l, p, true)
 	} else {
 		// Clone strings before caching so a cached excerpt never pins a larger backing string.
 		clonedP := cloneParamsStrings(p, true)
@@ -504,7 +508,7 @@ func (s *System) LayoutFrom(l *Layout, p Params) *Layout {
 				}
 			}
 			if u != nil {
-				c = realignCached(&u.layout, p)
+				c = realignCached(&u.layout, p, true)
 			} else {
 				c = s.layout(clonedP)
 				c.bytes = layoutBytes(c)

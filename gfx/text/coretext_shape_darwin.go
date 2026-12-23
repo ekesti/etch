@@ -112,6 +112,10 @@ func (e *coreText) shapeText(text []rune, style Style, spans []Span, width float
 	if font == 0 || len(text) == 0 {
 		return nil
 	}
+	// Retain font across shapeText so a mid-call e.forgetPrimary() triggered
+	// while resolving span fonts cannot release font while it is still in use.
+	cfRetain(font)
+	defer cfRelease(font)
 	if len(spans) > 0 {
 		// After the typesetter and its lines are released, deferred
 		// below.
@@ -210,8 +214,11 @@ func (e *coreText) shapeText(text []rune, style Style, spans []Span, width float
 		}
 	}
 	if long {
-		key := longKey{font: font, rtl: rtl, italic: style.Italic, noKern: noKerning(style.Features), lang: lang, features: style.Features,
-			spacing: style.LetterSpacing, tabStop: style.tabStop, width: width, wholeWords: wholeWords, keepWords: keepWords}
+		key := longKey{
+			family: style.Family, size: style.FontSize(), weight: style.weight(),
+			rtl: rtl, italic: style.Italic, noKern: noKerning(style.Features), lang: lang, features: style.Features,
+			spacing: style.LetterSpacing, tabStop: style.tabStop, width: width, wholeWords: wholeWords, keepWords: keepWords,
+		}
 		return e.typesetWindows(key, text, spans, attributed, n, width, breaks, wholeWords, keepWords, index, style.Italic)
 	}
 	return e.typesetLines(typesetter, n, width, breaks, wholeWords, keepWords, index, style.Italic)

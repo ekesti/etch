@@ -152,27 +152,8 @@ func appendLineFonts(fonts []*Font, lines []Line) []*Font {
 
 func (s *System) touchLayoutFonts(fonts []*Font) {
 	useSeq := s.fontUseSeq.Add(1)
-	var priv uint64
-	if s.hasPrivateFonts {
-		priv = s.id
-	}
-	rend := s.rendering
 	for _, f := range fonts {
 		atomic.StoreUint64(&f.lastUsed, useSeq)
-		if f.face.valid {
-			changed := false
-			if priv != 0 && f.face.privateSys != priv {
-				f.face.privateSys = priv
-				changed = true
-			}
-			if s.hasRendering && f.face.rendering != rend {
-				f.face.rendering = rend
-				changed = true
-			}
-			if changed {
-				atomic.StoreUint64(&f.faceCache, 0)
-			}
-		}
 	}
 }
 

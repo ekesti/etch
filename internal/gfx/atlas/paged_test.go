@@ -2,8 +2,10 @@ package atlas
 
 import (
 	"image"
+	"runtime"
 	"sync"
 	"testing"
+	"weak"
 )
 
 func TestPagedAtlasGrowthPreservesExistingSlotsAndGens(t *testing.T) {
@@ -415,4 +417,42 @@ func TestPagedAtlasEvictColdestPinnedBumpsRepackEpoch(t *testing.T) {
 	if pa.RepackEpoch() != re0+1 {
 		t.Fatalf("ForceReset did not increment RepackEpoch: %d -> %d", re0, pa.RepackEpoch())
 	}
+}
+
+func TestPagedAtlasForceResetReleasesLazyFirstPagePix(t *testing.T) {
+	pa := NewPaged(Options{
+		BPP:           4,
+		InitialSize:   128,
+		MaxPageSize:   256,
+		MaxPages:      4,
+		LazyFirstPage: true,
+	})
+	slot, ok := pa.Alloc(32, 32, 1)
+	if !ok || slot.Page != 0 {
+		t.Fatalf("Alloc failed: %+v ok=%v", slot, ok)
+	}
+	pa.Put(slot, make([]byte, 32*32*4), 32*4)
+	p0 := pa.Page(0)
+	if p0 == nil || len(p0.Pix) == 0 {
+		t.Fatal("expected active page 0 with backing Pix")
+	}
+	weakPix := weak.Make(&p0.Pix[0])
+	weakPage := weak.Make(p0)
+	p0 = nil
+
+	pa.ForceReset()
+	if pa.PageCount() != 0 || pa.BackingBytes() != 0 || pa.PageGenLockFree(0) != 0 {
+		t.Fatalf("post-ForceReset state invalid: count=%d backing=%d gen=%d",
+			pa.PageCount(), pa.BackingBytes(), pa.PageGenLockFree(0))
+	}
+	for range 4 {
+		runtime.GC()
+	}
+	if weakPix.Value() != nil {
+		t.Fatal("ForceReset on LazyFirstPage atlas retained Page.Pix buffer")
+	}
+	if weakPage.Value() != nil {
+		t.Fatal("ForceReset on LazyFirstPage atlas retained *Page pointer in slice backing array")
+	}
+	runtime.KeepAlive(pa)
 }

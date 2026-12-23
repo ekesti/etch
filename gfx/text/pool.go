@@ -16,6 +16,7 @@ const (
 	defaultMaxColorPages = 8
 	initAtlasPageSize    = 256
 	initMaskPageSize     = 512
+	maxFaceIDs           = 4096
 )
 
 // atlasPoolOptions configures a device-shared atlasPool. Zero fields select
@@ -47,9 +48,9 @@ func resolvePoolOptions(opts atlasPoolOptions) atlasPoolOptions {
 // atlases and their lookup tables so multiple windows and flyouts on one
 // GPU device share cached rasterized bitmaps without duplicating atlases.
 type atlasPool struct {
-	id   uint32
-	mu   sync.RWMutex
-	opts atlasPoolOptions
+	epoch atomic.Uint32
+	mu    sync.RWMutex
+	opts  atlasPoolOptions
 
 	Mask, Shape, Color *atlas.PagedAtlas
 
@@ -67,7 +68,6 @@ type atlasPool struct {
 	recent        map[uint64]uint64
 	transientUses uint64
 
-	subpixel   atomic.Bool
 	rooms      int
 	overflowed bool
 	full       [3]bool
@@ -99,15 +99,18 @@ func (p *atlasPool) AtlasUploadBytes() uint64 {
 
 var nextAtlasPoolID atomic.Uint32
 
-// newAtlasPool creates a new multi-page atlas pool with opts.
-func newAtlasPool(opts atlasPoolOptions) *atlasPool {
-	opts = resolvePoolOptions(opts)
+func nextPoolEpoch() uint32 {
 	id := nextAtlasPoolID.Add(1)
 	if id == 0 {
 		id = nextAtlasPoolID.Add(1)
 	}
+	return id
+}
+
+// newAtlasPool creates a new multi-page atlas pool with opts.
+func newAtlasPool(opts atlasPoolOptions) *atlasPool {
+	opts = resolvePoolOptions(opts)
 	p := &atlasPool{
-		id:        id,
 		opts:      opts,
 		faceIDs:   map[glyphFaceKey]uint32{},
 		glyphs:    map[glyphKey]*atlasEntry{},
@@ -117,40 +120,70 @@ func newAtlasPool(opts atlasPoolOptions) *atlasPool {
 		transient: map[uint64]glyphImg{},
 		recent:    map[uint64]uint64{},
 	}
+	p.epoch.Store(nextPoolEpoch())
 	p.frame.Store(1)
 	p.initAtlases()
 	return p
 }
 
+// faceScope carries per-System atomic isolation parameters combined with
+// immutable Font.face during atlasPool face interning.
+type faceScope struct {
+	privateGen   uint64
+	appFontGen   uint32
+	renderingKey uint32
+}
+
 // faceKey returns a compact zero-string cache identifier (faceID, faceFlags, fallbackFont)
-// for f in p, interning f.face on first use and caching (p.id, faceID) atomically on f.
+// for f in p under the default scope.
 func (p *atlasPool) faceKey(f *Font) (uint32, uint8, *Font) {
+	return p.faceKeyWith(f, faceScope{})
+}
+
+// faceKeyWith returns a compact zero-string cache identifier (faceID, faceFlags, fallbackFont)
+// for f in p combined with scope, interning on first use and caching (p.epoch, faceID)
+// atomically on f for default-scope system fonts without ever mutating f.face.
+func (p *atlasPool) faceKeyWith(f *Font, scope faceScope) (uint32, uint8, *Font) {
 	if f == nil {
 		return 0, 0, nil
 	}
 	flags := faceFlagsOf(f)
-	if p == nil || p.id == 0 || !f.face.valid {
+	if p == nil || !f.face.valid {
 		return 0, flags, f
 	}
-	if packed := atomic.LoadUint64(&f.faceCache); uint32(packed>>32) == p.id {
-		if id := uint32(packed); id != 0 {
-			return id, flags, nil
+	epoch := p.epoch.Load()
+	if epoch == 0 {
+		return 0, flags, f
+	}
+	plainScope := scope == (faceScope{})
+	if plainScope {
+		if packed := atomic.LoadUint64(&f.faceCache); uint32(packed>>32) == epoch {
+			if id := uint32(packed); id != 0 {
+				return id, flags, nil
+			}
 		}
 	}
-	id := p.internFace(f.face)
-	atomic.StoreUint64(&f.faceCache, uint64(p.id)<<32|uint64(id))
+	k := f.face
+	k.privateGen = scope.privateGen
+	k.appFontGen = scope.appFontGen
+	k.renderingKey = scope.renderingKey
+	id, internEpoch := p.internFace(k)
+	if plainScope && internEpoch != 0 && p.epoch.Load() == internEpoch {
+		atomic.StoreUint64(&f.faceCache, uint64(internEpoch)<<32|uint64(id))
+	}
 	return id, flags, nil
 }
 
-func (p *atlasPool) internFace(k glyphFaceKey) uint32 {
+func (p *atlasPool) internFace(k glyphFaceKey) (uint32, uint32) {
 	k.shaded = false
 	k.thickens = false
 	k.color = false
 	p.faceMu.RLock()
 	id := p.faceIDs[k]
+	epoch := p.epoch.Load()
 	p.faceMu.RUnlock()
 	if id != 0 {
-		return id
+		return id, epoch
 	}
 	p.faceMu.Lock()
 	if id = p.faceIDs[k]; id == 0 {
@@ -164,8 +197,35 @@ func (p *atlasPool) internFace(k glyphFaceKey) uint32 {
 		}
 		p.faceIDs[k] = id
 	}
+	epoch = p.epoch.Load()
 	p.faceMu.Unlock()
-	return id
+	return id, epoch
+}
+
+// resetFacesLocked clears p.faceIDs and all faceID-keyed lookup maps while
+// advancing p.epoch and keeping p.nextFaceID monotonic so neither cached
+// Font.faceCache values nor concurrent readers can alias newly minted faceIDs.
+// Caller holds p.mu.Lock().
+func (p *atlasPool) resetFacesLocked() {
+	p.faceMu.Lock()
+	clear(p.faceIDs)
+	p.epoch.Store(nextPoolEpoch())
+	p.faceMu.Unlock()
+	clear(p.glyphs)
+	p.blankGlyphs = 0
+	clear(p.places)
+	clear(p.runs)
+	clear(p.outGlyphs)
+	clear(p.outRuns)
+}
+
+func (p *atlasPool) maybeTrimFacesLocked() {
+	p.faceMu.RLock()
+	over := len(p.faceIDs) > maxFaceIDs
+	p.faceMu.RUnlock()
+	if over {
+		p.resetFacesLocked()
+	}
 }
 
 // Options returns the resolved configuration of p.
@@ -255,6 +315,7 @@ func (p *atlasPool) endFrameLocked() {
 			delete(p.recent, k)
 		}
 	}
+	p.maybeTrimFacesLocked()
 	p.frame.Store(curFrame + 1)
 }
 
@@ -299,6 +360,7 @@ func (p *atlasPool) makeRoomLocked() {
 		}
 	}
 	p.forgetLeftOut()
+	p.maybeTrimFacesLocked()
 	if forced {
 		p.rooms = 0
 		p.overflowed = false
@@ -483,6 +545,7 @@ func (p *atlasPool) resetAllLocked() {
 	p.Shape.Shrink(1)
 	p.Color.ForceReset()
 	p.Color.Shrink(0)
+	p.resetFacesLocked()
 	p.resetEntriesLocked()
 }
 

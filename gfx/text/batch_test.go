@@ -196,3 +196,44 @@ func TestPreLayoutBatchWorkerConfigRefreshAndParaShimRace(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+// TXTCORE-11: verify endFrame and Forget maintain batch workers outside s.mu
+// without deadlocking against concurrent PreLayoutBatch/Layout calls.
+func TestBatchWorkersEndFrameAndForgetConcurrentNoDeadlock(t *testing.T) {
+	t.Parallel()
+	sys := New()
+	defer sys.closeEngine()
+
+	batch := make([]Params, 32)
+	for i := range batch {
+		batch[i] = Params{
+			Text:  fmt.Sprintf("Worker maintenance row %02d with wrapping text", i),
+			Style: Style{Size: float32(12 + i%6)},
+			Width: 160,
+		}
+	}
+	sys.PreLayoutBatch(batch)
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for range 20 {
+			sys.endFrame()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 10 {
+			sys.Forget()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := range 20 {
+			sys.PreLayoutBatch(batch)
+			_ = sys.Layout(batch[i%len(batch)])
+		}
+	}()
+	wg.Wait()
+}

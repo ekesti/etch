@@ -90,6 +90,11 @@ type System struct {
 	hasPrivateFonts bool
 	id              uint64
 	appFonts        int
+	privateGen      atomic.Uint64
+	appFontGen      atomic.Uint32
+	renderingKey    atomic.Uint32
+	subpixel        atomic.Bool
+	hasWorkers      atomic.Bool
 	// closer has the engine of a System New made close once the System is
 	// unreachable (closeWhenUnreachable), so that apps that make none do
 	// not link closing engines; closeNow closes it at once instead
@@ -153,7 +158,38 @@ type cached struct {
 	prev, next *cached
 }
 
-var nextSystemID atomic.Uint64
+var (
+	nextSystemID       atomic.Uint64
+	nextPrivateFaceGen atomic.Uint64
+)
+
+func packFontRendering(has bool, r FontRendering) uint32 {
+	if !has {
+		return 0
+	}
+	return (1 << 24) | uint32(r.Antialias) | (uint32(r.Hinting) << 8) | (uint32(r.Subpixels) << 16)
+}
+
+func (s *System) faceScope() faceScope {
+	if s == nil {
+		return faceScope{}
+	}
+	return faceScope{
+		privateGen:   s.privateGen.Load(),
+		appFontGen:   s.appFontGen.Load(),
+		renderingKey: s.renderingKey.Load(),
+	}
+}
+
+func (s *System) faceKey(f *Font) (uint32, uint8, *Font) {
+	if s == nil || s.pool == nil {
+		if f == nil {
+			return 0, 0, nil
+		}
+		return 0, faceFlagsOf(f), f
+	}
+	return s.pool.faceKeyWith(f, s.faceScope())
+}
 
 var shared = sync.OnceValue(newSystem)
 
@@ -331,6 +367,7 @@ func (s *System) takeAppFonts() {
 		// Shared's engine read it already.
 		_ = eng.register(f.data, f.family)
 	}
+	s.appFontGen.Store(uint32(s.appFonts))
 	s.fontsChanged()
 }
 
@@ -406,6 +443,8 @@ func (s *System) start(e engine) {
 	}
 	if f, ok := e.(fontRenderer); ok && s.hasRendering {
 		f.setFontRendering(s.rendering)
+		_, sub := e.textParams()
+		s.subpixel.Store(sub)
 	}
 	s.engBox.Store(&engineBox{e: e, concurrent: s.concurrentRaster})
 	s.engReady.Store(true)
@@ -521,15 +560,18 @@ func (s *System) SetFontRendering(antialias Antialias, hinting Hinting, subpixel
 	}
 	s.rendering = r
 	s.hasRendering = true
+	s.renderingKey.Store(packFontRendering(true, r))
 	// An engine started already takes them now, and forgets what it drew.
 	if f, ok := s.eng.(fontRenderer); ok {
 		f.setFontRendering(r)
+		_, sub := s.eng.textParams()
+		s.subpixel.Store(sub)
 		s.gen++
 		clear(s.fonts)
 		s.clearLayouts()
 		clear(s.marks)
-		s.pool.mu.Lock()
-		if s.pool != nil {
+		if !s.sharedPool && s.pool != nil {
+			s.pool.mu.Lock()
 			if s.pool.Mask != nil {
 				s.pool.Mask.ForceReset()
 			}
@@ -542,8 +584,8 @@ func (s *System) SetFontRendering(antialias Antialias, hinting Hinting, subpixel
 			clear(s.pool.runs)
 			s.pool.forgetLeftOutKind(scene.AtlasMask)
 			s.pool.forgetLeftOutKind(scene.AtlasColor)
+			s.pool.mu.Unlock()
 		}
-		s.pool.mu.Unlock()
 	}
 }
 
@@ -630,6 +672,7 @@ func (s *System) RegisterFont(data []byte, family string) error {
 		return err
 	}
 	s.hasPrivateFonts = true
+	s.privateGen.Store(nextPrivateFaceGen.Add(1))
 	s.fontsChanged()
 	return nil
 }
@@ -757,6 +800,7 @@ func (s *System) Forget() {
 	if s == nil {
 		return
 	}
+	s.forgetWorkers()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed.Load() {
@@ -775,10 +819,17 @@ func (s *System) endFrame() {
 	if s == nil {
 		return
 	}
+	if !s.endFrameMain() {
+		return
+	}
+	s.endFrameWorkers()
+}
+
+func (s *System) endFrameMain() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed.Load() {
-		return
+		return false
 	}
 	if !s.sharedPool {
 		s.pool.EndFrame()
@@ -813,7 +864,7 @@ func (s *System) endFrame() {
 			}
 		} else {
 			s.forgetAll(f)
-			return
+			return true
 		}
 	}
 	for s.oldest != nil && s.overLayoutBudget(0) {
@@ -824,6 +875,7 @@ func (s *System) endFrame() {
 			s.removeLayout(s.oldest)
 		}
 	}
+	return true
 }
 
 // ReleaseShaping lets go of what the engine keeps of text shaped lately, and

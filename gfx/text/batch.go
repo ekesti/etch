@@ -43,6 +43,7 @@ func (s *System) newWorkerSystem(uiFamily string, hasRen bool, renCopy FontRende
 		marks:        map[markKey]float32{},
 		pool:         &atlasPool{},
 	}
+	w.renderingKey.Store(packFontRendering(hasRen, renCopy))
 	return w
 }
 
@@ -113,6 +114,7 @@ func (w *System) syncWorkerConfig(uiFamily string, hasRen bool, renCopy FontRend
 	if w.hasRendering != hasRen || (hasRen && w.rendering != renCopy) {
 		w.hasRendering = hasRen
 		w.rendering = renCopy
+		w.renderingKey.Store(packFontRendering(hasRen, renCopy))
 		if f, ok := w.eng.(fontRenderer); ok {
 			if hasRen {
 				f.setFontRendering(renCopy)
@@ -148,11 +150,12 @@ func (s *System) acquireAffinityWorkers(n int, uiFamily string, hasRen bool, ren
 		w.syncWorkerConfig(uiFamily, hasRen, renCopy, lang)
 	}
 	s.batchWorkers = append(s.batchWorkers[:0], s.workers[:n]...)
+	s.hasWorkers.Store(true)
 	return s.batchWorkers
 }
 
 func (s *System) releaseWorkerShaping() {
-	if s == nil {
+	if s == nil || !s.hasWorkers.Load() {
 		return
 	}
 	s.batchRunMu.Lock()
@@ -161,11 +164,102 @@ func (s *System) releaseWorkerShaping() {
 	for _, w := range s.workers {
 		if w != nil && !w.closed.Load() {
 			w.mu.Lock()
-			if k, ok := w.eng.(shapingKeeper); ok {
-				k.releaseShaping()
+			if !w.closed.Load() {
+				if k, ok := w.eng.(shapingKeeper); ok {
+					k.releaseShaping()
+				}
+				if f, ok := w.eng.(fontForgetter); ok {
+					f.releaseFonts()
+				}
 			}
 			w.mu.Unlock()
 		}
+	}
+	s.workerMu.Unlock()
+}
+
+// endFrameWorkers runs end-of-frame shaping and font maintenance on persistent
+// batch workers outside s.mu (preserving batchRunMu -> workerMu -> w.mu and
+// batchRunMu -> s.pool.mu lock ordering) and evicts any trimmed worker Fonts
+// from s.pool rather than workers' dummy pool.
+func (s *System) endFrameWorkers() {
+	if s == nil || !s.hasWorkers.Load() {
+		return
+	}
+	s.batchRunMu.Lock()
+	defer s.batchRunMu.Unlock()
+	var allEvicted []*Font
+	s.workerMu.Lock()
+	for _, w := range s.workers {
+		if w == nil || w.closed.Load() {
+			continue
+		}
+		w.mu.Lock()
+		if !w.closed.Load() {
+			if k, ok := w.eng.(shapingKeeper); ok {
+				k.endFrame()
+			}
+			if f, ok := w.eng.(fontForgetter); ok {
+				f.releaseFonts()
+				if f.fontCount() > maxFonts {
+					if trimmer, ok := w.eng.(fontTrimmer); ok {
+						evicted := trimmer.trimFonts(3 * maxFonts / 4)
+						if len(evicted) > 0 {
+							gone := make(map[*Font]struct{}, len(evicted))
+							for _, ef := range evicted {
+								gone[ef] = struct{}{}
+							}
+							for k, wf := range w.fonts {
+								if _, ok := gone[wf]; ok {
+									delete(w.fonts, k)
+								}
+							}
+							allEvicted = append(allEvicted, evicted...)
+						}
+					} else {
+						clear(w.fonts)
+						f.forgetFonts()
+					}
+				}
+			}
+		}
+		w.mu.Unlock()
+	}
+	s.workerMu.Unlock()
+	if len(allEvicted) > 0 && s.pool != nil {
+		s.pool.mu.Lock()
+		s.pool.deleteFontEntriesLocked(allEvicted)
+		s.pool.mu.Unlock()
+	}
+}
+
+// forgetWorkers clears shaping, font, and layout caches on persistent batch
+// workers outside s.mu (matching ReleaseShaping and TrimMemory lock ordering).
+func (s *System) forgetWorkers() {
+	if s == nil || !s.hasWorkers.Load() {
+		return
+	}
+	s.batchRunMu.Lock()
+	defer s.batchRunMu.Unlock()
+	s.workerMu.Lock()
+	for _, w := range s.workers {
+		if w == nil || w.closed.Load() {
+			continue
+		}
+		w.mu.Lock()
+		if !w.closed.Load() {
+			w.clearLayouts()
+			clear(w.marks)
+			clear(w.fonts)
+			if k, ok := w.eng.(shapingKeeper); ok {
+				k.releaseShaping()
+			}
+			if f, ok := w.eng.(fontForgetter); ok {
+				f.forgetFonts()
+				f.releaseFonts()
+			}
+		}
+		w.mu.Unlock()
 	}
 	s.workerMu.Unlock()
 }
@@ -177,6 +271,7 @@ func (s *System) closeWorkers() {
 	ws := s.workers
 	s.workers = nil
 	s.batchWorkers = nil
+	s.hasWorkers.Store(false)
 	s.workerMu.Unlock()
 	for _, w := range ws {
 		if w != nil {
@@ -308,6 +403,9 @@ func (s *System) PreLayoutBatch(params []Params) {
 				c.bytes = layoutBytes(c)
 				results[idx] = c
 			}
+			if eng := w.eng; eng != nil {
+				eng.resetScratch()
+			}
 		}(w, shard)
 	}
 	if firstBucket >= 0 {
@@ -317,6 +415,9 @@ func (s *System) PreLayoutBatch(params []Params) {
 			c := w.layout(misses[idx])
 			c.bytes = layoutBytes(c)
 			results[idx] = c
+		}
+		if eng := w.eng; eng != nil {
+			eng.resetScratch()
 		}
 	}
 	wg.Wait()
@@ -456,13 +557,18 @@ func (d *DocLayout) preShapeParagraphs(todo []int) {
 		go func() {
 			defer wg.Done()
 			w.takeAppFonts()
-			w.engine().resetScratch()
+			eng := w.engine()
+			if eng == nil {
+				return
+			}
+			defer eng.resetScratch()
 			baseM := metricsOf(w.font(baseParams.Style), baseParams.Style)
 			for {
 				ji := int(next.Add(1) - 1)
 				if ji >= len(jobs) {
 					return
 				}
+				eng.resetScratch()
 				jb := jobs[ji]
 				var (
 					wp Params

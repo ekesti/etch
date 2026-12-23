@@ -213,9 +213,11 @@ type Font struct {
 	// and their thickness. DirectWrite and Pango fill these in fontOf;
 	// Core Text computes them lazily per font under decoCached.
 	underlineTop, underlineThick, strikeTop, strikeThick float32
-	face                                                 glyphFaceKey
-	faceCache                                            uint64 // high 32 bits: atlasPool.id, low 32 bits: interned faceID (atomic)
-	lastUsed                                             uint64
+	// face is populated once at Font creation in engine.fontOf and must remain
+	// immutable thereafter so concurrent pool.faceKey readers never race.
+	face      glyphFaceKey
+	faceCache uint64 // high 32 bits: atlasPool.epoch, low 32 bits: interned faceID (atomic)
+	lastUsed  uint64
 }
 
 const (
@@ -248,16 +250,15 @@ func (f *Font) setColor(color bool) {
 func (f *Font) Color() bool { return f != nil && f.isColor() }
 
 type glyphFaceKey struct {
-	style      Style
-	uiFamily   string
-	rendering  FontRendering
-	privateSys uint64
-	faceName   string
-	sizeBits   uint32
-	color      bool
-	shaded     bool
-	thickens   bool
-	valid      bool
+	faceName     string
+	sizeBits     uint32
+	privateGen   uint64
+	appFontGen   uint32
+	renderingKey uint32
+	color        bool
+	shaded       bool
+	thickens     bool
+	valid        bool
 }
 
 const (

@@ -5,9 +5,13 @@ import (
 	"ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/gfx/scene"
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 	"unsafe"
+
+	"golang.org/x/image/font/gofont/gobold"
+	"golang.org/x/image/font/gofont/goregular"
 )
 
 func TestGlyphImageSize(t *testing.T) {
@@ -493,5 +497,264 @@ func TestAtlasPoolFaceKeyInterning(t *testing.T) {
 	idS, flagsS, fallS := pool1.faceKey(synth)
 	if idS != 0 || flagsS != faceFlagShaded || fallS != synth {
 		t.Fatalf("synthetic Font faceKey = (%d,%d,%p), want (0,%d,%p)", idS, flagsS, fallS, faceFlagShaded, synth)
+	}
+}
+
+// TXTCORE-02: verify Font.face stays immutable under concurrent RegisterFont,
+// SetFontRendering, Layout, and rasterization on a shared atlasPool, and that
+// privateGen / renderingKey isolate faceIDs across Systems and updates.
+func TestFontFaceImmutableAndConcurrentPrivateGenRace(t *testing.T) {
+	t.Parallel()
+	pool := newAtlasPool(atlasPoolOptions{})
+	sysA := newWithPool(pool)
+	defer sysA.closeEngine()
+	sysB := newWithPool(pool)
+	defer sysB.closeEngine()
+
+	la := sysA.Layout(Params{Text: "Hello", Style: Style{Size: 16}})
+	lb := sysB.Layout(Params{Text: "Hello", Style: Style{Size: 16}})
+	fa := la.Lines[0].Glyphs[0].Font
+	fb := lb.Lines[0].Glyphs[0].Font
+	origFace := fa.face
+
+	idA0, _, _ := sysA.faceKey(fa)
+	idB0, _, _ := sysB.faceKey(fb)
+	if fa.face.valid && (idA0 == 0 || idA0 != idB0) {
+		t.Fatalf("initial shared faceID mismatch: A=%d B=%d", idA0, idB0)
+	}
+
+	if err := sysA.RegisterFont(goregular.TTF, "EtchTestIso"); err != nil {
+		t.Fatalf("RegisterFont Regular failed: %v", err)
+	}
+	idA1, _, _ := sysA.faceKey(fa)
+	idB1, _, _ := sysB.faceKey(fb)
+	if fa.face != origFace {
+		t.Fatalf("Font.face mutated after RegisterFont: got %+v want %+v", fa.face, origFace)
+	}
+	if fa.face.valid {
+		if idA1 == idA0 {
+			t.Fatalf("sysA faceID did not change after RegisterFont: %d", idA1)
+		}
+		if idB1 != idB0 {
+			t.Fatalf("sibling sysB faceID changed after sysA.RegisterFont: %d -> %d", idB0, idB1)
+		}
+	}
+
+	// Registering a second weight bumps privateGen again (preventing TXTPLAT-05 synthetic-bold collision).
+	if err := sysA.RegisterFont(gobold.TTF, "EtchTestIso"); err != nil {
+		t.Fatalf("RegisterFont Bold failed: %v", err)
+	}
+	idA2, _, _ := sysA.faceKey(fa)
+	if fa.face.valid && idA2 == idA1 {
+		t.Fatalf("sysA faceID did not bump on second RegisterFont: %d", idA2)
+	}
+
+	// Concurrent layout, SetFontRendering, and rasterization under -race.
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for i := range 60 {
+			_ = sysA.Layout(Params{Text: fmt.Sprintf("Race %d", i), Style: Style{Family: "EtchTestIso", Size: 15, Weight: 400 + (i%2)*300}})
+			sysA.SetFontRendering(Antialias(i%4), Hinting(i%5), SubpixelOrder(i%3))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := range 80 {
+			_ = sysA.glyphRetained(fa, la.Lines[0].Glyphs[0].ID, 1, glyphShade(i%shadesCount), false)
+			_ = sysA.rasterGlyph(fa, la.Lines[0].Glyphs[0].ID, 1, float32(i)*0.25, 0, false)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 80 {
+			_ = sysB.glyphRetained(fb, lb.Lines[0].Glyphs[0].ID, 1, 0, false)
+		}
+	}()
+	wg.Wait()
+	if fa.face != origFace {
+		t.Fatalf("Font.face mutated during concurrent activity: got %+v want %+v", fa.face, origFace)
+	}
+}
+
+type fakeFontRendererEngine struct {
+	stubEngine
+	subpixel bool
+}
+
+func (e *fakeFontRendererEngine) setFontRendering(r FontRendering) {
+	e.subpixel = r.Antialias == AntialiasSubpixel
+}
+
+func (e *fakeFontRendererEngine) textParams() (textParams, bool) {
+	return textParams{}, e.subpixel
+}
+
+// TXTCORE-11: verify SetFontRendering never calls ForceReset on a shared pool,
+// handles nil pools safely, updates per-System subpixel independently, and
+// atlasPool bounds faceIDs growth cleanly across EndFrame.
+func TestSetFontRenderingSharedPoolAndBoundedFaceIDs(t *testing.T) {
+	t.Parallel()
+	pool := newAtlasPool(atlasPoolOptions{})
+	sysA := newWithPool(pool)
+	defer sysA.closeEngine()
+	sysB := newWithPool(pool)
+	defer sysB.closeEngine()
+
+	sysA.mu.Lock()
+	sysA.start(&fakeFontRendererEngine{})
+	sysA.mu.Unlock()
+	sysB.mu.Lock()
+	sysB.start(&fakeFontRendererEngine{})
+	sysB.mu.Unlock()
+
+	slotMask, ok := pool.Mask.Alloc(32, 32, 1)
+	if !ok {
+		t.Fatal("Mask.Alloc failed")
+	}
+	pool.Mask.Put(slotMask, make([]byte, 32*32), 32)
+	pool.PinPage(scene.AtlasMask, slotMask.Page, slotMask.Gen)
+
+	slotColor, ok := pool.Color.Alloc(16, 16, 1)
+	if !ok {
+		t.Fatal("Color.Alloc failed")
+	}
+	pool.Color.Put(slotColor, make([]byte, 16*16*4), 16*4)
+
+	maskGenBefore := pool.Mask.Page(slotMask.Page).Generation()
+	colorGenBefore := pool.Color.Page(slotColor.Page).Generation()
+
+	sysA.SetFontRendering(AntialiasSubpixel, HintingSlight, SubpixelRGB)
+	if pool.Mask.Page(slotMask.Page).Generation() != maskGenBefore {
+		t.Fatal("SetFontRendering on shared-pool System called ForceReset on Mask atlas")
+	}
+	if pool.Color.Page(slotColor.Page) == nil || pool.Color.Page(slotColor.Page).Generation() != colorGenBefore {
+		t.Fatal("SetFontRendering on shared-pool System called ForceReset on Color atlas")
+	}
+	if !sysA.subpixel.Load() {
+		t.Fatal("sysA.subpixel did not refresh from eng.textParams() after SetFontRendering")
+	}
+	if sysB.subpixel.Load() {
+		t.Fatal("sysA.SetFontRendering clobbered sibling sysB.subpixel")
+	}
+
+	// Nil-pool System must not panic in SetFontRendering.
+	nilPoolSys := &System{
+		eng:     &fakeFontRendererEngine{},
+		fonts:   map[Style]*Font{},
+		layouts: map[layoutKey]*cached{},
+		marks:   map[markKey]float32{},
+	}
+	nilPoolSys.SetFontRendering(AntialiasGray, HintingNone, SubpixelDefault)
+
+	// Unbounded faceIDs growth must be trimmed on EndFrame with monotonic IDs and bumped epoch.
+	epochBefore := pool.epoch.Load()
+	var lastID uint32
+	for i := range maxFaceIDs + 16 {
+		f := &Font{
+			Size: float32(10 + i),
+			face: glyphFaceKey{
+				faceName: fmt.Sprintf("AnimFont-%d", i),
+				sizeBits: math.Float32bits(float32(10 + i)),
+				valid:    true,
+			},
+		}
+		lastID, _, _ = pool.faceKey(f)
+	}
+	pool.EndFrame()
+	pool.faceMu.RLock()
+	remaining := len(pool.faceIDs)
+	pool.faceMu.RUnlock()
+	if remaining != 0 {
+		t.Fatalf("expected pool.faceIDs trimmed to 0 after exceeding maxFaceIDs, got %d", remaining)
+	}
+	if pool.epoch.Load() == epochBefore {
+		t.Fatal("expected pool.epoch to advance when resetting faceIDs")
+	}
+	fresh := &Font{
+		Size: 14,
+		face: glyphFaceKey{faceName: "AnimFont-0", sizeBits: math.Float32bits(14), valid: true},
+	}
+	newID, _, _ := pool.faceKey(fresh)
+	if newID <= lastID {
+		t.Fatalf("new faceID %d after faceIDs reset aliased prior ID <= %d", newID, lastID)
+	}
+}
+
+// TXTCORE-09: verify glyphRunRetained never permanently caches a partial run
+// when a constituent glyph overflows the atlas, addGlyphs rejects oversized
+// runs before allocating, and shares floors negative coordinates properly.
+func TestGlyphRunOverflowSafetyAndSharesNegativeFloor(t *testing.T) {
+	t.Parallel()
+	// 1. shares() must floor negative coordinates instead of truncating toward zero.
+	sShares := newSystem()
+	defer sShares.closeEngine()
+	sl, ok := sShares.maskAtlas.Alloc(2, 2, 1)
+	if !ok {
+		t.Fatal("maskAtlas.Alloc failed")
+	}
+	sShares.maskAtlas.Put(sl, []byte{255, 255, 255, 255}, 2)
+	img := glyphImg{OK: true, Page: uint16(sl.Page), X: sl.X, Y: sl.Y, W: 2, H: 2, Gen: sl.Gen}
+	// At ax=-0.5 (floor=-1 -> [-1,1)) and bx=1.0 (floor=1 -> [1,3)): disjoint!
+	// Prior int(-0.5)==0 wrongly produced [0,2) overlapping [1,3).
+	if sShares.shares(img, -0.5, 0, img, 1.0, 0) {
+		t.Fatal("shares(-0.5, 0, 1.0, 0) = true, want false (negative coordinate truncation bug)")
+	}
+	// At ax=-0.5 (floor=-1 -> [-1,1)) and bx=0.5 (floor=0 -> [0,2)): overlap at x=0.
+	if !sShares.shares(img, -0.5, 0, img, 0.5, 0) {
+		t.Fatal("shares(-0.5, 0, 0.5, 0) = false, want true")
+	}
+
+	// 2. addGlyphs must reject runs wider than MaxAtlasSize without panicking or allocating huge buffers.
+	if b := sShares.addGlyphs([]glyphImg{img, img}, []float32{0, float32(atlas.MaxAtlasSize + 100)}, 0); b.w != 0 || b.h != 0 || b.pix != nil {
+		t.Fatalf("addGlyphs allowed oversized run: %+v", b)
+	}
+
+	// 3. Atlas overflow during constituent rasterization must never cache a partial run.
+	s := newWithOptions(atlasPoolOptions{MaxMaskPages: 1, MaxPageSize: 64})
+	defer s.closeEngine()
+	lay := s.Layout(Params{Text: "WM", Style: Style{Size: 40}})
+	if len(lay.Lines) == 0 || len(lay.Lines[0].Glyphs) < 2 {
+		t.Fatal("need two glyphs for overflow test")
+	}
+	g0, g1 := lay.Lines[0].Glyphs[0], lay.Lines[0].Glyphs[1]
+	if g0.Font != g1.Font {
+		t.Skip("glyphs used different fonts")
+	}
+	f := g0.Font
+	// Fill most of the 64x64 page leaving room for at most one glyph, not both.
+	s.pool.mu.Lock()
+	if filler, ok := s.pool.Mask.Alloc(63, 30, 1); ok {
+		s.pool.Mask.Put(filler, make([]byte, 63*30), 63)
+	}
+	s.pool.mu.Unlock()
+	s.beginFrame()
+	rOverflow := s.glyphRunRetained(f, []uint32{g0.ID, g1.ID}, []float32{0, 24}, 1, 0, false)
+	if rOverflow.OK {
+		// If both fit despite tight space, explicitly simulate g1 in outGlyphs and verify partial run is rejected.
+		s.pool.mu.Lock()
+		clear(s.pool.runs)
+		faceID, faceFlags, fallbackFont := s.faceKey(f)
+		k1 := glyphKey{faceID: faceID, id: g1.ID, scale: uint32(256), shade: f.shadeFor(0), faceFlags: faceFlags, font: fallbackFont}
+		delete(s.pool.glyphs, k1)
+		if s.pool.outGlyphs == nil {
+			s.pool.outGlyphs = map[glyphKey]struct{}{}
+		}
+		s.pool.outGlyphs[k1] = struct{}{}
+		s.pool.mu.Unlock()
+		rOverflow = s.glyphRunRetained(f, []uint32{g0.ID, g1.ID}, []float32{0, 24}, 1, 0, false)
+	}
+	if rOverflow.OK {
+		t.Fatalf("expected glyphRunRetained to fail on overflowed constituent, got %+v", rOverflow)
+	}
+	s.pool.mu.RLock()
+	cachedRuns := 0
+	for _, m := range s.pool.runs {
+		cachedRuns += len(m)
+	}
+	s.pool.mu.RUnlock()
+	if cachedRuns != 0 {
+		t.Fatalf("partial glyph run was cached on atlas overflow: %d entries in p.runs", cachedRuns)
 	}
 }

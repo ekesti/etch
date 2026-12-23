@@ -114,16 +114,28 @@ func (e *dwrite) register(data []byte, family string) error {
 	} else {
 		e.names = append(e.names, names...)
 	}
-	for k, f := range e.formats {
-		if k.custom {
-			release(f)
-			delete(e.formats, k)
-		}
+	for _, f := range e.formats {
+		release(f)
 	}
+	clear(e.formats)
+	var droppedCustom map[uintptr]struct{}
 	for k, f := range e.faces {
 		if k.custom {
+			if droppedCustom == nil {
+				droppedCustom = map[uintptr]struct{}{}
+			}
+			droppedCustom[f.face] = struct{}{}
+			delete(e.thin, f.face)
+			delete(e.faceNames, f.face)
 			release(f.face)
 			delete(e.faces, k)
+		}
+	}
+	if len(droppedCustom) > 0 {
+		for fk := range e.fonts {
+			if _, ok := droppedCustom[fk.face]; ok {
+				delete(e.fonts, fk)
+			}
 		}
 	}
 	for _, fb := range e.fallbacks {

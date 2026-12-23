@@ -32,8 +32,10 @@ func (s *System) shares(a glyphImg, ax, ay float32, b glyphImg, bx, by float32) 
 	if s == nil || s.pool == nil || s.closed.Load() || !a.OK || !b.OK || a.Colored || b.Colored || a.Subpixel != b.Subpixel {
 		return false
 	}
-	ra := image.Rect(int(ax), int(ay), int(ax)+int(a.W), int(ay)+int(a.H))
-	rb := image.Rect(int(bx), int(by), int(bx)+int(b.W), int(by)+int(b.H))
+	ax0, ay0 := int(math.Floor(float64(ax))), int(math.Floor(float64(ay)))
+	bx0, by0 := int(math.Floor(float64(bx))), int(math.Floor(float64(by)))
+	ra := image.Rect(ax0, ay0, ax0+int(a.W), ay0+int(a.H))
+	rb := image.Rect(bx0, by0, bx0+int(b.W), by0+int(b.H))
 	r := ra.Intersect(rb)
 	if r.Empty() {
 		return false
@@ -78,7 +80,7 @@ func (s *System) shares(a glyphImg, ax, ay float32, b glyphImg, bx, by float32) 
 // clamped. The glyphs are for text of a shade, on an opaque background or
 // not, as for Glyph. Left is relative to the pixel the first pen is in.
 func (s *System) glyphRun(f *Font, ids []uint32, xs []float32, scale float32, shade glyphShade, opaque bool) glyphImg {
-	if s == nil || s.pool == nil || f == nil || f.isColor() || len(ids) == 0 || len(ids) != len(xs) || s.closed.Load() {
+	if s == nil || s.pool == nil || f == nil || f.isColor() || len(ids) == 0 || len(ids) != len(xs) || s.closed.Load() || !validRasterScale(scale) {
 		return glyphImg{}
 	}
 	var gsBuf [64]glyphImg
@@ -95,9 +97,8 @@ func (s *System) glyphRun(f *Font, ids []uint32, xs []float32, scale float32, sh
 	if eng == nil {
 		return glyphImg{}
 	}
-	p := s.pool
 	shade = f.shadeFor(shade)
-	subpixel := opaque && p.subpixel.Load()
+	subpixel := opaque && s.subpixel.Load()
 	origin := math.Floor(float64(xs[0]))
 	var key strings.Builder
 	key.WriteString(strconv.FormatUint(uint64(uint32(scale*256+0.5)), 10))
@@ -114,9 +115,7 @@ func (s *System) glyphRun(f *Font, ids []uint32, xs []float32, scale float32, sh
 		key.WriteByte('+')
 		key.WriteString(strconv.Itoa(q))
 	}
-	faceID, faceFlags, fallbackFont := s.pool.faceKey(f)
-	fk := runFaceKey{faceID: faceID, faceFlags: faceFlags, font: fallbackFont}
-	g, _ := s.compositeGlyphRunLocked(fk, key.String(), f, ids, gs, xs, origin, scale, shade, opaque, false)
+	g, _ := s.compositeGlyphRunLocked(key.String(), f, ids, gs, xs, origin, scale, shade, opaque, false)
 	return g
 }
 
@@ -130,13 +129,13 @@ type runFaceKey struct {
 // GPU text layers, quantizing glyph offsets relative to xs[0] while preserving
 // font-smoothing shade and subpixel parity.
 func (s *System) glyphRunRetained(f *Font, ids []uint32, xs []float32, scale float32, shade glyphShade, opaque bool) glyphImg {
-	if s == nil || s.pool == nil || f == nil || f.isColor() || len(ids) == 0 || len(ids) != len(xs) || s.closed.Load() {
+	if s == nil || s.pool == nil || f == nil || f.isColor() || len(ids) == 0 || len(ids) != len(xs) || s.closed.Load() || !validRasterScale(scale) {
 		return glyphImg{}
 	}
 	atomic.StoreUint64(&f.lastUsed, s.fontUseSeq.Add(1))
 	p := s.pool
 	shade = f.shadeFor(shade)
-	subpixel := opaque && p.subpixel.Load()
+	subpixel := opaque && s.subpixel.Load()
 	var relBuf [64]float32
 	rel := relBuf[:0]
 	if len(xs) > len(relBuf) {
@@ -159,10 +158,14 @@ func (s *System) glyphRunRetained(f *Font, ids []uint32, xs []float32, scale flo
 		keyBuf = append(keyBuf, '@')
 		keyBuf = strconv.AppendInt(keyBuf, int64(int(r)), 10)
 	}
-	faceID, faceFlags, fallbackFont := p.faceKey(f)
-	fk := runFaceKey{faceID: faceID, faceFlags: faceFlags, font: fallbackFont}
 
 	p.mu.RLock()
+	if s.closed.Load() {
+		p.mu.RUnlock()
+		return glyphImg{}
+	}
+	faceID, faceFlags, fallbackFont := s.faceKey(f)
+	fk := runFaceKey{faceID: faceID, faceFlags: faceFlags, font: fallbackFont}
 	if e, ok := p.runs[fk][string(keyBuf)]; ok {
 		touchEntry(p, e, p.frame.Load())
 		g := e.glyphImg
@@ -186,22 +189,24 @@ func (s *System) glyphRunRetained(f *Font, ids []uint32, xs []float32, scale flo
 
 	keyStr := string(keyBuf)
 	s.pool.mu.Lock()
-	g, retryWithSysLock := s.compositeGlyphRunLocked(fk, keyStr, f, ids, gs, rel, 0, scale, shade, opaque, true)
+	g, retryWithSysLock := s.compositeGlyphRunLocked(keyStr, f, ids, gs, rel, 0, scale, shade, opaque, true)
 	s.pool.mu.Unlock()
 	if retryWithSysLock {
 		s.lock()
-		g, _ = s.compositeGlyphRunLocked(fk, keyStr, f, ids, gs, rel, 0, scale, shade, opaque, true)
+		g, _ = s.compositeGlyphRunLocked(keyStr, f, ids, gs, rel, 0, scale, shade, opaque, true)
 		s.unlock()
 	}
 	return g
 }
 
-func (s *System) compositeGlyphRunLocked(fk runFaceKey, keyStr string, f *Font, ids []uint32, gs []glyphImg, xs []float32, origin float64, scale float32, shade glyphShade, opaque, retained bool) (glyphImg, bool) {
+func (s *System) compositeGlyphRunLocked(keyStr string, f *Font, ids []uint32, gs []glyphImg, xs []float32, origin float64, scale float32, shade glyphShade, opaque, retained bool) (glyphImg, bool) {
 	if s.closed.Load() {
 		return glyphImg{}, false
 	}
 	p := s.pool
 	frame := p.frame.Load()
+	faceID, faceFlags, fallbackFont := s.faceKey(f)
+	fk := runFaceKey{faceID: faceID, faceFlags: faceFlags, font: fallbackFont}
 	if e, ok := p.runs[fk][keyStr]; ok {
 		touchEntry(p, e, frame)
 		return e.glyphImg, false
@@ -209,13 +214,55 @@ func (s *System) compositeGlyphRunLocked(fk runFaceKey, keyStr string, f *Font, 
 	if _, out := p.outRuns[fk][keyStr]; out {
 		return glyphImg{}, false
 	}
-	for i, g := range gs {
-		if !g.OK {
-			continue
+	markOutRun := func() {
+		if p.outRuns == nil {
+			p.outRuns = map[runFaceKey]map[string]struct{}{}
 		}
-		pg := p.atlasForImage(g).Page(atlas.PageID(g.Page))
-		if pg != nil && pg.Active() && pg.Generation() == g.Gen {
-			continue
+		if p.outRuns[fk] == nil {
+			p.outRuns[fk] = map[string]struct{}{}
+		}
+		p.outRuns[fk][keyStr] = struct{}{}
+	}
+	subpixel := opaque && s.subpixel.Load()
+	scaleQ := uint32(scale*256 + 0.5)
+
+	for i, g := range gs {
+		if g.OK {
+			pg := p.atlasForImage(g).Page(atlas.PageID(g.Page))
+			if pg != nil && pg.Active() && pg.Generation() == g.Gen {
+				continue
+			}
+		} else {
+			// Distinguish genuinely blank glyphs (e.g. spaces cached in p.glyphs)
+			// from glyphs left out by atlas overflow or concurrent MakeRoom/BeginFrame.
+			var q int
+			var carry float32
+			if !retained {
+				eng := s.activeEngineLocked()
+				if eng == nil {
+					return glyphImg{}, false
+				}
+				q, _, carry = s.placeWith(eng, f, scale, subpixel, xs[i])
+			}
+			gk := glyphKey{faceID: faceID, id: ids[i], scale: scaleQ, subX: uint8(q), shade: shade, subpixel: subpixel, faceFlags: faceFlags, font: fallbackFont}
+			if e, ok := p.glyphs[gk]; ok {
+				if !e.OK {
+					continue
+				}
+				pg := p.atlasForImage(e.glyphImg).Page(atlas.PageID(e.Page))
+				if pg != nil && pg.Active() && pg.Generation() == e.Gen {
+					img := e.glyphImg
+					if !retained {
+						img.Left += carry
+					}
+					gs[i] = img
+					continue
+				}
+			}
+			if _, out := p.outGlyphs[gk]; out {
+				markOutRun()
+				return glyphImg{}, false
+			}
 		}
 		if s.closed.Load() {
 			return glyphImg{}, false
@@ -231,10 +278,15 @@ func (s *System) compositeGlyphRunLocked(fk runFaceKey, keyStr string, f *Font, 
 		if eng == nil {
 			return glyphImg{}, false
 		}
+		failedBefore := p.failed
 		if retained {
 			gs[i] = s.glyphRetainedLocked(eng, f, ids[i], scale, shade, opaque)
 		} else {
 			gs[i] = s.glyphLocked(eng, f, ids[i], scale, xs[i], shade, opaque, 0, 0, nil)
+		}
+		if p.failed != failedBefore {
+			markOutRun()
+			return glyphImg{}, false
 		}
 	}
 	b := s.addGlyphs(gs, xs, origin)
@@ -247,13 +299,7 @@ func (s *System) compositeGlyphRunLocked(fk runFaceKey, keyStr string, f *Font, 
 	}
 	slot, ok := s.alloc(kind, b.w, b.h)
 	if !ok {
-		if p.outRuns == nil {
-			p.outRuns = map[runFaceKey]map[string]struct{}{}
-		}
-		if p.outRuns[fk] == nil {
-			p.outRuns[fk] = map[string]struct{}{}
-		}
-		p.outRuns[fk][keyStr] = struct{}{}
+		markOutRun()
 		return glyphImg{}, false
 	}
 	a := p.atlasFor(kind)
@@ -293,33 +339,42 @@ func (s *System) addGlyphs(gs []glyphImg, xs []float32, origin float64) bitmap {
 	if box.Empty() {
 		return bitmap{}
 	}
+	w, h := box.Dx(), box.Dy()
+	if w <= 0 || h <= 0 || w >= atlas.MaxAtlasSize || h > 2048 {
+		return bitmap{}
+	}
 	subpixel := false
+	foundOK := false
 	for _, g := range gs {
-		if g.OK {
-			if g.Colored {
-				return bitmap{}
-			}
+		if !g.OK {
+			continue
+		}
+		if g.Colored {
+			return bitmap{}
+		}
+		if !foundOK {
 			subpixel = g.Subpixel
-			break
+			foundOK = true
+		} else if g.Subpixel != subpixel {
+			return bitmap{}
 		}
 	}
 	at, bpp := s.pool.Mask, 1
 	if subpixel {
 		at, bpp = s.pool.Color, 4
 	}
-	w, h := box.Dx(), box.Dy()
 	sum := make([]uint16, w*h*bpp)
 	for i, g := range gs {
-		if !g.OK || g.Colored || g.Subpixel != subpixel {
+		if !g.OK {
 			continue
 		}
 		page := at.Page(atlas.PageID(g.Page))
 		if page == nil {
-			continue
+			return bitmap{}
 		}
 		srcPix := page.Pixels()
 		if srcPix == nil || page.Generation() != g.Gen {
-			continue
+			return bitmap{}
 		}
 		r := rects[i]
 		for y := range int(g.H) {

@@ -519,8 +519,12 @@ func (d *DocLayout) EnsureWindow(y0, y1 float32) {
 
 	if d.styler == nil {
 		locked := false
+		var eng engine
 		defer func() {
 			if locked {
+				if eng != nil {
+					eng.resetScratch()
+				}
 				d.sys.mu.Unlock()
 			}
 		}()
@@ -543,12 +547,12 @@ func (d *DocLayout) EnsureWindow(y0, y1 float32) {
 					}
 					locked = true
 					d.sys.takeAppFonts()
-					eng := d.sys.engine()
+					eng = d.sys.engine()
 					if eng == nil {
 						return
 					}
-					eng.resetScratch()
 				}
+				eng.resetScratch()
 				d.shapeParaLocked(p, d.src.Paragraph(p), ParagraphStyle{}, false)
 			}
 			curY += d.paras[p].height
@@ -584,6 +588,7 @@ func (d *DocLayout) EnsureWindow(y0, y1 float32) {
 			}
 			eng.resetScratch()
 			d.shapeParaLocked(p, paraText, ps, true)
+			eng.resetScratch()
 			d.sys.mu.Unlock()
 		}
 		curY += d.paras[p].height
@@ -631,6 +636,7 @@ func (d *DocLayout) ensurePara(p int) {
 	}
 	eng.resetScratch()
 	d.shapeParaLocked(p, paraText, ps, hasStyler)
+	eng.resetScratch()
 	d.sys.mu.Unlock()
 }
 

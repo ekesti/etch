@@ -4,6 +4,8 @@ package text
 
 import (
 	"math"
+	"reflect"
+	"sync"
 	"testing"
 	"unsafe"
 )
@@ -166,4 +168,61 @@ func TestGlyphPathLinuxASCIIAndScaling(t *testing.T) {
 	if segs := GlyphPath(&colorCopy, gs[0].ID); segs != nil {
 		t.Fatalf("expected nil GlyphPath for color font, got %d segs", len(segs))
 	}
+}
+
+// TXTPLAT-10 / MT-01: verify GlyphPath never acquires System.mu (so calling it
+// while holding s.lock() / textbridge.Lock does not self-deadlock), reuses the
+// 1x1 Cairo surface without accumulating contours, and is safe concurrently
+// with System.Layout and rasterization on the same System.
+func TestGlyphPathLinuxNoDeadlockUnderSystemLockAndConcurrent(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.Close()
+
+	l := s.Layout(Params{Text: "HOg", Style: Style{Size: 32}})
+	if len(l.Lines) != 1 || len(l.Lines[0].Glyphs) < 3 {
+		t.Fatalf("unexpected layout: %+v", l.Lines)
+	}
+	gs := l.Lines[0].Glyphs
+	f := gs[0].Font
+	if of, ok := f.data.(*pangoOutlineFont); !ok || of == nil || of.scaledFont == 0 {
+		t.Fatal("expected pre-created independent pangoOutlineFont on Font.data")
+	}
+
+	// 1. Holding s.lock() (s.mu + s.pool.mu on Linux, matching ui/emit_text.go textbridge.Lock)
+	// must NEVER deadlock when calling GlyphPath.
+	s.lock()
+	lockedH := GlyphPath(gs[0].Font, gs[0].ID)
+	lockedO := GlyphPath(gs[1].Font, gs[1].ID)
+	lockedH2 := GlyphPath(gs[0].Font, gs[0].ID)
+	s.unlock()
+	if len(lockedH) == 0 || len(lockedO) == 0 {
+		t.Fatalf("expected non-empty outlines under s.lock(): H=%d O=%d", len(lockedH), len(lockedO))
+	}
+	if !reflect.DeepEqual(lockedH, lockedH2) {
+		t.Fatalf("reusable Cairo context accumulated stale contours across calls: %d vs %d segs", len(lockedH), len(lockedH2))
+	}
+
+	// 2. Concurrent GlyphPath alongside System.Layout and rasterGlyph on the same System.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range 60 {
+			g := gs[i%len(gs)]
+			segs := GlyphPath(g.Font, g.ID)
+			if len(segs) == 0 {
+				t.Errorf("concurrent GlyphPath(%d) returned empty", g.ID)
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := range 60 {
+			_ = s.Layout(Params{Text: "Concurrent shaping & rasterization", Style: Style{Size: float32(14 + i%6)}, Width: 180})
+			g := gs[i%len(gs)]
+			_ = s.rasterGlyph(g.Font, g.ID, 1, 0, 0, false)
+		}
+	}()
+	wg.Wait()
 }

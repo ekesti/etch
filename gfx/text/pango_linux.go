@@ -172,6 +172,7 @@ var pangoLib struct {
 	languageFromString        func(tag string) uintptr
 	languageGetDefault        func() uintptr
 	fontMapConfigChanged      func(fontMap uintptr)
+	fontMapSetConfig          func(fontMap, fcConfig uintptr)
 	cairoFontOptionsCreate    func() uintptr
 	cairoFontOptionsDestroy   func(options uintptr)
 	cairoFontOptionsAntialias func(options uintptr, antialias int32)
@@ -196,6 +197,8 @@ var pangoLib struct {
 	cairoSetSourceRGBA        func(cr uintptr, r, g, b, a float64)
 	cairoVersion              func() int32
 	fcConfigGetCurrent        func() uintptr
+	fcInitLoadConfigAndFonts  func() uintptr
+	fcConfigDestroy           func(config uintptr)
 	fcConfigAppFontAddFile    func(config uintptr, file string) int32
 	fcConfigGetFonts          func(config uintptr, set int32) *fcFontSet
 	fcConfigParseFromMemory   func(config uintptr, xml string, complain int32) int32
@@ -403,9 +406,12 @@ func loadPango() error {
 	}
 	if ft, err := open("libpangoft2-1.0.so.0"); err == nil {
 		bind(ft, &l.fontMapConfigChanged, "pango_fc_font_map_config_changed")
+		bind(ft, &l.fontMapSetConfig, "pango_fc_font_map_set_config")
 	}
 	if fc, err := open("libfontconfig.so.1"); err == nil {
 		bind(fc, &l.fcConfigGetCurrent, "FcConfigGetCurrent")
+		bind(fc, &l.fcInitLoadConfigAndFonts, "FcInitLoadConfigAndFonts")
+		bind(fc, &l.fcConfigDestroy, "FcConfigDestroy")
 		bind(fc, &l.fcConfigAppFontAddFile, "FcConfigAppFontAddFile")
 		bind(fc, &l.fcConfigGetFonts, "FcConfigGetFonts")
 		bind(fc, &l.fcConfigParseFromMemory, "FcConfigParseAndLoadFromMemory")
@@ -430,8 +436,14 @@ func loadPango() error {
 type pangoEngine struct {
 	shapeScratch
 	nativeFonts
-	fontMap uintptr
-	context uintptr
+	fontMap  uintptr
+	context  uintptr
+	fcConfig uintptr // lazy private FcConfig created on first register() (TXTPLAT-08)
+
+	// Per-engine Fontconfig app-font bookkeeping for e.fcConfig.
+	fcFiles map[string][]string
+	fcGiven map[string][]string
+	fcOwnOf map[uintptr][]string
 
 	descs map[Style]uintptr // font descriptions, by style
 	// fonts finds Fonts by their PangoFont, which they hold a reference

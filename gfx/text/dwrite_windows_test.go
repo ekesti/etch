@@ -342,3 +342,59 @@ func TestDWriteEmojiPreLayoutNoOverlap(t *testing.T) {
 		}
 	}
 }
+
+// TXTPLAT-05: verify RegisterFont clears all cached IDWriteTextFormats (including
+// non-custom fallback chains), cleans faceNames/thin/fonts on custom faces, bumps
+// privateGen to avoid atlas collisions, and trimFonts clears numbers/wholes/wrapFonts.
+func TestDWriteRegisterInvalidatesFormatsAndTrimFonts(t *testing.T) {
+	t.Parallel()
+	s := New()
+	defer s.closeEngine()
+	s.mu.Lock()
+	e := s.engine().(*dwrite)
+	hasF5 := e.factory5 != 0
+	s.mu.Unlock()
+	if !hasF5 {
+		t.Skip("no IDWriteFactory5")
+	}
+
+	const fam = "EtchLateFallbackMono"
+	// Cache a non-custom primary format referencing a fallback family not yet registered.
+	_ = s.Layout(Params{Text: "Hello 1234", Style: Style{Family: "Segoe UI, " + fam, Size: 16}})
+	s.mu.Lock()
+	beforeFormats := len(e.formats)
+	s.mu.Unlock()
+	if beforeFormats == 0 {
+		t.Fatal("expected cached format before RegisterFont")
+	}
+
+	genBefore := s.privateGen.Load()
+	if err := s.RegisterFont(slices.Clone(gomono.TTF), fam); err != nil {
+		t.Fatalf("RegisterFont failed: %v", err)
+	}
+	if s.privateGen.Load() == genBefore {
+		t.Fatal("RegisterFont did not advance privateGen")
+	}
+	s.mu.Lock()
+	afterFormats := len(e.formats)
+	s.mu.Unlock()
+	if afterFormats != 0 {
+		t.Fatalf("RegisterFont left %d stale non-custom formats cached", afterFormats)
+	}
+
+	// Exercise numbers, wholes, and wrapFonts, then verify trimFonts clears them all.
+	for i := range 10 {
+		_ = s.Layout(Params{Text: "1234567890", Style: Style{Family: fam, Size: float32(12 + i)}})
+		_ = s.Layout(Params{Text: "Wrapping plain latin text across widths for trim check", Style: Style{Family: fam, Size: float32(12 + i)}, Width: 100})
+	}
+	s.mu.Lock()
+	evicted := e.trimFonts(1)
+	remNums, remWholes, remWraps := len(e.numbers), len(e.wholes), len(e.wrapFonts)
+	s.mu.Unlock()
+	if len(evicted) == 0 {
+		t.Fatal("expected trimFonts(1) to evict fonts")
+	}
+	if remNums != 0 || remWholes != 0 || remWraps != 0 {
+		t.Fatalf("dwrite.trimFonts left stale caches: numbers=%d wholes=%d wrapFonts=%d", remNums, remWholes, remWraps)
+	}
+}

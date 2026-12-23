@@ -190,22 +190,25 @@ func TestWriteCacheFileConcurrent(t *testing.T) {
 	}
 }
 
-// Engines share fontconfig's current configuration: an app font registered
-// across multiple Systems is added once rather than once per engine, avoiding
-// redundant fontconfig growth and slowdown as surfaces come and go. Each engine
-// still lays out text using the font, even when created before registration. Go
-// Mono is monospaced, so "iiiiiiii" is as wide as "mmmmmmmm" only in it.
+// Each isolated System registering private fonts uses its own private FcConfig
+// without mutating process-global FcConfigGetCurrent() or leaking into sibling
+// Systems (TXTPLAT-08). Registering the same font file repeatedly on one System
+// adds it to that engine's private FcConfig only once.
 func TestPangoRegisterAddsFileOnce(t *testing.T) {
 	if _, err := newPango(); err != nil {
 		t.Skip(err)
 	}
 	l := &pangoLib
-	if l.fcConfigAppFontAddFile == nil || l.fcFontSetAdd == nil || l.fontMapConfigChanged == nil {
+	if l.fcConfigAppFontAddFile == nil || l.fcFontSetAdd == nil || l.fontMapConfigChanged == nil ||
+		l.fcInitLoadConfigAndFonts == nil || l.fontMapSetConfig == nil {
 		t.Skip("no fontconfig or PangoFT2")
 	}
 	const family = "Etch Test Once Mono"
-	faces := func() int32 {
-		set := l.fcConfigGetFonts(l.fcConfigGetCurrent(), fcSetApplication)
+	facesOf := func(cfg uintptr) int32 {
+		if cfg == 0 {
+			return 0
+		}
+		set := l.fcConfigGetFonts(cfg, fcSetApplication)
 		if set == nil {
 			return 0
 		}
@@ -218,35 +221,76 @@ func TestPangoRegisterAddsFileOnce(t *testing.T) {
 		i, m := width("iiiiiiii"), width("mmmmmmmm")
 		return i > m-0.5 && i < m+0.5
 	}
-	if err := newSystem().RegisterFont(gomonobolditalic.TTF, family); err != nil {
+
+	globalBefore := facesOf(l.fcConfigGetCurrent())
+	s1 := New()
+	defer s1.Close()
+	s1.Layout(Params{Text: "Hello", Style: Style{Size: 20}})
+	if err := s1.RegisterFont(gomonobolditalic.TTF, family); err != nil {
 		t.Fatal(err)
 	}
-	want := faces()
-	for i := range 3 {
-		s := newSystem()
-		s.Layout(Params{Text: "Hello", Style: Style{Size: 20}})
-		if err := s.RegisterFont(gomonobolditalic.TTF, family); err != nil {
-			t.Fatal(err)
+	if !monospaced(s1) {
+		t.Fatal("s1: text does not use the registered font")
+	}
+	if got := facesOf(l.fcConfigGetCurrent()); got != globalBefore {
+		t.Fatalf("RegisterFont mutated process-global FcConfigGetCurrent: %d -> %d", globalBefore, got)
+	}
+
+	// Re-registering the same font on s1 adds the file only once to s1's private FcConfig.
+	s1.mu.Lock()
+	p1 := s1.eng.(*pangoEngine)
+	cfg1 := p1.fcConfig
+	wantFaces := facesOf(cfg1)
+	s1.mu.Unlock()
+	if cfg1 == 0 || wantFaces == 0 {
+		t.Fatalf("expected non-zero private FcConfig with app fonts, cfg=%#x faces=%d", cfg1, wantFaces)
+	}
+	if err := s1.RegisterFont(gomonobolditalic.TTF, family); err != nil {
+		t.Fatal(err)
+	}
+	if got := facesOf(cfg1); got != wantFaces {
+		t.Fatalf("repeat RegisterFont grew private FcConfig app font count: %d -> %d", wantFaces, got)
+	}
+
+	// A sibling isolated System must NOT see s1's private font until it registers it.
+	s2 := New()
+	defer s2.Close()
+	for _, fam := range s2.FontFamilies() {
+		if fam.Name == family {
+			t.Fatalf("private font %q leaked into sibling System s2", family)
 		}
-		if got := faces(); got != want {
-			t.Errorf("engine %d: %d faces of the app's fonts in fontconfig, want %d", i+2, got, want)
+	}
+	// Concurrent RegisterFont on s2 while s1 shapes and runs hanFamily must be race-free.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 10 {
+			_ = s1.Layout(Params{Text: "macOS、Windows Hello", Style: Style{Size: 16, Family: family, Lang: "zh-Hans"}})
 		}
-		if !monospaced(s) {
-			t.Errorf("engine %d: text does not use the registered font", i+2)
+	}()
+	go func() {
+		defer wg.Done()
+		if err := s2.RegisterFont(gomonobolditalic.TTF, family); err != nil {
+			t.Errorf("s2.RegisterFont failed: %v", err)
 		}
+	}()
+	wg.Wait()
+	if !monospaced(s2) {
+		t.Fatal("s2: text does not use its registered font")
 	}
 }
 
-// The faces of the app's fonts whose own family the app gives other files
-// (takeFamilies) are process-wide and edited once: subsequent engines
-// registering the same fonts leave them untouched rather than mutating them
-// while another engine may match fonts against them.
+// Re-registering already-edited faces on the same private FcConfig leaves them
+// untouched (no redundant fcPatternDel mutations), and keeps family isolation
+// intact across sibling Systems (TXTPLAT-08).
 func TestPangoRegisterLeavesEditedFacesAlone(t *testing.T) {
 	if _, err := newPango(); err != nil {
 		t.Skip(err)
 	}
 	l := &pangoLib
-	if l.fcConfigAppFontAddFile == nil || l.fcFontSetAdd == nil || l.fontMapConfigChanged == nil || l.fcPatternDel == nil {
+	if l.fcConfigAppFontAddFile == nil || l.fcFontSetAdd == nil || l.fontMapConfigChanged == nil ||
+		l.fcPatternDel == nil || l.fcInitLoadConfigAndFonts == nil || l.fontMapSetConfig == nil {
 		t.Skip("no fontconfig or PangoFT2")
 	}
 	register := func(s *System) {
@@ -263,13 +307,18 @@ func TestPangoRegisterLeavesEditedFacesAlone(t *testing.T) {
 	width := func(s *System, family string, italic bool) float32 {
 		return s.Layout(Params{Text: "The quick brown fox jumps over the lazy dog", Style: Style{Size: 40, Family: family, Weight: 500, Italic: italic}}).Width
 	}
-	first := newSystem()
+	first := New()
+	defer first.Close()
 	register(first)
 	upright, italic := width(first, "Go Medium", false), width(first, "Etch Test Given Medium Italic", true)
 	if upright == italic {
 		t.Fatalf("Go Medium's faces are alike: %v", upright)
 	}
+	if got := width(first, "Go Medium", true); got == italic {
+		t.Errorf("Go Medium, italic: width %v matched face registered under another family", got)
+	}
 
+	// Re-registering the same pair on first must not re-edit already-edited patterns.
 	del := l.fcPatternDel
 	t.Cleanup(func() { l.fcPatternDel = del })
 	var dels int
@@ -277,18 +326,15 @@ func TestPangoRegisterLeavesEditedFacesAlone(t *testing.T) {
 		dels++
 		return del(pattern, object)
 	}
-	for i := range 3 {
-		s := newSystem()
-		register(s)
-		if dels != 0 {
-			t.Fatalf("engine %d edited the faces of the app's fonts again: %d deletions", i+2, dels)
-		}
-		if got := width(s, "Go Medium", true); got == italic {
-			t.Errorf("engine %d: Go Medium, italic: width %v, the face registered under another family", i+2, got)
-		}
-		if got := width(s, "Etch Test Given Medium Italic", true); got != italic {
-			t.Errorf("engine %d: Etch Test Given Medium Italic: width %v, want %v", i+2, got, italic)
-		}
+	register(first)
+	if dels != 0 {
+		t.Fatalf("repeat RegisterFont on same System re-edited faces: %d deletions", dels)
+	}
+	if got := width(first, "Go Medium", true); got == italic {
+		t.Errorf("Go Medium, italic after repeat: width %v, the face registered under another family", got)
+	}
+	if got := width(first, "Etch Test Given Medium Italic", true); got != italic {
+		t.Errorf("Etch Test Given Medium Italic after repeat: width %v, want %v", got, italic)
 	}
 }
 

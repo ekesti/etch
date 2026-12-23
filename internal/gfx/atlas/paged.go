@@ -542,6 +542,7 @@ func (pa *PagedAtlas) trimTrailingInactive() {
 	for n > 0 && !pa.pages[n-1].Active() && pa.pages[n-1].pins.Load() == 0 {
 		n--
 	}
+	clear(pa.pages[n:])
 	pa.pages = pa.pages[:n]
 }
 
@@ -549,12 +550,18 @@ func (pa *PagedAtlas) trimTrailingInactive() {
 // device loss / full font-rendering reconfiguration).
 func (pa *PagedAtlas) ForceReset() {
 	for _, p := range pa.pages {
-		p.pins.Store(0)
+		if p != nil {
+			p.pins.Store(0)
+		}
 	}
 	if pa.opts.LazyFirstPage {
 		for _, p := range pa.pages {
-			pa.setPageGen(p.ID, 0)
+			if p != nil {
+				p.release(pa.allocGen())
+				pa.setPageGen(p.ID, 0)
+			}
 		}
+		clear(pa.pages)
 		pa.pages = pa.pages[:0]
 		pa.backingBytes.Store(0)
 		pa.version++

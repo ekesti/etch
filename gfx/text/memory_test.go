@@ -325,3 +325,52 @@ func TestOversizedParagraphEvictsUnusedLayouts(t *testing.T) {
 		t.Fatal("the unused layouts survived")
 	}
 }
+
+// TXTCORE-05: LayoutFrom must check l.gen == s.gen before reusing l via alike(),
+// must clone uncached Params strings when caching realigned layouts, and must
+// account for full retained layoutBytes.
+func TestLayoutFromRejectsStaleGenAndClonesUncachedStrings(t *testing.T) {
+	s := newSystem()
+	s.eng = &stubEngine{}
+
+	p1 := Params{Text: "Hello world", Width: 0}
+	l1 := s.Layout(p1)
+	gen1 := s.Generation()
+
+	// Bump generation (e.g. SetLanguage / RegisterFont / Forget).
+	s.SetLanguage("ja")
+	gen2 := s.Generation()
+	if gen2 == gen1 {
+		t.Fatal("SetLanguage did not advance Generation")
+	}
+
+	p2 := Params{Text: "Hello world", Width: 200}
+	l2 := s.LayoutFrom(l1, p2)
+	if l2.gen != gen2 {
+		t.Fatalf("LayoutFrom reused stale gen=%d layout after Generation bumped to %d", l2.gen, gen2)
+	}
+	// Subsequent Layout(p2) must also see fresh gen2 (not poisoned cache entry).
+	if got := s.Layout(p2); got.gen != gen2 {
+		t.Fatalf("cached Layout(p2) has stale gen=%d, want %d", got.gen, gen2)
+	}
+
+	// Uncached Shape excerpt passed into LayoutFrom must not retain its 1MiB backing string
+	// and must account for full retained layoutBytes.
+	var oldDoc weak.Pointer[byte]
+	func() {
+		doc := strings.Repeat("a", 1<<20)
+		oldDoc = weak.Make(unsafe.StringData(doc))
+		uncached := s.Shape(Params{Text: doc[100:115]})
+		_ = s.LayoutFrom(uncached, Params{Text: doc[100:115], Width: 300})
+	}()
+	for range 4 {
+		runtime.GC()
+	}
+	if oldDoc.Value() != nil {
+		t.Fatal("LayoutFrom(Shape(excerpt)) retained caller's 1MiB backing string")
+	}
+	if s.layoutBytes <= 0 {
+		t.Fatalf("expected positive layoutBytes accounting, got %d", s.layoutBytes)
+	}
+	runtime.KeepAlive(s)
+}

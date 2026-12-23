@@ -521,6 +521,7 @@ func (e *coreText) forgetPrimary() {
 	clear(e.attrs)
 	e.releaseShaping()
 	clear(e.numbers)
+	clear(e.simpleRuns)
 	clear(e.wrapFonts)
 }
 
@@ -560,6 +561,17 @@ func (e *coreText) trimFonts(keep int) []*Font {
 	}
 	clear(e.numbers)
 	clear(e.simpleRuns)
+	e.segCache.release()
+	for k, t := range e.typesetters {
+		if t.whole != nil && t.whole.font != nil {
+			if _, ok := gone[t.whole.font]; ok {
+				e.dropTypesetter(k, t)
+			}
+		}
+	}
+	e.long = slices.DeleteFunc(e.long, func(lt *longText) bool {
+		return longLinesHaveFont(lt.lines, gone)
+	})
 	for f, ob := range e.oblique {
 		if _, ok := gone[ob]; ok {
 			delete(e.oblique, f)
@@ -596,9 +608,30 @@ func (e *coreText) forgetFonts() {
 	clear(e.oblique)
 	clear(e.bands)
 	clear(e.numbers)
+	clear(e.simpleRuns)
 	clear(e.wrapFonts)
-	e.long = nil
+	e.releaseShaping()
 	e.dropScratch()
+}
+
+func longLinesHaveFont(lines []shapedLine, gone map[*Font]struct{}) bool {
+	for _, sl := range lines {
+		for _, r := range sl.runs {
+			if r.font != nil {
+				if _, ok := gone[r.font]; ok {
+					return true
+				}
+			}
+			for _, g := range r.glyphs {
+				if g.Font != nil {
+					if _, ok := gone[g.Font]; ok {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // releaseFonts releases the CTFonts of the Fonts nothing refers to.

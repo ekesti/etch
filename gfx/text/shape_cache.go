@@ -222,4 +222,7 @@ func (c *segmentShapeCache) release() {
 		clear(c.paras)
 		c.paraCount = 0
 	}
+	if c.fonts != nil {
+		clear(c.fonts)
+	}
 }

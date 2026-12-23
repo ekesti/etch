@@ -41,10 +41,22 @@ type cairoPathHeader struct {
 	length   int32
 }
 
+// pangoOutlineFont holds an independent unhinted 1x cairo_scaled_font_t
+// created from a duplicated FcPattern inside pangoEngine.fontOf (while s.mu
+// is held) so outline_linux.go never touches PangoFont or acquires s.mu
+// (avoiding self-deadlock when UI callers invoke GlyphPath under textbridge.Lock).
+type pangoOutlineFont struct {
+	scaledFont uintptr
+}
+
 var (
-	linuxPathMu   sync.Mutex
-	linuxPathOnce sync.Once
-	linuxPathLib  struct {
+	linuxPathMu     sync.Mutex
+	linuxPathOnce   sync.Once
+	linuxPathSurf   uintptr
+	linuxPathCR     uintptr
+	linuxPathLastSF uintptr
+	linuxPathLib    struct {
+		cairoNewPath     func(cr uintptr)
 		cairoGlyphPath   func(cr uintptr, glyphs *cairoGlyph, numGlyphs int32)
 		cairoCopyPath    func(cr uintptr) *cairoPath
 		cairoPathDestroy func(path *cairoPath)
@@ -65,17 +77,90 @@ func loadLinuxOutlineSyms() bool {
 			purego.RegisterFunc(fn, p)
 			return true
 		}
-		if !bind(&linuxPathLib.cairoGlyphPath, "cairo_glyph_path") ||
+		if !bind(&linuxPathLib.cairoNewPath, "cairo_new_path") ||
+			!bind(&linuxPathLib.cairoGlyphPath, "cairo_glyph_path") ||
 			!bind(&linuxPathLib.cairoCopyPath, "cairo_copy_path") ||
 			!bind(&linuxPathLib.cairoPathDestroy, "cairo_path_destroy") {
+			linuxPathLib.cairoNewPath = nil
 			linuxPathLib.cairoGlyphPath = nil
 			linuxPathLib.cairoCopyPath = nil
 			linuxPathLib.cairoPathDestroy = nil
 		}
 	})
-	return linuxPathLib.cairoGlyphPath != nil &&
+	return linuxPathLib.cairoNewPath != nil &&
+		linuxPathLib.cairoGlyphPath != nil &&
 		linuxPathLib.cairoCopyPath != nil &&
 		linuxPathLib.cairoPathDestroy != nil
+}
+
+// createOutlineScaledFont builds an independent unhinted 1x DIP
+// cairo_scaled_font_t from a duplicated FcPattern while s.mu is held.
+func createOutlineScaledFont(font, src uintptr) uintptr {
+	l := &pangoLib
+	if font == 0 || src == 0 ||
+		l.cairoScaledFontMatrix == nil ||
+		l.cairoFontOptionsCreate == nil || l.cairoFontOptionsDestroy == nil ||
+		l.cairoFontOptionsHintStyle == nil || l.cairoFontOptionsHintMets == nil ||
+		l.cairoScaledFontCreate == nil || l.cairoScaledFontStatus == nil ||
+		l.cairoScaledFontDestroy == nil {
+		return 0
+	}
+	var m cairoMatrix
+	l.cairoScaledFontMatrix(src, &m)
+	var face uintptr
+	ownFace := false
+	if l.gObjectGetPointer != nil && l.fcPatternDuplicate != nil && l.fcPatternDestroy != nil &&
+		l.cairoFontFaceFromPattern != nil && l.cairoFontFaceDestroy != nil {
+		var original uintptr
+		l.gObjectGetPointer(font, "pattern", &original, 0)
+		if original != 0 {
+			if pat := l.fcPatternDuplicate(original); pat != 0 {
+				face = l.cairoFontFaceFromPattern(pat)
+				l.fcPatternDestroy(pat)
+				ownFace = face != 0
+			}
+		}
+	}
+	if face == 0 && l.cairoScaledFontFace != nil {
+		face = l.cairoScaledFontFace(src)
+	}
+	if face == 0 {
+		return 0
+	}
+	if ownFace {
+		defer l.cairoFontFaceDestroy(face)
+	}
+	identity := cairoMatrix{xx: 1, yy: 1}
+	opts := l.cairoFontOptionsCreate()
+	if opts == 0 {
+		return 0
+	}
+	l.cairoFontOptionsHintStyle(opts, cairoHintStyleNone)
+	l.cairoFontOptionsHintMets(opts, cairoHintMetricsOff)
+	sf := l.cairoScaledFontCreate(face, &m, &identity, opts)
+	l.cairoFontOptionsDestroy(opts)
+	if sf == 0 {
+		return 0
+	}
+	if l.cairoScaledFontStatus(sf) != cairoStatusSuccess {
+		l.cairoScaledFontDestroy(sf)
+		return 0
+	}
+	return sf
+}
+
+func destroyPangoOutlineFont(sf uintptr) {
+	if sf == 0 {
+		return
+	}
+	linuxPathMu.Lock()
+	if linuxPathLastSF == sf {
+		linuxPathLastSF = 0
+	}
+	if pangoLib.cairoScaledFontDestroy != nil {
+		pangoLib.cairoScaledFontDestroy(sf)
+	}
+	linuxPathMu.Unlock()
 }
 
 // parseCairoPathData converts Cairo's y-down DIP path data array into y-up DIP
@@ -136,16 +221,24 @@ func parseCairoPathData(data []cairoPathData) []PathSeg {
 // via Cairo's cairo_glyph_path, returning unhinted segments in DIPs with y up
 // (matching outline_darwin.go and outline_windows.go). Color fonts return nil
 // so callers use ColorGlyphBitmap / AtlasColor instead of monochrome silhouettes.
+// It uses only the independent cairo_scaled_font_t pre-created in fontOf and
+// serializes exclusively on linuxPathMu (never acquiring System.mu) so callers
+// holding textbridge.Lock cannot self-deadlock (MT-01 / TXTPLAT-10).
 func glyphPath(f *Font, id uint32) []PathSeg {
 	if f == nil || f.native == 0 || f.Size <= 0 || f.isColor() {
 		return nil
 	}
 	defer runtime.KeepAlive(f)
+	of, ok := f.data.(*pangoOutlineFont)
+	if !ok || of == nil || of.scaledFont == 0 {
+		return nil
+	}
+	defer runtime.KeepAlive(of)
 	if id == pangoGlyphEmpty || id&pangoGlyphUnknow != 0 {
 		return nil
 	}
 	l := &pangoLib
-	if l.fontGetScaledFont == nil || l.cairoImageSurfaceCreate == nil ||
+	if l.cairoImageSurfaceCreate == nil ||
 		l.cairoCreate == nil || l.cairoDestroy == nil ||
 		l.cairoSurfaceDestroy == nil || l.symCairoSetScaledFont == 0 {
 		return nil
@@ -157,60 +250,32 @@ func glyphPath(f *Font, id uint32) []PathSeg {
 	linuxPathMu.Lock()
 	defer linuxPathMu.Unlock()
 
-	src := l.fontGetScaledFont(f.native)
-	if src == 0 {
-		return nil
-	}
-
-	// Build an unhinted 1x DIP scaled font from src so vector outlines match
-	// CoreText/DirectWrite unhinted DIP geometry across arbitrary GPU scales.
-	sf := src
-	var ownedSF uintptr
-	if l.cairoScaledFontFace != nil && l.cairoScaledFontMatrix != nil &&
-		l.cairoFontOptionsCreate != nil && l.cairoFontOptionsDestroy != nil &&
-		l.cairoFontOptionsHintStyle != nil && l.cairoFontOptionsHintMets != nil &&
-		l.cairoScaledFontCreate != nil && l.cairoScaledFontStatus != nil &&
-		l.cairoScaledFontDestroy != nil {
-		if face := l.cairoScaledFontFace(src); face != 0 {
-			var m cairoMatrix
-			l.cairoScaledFontMatrix(src, &m)
-			identity := cairoMatrix{xx: 1, yy: 1}
-			opts := l.cairoFontOptionsCreate()
-			l.cairoFontOptionsHintStyle(opts, cairoHintStyleNone)
-			l.cairoFontOptionsHintMets(opts, cairoHintMetricsOff)
-			cand := l.cairoScaledFontCreate(face, &m, &identity, opts)
-			l.cairoFontOptionsDestroy(opts)
-			if cand != 0 {
-				if l.cairoScaledFontStatus(cand) == cairoStatusSuccess {
-					sf = cand
-					ownedSF = cand
-				} else {
-					l.cairoScaledFontDestroy(cand)
-				}
-			}
+	if linuxPathCR == 0 {
+		surf := l.cairoImageSurfaceCreate(cairoFormatA8, 1, 1)
+		if surf == 0 {
+			return nil
 		}
-	}
-	if ownedSF != 0 {
-		defer l.cairoScaledFontDestroy(ownedSF)
+		cr := l.cairoCreate(surf)
+		if cr == 0 {
+			l.cairoSurfaceDestroy(surf)
+			return nil
+		}
+		linuxPathSurf = surf
+		linuxPathCR = cr
+		linuxPathLastSF = 0
 	}
 
-	surf := l.cairoImageSurfaceCreate(cairoFormatA8, 1, 1)
-	if surf == 0 {
-		return nil
+	sf := of.scaledFont
+	if sf != linuxPathLastSF {
+		pangoCall2(l.symCairoSetScaledFont, linuxPathCR, sf)
+		linuxPathLastSF = sf
 	}
-	defer l.cairoSurfaceDestroy(surf)
-
-	cr := l.cairoCreate(surf)
-	if cr == 0 {
-		return nil
-	}
-	defer l.cairoDestroy(cr)
-
-	pangoCall2(l.symCairoSetScaledFont, cr, sf)
+	linuxPathLib.cairoNewPath(linuxPathCR)
 	g := cairoGlyph{index: uint64(id), x: 0, y: 0}
-	linuxPathLib.cairoGlyphPath(cr, &g, 1)
+	linuxPathLib.cairoGlyphPath(linuxPathCR, &g, 1)
 
-	path := linuxPathLib.cairoCopyPath(cr)
+	path := linuxPathLib.cairoCopyPath(linuxPathCR)
+	linuxPathLib.cairoNewPath(linuxPathCR)
 	if path == nil {
 		return nil
 	}

@@ -11,9 +11,9 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"unsafe"
 )
@@ -75,10 +75,10 @@ func (e *pangoEngine) hanFamily(lang, generic string) string {
 		p := l.fcPatternCreate()
 		l.fcPatternAddString(p, "family", generic)
 		l.fcPatternAddString(p, "lang", lang)
-		l.fcConfigSubstitute(0, p, fcMatchPattern)
+		l.fcConfigSubstitute(e.fcConfig, p, fcMatchPattern)
 		l.fcDefaultSubstitute(p)
 		var result int32
-		if m := l.fcFontMatch(0, p, &result); m != 0 {
+		if m := l.fcFontMatch(e.fcConfig, p, &result); m != 0 {
 			var name *byte
 			var langs uintptr
 			if l.fcPatternGetString(m, "family", 0, &name) == fcResultMatch &&
@@ -222,12 +222,24 @@ func (e *pangoEngine) fontOf(font uintptr) *Font {
 		}
 		l.metricsUnref(m)
 	}
-	if sf := l.fontGetScaledFont(font); sf != 0 && l.cairoScaledFontTextExtent != nil {
-		capSample := [2]byte{'H', 0}
-		var ext cairoTextExtents
-		l.cairoScaledFontTextExtent(sf, &capSample[0], &ext)
-		if ext.yBearing < 0 {
-			f.CapHeight = float32(-ext.yBearing)
+	if sf := l.fontGetScaledFont(font); sf != 0 {
+		if l.cairoScaledFontTextExtent != nil {
+			capSample := [2]byte{'H', 0}
+			var ext cairoTextExtents
+			l.cairoScaledFontTextExtent(sf, &capSample[0], &ext)
+			if ext.yBearing < 0 {
+				f.CapHeight = float32(-ext.yBearing)
+			}
+		}
+		// Pre-create an independent unhinted 1x cairo_scaled_font_t from a
+		// duplicated FcPattern while s.mu is already held so GlyphPath never
+		// accesses PangoFont concurrently or acquires s.mu (MT-01 / TXTPLAT-10).
+		if !(colorKnown && color) {
+			if outlineSF := createOutlineScaledFont(font, sf); outlineSF != 0 {
+				of := &pangoOutlineFont{scaledFont: outlineSF}
+				runtime.AddCleanup(of, destroyPangoOutlineFont, outlineSF)
+				f.data = of
+			}
 		}
 	}
 	if f.CapHeight <= 0 && f.Ascent > 0 {
@@ -338,7 +350,31 @@ func writeCacheFile(dir, path string, data []byte) error {
 	return err
 }
 
-// register adds a font file to fontconfig's fonts for the app, from the
+// ensurePrivateConfig lazily creates an isolated FcConfig owned exclusively
+// by e and attaches it to e.fontMap so registering fonts never mutates
+// process-global FcConfigGetCurrent() (TXTPLAT-08 / MT-16).
+func (e *pangoEngine) ensurePrivateConfig() (uintptr, error) {
+	if e.fcConfig != 0 {
+		return e.fcConfig, nil
+	}
+	l := &pangoLib
+	if l.fcInitLoadConfigAndFonts == nil || l.fcConfigDestroy == nil || l.fontMapSetConfig == nil {
+		return 0, errors.New("etch: adding fonts needs fontconfig and PangoFT2")
+	}
+	cfg := l.fcInitLoadConfigAndFonts()
+	if cfg == 0 {
+		return 0, errors.New("etch: FcInitLoadConfigAndFonts failed")
+	}
+	// Preserve #1025 LCD filter rule on cairo < 1.17 for the private FcConfig.
+	if l.cairoVersion() < 11700 && l.fcConfigParseFromMemory != nil {
+		l.fcConfigParseFromMemory(cfg, lcdFilterRule, int32(gTrue))
+	}
+	l.fontMapSetConfig(e.fontMap, cfg)
+	e.fcConfig = cfg
+	return cfg, nil
+}
+
+// register adds a font file to e's private fontconfig configuration, from the
 // user's cache directory, and its faces again under family.
 func (e *pangoEngine) register(data []byte, family string) error {
 	e.long = nil
@@ -359,10 +395,11 @@ func (e *pangoEngine) register(data []byte, family string) error {
 	if err := writeCacheFile(dir, path, data); err != nil {
 		return fmt.Errorf("etch: cannot add font: %w", err)
 	}
-	config := l.fcConfigGetCurrent()
-	fcAppFonts.mu.Lock()
-	defer fcAppFonts.mu.Unlock()
-	names, err := addFontFile(config, path)
+	config, err := e.ensurePrivateConfig()
+	if err != nil {
+		return err
+	}
+	names, err := e.addFontFile(config, path)
 	if err != nil {
 		return err
 	}
@@ -371,14 +408,14 @@ func (e *pangoEngine) register(data []byte, family string) error {
 			return errors.New("etch: cannot add font: no family name")
 		}
 		if !strings.EqualFold(names[0], family) && !addFamily(config, path, family) ||
-			!giveFamilies(config, path, []string{family}) {
+			!e.giveFamilies(config, path, []string{family}) {
 			return errors.New("etch: cannot add font under another family name")
 		}
 		// Listed under the name the app gave it, which is the one it uses.
 		e.appFamily[strings.ToLower(family)] = names[0]
 		e.names = append(e.names, family)
 	} else {
-		if !giveFamilies(config, path, names) {
+		if !e.giveFamilies(config, path, names) {
 			return errors.New("etch: cannot add font")
 		}
 		for _, name := range names {
@@ -401,34 +438,10 @@ func (e *pangoEngine) register(data []byte, family string) error {
 	return nil
 }
 
-// fcAppFonts is what engines share of the app's fonts in fontconfig: its
-// current configuration belongs to the process, not to an engine, so an
-// isolated engine finds a file another added there rather than adding it
-// again, which would grow the configuration with every engine. files are
-// the own families of each file added; given the
-// families the app gave each, their own when it gave none, by any engine,
-// as the faces they are found under are the process's; ownOf the own
-// families of each face that a family the app gives other files is taken
-// from (takeFamilies). mu is held while an engine reads or edits the
-// faces of the app's fonts.
-var fcAppFonts struct {
-	mu    sync.Mutex
-	files map[fcAppFile][]string
-	given map[fcAppFile][]string
-	ownOf map[uintptr][]string
-}
-
-type fcAppFile struct {
-	config uintptr
-	path   string
-}
-
-// addFontFile adds a file of the app's fonts to a fontconfig
+// addFontFile adds a file of the app's fonts to e's private fontconfig
 // configuration, once, and returns the own families of its faces.
-// fcAppFonts.mu is held.
-func addFontFile(config uintptr, path string) ([]string, error) {
-	key := fcAppFile{config, path}
-	if names, ok := fcAppFonts.files[key]; ok {
+func (e *pangoEngine) addFontFile(config uintptr, path string) ([]string, error) {
+	if names, ok := e.fcFiles[path]; ok {
 		return names, nil
 	}
 	if pangoLib.fcConfigAppFontAddFile(config, path) == 0 {
@@ -436,12 +449,12 @@ func addFontFile(config uintptr, path string) ([]string, error) {
 	}
 	// Read before takeFamilies edits the faces' families.
 	names := fontFamilies(config, path)
-	if fcAppFonts.files == nil {
-		fcAppFonts.files = map[fcAppFile][]string{}
-		fcAppFonts.given = map[fcAppFile][]string{}
-		fcAppFonts.ownOf = map[uintptr][]string{}
+	if e.fcFiles == nil {
+		e.fcFiles = map[string][]string{}
+		e.fcGiven = map[string][]string{}
+		e.fcOwnOf = map[uintptr][]string{}
 	}
-	fcAppFonts.files[key] = names
+	e.fcFiles[path] = names
 	return names, nil
 }
 
@@ -488,40 +501,30 @@ func addFamily(config uintptr, path, family string) bool {
 	return len(faces) > 0
 }
 
-// giveFamilies notes families the app gives a file of its fonts, and takes
-// them from the own families of the files it gave others (takeFamilies).
-// An engine registering the app's fonts after another gives none the other
-// did not, and edits no face: were the
-// families given an engine's, it would give the faces their own families
-// back until it registered the files that take them, as another engine
-// may be matching fonts against them. fcAppFonts.mu is held.
-func giveFamilies(config uintptr, path string, families []string) bool {
-	key := fcAppFile{config, path}
+// giveFamilies notes families the app gives a file of its fonts on e's private
+// FcConfig, and takes them from the own families of the files it gave others.
+func (e *pangoEngine) giveFamilies(config uintptr, path string, families []string) bool {
 	for _, f := range families {
-		if !slices.ContainsFunc(fcAppFonts.given[key], func(g string) bool { return strings.EqualFold(g, f) }) {
-			fcAppFonts.given[key] = append(fcAppFonts.given[key], f)
+		if !slices.ContainsFunc(e.fcGiven[path], func(g string) bool { return strings.EqualFold(g, f) }) {
+			e.fcGiven[path] = append(e.fcGiven[path], f)
 		}
 	}
-	return takeFamilies(config)
+	return e.takeFamilies(config)
 }
 
 // takeFamilies leaves a family the app gives to the files it gave it: the
 // faces of other files, of their own family, are no longer found under it,
 // but under the families the app gave them, so the faces of a family
 // that declare the same weight, as Selawik's Light and Semilight, are
-// told apart whichever the app registers first (#1224). fcAppFonts.mu is
-// held.
-func takeFamilies(config uintptr) bool {
+// told apart whichever the app registers first (#1224).
+func (e *pangoEngine) takeFamilies(config uintptr) bool {
 	l := &pangoLib
 	set := l.fcConfigGetFonts(config, fcSetApplication)
 	if set == nil || set.nfont <= 0 || l.fcPatternDel == nil {
 		return false
 	}
 	taken := map[string]bool{}
-	for file, families := range fcAppFonts.given {
-		if file.config != config {
-			continue
-		}
+	for _, families := range e.fcGiven {
 		for _, f := range families {
 			taken[strings.ToLower(f)] = true
 		}
@@ -532,11 +535,11 @@ func takeFamilies(config uintptr) bool {
 			l.fcPatternGetString(p, givenFamily, 0, &given) == fcResultMatch {
 			continue
 		}
-		gave := fcAppFonts.given[fcAppFile{config, cString(file)}]
+		gave := e.fcGiven[cString(file)]
 		if len(gave) == 0 {
 			continue
 		}
-		own, edited := fcAppFonts.ownOf[p]
+		own, edited := e.fcOwnOf[p]
 		if !edited {
 			own = patternFamilies(p)
 		}
@@ -546,12 +549,11 @@ func takeFamilies(config uintptr) bool {
 		if len(keep) == len(own) && !edited {
 			continue
 		}
-		fcAppFonts.ownOf[p] = own
+		e.fcOwnOf[p] = own
 		if len(keep) == 0 {
 			// Found under a family the app gave it, as its faces are.
 			keep = gave[:1]
 		}
-		// Edited so before, by this engine or another.
 		if edited && slices.Equal(patternFamilies(p), keep) {
 			continue
 		}
@@ -709,4 +711,13 @@ func (e *pangoEngine) close() {
 	gObjectUnref(e.context)
 	gObjectUnref(e.fontMap)
 	e.context, e.fontMap = 0, 0
+	if e.fcConfig != 0 {
+		if l.fcConfigDestroy != nil {
+			l.fcConfigDestroy(e.fcConfig)
+		}
+		e.fcConfig = 0
+	}
+	clear(e.fcFiles)
+	clear(e.fcGiven)
+	clear(e.fcOwnOf)
 }

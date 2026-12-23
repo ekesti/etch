@@ -512,12 +512,13 @@ func (d *DocLayout) MaterializeLayout() *Layout {
 			if !d.sys.closed.Load() {
 				d.sys.takeAppFonts()
 				if eng := d.sys.engine(); eng != nil {
-					eng.resetScratch()
 					for p := range d.paras {
 						if !d.paras[p].shaped || d.paras[p].dirty {
+							eng.resetScratch()
 							d.shapeParaLocked(p, d.src.Paragraph(p), ParagraphStyle{}, false)
 						}
 					}
+					eng.resetScratch()
 				}
 			}
 			d.sys.mu.Unlock()
@@ -543,12 +544,13 @@ func (d *DocLayout) MaterializeLayout() *Layout {
 				if !d.sys.closed.Load() {
 					d.sys.takeAppFonts()
 					if eng := d.sys.engine(); eng != nil {
-						eng.resetScratch()
 						for _, item := range pending {
 							if item.idx < len(d.paras) && (!d.paras[item.idx].shaped || d.paras[item.idx].dirty) {
+								eng.resetScratch()
 								d.shapeParaLocked(item.idx, item.text, item.ps, true)
 							}
 						}
+						eng.resetScratch()
 					}
 				}
 				d.sys.mu.Unlock()
