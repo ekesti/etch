@@ -757,4 +757,50 @@ func TestGlyphRunOverflowSafetyAndSharesNegativeFloor(t *testing.T) {
 	if cachedRuns != 0 {
 		t.Fatalf("partial glyph run was cached on atlas overflow: %d entries in p.runs", cachedRuns)
 	}
+
+	// 4. Stale-gen constituent that moved into p.outGlyphs before p.mu.Lock()
+	// must be rejected via p.outRuns and never cached as a partial run.
+	sStale := newSystem()
+	defer sStale.closeEngine()
+	layS := sStale.Layout(Params{Text: "AB", Style: Style{Size: 18}})
+	if len(layS.Lines) == 0 || len(layS.Lines[0].Glyphs) < 2 {
+		t.Fatal("need two glyphs for stale-gen outGlyphs test")
+	}
+	sg0, sg1 := layS.Lines[0].Glyphs[0], layS.Lines[0].Glyphs[1]
+	if sg0.Font == nil || sg0.Font != sg1.Font {
+		t.Skip("glyphs used different fonts")
+	}
+	sf := sg0.Font
+	img0 := sStale.glyphRetained(sf, sg0.ID, 1, 0, false)
+	img1 := sStale.glyphRetained(sf, sg1.ID, 1, 0, false)
+	if !img0.OK || !img1.OK {
+		t.Fatalf("expected live initial glyphs, got %+v %+v", img0, img1)
+	}
+	sStale.pool.mu.Lock()
+	faceID, faceFlags, fallbackFont := sStale.faceKey(sf)
+	fk := runFaceKey{faceID: faceID, faceFlags: faceFlags, font: fallbackFont}
+	k1 := glyphKey{faceID: faceID, id: sg1.ID, scale: 256, shade: sf.shadeFor(0), faceFlags: faceFlags, font: fallbackFont}
+	saved1 := sStale.pool.glyphs[k1]
+	delete(sStale.pool.glyphs, k1)
+	if sStale.pool.outGlyphs == nil {
+		sStale.pool.outGlyphs = map[glyphKey]struct{}{}
+	}
+	sStale.pool.outGlyphs[k1] = struct{}{}
+	staleImg1 := img1
+	staleImg1.Gen ^= 1
+	gotStale, _ := sStale.compositeGlyphRunLocked("stale-out-run", sf, []uint32{sg0.ID, sg1.ID}, []glyphImg{img0, staleImg1}, []float32{0, 14}, 0, 1, sf.shadeFor(0), false, true)
+	_, inRuns := sStale.pool.runs[fk]["stale-out-run"]
+	_, inOutRuns := sStale.pool.outRuns[fk]["stale-out-run"]
+	if gotStale.OK || inRuns || !inOutRuns {
+		sStale.pool.mu.Unlock()
+		t.Fatalf("stale-gen + outGlyphs cached partial run: got=%+v inRuns=%v inOutRuns=%v", gotStale, inRuns, inOutRuns)
+	}
+	// Restore k1 into p.glyphs and verify a stale gs[1] recovers cleanly from live p.glyphs[k1].
+	delete(sStale.pool.outGlyphs, k1)
+	sStale.pool.glyphs[k1] = saved1
+	gotRecovered, _ := sStale.compositeGlyphRunLocked("stale-recover-run", sf, []uint32{sg0.ID, sg1.ID}, []glyphImg{img0, staleImg1}, []float32{0, 14}, 0, 1, sf.shadeFor(0), false, true)
+	sStale.pool.mu.Unlock()
+	if !gotRecovered.OK {
+		t.Fatalf("expected stale gs[1] to recover from live p.glyphs[k1], got %+v", gotRecovered)
+	}
 }

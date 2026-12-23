@@ -99,7 +99,7 @@ func padEnd(spans []Span, k int) float32 {
 	if k < 0 || k >= len(spans) {
 		return 0
 	}
-	return max(spans[k].PaddingX, 0)
+	return posFloat32(spans[k].PaddingX)
 }
 
 // padBegin returns the padding of span k at the logical start of its
@@ -110,7 +110,7 @@ func padBegin(spans []Span, k int) float32 {
 	if k < 0 || k >= len(spans) {
 		return 0
 	}
-	return max(spans[k].PaddingX, 0) + max(spans[k].PaddingStart, 0)
+	return posFloat32(spans[k].PaddingX) + posFloat32(spans[k].PaddingStart)
 }
 
 // padSide returns the padding of span k at the visual left (left true) or

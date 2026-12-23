@@ -205,6 +205,7 @@ func (s *System) compositeGlyphRunLocked(keyStr string, f *Font, ids []uint32, g
 	}
 	p := s.pool
 	frame := p.frame.Load()
+	shade = f.shadeFor(shade)
 	faceID, faceFlags, fallbackFont := s.faceKey(f)
 	fk := runFaceKey{faceID: faceID, faceFlags: faceFlags, font: fallbackFont}
 	if e, ok := p.runs[fk][keyStr]; ok {
@@ -232,37 +233,41 @@ func (s *System) compositeGlyphRunLocked(keyStr string, f *Font, ids []uint32, g
 			if pg != nil && pg.Active() && pg.Generation() == g.Gen {
 				continue
 			}
-		} else {
-			// Distinguish genuinely blank glyphs (e.g. spaces cached in p.glyphs)
-			// from glyphs left out by atlas overflow or concurrent MakeRoom/BeginFrame.
-			var q int
-			var carry float32
-			if !retained {
-				eng := s.activeEngineLocked()
-				if eng == nil {
-					return glyphImg{}, false
-				}
-				q, _, carry = s.placeWith(eng, f, scale, subpixel, xs[i])
-			}
-			gk := glyphKey{faceID: faceID, id: ids[i], scale: scaleQ, subX: uint8(q), shade: shade, subpixel: subpixel, faceFlags: faceFlags, font: fallbackFont}
-			if e, ok := p.glyphs[gk]; ok {
-				if !e.OK {
-					continue
-				}
-				pg := p.atlasForImage(e.glyphImg).Page(atlas.PageID(e.Page))
-				if pg != nil && pg.Active() && pg.Generation() == e.Gen {
-					img := e.glyphImg
-					if !retained {
-						img.Left += carry
-					}
-					gs[i] = img
-					continue
-				}
-			}
-			if _, out := p.outGlyphs[gk]; out {
-				markOutRun()
+		}
+		// Either !g.OK or g's page was reclaimed before p.mu.Lock(): check the
+		// live cache and p.outGlyphs before attempting re-rasterization so
+		// overflowed constituents are never silently dropped into a partial run.
+		var q int
+		var carry float32
+		if !retained {
+			eng := s.activeEngineLocked()
+			if eng == nil {
 				return glyphImg{}, false
 			}
+			q, _, carry = s.placeWith(eng, f, scale, subpixel, xs[i])
+		}
+		gk := glyphKey{faceID: faceID, id: ids[i], scale: scaleQ, subX: uint8(q), shade: shade, subpixel: subpixel, faceFlags: faceFlags, font: fallbackFont}
+		if e, ok := p.glyphs[gk]; ok {
+			if !e.OK {
+				touchEntry(p, e, frame)
+				gs[i] = glyphImg{}
+				continue
+			}
+			pg := p.atlasForImage(e.glyphImg).Page(atlas.PageID(e.Page))
+			if pg != nil && pg.Active() && pg.Generation() == e.Gen {
+				touchEntry(p, e, frame)
+				img := e.glyphImg
+				if !retained {
+					img.Left += carry
+				}
+				gs[i] = img
+				continue
+			}
+			delete(p.glyphs, gk)
+		}
+		if _, out := p.outGlyphs[gk]; out {
+			markOutRun()
+			return glyphImg{}, false
 		}
 		if s.closed.Load() {
 			return glyphImg{}, false
@@ -287,6 +292,15 @@ func (s *System) compositeGlyphRunLocked(keyStr string, f *Font, ids []uint32, g
 		if p.failed != failedBefore {
 			markOutRun()
 			return glyphImg{}, false
+		}
+		if !gs[i].OK {
+			if _, out := p.outGlyphs[gk]; out {
+				markOutRun()
+				return glyphImg{}, false
+			}
+			if _, cached := p.glyphs[gk]; !cached {
+				return glyphImg{}, false
+			}
 		}
 	}
 	b := s.addGlyphs(gs, xs, origin)

@@ -1,6 +1,7 @@
 package text_test
 
 import (
+	"math"
 	"testing"
 
 	"ekesti.dev/etch/gfx/text"
@@ -121,6 +122,23 @@ func TestIntrinsicWidths(t *testing.T) {
 		if minRTLInd > longW+5 {
 			t.Errorf("RTL Indent attached to visually leftmost word: minW=%v, longW=%v (indent=%v)", minRTLInd, longW, ind)
 		}
+	}
+
+	// TXTCORE-12 / TXTCORE-14: A span with NaN PaddingX/PaddingStart alongside a
+	// padded span must never poison wordW to NaN and under-report minW.
+	nan := float32(math.NaN())
+	_, longWordW := sys.IntrinsicWidths(text.Params{Text: "extraordinary", Style: text.Style{Size: 16}})
+	minNaNPad, maxNaNPad := sys.IntrinsicWidths(text.Params{
+		Text:  "hi extraordinary",
+		Style: text.Style{Size: 16},
+		Spans: []text.Span{
+			{End: 2, PaddingX: 4},
+			{End: 3},
+			{End: 16, PaddingX: nan, PaddingStart: nan},
+		},
+	})
+	if math.IsNaN(float64(minNaNPad)) || math.IsNaN(float64(maxNaNPad)) || minNaNPad < longWordW-0.5 {
+		t.Errorf("NaN span padding poisoned IntrinsicWidths: got (%v, %v), want minW >= %v", minNaNPad, maxNaNPad, longWordW)
 	}
 }
 

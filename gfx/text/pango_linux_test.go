@@ -689,4 +689,39 @@ func TestPangoPositionsAndSetFontRenderingInvalidation(t *testing.T) {
 			t.Fatalf("setFontRendering left stale inkCache[%d]: %+v", i, ce)
 		}
 	}
+
+	// Switching AntialiasNone -> AntialiasDefault on a caller-retained *Font must
+	// not stay stuck aliased when Fontconfig permits antialiasing (TXTPLAT-11).
+	e.setFontRendering(FontRendering{Antialias: AntialiasNone, Hinting: HintingSlight})
+	aliasedLines := e.shape([]rune("Hello"), Style{Size: 16}, nil, 0, false, false)
+	if len(aliasedLines) == 0 || len(aliasedLines[0].runs) == 0 {
+		t.Fatal("missing aliased run")
+	}
+	fRetained := aliasedLines[0].runs[0].font
+	e.setFontRendering(FontRendering{Antialias: AntialiasDefault, Hinting: HintingSlight})
+	sf := e.scaledFont(fRetained, 1, false)
+	if sf == 0 {
+		t.Fatal("scaledFont returned 0 for retained font after AntialiasNone -> AntialiasDefault")
+	}
+	l := &pangoLib
+	var pat uintptr
+	if l.gObjectGetPointer != nil {
+		l.gObjectGetPointer(fRetained.native, "pattern", &pat, 0)
+	}
+	fcAllowsAA := true
+	if pat != 0 && l.fcPatternGetBool != nil {
+		var aaVal int32
+		if l.fcPatternGetBool(pat, "antialias", 0, &aaVal) == fcResultMatch && aaVal == 0 {
+			fcAllowsAA = false
+		}
+	}
+	if pat != 0 && l.fcPatternGetBool != nil && fcAllowsAA && l.cairoFontOptionsGetAntialias != nil {
+		opts := l.cairoFontOptionsCreate()
+		l.cairoScaledFontOptions(sf, opts)
+		gotAA := l.cairoFontOptionsGetAntialias(opts)
+		l.cairoFontOptionsDestroy(opts)
+		if gotAA == cairoAntialiasNone {
+			t.Fatalf("retained Font stayed stuck at cairoAntialiasNone after AntialiasNone -> AntialiasDefault")
+		}
+	}
 }

@@ -26,8 +26,9 @@ func (s *System) IntrinsicWidths(p Params) (minW, maxW float32) {
 		return maxW, maxW
 	}
 
-	indent := posFloat32(p.Indent)
-	pads := padded(p.Spans)
+	indent := posFloat32(l.Params.Indent)
+	spans := l.Params.Spans
+	pads := padded(spans)
 	firstSegLine0 := true
 	for li := range l.Lines {
 		line := &l.Lines[li]
@@ -35,7 +36,7 @@ func (s *System) IntrinsicWidths(p Params) (minW, maxW float32) {
 		wordSpan := -1
 		flushWord := func() {
 			if pads && wordSpan >= 0 {
-				wordW += padEnd(p.Spans, wordSpan)
+				wordW += padEnd(spans, wordSpan)
 				wordSpan = -1
 			}
 			if li == 0 && firstSegLine0 && indent > 0 {
@@ -65,8 +66,8 @@ func (s *System) IntrinsicWidths(p Params) (minW, maxW float32) {
 				flushWord()
 				wordW = adv
 				if pads && c >= 0 {
-					j := spanIndex(p.Spans, c)
-					wordW += padBegin(p.Spans, j) + padEnd(p.Spans, j)
+					j := spanIndex(spans, c)
+					wordW += padBegin(spans, j) + padEnd(spans, j)
 				}
 				flushWord()
 				continue
@@ -86,18 +87,18 @@ func (s *System) IntrinsicWidths(p Params) (minW, maxW float32) {
 				flushWord()
 				wordW = adv
 				if pads && c >= 0 {
-					j := spanIndex(p.Spans, c)
-					wordW += padBegin(p.Spans, j) + padEnd(p.Spans, j)
+					j := spanIndex(spans, c)
+					wordW += padBegin(spans, j) + padEnd(spans, j)
 				}
 				flushWord()
 				continue
 			}
 			if pads && c >= 0 {
-				if j := spanIndex(p.Spans, c); j != wordSpan {
+				if j := spanIndex(spans, c); j != wordSpan {
 					if wordSpan >= 0 {
-						wordW += padEnd(p.Spans, wordSpan)
+						wordW += padEnd(spans, wordSpan)
 					}
-					wordW += padBegin(p.Spans, j)
+					wordW += padBegin(spans, j)
 					wordSpan = j
 				}
 			}

@@ -46,8 +46,9 @@ func (e *pangoEngine) scaledFont(f *Font, scale float32, subpixel bool) uintptr 
 	if l.gObjectGetPointer != nil {
 		l.gObjectGetPointer(f.native, "pattern", &original, 0)
 	}
+	fcChecked := original != 0 && l.fcPatternGetBool != nil
 	fcNoAA := false
-	if original != 0 && l.fcPatternGetBool != nil {
+	if fcChecked {
 		var aaVal int32
 		if l.fcPatternGetBool(original, "antialias", 0, &aaVal) == fcResultMatch && aaVal == 0 {
 			fcNoAA = true
@@ -56,7 +57,9 @@ func (e *pangoEngine) scaledFont(f *Font, scale float32, subpixel bool) uintptr 
 	// Apply current engine rendering options onto opts so caller-retained
 	// Fonts immediately reflect SetFontRendering changes, while preserving
 	// fontconfig antialias=false and never allowing subpixel AA on !subpixel
-	// draws (#1426, TXTPLAT-11).
+	// draws (#1426, TXTPLAT-11). Only fall back to srcAA when Fontconfig
+	// could not be queried so switching AntialiasNone -> AntialiasDefault
+	// on a retained Font does not stay stuck aliased.
 	l.cairoFontOptionsHintStyle(opts, e.hintStyle)
 	l.cairoFontOptionsSubpixel(opts, e.subpixels)
 	l.cairoFontOptionsHintMets(opts, cairoHintMetricsOff)
@@ -65,7 +68,7 @@ func (e *pangoEngine) scaledFont(f *Font, scale float32, subpixel bool) uintptr 
 	case aa == cairoAntialiasNone || fcNoAA:
 		aa = cairoAntialiasNone
 	case !subpixel:
-		if aa == cairoAntialiasDefault && srcAA == cairoAntialiasNone {
+		if !fcChecked && aa == cairoAntialiasDefault && srcAA == cairoAntialiasNone {
 			aa = cairoAntialiasNone
 		} else {
 			aa = cairoAntialiasGray
