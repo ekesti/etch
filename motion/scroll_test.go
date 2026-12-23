@@ -677,3 +677,209 @@ func TestScrollConfigurePreservesActivePreciseOverscrollHold(t *testing.T) {
 		t.Fatalf("expected Configure after phaseless precise scroll to clamp back to 0, got %v", sc.Offset())
 	}
 }
+
+func TestScrollConfigureClampsActiveWheelSmoothing(t *testing.T) {
+	const dt120 = time.Second / 120
+
+	// 1. Default mode (WheelOverscroll=false): MaxOffset shrinks below both offset and target during active wheelSmoothing.
+	t.Run("shrink_past_offset_and_target", func(t *testing.T) {
+		var sc ScrollState
+		sc.Configure(ScrollSpec{MinOffset: 0, MaxOffset: 1000, ViewportSize: 400})
+		sc.Snap(700)
+		if !sc.ApplyWheelEvent(160, false, input.ScrollPhaseNone, input.ScrollPhaseNone, 0) || !sc.WheelSmoothing() {
+			t.Fatalf("expected active wheelSmoothing toward 860, got smoothing=%v target=%v", sc.WheelSmoothing(), sc.Target())
+		}
+		sc.Configure(ScrollSpec{MinOffset: 0, MaxOffset: 200, ViewportSize: 400})
+		if sc.Target() != 200 {
+			t.Fatalf("expected clamped target 200, got %v", sc.Target())
+		}
+		if sc.Velocity() > 0 {
+			t.Fatalf("expected outward velocity zeroed on Configure shrink, got %v", sc.Velocity())
+		}
+		prev := sc.Offset()
+		for range 300 {
+			sc.Step(dt120, false)
+			if sc.Offset() > prev+1e-3 {
+				t.Fatalf("offset lurched outward during shrink return: prev=%v cur=%v", prev, sc.Offset())
+			}
+			prev = sc.Offset()
+			if !sc.Active() {
+				break
+			}
+		}
+		if sc.Active() || sc.Offset() != 200 {
+			t.Fatalf("expected clean settle at 200, got off=%v active=%v", sc.Offset(), sc.Active())
+		}
+	})
+
+	// 2. Default mode: MaxOffset shrinks between current offset (150) and old target (860) — must not overshoot 200.
+	t.Run("shrink_between_offset_and_target_no_overshoot", func(t *testing.T) {
+		var sc ScrollState
+		sc.Configure(ScrollSpec{MinOffset: 0, MaxOffset: 1000, ViewportSize: 400})
+		sc.Snap(150)
+		sc.ApplyWheelEvent(710, false, input.ScrollPhaseNone, input.ScrollPhaseNone, 0)
+		sc.Configure(ScrollSpec{MinOffset: 0, MaxOffset: 200, ViewportSize: 400})
+		for range 300 {
+			sc.Step(dt120, false)
+			if sc.Offset() > 200.01 {
+				t.Fatalf("wheel smoothing overshot clamped MaxOffset=200: got %v", sc.Offset())
+			}
+			if !sc.Active() {
+				break
+			}
+		}
+		if sc.Active() || sc.Offset() != 200 {
+			t.Fatalf("expected settled at 200, got off=%v active=%v", sc.Offset(), sc.Active())
+		}
+	})
+
+	// 3. Default mode: MaxOffset shrinks to exact current offset -> settles immediately.
+	t.Run("shrink_to_exact_offset_settles_immediately", func(t *testing.T) {
+		var sc ScrollState
+		sc.Configure(ScrollSpec{MinOffset: 0, MaxOffset: 1000, ViewportSize: 400})
+		sc.Snap(200)
+		sc.ApplyWheelEvent(400, false, input.ScrollPhaseNone, input.ScrollPhaseNone, 0)
+		sc.Configure(ScrollSpec{MinOffset: 0, MaxOffset: 200, ViewportSize: 400})
+		if sc.Active() || sc.WheelSmoothing() || sc.Offset() != 200 {
+			t.Fatalf("expected immediate settle at 200, got off=%v active=%v wheel=%v", sc.Offset(), sc.Active(), sc.WheelSmoothing())
+		}
+	})
+
+	// 4. WheelOverscroll=true: shrinking MaxOffset far below offset transitions cleanly into bounceback.
+	t.Run("wheel_overscroll_shrink_bounces_cleanly", func(t *testing.T) {
+		var sc ScrollState
+		sc.Configure(ScrollSpec{MinOffset: 0, MaxOffset: 1000, ViewportSize: 400, WheelOverscroll: true})
+		sc.Snap(700)
+		sc.ApplyWheelEvent(160, false, input.ScrollPhaseNone, input.ScrollPhaseNone, 0)
+		sc.Configure(ScrollSpec{MinOffset: 0, MaxOffset: 200, ViewportSize: 400, WheelOverscroll: true})
+		if !sc.Bouncing() || sc.WheelSmoothing() {
+			t.Fatalf("expected bounce transition when offset exceeds wheelLim, got bouncing=%v wheel=%v", sc.Bouncing(), sc.WheelSmoothing())
+		}
+		for range 300 {
+			sc.Step(dt120, false)
+			if !sc.Active() {
+				break
+			}
+		}
+		if sc.Active() || sc.Offset() != 200 {
+			t.Fatalf("expected WheelOverscroll shrink to settle at 200, got off=%v active=%v", sc.Offset(), sc.Active())
+		}
+	})
+
+	// 5. Extreme/NaN/Inf Configure parameters and extreme Step dt must never produce NaN/Inf or infinite spin.
+	t.Run("nan_inf_extreme_params_and_dt", func(t *testing.T) {
+		nan64 := math.NaN()
+		inf64 := math.Inf(1)
+		negInf64 := math.Inf(-1)
+		nan32 := float32(nan64)
+		inf32 := float32(inf64)
+
+		specs := []ScrollSpec{
+			{MinOffset: 0, MaxOffset: 500, Friction: 1e40, OverscrollResist: 1e300, OverscrollLimit: inf64, BounceStiffness: inf64, BounceDamping: nan64, BounceMass: negInf64},
+			{MinOffset: 0, MaxOffset: 500, Friction: 1e-40, OverscrollResist: 1e-300, BounceStiffness: 1e30, BounceDamping: 1e30, BounceMass: 1e-30},
+			{MinOffset: nan32, MaxOffset: inf32, ViewportSize: nan32, Friction: nan64, SnapInterval: inf32, SnapPoints: []float32{nan32, inf32, 100}},
+		}
+		for i, sp := range specs {
+			var sc ScrollState
+			sc.Configure(sp)
+			sc.ApplyWheelEvent(120, false, input.ScrollPhaseNone, input.ScrollPhaseNone, 0)
+			sc.Step(1000*time.Hour, false)
+			sc.Step(time.Duration(math.MaxInt64), false)
+			sc.Step(-time.Second, false)
+			if !isFiniteF32(sc.Offset()) || !isFiniteF32(sc.Target()) || !isFiniteF32(sc.Velocity()) {
+				t.Fatalf("case %d produced non-finite state: off=%v target=%v vel=%v", i, sc.Offset(), sc.Target(), sc.Velocity())
+			}
+			for range 600 {
+				sc.Step(16*time.Millisecond, false)
+				if !sc.Active() {
+					break
+				}
+			}
+			if !isFiniteF32(sc.Offset()) || !isFiniteF32(sc.Velocity()) {
+				t.Fatalf("case %d non-finite after stepping: off=%v vel=%v", i, sc.Offset(), sc.Velocity())
+			}
+		}
+	})
+}
+
+func TestScrollPrecisePhaseNoneNeverTrapsOverscroll(t *testing.T) {
+	spec := ScrollSpec{MinOffset: 0, MaxOffset: 500, ViewportSize: 400}
+
+	// 1. Phaseless precise scroll past MinOffset or MaxOffset stays strictly clamped (without needing Configure).
+	var sc ScrollState
+	sc.Configure(spec)
+	sc.ApplyWheelEvent(-80, true, input.ScrollPhaseNone, input.ScrollPhaseNone, 16*time.Millisecond)
+	if sc.Offset() != 0 || sc.Active() {
+		t.Fatalf("precise+ScrollPhaseNone trapped overscroll at min: off=%v active=%v", sc.Offset(), sc.Active())
+	}
+
+	// In-bounds 1:1 tracking remains exact.
+	sc.ApplyWheelEvent(120, true, input.ScrollPhaseNone, input.ScrollPhaseNone, 32*time.Millisecond)
+	if sc.Offset() != 120 {
+		t.Fatalf("expected 1:1 in-bounds tracking 120, got %v", sc.Offset())
+	}
+
+	// Past MaxOffset stays clamped at 500.
+	sc.ApplyWheelEvent(600, true, input.ScrollPhaseNone, input.ScrollPhaseNone, 48*time.Millisecond)
+	if sc.Offset() != 500 || sc.Active() {
+		t.Fatalf("precise+ScrollPhaseNone trapped overscroll at max: off=%v active=%v", sc.Offset(), sc.Active())
+	}
+
+	// 2. Arriving ScrollPhaseNone while already in overscroll recovers cleanly instead of trapping.
+	sc.Snap(0)
+	sc.ApplyWheelEvent(0, true, input.ScrollPhaseBegan, input.ScrollPhaseNone, 60*time.Millisecond)
+	sc.ApplyWheelEvent(-80, true, input.ScrollPhaseChanged, input.ScrollPhaseNone, 76*time.Millisecond)
+	if sc.Offset() >= -10 {
+		t.Fatalf("expected rubber-band overscroll during phased gesture, got %v", sc.Offset())
+	}
+	sc.ApplyWheelEvent(-10, true, input.ScrollPhaseNone, input.ScrollPhaseNone, 92*time.Millisecond)
+	if sc.Offset() != 0 {
+		t.Fatalf("expected ScrollPhaseNone after overscroll to clamp cleanly to 0, got %v", sc.Offset())
+	}
+
+	// 3. Unheld overscroll receiving zero-delta ScrollPhaseNone launches bounceback and settles to 0.
+	sc.Snap(-30)
+	if !sc.ApplyWheelEvent(0, true, input.ScrollPhaseNone, input.ScrollPhaseNone, 100*time.Millisecond) || !sc.Bouncing() {
+		t.Fatalf("expected zero-delta ScrollPhaseNone on unheld overscroll to launch bounce, got bouncing=%v", sc.Bouncing())
+	}
+	for range 200 {
+		sc.Step(time.Second/120, false)
+		if !sc.Active() {
+			break
+		}
+	}
+	if sc.Active() || sc.Offset() != 0 {
+		t.Fatalf("expected bounce settle at 0, got off=%v active=%v", sc.Offset(), sc.Active())
+	}
+
+	// 4. Touch/trackpad Began -> Changed (overscroll) -> Cancelled launches smooth bounceback.
+	sc.Snap(0)
+	sc.ApplyWheelEvent(0, true, input.ScrollPhaseBegan, input.ScrollPhaseNone, 110*time.Millisecond)
+	sc.ApplyWheelEvent(-90, true, input.ScrollPhaseChanged, input.ScrollPhaseNone, 126*time.Millisecond)
+	if sc.Offset() >= -10 {
+		t.Fatalf("expected phased touch/trackpad overscroll, got %v", sc.Offset())
+	}
+	if !sc.ApplyWheelEvent(0, true, input.ScrollPhaseCancelled, input.ScrollPhaseNone, 142*time.Millisecond) || !sc.Bouncing() {
+		t.Fatalf("expected ScrollPhaseCancelled to launch smooth bounceback, got bouncing=%v", sc.Bouncing())
+	}
+	for range 200 {
+		sc.Step(time.Second/120, false)
+		if !sc.Active() {
+			break
+		}
+	}
+	if sc.Active() || sc.Offset() != 0 {
+		t.Fatalf("expected cancelled gesture bounce settle at 0, got off=%v active=%v", sc.Offset(), sc.Active())
+	}
+
+	// 5. Verify 0 heap allocations on Configure + ApplyWheelEvent + Step.
+	if allocs := testing.AllocsPerRun(200, func() {
+		sc.Configure(spec)
+		sc.ApplyWheelEvent(40, false, input.ScrollPhaseNone, input.ScrollPhaseNone, 0)
+		sc.Configure(ScrollSpec{MinOffset: 0, MaxOffset: 10, ViewportSize: 400})
+		sc.Step(16*time.Millisecond, false)
+		sc.ApplyWheelEvent(-50, true, input.ScrollPhaseNone, input.ScrollPhaseNone, 16*time.Millisecond)
+	}); allocs != 0 {
+		t.Fatalf("expected 0 allocs in ScrollState hot path, got %v", allocs)
+	}
+}

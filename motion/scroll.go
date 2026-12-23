@@ -23,6 +23,15 @@ type ScrollSpec struct {
 
 const (
 	defaultWheelFriction = 10.0 // 1 / 100ms, matching Evil MyGo's wheelSlow
+	minWheelFriction     = 0.01
+	maxWheelFriction     = 1e4
+	minOverscrollResist  = 1e-4
+	maxOverscrollResist  = 100.0
+	maxOverscrollLimit   = 1e6
+	maxBounceStiffness   = 1e7
+	maxBounceDamping     = 1e6
+	maxBounceMass        = 1e6
+	maxScrollStepDT      = 10 * time.Second
 	wheelTakeRatio       = 0.25 // wheelTake / wheelSlow (25ms / 100ms)
 	wheelSettleEps       = float32(0.25)
 	wheelStillVel        = float32(8.0)
@@ -34,6 +43,15 @@ const (
 	wheelEdgeResponse    = 0.62
 	wheelEdgeRelease     = 60 * time.Millisecond
 )
+
+func isFiniteF32(v float32) bool {
+	f := float64(v)
+	return !math.IsNaN(f) && !math.IsInf(f, 0)
+}
+
+func isFiniteF64(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
 
 func posOr(v, fb float64) float64 {
 	if v = sanitizeFloat64(v); v > 0 {
@@ -48,16 +66,18 @@ func resolveScrollSpec(s ScrollSpec) ScrollSpec {
 	if s.ViewportSize = sanitizeFloat32(s.ViewportSize); !(s.ViewportSize > 0) {
 		s.ViewportSize = 400
 	}
-	s.Friction = posOr(s.Friction, defaultWheelFriction)
-	s.BounceStiffness = posOr(s.BounceStiffness, 280)
-	s.BounceDamping = posOr(s.BounceDamping, 34)
+	s.Friction = min(max(posOr(s.Friction, defaultWheelFriction), minWheelFriction), maxWheelFriction)
+	s.BounceStiffness = min(posOr(s.BounceStiffness, 280), maxBounceStiffness)
+	s.BounceDamping = min(posOr(s.BounceDamping, 34), maxBounceDamping)
 	if s.BounceMass = sanitizeFloat64(s.BounceMass); !(s.BounceMass > 0.001) {
 		s.BounceMass = 1
+	} else if s.BounceMass > maxBounceMass {
+		s.BounceMass = maxBounceMass
 	}
 	s.BounceSettleEps = posOr(s.BounceSettleEps, 0.25)
 	s.BounceVelEps = posOr(s.BounceVelEps, 1.0)
-	s.OverscrollResist = posOr(s.OverscrollResist, rubberBandCoeff)
-	s.OverscrollLimit = posOr(s.OverscrollLimit, 0)
+	s.OverscrollResist = min(max(posOr(s.OverscrollResist, rubberBandCoeff), minOverscrollResist), maxOverscrollResist)
+	s.OverscrollLimit = min(posOr(s.OverscrollLimit, 0), maxOverscrollLimit)
 	if s.SnapInterval = sanitizeFloat32(s.SnapInterval); !(s.SnapInterval > 0) {
 		s.SnapInterval = 0
 	}
@@ -78,10 +98,13 @@ func overscrollLimit(dim float64) float64 {
 }
 
 func rubberBandOverscroll(over, limit, resist float64) float64 {
-	if !(over > 0) || !(limit > 0) {
+	if !(over > 0) || !(limit > 0) || !(resist > 0) {
 		return 0
 	}
 	x := over * resist
+	if !isFiniteF64(x) {
+		return limit
+	}
 	return (x * limit) / (limit + x)
 }
 
@@ -186,7 +209,17 @@ func (s *ScrollState) activeSpringSpec() SpringSpec {
 
 // Configure updates scroll bounds and physics spec without clearing offset (clamps if idle).
 func (s *ScrollState) Configure(spec ScrollSpec) {
+	wasWheelOverscroll := s.spec.WheelOverscroll
 	s.spec = resolveScrollSpec(spec)
+	if !isFiniteF32(s.offset) {
+		s.offset = s.spec.MinOffset
+	}
+	if !isFiniteF32(s.target) {
+		s.target = clampF32(s.offset, s.spec.MinOffset, s.spec.MaxOffset)
+	}
+	if !isFiniteF32(s.velocity) {
+		s.velocity = 0
+	}
 	if !s.bouncing && !s.wheelSmoothing && !s.holding {
 		s.offset = clampF32(s.offset, s.spec.MinOffset, s.spec.MaxOffset)
 		s.target = s.offset
@@ -197,6 +230,35 @@ func (s *ScrollState) Configure(spec ScrollSpec) {
 		sp := s.activeSpringSpec()
 		if math.Abs(float64(s.target-s.offset)) <= sp.SettleEps && math.Abs(float64(s.velocity)) <= sp.VelocityEps {
 			s.offset, s.velocity, s.bouncing, s.wheelBounce, s.hasAnimSpring = s.target, 0, false, false, false
+		}
+	} else if s.wheelSmoothing {
+		s.target = clampF32(s.target, s.spec.MinOffset, s.spec.MaxOffset)
+		if !s.spec.WheelOverscroll {
+			if (s.offset-s.target)*s.velocity > 0 {
+				s.velocity = 0
+			} else {
+				_, takeSec := s.wheelConstants()
+				bound := float32(math.Abs(float64(s.target-s.offset))) / takeSec
+				s.velocity = clampF32(s.velocity, -bound, bound)
+			}
+			if math.Abs(float64(s.target-s.offset)) <= float64(wheelSettleEps) && math.Abs(float64(s.velocity)) <= float64(wheelStillVel) {
+				s.offset, s.velocity = s.target, 0
+				s.clearWheelState()
+			}
+		} else {
+			if !wasWheelOverscroll {
+				s.wheelRem = s.target - s.offset
+				s.wheelVel = s.velocity
+			}
+			wheelLim, _ := s.wheelOverscrollParams()
+			if (s.offset < s.spec.MinOffset && float64(s.spec.MinOffset-s.offset) > wheelLim) ||
+				(s.offset > s.spec.MaxOffset && float64(s.offset-s.spec.MaxOffset) > wheelLim) {
+				if (s.offset-s.target)*s.velocity > 0 {
+					s.velocity = 0
+				}
+				s.clearWheelState()
+				s.startBounce()
+			}
 		}
 	}
 }
@@ -344,6 +406,10 @@ func (s *ScrollState) ApplyWheelEvent(delta float32, precise bool, phase, moment
 			return s.bouncing || s.offset != prev
 		}
 		if delta == 0 {
+			if phase == input.ScrollPhaseNone && !s.holding && !s.bouncing && (s.offset < s.spec.MinOffset || s.offset > s.spec.MaxOffset) {
+				s.startBounce()
+				return s.bouncing
+			}
 			return false
 		}
 		wasMoving := s.bouncing || s.wheelSmoothing
@@ -352,14 +418,24 @@ func (s *ScrollState) ApplyWheelEvent(delta float32, precise bool, phase, moment
 		s.bouncing, s.wheelBounce, s.hasAnimSpring = false, false, false
 		s.velocity = 0
 		raw := s.unrubberOffset(lim, resist) + float64(delta)
-		if raw < float64(s.spec.MinOffset) {
+		if !isFiniteF64(raw) {
+			if delta < 0 {
+				raw = float64(s.spec.MinOffset)
+			} else {
+				raw = float64(s.spec.MaxOffset)
+			}
+		}
+		canRubberBand := phase == input.ScrollPhaseBegan || phase == input.ScrollPhaseChanged
+		if !canRubberBand {
+			s.offset = clampF32(float32(raw), s.spec.MinOffset, s.spec.MaxOffset)
+		} else if raw < float64(s.spec.MinOffset) {
 			s.offset = float32(float64(s.spec.MinOffset) - rubberBandOverscroll(float64(s.spec.MinOffset)-raw, lim, resist))
 		} else if raw > float64(s.spec.MaxOffset) {
 			s.offset = float32(float64(s.spec.MaxOffset) + rubberBandOverscroll(raw-float64(s.spec.MaxOffset), lim, resist))
 		} else {
 			s.offset = float32(raw)
 		}
-		s.holding = (phase == input.ScrollPhaseBegan || phase == input.ScrollPhaseChanged) && (s.offset < s.spec.MinOffset || s.offset > s.spec.MaxOffset)
+		s.holding = canRubberBand && (s.offset < s.spec.MinOffset || s.offset > s.spec.MaxOffset)
 		dOff := s.offset - prev
 		if wasMoving && !s.hasEventTime && now > 0 && priorVel*dOff > 0 {
 			const frameSpan = float32(1.0 / 60.0)
@@ -430,6 +506,9 @@ func (s *ScrollState) Step(dt time.Duration, reducedMotion bool) bool {
 	if !s.Active() || dt <= 0 {
 		return false
 	}
+	if dt > maxScrollStepDT {
+		dt = maxScrollStepDT
+	}
 	dtSec := dt.Seconds()
 	prev := s.offset
 	s.spec = resolveScrollSpec(s.spec)
@@ -453,8 +532,10 @@ func (s *ScrollState) Step(dt time.Duration, reducedMotion bool) bool {
 			es, eq := math.Exp(slow*dtSec), math.Exp(quick*dtSec)
 			s.offset = s.target + float32(a*es+b*eq)
 			s.velocity = float32(slow*a*es + quick*b*eq)
-			if math.Abs(float64(s.target-s.offset)) <= float64(wheelSettleEps) && math.Abs(float64(s.velocity)) <= float64(wheelStillVel) {
-				s.offset, s.velocity, s.wheelSmoothing = s.target, 0, false
+			if !isFiniteF32(s.offset) || !isFiniteF32(s.velocity) ||
+				(math.Abs(float64(s.target-s.offset)) <= float64(wheelSettleEps) && math.Abs(float64(s.velocity)) <= float64(wheelStillVel)) {
+				s.offset, s.velocity = s.target, 0
+				s.clearWheelState()
 			}
 		}
 	} else if s.bouncing {
@@ -474,6 +555,12 @@ func (s *ScrollState) Step(dt time.Duration, reducedMotion bool) bool {
 				s.offset, s.velocity = s.spec.MaxOffset+lim, min(s.velocity, 0)
 			}
 		}
+	}
+	if !isFiniteF32(s.offset) || !isFiniteF32(s.velocity) {
+		s.offset = clampF32(sanitizeFloat32(s.target), s.spec.MinOffset, s.spec.MaxOffset)
+		s.target, s.velocity = s.offset, 0
+		s.clearWheelState()
+		s.bouncing, s.wheelBounce, s.hasAnimSpring = false, false, false
 	}
 	return s.offset != prev
 }
@@ -719,6 +806,9 @@ func (s *ScrollState) nearestSnap(pos float32) float32 {
 	best, bestDist := pos, float32(math.MaxFloat32)
 	if len(s.spec.SnapPoints) > 0 {
 		for _, pt := range s.spec.SnapPoints {
+			if !isFiniteF32(pt) {
+				continue
+			}
 			pt = clampF32(pt, s.spec.MinOffset, s.spec.MaxOffset)
 			if d := float32(math.Abs(float64(pt - pos))); d < bestDist {
 				best, bestDist = pt, d
