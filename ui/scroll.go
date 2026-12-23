@@ -144,11 +144,11 @@ func (s *ScrollState) Offset() (x, y float32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := s.offset
-	if s.pendPos {
+	if s.pendPos && (!s.pendAnim || s.pendSpec.Instant) {
 		out = s.pendP
 		if s.pendDelta {
-			out[0] += s.pendD[0]
-			out[1] += s.pendD[1]
+			out[0] = max(out[0]+s.pendD[0], 0)
+			out[1] = max(out[1]+s.pendD[1], 0)
 		}
 		return out[0], out[1]
 	}
@@ -167,6 +167,10 @@ func (s *ScrollState) Offset() (x, y float32) {
 				s.offset[a] = val
 			}
 		}
+	}
+	if s.pendDelta {
+		out[0] = max(out[0]+s.pendD[0], 0)
+		out[1] = max(out[1]+s.pendD[1], 0)
 	}
 	return out[0], out[1]
 }
@@ -187,7 +191,7 @@ func (s *ScrollState) ViewportSize() (float32, float32) {
 	return s.viewportW, s.viewportH
 }
 
-func (s *ScrollState) move(x, y float32, delta, animate bool, spec SpringSpec) {
+func (s *ScrollState) move(x, y float32, delta, animate bool, spec SpringSpec, wake bool) {
 	if s == nil {
 		return
 	}
@@ -198,8 +202,9 @@ func (s *ScrollState) move(x, y float32, delta, animate bool, spec SpringSpec) {
 			s.pendDelta, s.pendD[0], s.pendD[1] = true, s.pendD[0]+x, s.pendD[1]+y
 		} else {
 			s.pendPos, s.pendAnim, s.pendP, s.pendSpec = true, animate, [2]float32{max(x, 0), max(y, 0)}, spec
+			s.pendDelta, s.pendD = false, [2]float32{}
 		}
-		if s.v != nil {
+		if wake && s.v != nil {
 			s.v.markLayoutDirty()
 		}
 		return
@@ -216,7 +221,9 @@ func (s *ScrollState) move(x, y float32, delta, animate bool, spec SpringSpec) {
 	masks := [2]ScrollAxes{ScrollHorizontal, ScrollVertical}
 	for a := range 2 {
 		if s.axes == 0 || s.axes&masks[a] != 0 {
-			s.offset[a] = cXY[a]
+			if !animate || spec.Instant {
+				s.offset[a] = cXY[a]
+			}
 			if s.v.surf != nil && !s.v.detached.Load() && s.ch[a].Valid() {
 				if animate {
 					s.v.surf.AnimateChannel(s.ch[a], cXY[a], rt.AnimSpec{Kind: rt.ChanSpring, Spring: spec})
@@ -226,19 +233,19 @@ func (s *ScrollState) move(x, y float32, delta, animate bool, spec SpringSpec) {
 			}
 		}
 	}
-	if s.v != nil && s.v.hasDeferredScroll.Load() {
+	if wake && s.v != nil && s.v.hasDeferredScroll.Load() {
 		s.v.markLayoutDirty()
 	}
 }
-func (s *ScrollState) ScrollTo(x, y float32) { s.move(x, y, false, false, SpringSpec{}) }
+func (s *ScrollState) ScrollTo(x, y float32) { s.move(x, y, false, false, SpringSpec{}, true) }
 func (s *ScrollState) AnimateTo(x, y float32, opts ...SpringSpec) {
 	var sp SpringSpec
 	if len(opts) > 0 {
 		sp = opts[0]
 	}
-	s.move(x, y, false, true, sp)
+	s.move(x, y, false, true, sp, true)
 }
-func (s *ScrollState) ScrollBy(dx, dy float32) { s.move(dx, dy, true, false, SpringSpec{}) }
+func (s *ScrollState) ScrollBy(dx, dy float32) { s.move(dx, dy, true, false, SpringSpec{}, true) }
 func (s *ScrollState) ApplyScroll(dx, dy float32, phase input.ScrollPhase, precise bool) {
 	if s == nil {
 		return
@@ -255,11 +262,10 @@ func (s *ScrollState) ApplyScroll(dx, dy float32, phase input.ScrollPhase, preci
 	}
 }
 
-func ensureScrollChannels(v *Root, id NodeID, sn *scrollNodeState) (rt.ChannelID, rt.ChannelID) {
+func ensureScrollNodeChannelsOnly(v *Root, sn *scrollNodeState, axes ScrollAxes) {
 	if v == nil || v.surf == nil || sn == nil {
-		return 0, 0
+		return
 	}
-	axes := cmp.Or(sn.opts.Axes, ScrollVertical)
 	if st := sn.state; st != nil {
 		st.ensureChannels(v, false)
 		st.mu.Lock()
@@ -286,6 +292,14 @@ func ensureScrollChannels(v *Root, id NodeID, sn *scrollNodeState) (rt.ChannelID
 	if axes&ScrollVertical != 0 && !sn.chY.Valid() {
 		sn.chY = v.surf.CreateChannel(rt.ChanScroll, 0)
 	}
+}
+
+func ensureScrollChannels(v *Root, id NodeID, sn *scrollNodeState) (rt.ChannelID, rt.ChannelID) {
+	if v == nil || v.surf == nil || sn == nil {
+		return 0, 0
+	}
+	axes := cmp.Or(sn.opts.Axes, ScrollVertical)
+	ensureScrollNodeChannelsOnly(v, sn, axes)
 	if int(id) < v.nodeLen() {
 		b := v.box(id)
 		updateScrollBounds(v, id, max(b.ContentW, b.Rect[2]), max(b.ContentH, b.Rect[3]), b.Rect[2], b.Rect[3])
@@ -397,6 +411,20 @@ func scrollPrefetchTrigger(overscan float32) float32 {
 	return overscan * viewportPrefetchTriggerRatio
 }
 
+func (v *Root) scrollViewportContentSize(sid NodeID, horizontal bool) float32 {
+	if v == nil || sid == 0 || int(sid) >= v.nodeLen() {
+		return 0
+	}
+	mainIdx, _ := axisIndices(horizontal)
+	r := v.box(sid).Rect
+	if r[2+mainIdx] <= 0 {
+		return 0
+	}
+	ins := v.nodeContentInsets(sid, false)
+	pad := [2]float32{ins.Left + ins.Right, ins.Top + ins.Bottom}
+	return max(r[2+mainIdx]-pad[mainIdx], 1)
+}
+
 func (v *Root) syncForWindowScrolls() {
 	if v == nil || !v.hasDeferredScroll.Load() || len(v.scrolls) == 0 {
 		return
@@ -407,13 +435,12 @@ func (v *Root) syncForWindowScrolls() {
 			continue
 		}
 		sx, sy := v.scrollOffsetForLayout(sid)
-		box := v.box(sid)
 		for _, win := range sn.forWindows {
 			if win == nil || win.scopeID == 0 {
 				continue
 			}
 			scrollMain, _ := axisSplit(win.horizontal, sx, sy)
-			vpMain, _ := axisSplit(win.horizontal, box.Rect[2], box.Rect[3])
+			vpMain := v.scrollViewportContentSize(sid, win.horizontal)
 			if win.needsRefill(scrollMain, vpMain) {
 				v.markScopeDirtyFlag(win.scopeID)
 				marked = true
@@ -446,7 +473,10 @@ func (v *Root) onViewportNeed(need rt.ViewportNeed) {
 				continue
 			}
 			scrollMain, _ := axisSplit(win.horizontal, need.OffsetX, need.OffsetY)
-			vpMain, _ := axisSplit(win.horizontal, need.ViewportW, need.ViewportH)
+			vpMain := v.scrollViewportContentSize(sid, win.horizontal)
+			if vpMain <= 0 {
+				vpMain, _ = axisSplit(win.horizontal, need.ViewportW, need.ViewportH)
+			}
 			if win.needsRefill(scrollMain, vpMain) {
 				v.markScopeDirtyFlag(win.scopeID)
 				markedWin = true

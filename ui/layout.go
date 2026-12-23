@@ -351,67 +351,86 @@ func (v *Root) layoutNodeAt(id NodeID, x, y, availW, availH float32, forceW, for
 		if scrollV {
 			childInnerH = scrollUnbounded
 		}
-		if (!hugW && scrollH && innerW > 0) || (!hugH && scrollV && innerH > 0) {
-			sx, sy := v.scrollOffsetForLayout(id)
-			if !prevDef.active {
-				v.deferWinLeft, v.deferWinRight = -1e6, 1e6
-				v.deferWinTop, v.deferWinBot = -1e6, 1e6
-			}
-			sn := v.scrolls[id]
-			if sn != nil {
-				sn.hasDeferred = false
-			}
-			if scrollH && !hugW {
-				v.setScrollDeferAxis(id, sn, true, sx, innerW)
-			}
-			if scrollV && !hugH {
-				v.setScrollDeferAxis(id, sn, false, sy, innerH)
-			}
-		}
-
-		var usedW, usedH, childBase float32
-		solved := true
+		origW, origH := w, h
 		lk, gapCol, gapRow, crossAl := v.effectiveScopeLayout(id, hdr, st)
-		switch lk {
-		case nodeRow, nodeCol:
-			horizontal := lk == nodeRow
-			gap := gapRow
-			if horizontal {
-				gap = gapCol
+		for scrollPass := range 2 {
+			if scrollPass > 0 {
+				w, h = origW, origH
+				hasFloat = false
+				v.restoreDeferWindow(prevDef)
+				v.hdr(id).Flags &^= nodeFlagSubtreeDeferred
 			}
-			minInnerW, minInnerH := float32(0), float32(0)
-			if !scrollH && minW > 0 {
-				minInnerW = max(minW-insets.Left-insets.Right, 0)
+			if (!hugW && scrollH && innerW > 0) || (!hugH && scrollV && innerH > 0) {
+				sx, sy := v.scrollOffsetForLayout(id)
+				if !prevDef.active {
+					v.deferWinLeft, v.deferWinRight = -1e6, 1e6
+					v.deferWinTop, v.deferWinBot = -1e6, 1e6
+				}
+				sn := v.scrolls[id]
+				if sn != nil {
+					sn.hasDeferred = false
+				}
+				if scrollH && !hugW {
+					v.setScrollDeferAxis(id, sn, true, sx, innerW)
+				}
+				if scrollV && !hugH {
+					v.setScrollDeferAxis(id, sn, false, sy, innerH)
+				}
 			}
-			if !scrollV && minH > 0 {
-				minInnerH = max(minH-insets.Top-insets.Bottom, 0)
+
+			var usedW, usedH, childBase float32
+			solved := true
+			switch lk {
+			case nodeRow, nodeCol:
+				horizontal := lk == nodeRow
+				gap := gapRow
+				if horizontal {
+					gap = gapCol
+				}
+				minInnerW, minInnerH := float32(0), float32(0)
+				if !scrollH && minW > 0 {
+					minInnerW = max(minW-insets.Left-insets.Right, 0)
+				}
+				if !scrollV && minH > 0 {
+					minInnerH = max(minH-insets.Top-insets.Bottom, 0)
+				}
+				usedMain, maxCross, cb, hf := v.layoutLinear(id, horizontal, rtl, insets, childInnerW, childInnerH, minInnerW, minInnerH, hugW || scrollH, hugH || scrollV, gap, crossAl)
+				hasFloat, childBase = hf, cb
+				usedW, usedH = axisSplit(horizontal, usedMain, maxCross)
+			case nodeWrap:
+				usedW, usedH, childBase, hasFloat = v.layoutWrap(id, rtl, insets, childInnerW, childInnerH, hugW || scrollH, hugH || scrollV)
+			case nodeGrid:
+				usedW, usedH, childBase, hasFloat = v.layoutGrid(id, rtl, insets, childInnerW, childInnerH, hugW || scrollH, hugH || scrollV)
+			default:
+				if custom := v.customs[id]; st.HasCustom && custom != nil {
+					usedW, usedH, childBase, hasFloat = v.layoutCustom(id, custom, rtl, insets, childInnerW, childInnerH, hugW || scrollH, hugH || scrollV, false)
+				} else {
+					solved = false
+					contentW, contentH, baseline, hasFloat = v.layoutBoxOrStack(id, x, y, &w, &h, minW, maxW, minH, maxH, aspect, wFixed, hFixed, forceW, forceH, scrollH, scrollV, rtl, insets, childInnerW, childInnerH, markPosDirty)
+				}
 			}
-			usedMain, maxCross, cb, hf := v.layoutLinear(id, horizontal, rtl, insets, childInnerW, childInnerH, minInnerW, minInnerH, hugW || scrollH, hugH || scrollV, gap, crossAl)
-			hasFloat, childBase = hf, cb
-			usedW, usedH = axisSplit(horizontal, usedMain, maxCross)
-		case nodeWrap:
-			usedW, usedH, childBase, hasFloat = v.layoutWrap(id, rtl, insets, childInnerW, childInnerH, hugW || scrollH, hugH || scrollV)
-		case nodeGrid:
-			usedW, usedH, childBase, hasFloat = v.layoutGrid(id, rtl, insets, childInnerW, childInnerH, hugW || scrollH, hugH || scrollV)
-		default:
-			if custom := v.customs[id]; st.HasCustom && custom != nil {
-				usedW, usedH, childBase, hasFloat = v.layoutCustom(id, custom, rtl, insets, childInnerW, childInnerH, hugW || scrollH, hugH || scrollV, false)
-			} else {
-				solved = false
-				contentW, contentH, baseline, hasFloat = v.layoutBoxOrStack(id, x, y, &w, &h, minW, maxW, minH, maxH, aspect, wFixed, hFixed, forceW, forceH, scrollH, scrollV, rtl, insets, childInnerW, childInnerH, markPosDirty)
+			if solved {
+				contentW, contentH = usedW+insets.Left+insets.Right, usedH+insets.Top+insets.Bottom
+				if hugW {
+					w = contentW
+				}
+				if hugH {
+					h = contentH
+				}
+				w, h = clampConstraintSize(w, h, minW, maxW, minH, maxH, aspect, wFixed, hFixed)
+				baseline = childBase
+				v.setNodeRectLayout(id, x, y, w, h)
 			}
-		}
-		if solved {
-			contentW, contentH = usedW+insets.Left+insets.Right, usedH+insets.Top+insets.Bottom
-			if hugW {
-				w = contentW
+			if scrollAxes == 0 {
+				break
 			}
-			if hugH {
-				h = contentH
+			box := v.box(id)
+			box.ContentW, box.ContentH, box.Baseline = max(contentW, box.Rect[2]), max(contentH, box.Rect[3]), baseline
+			v.syncScrollLayoutExtents(id, box.ContentW, box.ContentH, box.Rect[2], box.Rect[3])
+			if scrollPass == 0 && v.scrollOverscanDirty(id, v.scrolls[id]) {
+				continue
 			}
-			w, h = clampConstraintSize(w, h, minW, maxW, minH, maxH, aspect, wFixed, hFixed)
-			baseline = childBase
-			v.setNodeRectLayout(id, x, y, w, h)
+			break
 		}
 	}
 	v.restoreDeferWindow(prevDef)
@@ -421,12 +440,8 @@ func (v *Root) layoutNodeAt(id NodeID, x, y, availW, availH float32, forceW, for
 	}
 	box := v.box(id)
 	box.ContentW, box.ContentH, box.Baseline = max(contentW, box.Rect[2]), max(contentH, box.Rect[3]), baseline
-	if scrollAxes != 0 {
+	if scrollAxes != 0 && hdr.Kind == nodeText {
 		v.syncScrollLayoutExtents(id, box.ContentW, box.ContentH, box.Rect[2], box.Rect[3])
-		if v.scrollOverscanDirty(id, v.scrolls[id]) {
-			v.markNodeDirty(id, nodeDirtyLayout)
-			v.markLayoutDirty()
-		}
 	}
 
 	v.hdr(id).Dirty &^= nodeDirtyLayout | nodeDirtySubtreeLayout | nodeDirtyCacheCleared

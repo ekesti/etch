@@ -23,6 +23,16 @@ func (v *Root) syncScrollLayoutExtents(id NodeID, contentW, contentH, vpW, vpH f
 	maxX, maxY := max(contentW-vpW, 0), max(contentH-vpH, 0)
 	if sn.state != nil {
 		st := sn.state
+		missingAxisCh := (axes&ScrollHorizontal != 0 && !sn.chX.Valid()) || (axes&ScrollVertical != 0 && !sn.chY.Valid())
+		needInitCh := false
+		if v.surf != nil && len(v.ctx.buildFrames) == 0 && missingAxisCh {
+			st.mu.Lock()
+			needInitCh = st.pendPos || st.pendDelta || st.ch[0].Valid() || st.ch[1].Valid() || st.offset[0] != 0 || st.offset[1] != 0
+			st.mu.Unlock()
+		}
+		if needInitCh {
+			ensureScrollNodeChannelsOnly(v, sn, axes)
+		}
 		st.mu.Lock()
 		st.v, st.axes = v, axes
 		st.max[0], st.max[1] = maxX, maxY
@@ -42,12 +52,28 @@ func (v *Root) syncScrollLayoutExtents(id NodeID, contentW, contentH, vpW, vpH f
 			if axes&ScrollVertical != 0 {
 				v.configureScrollChannel(sn.chY, maxY, vpH, sn.opts.SnapIntervalY, sn.opts.SnapPointsY, sn.opts)
 			}
+			bank := v.surf.ChannelBank()
+			chs := [2]rt.ChannelID{sn.chX, sn.chY}
+			st.mu.Lock()
+			for a := range 2 {
+				if chs[a].Valid() {
+					if val, ok := bank.Value(chs[a]); ok {
+						st.offset[a] = val
+					}
+				}
+			}
+			st.mu.Unlock()
+		} else {
+			st.mu.Lock()
+			st.offset[0] = min(max(st.offset[0], 0), maxX)
+			st.offset[1] = min(max(st.offset[1], 0), maxY)
+			st.mu.Unlock()
 		}
 		if hasPos {
-			st.move(p[0], p[1], false, hasAnim, pSpec)
+			st.move(p[0], p[1], false, hasAnim, pSpec, false)
 		}
 		if hasDlt {
-			st.move(d[0], d[1], true, false, SpringSpec{})
+			st.move(d[0], d[1], true, false, SpringSpec{}, false)
 		}
 		return
 	}

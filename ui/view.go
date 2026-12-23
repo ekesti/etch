@@ -624,6 +624,9 @@ func (v *Root) rebuildFrame() {
 		v.reconcileFocusState()
 		v.flushPendingFocus()
 		v.resolvePendingFocusAndScroll()
+		if didLayout {
+			v.syncForWindowScrolls()
+		}
 		if v.rebuildDirtyScopesInPlace() {
 			v.layoutPass()
 			v.reportFitContentSize()
