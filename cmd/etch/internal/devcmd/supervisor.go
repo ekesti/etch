@@ -61,6 +61,7 @@ type supervisorConfig struct {
 	LiveDiff         bool
 	NoTier0          bool
 	LiveHostAddr     string
+	I18nDir          string
 	I18nSource       string
 	I18nLookup       bool
 	MacOSMinVersion  string
@@ -108,6 +109,28 @@ func (b *tailBuffer) String() string {
 	return strings.TrimSpace(string(b.buf))
 }
 
+type selfGenSig struct {
+	modUnix int64
+	size    int64
+	sha     [32]byte
+}
+
+type buildRequest struct {
+	gen       uint64
+	reason    string
+	coldReset bool
+}
+
+type buildResult struct {
+	gen       uint64
+	outPath   string
+	reason    string
+	coldReset bool
+	errOut    string
+	err       error
+	buildDur  time.Duration
+}
+
 type devSupervisor struct {
 	cfg        supervisorConfig
 	ui         *devTerminalUI
@@ -121,23 +144,32 @@ type devSupervisor struct {
 	keyCh      chan string
 	ctlFn      func(string) (ctl.Response, error)
 
-	darkOverride    bool
-	rtlOverride     bool
-	motionMode      int // 0=1.0x, 1=0.25x, 2=paused
-	localeIx        int
-	lastLocaleGenAt time.Time
-	lastShaderGenAt time.Time
-	reloads         int
-	readyDur        time.Duration
-	buildErr        bool
+	darkOverride   bool
+	rtlOverride    bool
+	motionMode     int // 0=1.0x, 1=0.25x, 2=paused
+	localeIx       int
+	localeOverride string
+	selfGenMu      sync.Mutex
+	selfGenFiles   map[string]selfGenSig
+	reloads        int
+	readyDur       time.Duration
+	buildErr       bool
 
 	mu    sync.Mutex
 	child *childProc
 
-	buildCancelMu  sync.Mutex
-	buildCancel    context.CancelFunc
-	replayCancelMu sync.Mutex
-	replayCancel   chan struct{}
+	buildCancelMu    sync.Mutex
+	buildCancel      context.CancelFunc
+	buildCancelGen   uint64
+	buildDoneCh      chan buildResult
+	buildGen         uint64
+	buildRunning     bool
+	pendingBuild     *buildRequest
+	buildWG          sync.WaitGroup
+	replayCancelMu   sync.Mutex
+	replayCancel     chan struct{}
+	overrideCancelMu sync.Mutex
+	overrideCancel   chan struct{}
 }
 
 var overlayCycleOrder = []string{"off", "damage", "clips", "rebuilds", "layout", "hits", "all"}
@@ -220,9 +252,11 @@ func parseDevConfig(args []string, wd string) (supervisorConfig, error) {
 	if !explicitPkg && appCfg.Main != "" {
 		pkg = appCfg.Main
 	}
+	var i18nDir string
 	var i18nSource string
 	var i18nLookup bool
 	if appCfg.I18n != nil {
+		i18nDir = strings.TrimSpace(appCfg.I18n.Dir)
 		i18nSource = appCfg.I18n.Source
 		i18nLookup = appCfg.I18n.Lookup
 	}
@@ -253,9 +287,10 @@ func parseDevConfig(args []string, wd string) (supervisorConfig, error) {
 		NoColor:     *noColor,
 		Stdout:      os.Stdout,
 		Stderr:      os.Stderr,
-		LiveMode:    *liveMode,
-		LiveDiff:    *liveDiff,
-		NoTier0:     *noTier0,
+		LiveMode:        *liveMode,
+		LiveDiff:        *liveDiff,
+		NoTier0:         *noTier0,
+		I18nDir:         i18nDir,
 		I18nSource:      i18nSource,
 		I18nLookup:      i18nLookup,
 		MacOSMinVersion: strings.TrimSpace(appCfg.MacOS.MinVersion),
@@ -349,13 +384,15 @@ func newDevSupervisor(cfg supervisorConfig) (*devSupervisor, error) {
 		replayJSON = compacted
 	}
 	s := &devSupervisor{
-		cfg:        cfg,
-		ui:         newDevTerminalUI(cfg.Stdout, cfg.Stderr, cfg.NoColor),
-		tmpDir:     tmpDir,
-		activeBin:  filepath.Join(tmpDir, "app"+ext),
-		nextBin:    filepath.Join(tmpDir, "app.next"+ext),
-		replayJSON: replayJSON,
-		keyCh:      make(chan string, 8),
+		cfg:          cfg,
+		ui:           newDevTerminalUI(cfg.Stdout, cfg.Stderr, cfg.NoColor),
+		tmpDir:       tmpDir,
+		activeBin:    filepath.Join(tmpDir, "app"+ext),
+		nextBin:      filepath.Join(tmpDir, "app.next"+ext),
+		replayJSON:   replayJSON,
+		keyCh:        make(chan string, 8),
+		buildDoneCh:  make(chan buildResult, 1),
+		selfGenFiles: make(map[string]selfGenSig),
 	}
 	for i, name := range overlayCycleOrder {
 		if strings.EqualFold(name, cfg.Overlay) {
@@ -427,11 +464,16 @@ func (s *devSupervisor) writeDiscoveryFiles() func() {
 		StartedAt: time.Now().UnixNano(),
 	})
 	return func() {
-		_ = os.Remove(localAddrFile)
+		if cur, err := os.ReadFile(localAddrFile); err == nil && strings.TrimSpace(string(cur)) == addr {
+			_ = os.Remove(localAddrFile)
+		}
 		if cur, err := os.ReadFile(globalAddrFile); err == nil && strings.TrimSpace(string(cur)) == addr {
 			_ = os.Remove(globalAddrFile)
 		}
 		_ = ctl.UnregisterSession(os.Getpid(), addr)
+		if !s.cfg.LiveMode {
+			unlinkUnixSocket(s.cfg.CtlAddr)
+		}
 	}
 }
 
@@ -440,6 +482,7 @@ func (s *devSupervisor) Run(ctx context.Context) error {
 	cleanAddr := s.writeDiscoveryFiles()
 	defer cleanAddr()
 	defer s.stopChild()
+	defer s.waitInFlightBuild()
 	defer s.ui.stopSpinner()
 
 	s.ui.startSpinner(s.cfg.Pkg)
@@ -491,10 +534,18 @@ func (s *devSupervisor) Run(ctx context.Context) error {
 		}
 	}
 
+	var localeDirs []string
+	if dir := strings.TrimSpace(s.cfg.I18nDir); dir != "" {
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(s.cfg.WorkDir, dir)
+		}
+		localeDirs = append(localeDirs, filepath.Clean(dir))
+	}
 	watchCh := make(chan watchEvent, 16)
 	w := newWatcher(watcherConfig{
 		Roots:       s.cfg.WatchDirs,
 		TokenFiles:  s.cfg.TokenFiles,
+		LocaleDirs:  localeDirs,
 		ExcludeDirs: []string{s.tmpDir},
 		Poll:        s.cfg.Interval,
 		Debounce:    120 * time.Millisecond,
@@ -548,12 +599,14 @@ func (s *devSupervisor) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case res := <-s.buildDoneCh:
+			s.handleBuildResult(ctx, res)
 		case cmd := <-keyCh:
 			if s.handleKeyCommand(ctx, cmd) {
 				return nil
 			}
 		case ev := <-watchCh:
-			if s.isSelfLocaleGenEvent(ev) || s.isSelfShaderGenEvent(ev) {
+			if s.isSelfGenEvent(ev) {
 				continue
 			}
 			if len(ev.LocaleFiles) > 0 {
@@ -589,7 +642,7 @@ func (s *devSupervisor) Run(ctx context.Context) error {
 						if promoteReason != "" {
 							reason += " (tier 1: " + promoteReason + ")"
 						}
-						s.rebuildAndSwap(ctx, reason, false)
+						s.requestAsyncRebuild(ctx, reason, false)
 					}
 				}
 			case tier3HostRestart:
@@ -604,7 +657,7 @@ func (s *devSupervisor) Run(ctx context.Context) error {
 					s.cfg.OnHostRestart(dec.Reason)
 				}
 				files := append(append([]string(nil), ev.GoFiles...), ev.NativeFiles...)
-				s.rebuildAndSwap(ctx, "tier 3 · "+shortFileList(s.cfg.WorkDir, files), true)
+				s.requestAsyncRebuild(ctx, "tier 3 · "+shortFileList(s.cfg.WorkDir, files), true)
 			default:
 				if len(dec.TokenFiles) > 0 {
 					s.applyTokenFiles(dec.TokenFiles)
@@ -613,7 +666,7 @@ func (s *devSupervisor) Run(ctx context.Context) error {
 				if reason == "" {
 					reason = shortFileList(s.cfg.WorkDir, ev.GoFiles)
 				}
-				s.rebuildAndSwap(ctx, reason, false)
+				s.requestAsyncRebuild(ctx, reason, false)
 			}
 		}
 	}
@@ -644,10 +697,10 @@ func (s *devSupervisor) handleKeyCommand(ctx context.Context, cmd string) bool {
 		s.ui.logAction("quit", "shutting down cleanly...")
 		return true
 	case "r", "reload":
-		s.rebuildAndSwap(ctx, "manual reload", false)
+		s.requestAsyncRebuild(ctx, "manual reload", false)
 	case "R", "reset", "cold":
 		s.ui.logAction("cold reset", "clearing state vault & rebuilding...")
-		s.rebuildAndSwap(ctx, "cold reset", true)
+		s.requestAsyncRebuild(ctx, "cold reset", true)
 	case "o", "overlay":
 		s.cycleOverlay()
 	case "f", "flash", "diff":

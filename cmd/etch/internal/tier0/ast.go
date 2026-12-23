@@ -13,11 +13,12 @@ import (
 )
 
 type astCandidate struct {
-	start   int
-	end     int
-	astKind string // "int", "float", "string", "bool"
-	rawText string
-	expr    ast.Expr
+	start    int
+	end      int
+	astKind  string // "int", "float", "string", "bool"
+	rawText  string
+	expr     ast.Expr
+	shadowed map[string]struct{}
 }
 
 type astFileExtract struct {
@@ -67,32 +68,37 @@ func applyInstrumentSplices(orig []byte, pkgNameEnd int, slots []*tier0Slot) []b
 	return buf.Bytes()
 }
 
-func collectFileImports(f *ast.File) map[string]string {
-	m := make(map[string]string, len(f.Imports))
+type fileImport struct {
+	explicitAlias string
+	isDotOrBlank  bool
+}
+
+func collectFileImports(f *ast.File) map[string]fileImport {
+	m := make(map[string]fileImport, len(f.Imports))
 	for _, imp := range f.Imports {
 		p, err := strconv.Unquote(imp.Path.Value)
 		if err != nil || p == "" {
 			continue
 		}
-		localName := ""
+		var fi fileImport
 		if imp.Name != nil {
-			localName = imp.Name.Name
-		} else {
-			if idx := strings.LastIndexByte(p, '/'); idx >= 0 {
-				localName = p[idx+1:]
-			} else {
-				localName = p
+			switch imp.Name.Name {
+			case "_", ".":
+				fi.isDotOrBlank = true
+			default:
+				fi.explicitAlias = imp.Name.Name
 			}
 		}
-		if localName == "" || localName == "_" || localName == "." {
+		// Keep a non-blank/non-dot import if the same path is imported twice.
+		if prev, exists := m[p]; exists && !prev.isDotOrBlank && fi.isDotOrBlank {
 			continue
 		}
-		m[p] = localName
+		m[p] = fi
 	}
 	return m
 }
 
-func resolveScalarTypeExpr(t types.Type, curPkg *types.Package, fileImports map[string]string) (typeExpr, kind string, ok bool) {
+func resolveScalarTypeExpr(t types.Type, curPkg *types.Package, fileImports map[string]fileImport, shadowed map[string]struct{}) (typeExpr, kind string, ok bool) {
 	if t == nil {
 		return "", "", false
 	}
@@ -102,9 +108,19 @@ func resolveScalarTypeExpr(t types.Type, curPkg *types.Package, fileImports map[
 		if !bok {
 			return "", "", false
 		}
-		return tv.Name(), k, true
+		name := tv.Name()
+		if _, sh := shadowed[name]; sh {
+			return "", "", false
+		}
+		if curPkg != nil && curPkg.Scope().Lookup(name) != nil {
+			return "", "", false
+		}
+		return name, k, true
 
 	case *types.Named:
+		if tv.TypeArgs().Len() > 0 || tv.TypeParams().Len() > 0 {
+			return "", "", false
+		}
 		obj := tv.Obj()
 		if obj == nil {
 			return "", "", false
@@ -117,41 +133,62 @@ func resolveScalarTypeExpr(t types.Type, curPkg *types.Package, fileImports map[
 		if !bok {
 			return "", "", false
 		}
-		return qualifyObjectTypeExpr(obj, k, curPkg, fileImports)
+		return qualifyObjectTypeExpr(obj, k, curPkg, fileImports, shadowed)
 
 	case *types.Alias:
-		obj := tv.Obj()
-		if obj != nil {
-			u, uok := types.Unalias(tv).Underlying().(*types.Basic)
-			if uok {
-				if k, bok := basicScalarKind(u.Kind()); bok {
-					if expr, qk, qok := qualifyObjectTypeExpr(obj, k, curPkg, fileImports); qok {
-						return expr, qk, true
+		if tv.TypeArgs().Len() == 0 && tv.TypeParams().Len() == 0 {
+			obj := tv.Obj()
+			if obj != nil {
+				u, uok := types.Unalias(tv).Underlying().(*types.Basic)
+				if uok {
+					if k, bok := basicScalarKind(u.Kind()); bok {
+						if expr, qk, qok := qualifyObjectTypeExpr(obj, k, curPkg, fileImports, shadowed); qok {
+							return expr, qk, true
+						}
 					}
 				}
 			}
 		}
-		return resolveScalarTypeExpr(types.Unalias(tv), curPkg, fileImports)
+		return resolveScalarTypeExpr(types.Unalias(tv), curPkg, fileImports, shadowed)
 	}
 	return "", "", false
 }
 
-func qualifyObjectTypeExpr(obj *types.TypeName, kind string, curPkg *types.Package, fileImports map[string]string) (string, string, bool) {
+func qualifyObjectTypeExpr(obj *types.TypeName, kind string, curPkg *types.Package, fileImports map[string]fileImport, shadowed map[string]struct{}) (string, string, bool) {
 	if obj.Pkg() == nil {
 		// Universe built-in alias such as byte or rune.
+		if _, sh := shadowed[obj.Name()]; sh {
+			return "", "", false
+		}
+		if curPkg != nil && curPkg.Scope().Lookup(obj.Name()) != nil {
+			return "", "", false
+		}
 		return obj.Name(), kind, true
 	}
 	if obj.Pkg() == curPkg {
+		if _, sh := shadowed[obj.Name()]; sh {
+			return "", "", false
+		}
 		return obj.Name(), kind, true
 	}
 	if !obj.Exported() {
 		return "", "", false
 	}
-	alias, imported := fileImports[obj.Pkg().Path()]
-	if !imported || alias == "" {
+	imp, imported := fileImports[obj.Pkg().Path()]
+	if !imported || imp.isDotOrBlank {
 		return "", "", false
 	}
-	return alias + "." + obj.Name(), kind, true
+	qualifier := imp.explicitAlias
+	if qualifier == "" {
+		qualifier = obj.Pkg().Name()
+	}
+	if qualifier == "" {
+		return "", "", false
+	}
+	if _, sh := shadowed[qualifier]; sh {
+		return "", "", false
+	}
+	return qualifier + "." + obj.Name(), kind, true
 }
 
 func basicScalarKind(bk types.BasicKind) (string, bool) {
@@ -299,13 +336,15 @@ func (ex *astExtractor) walkDecl(d ast.Decl, insideFunc bool) {
 				ex.emit("VSPEC")
 				for _, nm := range s.Names {
 					ex.emit("ID:" + nm.Name)
-					ex.bindIdent(nm)
 				}
 				if s.Type != nil {
 					ex.walkType(s.Type)
 				}
 				for _, val := range s.Values {
 					ex.walkExpr(val, liftSpecs)
+				}
+				for _, nm := range s.Names {
+					ex.bindIdent(nm)
 				}
 			case *ast.TypeSpec:
 				ex.emit("TSPEC:" + s.Name.Name)
@@ -342,7 +381,7 @@ func (ex *astExtractor) walkDecl(d ast.Decl, insideFunc bool) {
 func (ex *astExtractor) walkFuncType(ft *ast.FuncType, bindNames bool) {
 	ex.emit("FTYPE")
 	if ft.TypeParams != nil {
-		ex.walkFieldList(ft.TypeParams, false)
+		ex.walkFieldList(ft.TypeParams, bindNames)
 	}
 	if ft.Params != nil {
 		ex.walkFieldList(ft.Params, bindNames)
@@ -533,10 +572,10 @@ func (ex *astExtractor) walkStmt(stmt ast.Stmt, lift bool) {
 		ex.walkStmt(s.Body, lift)
 	case *ast.CommClause:
 		ex.emit("COMM")
+		ex.pushScope()
 		if s.Comm != nil {
 			ex.walkStmt(s.Comm, lift)
 		}
-		ex.pushScope()
 		for _, st := range s.Body {
 			ex.walkStmt(st, lift)
 		}
@@ -582,14 +621,35 @@ func (ex *astExtractor) walkStmt(stmt ast.Stmt, lift bool) {
 	}
 }
 
+func (ex *astExtractor) snapshotLocalShadowed() map[string]struct{} {
+	if len(ex.scopes) <= 1 {
+		return nil
+	}
+	total := 0
+	for i := 1; i < len(ex.scopes); i++ {
+		total += len(ex.scopes[i])
+	}
+	if total == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, total)
+	for i := 1; i < len(ex.scopes); i++ {
+		for k := range ex.scopes[i] {
+			out[k] = struct{}{}
+		}
+	}
+	return out
+}
+
 func (ex *astExtractor) addCandidate(astKind, rawText string, expr ast.Expr) {
 	ex.emit("__CAND__")
 	ex.cands = append(ex.cands, astCandidate{
-		start:   ex.tf.Offset(expr.Pos()),
-		end:     ex.tf.Offset(expr.End()),
-		astKind: astKind,
-		rawText: rawText,
-		expr:    expr,
+		start:    ex.tf.Offset(expr.Pos()),
+		end:      ex.tf.Offset(expr.End()),
+		astKind:  astKind,
+		rawText:  rawText,
+		expr:     expr,
+		shadowed: ex.snapshotLocalShadowed(),
 	})
 }
 

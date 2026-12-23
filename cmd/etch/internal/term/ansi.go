@@ -29,7 +29,7 @@ func NewStyler(w io.Writer, noColor bool) Styler {
 		return Styler{Enabled: false}
 	}
 	if f, ok := w.(*os.File); ok {
-		return Styler{Enabled: IsTerminal(f)}
+		return Styler{Enabled: enableVirtualTerminal(f)}
 	}
 	return Styler{Enabled: false}
 }

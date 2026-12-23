@@ -91,6 +91,24 @@ func releaseChildJob(cmd *exec.Cmd) {
 	}
 }
 
+func cancelProcessTree(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	if job := takeChildJob(cmd); job != 0 {
+		if err := windows.TerminateJobObject(job, 1); err != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = windows.CloseHandle(job)
+		return
+	}
+	_ = cmd.Process.Kill()
+}
+
+func reapProcessGroup(_ int) {}
+
+func unlinkUnixSocket(_ string) {}
+
 func terminateProcess(cmd *exec.Cmd, waitExit func(time.Duration) bool, grace time.Duration) {
 	if cmd == nil || cmd.Process == nil {
 		return

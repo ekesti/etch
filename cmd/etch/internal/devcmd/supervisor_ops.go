@@ -1,7 +1,9 @@
 package devcmd
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"ekesti.dev/etch/cmd/etch/internal/buildcmd"
@@ -32,13 +35,82 @@ func (s *devSupervisor) cancelInFlightBuild() {
 	}
 }
 
+func (s *devSupervisor) waitInFlightBuild() {
+	s.pendingBuild = nil
+	s.cancelInFlightBuild()
+	s.buildWG.Wait()
+	if s.buildDoneCh != nil {
+		select {
+		case res := <-s.buildDoneCh:
+			if res.outPath != "" && res.outPath != s.activeBin {
+				_ = os.Remove(res.outPath)
+			}
+		default:
+		}
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// runCancellableCmd executes cmd in an isolated process group / Windows Job Object
+// and kills the entire subprocess tree promptly when ctx is canceled.
+func runCancellableCmd(ctx context.Context, cmd *exec.Cmd) (string, error) {
+	var out syncBuffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	configureChildCmd(cmd)
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	detach := attachChildProcess(cmd)
+	defer detach()
+
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- cmd.Wait()
+	}()
+
+	select {
+	case err := <-waitDone:
+		return out.String(), err
+	case <-ctx.Done():
+		cancelProcessTree(cmd)
+		<-waitDone
+		return out.String(), ctx.Err()
+	}
+}
+
 func (s *devSupervisor) compile(parent context.Context, outPath string) (string, error) {
 	s.cancelInFlightBuild()
 	ctx, cancel := context.WithCancel(parent)
 	s.buildCancelMu.Lock()
+	s.buildCancelGen++
+	myGen := s.buildCancelGen
 	s.buildCancel = cancel
 	s.buildCancelMu.Unlock()
-	defer cancel()
+	defer func() {
+		cancel()
+		s.buildCancelMu.Lock()
+		if s.buildCancelGen == myGen {
+			s.buildCancel = nil
+		}
+		s.buildCancelMu.Unlock()
+	}()
 
 	args := []string{"build"}
 	buildTags := s.cfg.Tags
@@ -53,11 +125,10 @@ func (s *devSupervisor) compile(parent context.Context, outPath string) (string,
 	}
 	args = append(args, "-o", outPath, s.cfg.Pkg)
 
-	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd := exec.Command("go", args...)
 	cmd.Dir = s.cfg.WorkDir
 	cmd.Env = devBuildEnv(os.Environ(), s.cfg.WorkDir)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	return runCancellableCmd(ctx, cmd)
 }
 
 // devBuildEnv enforces Etch's pure-Go CGO_ENABLED=0 build contract and keeps
@@ -77,6 +148,82 @@ func devBuildEnv(env []string, workDir string) []string {
 	return out
 }
 
+func (s *devSupervisor) requestAsyncRebuild(ctx context.Context, reason string, coldReset bool) {
+	if s.buildDoneCh == nil {
+		s.rebuildAndSwap(ctx, reason, coldReset)
+		return
+	}
+	s.buildGen++
+	req := buildRequest{
+		gen:       s.buildGen,
+		reason:    reason,
+		coldReset: coldReset,
+	}
+	if s.buildRunning {
+		if s.pendingBuild != nil && s.pendingBuild.coldReset {
+			req.coldReset = true
+		}
+		s.pendingBuild = &req
+		s.cancelInFlightBuild()
+		return
+	}
+	s.launchAsyncBuild(ctx, req)
+}
+
+func (s *devSupervisor) launchAsyncBuild(ctx context.Context, req buildRequest) {
+	s.buildRunning = true
+	s.ui.startSpinner(req.reason)
+	if s.cfg.OnBuilding != nil {
+		s.cfg.OnBuilding(req.reason)
+	}
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	outPath := filepath.Join(s.tmpDir, fmt.Sprintf("app.next.%d%s", req.gen, ext))
+	s.buildWG.Add(1)
+	go func() {
+		defer s.buildWG.Done()
+		buildStart := time.Now()
+		errOut, err := s.compile(ctx, outPath)
+		res := buildResult{
+			gen:       req.gen,
+			outPath:   outPath,
+			reason:    req.reason,
+			coldReset: req.coldReset,
+			errOut:    errOut,
+			err:       err,
+			buildDur:  time.Since(buildStart),
+		}
+		if err != nil {
+			_ = os.Remove(outPath)
+		}
+		s.buildDoneCh <- res
+	}()
+}
+
+func (s *devSupervisor) handleBuildResult(ctx context.Context, res buildResult) {
+	s.buildRunning = false
+	if s.pendingBuild != nil {
+		if res.outPath != "" {
+			_ = os.Remove(res.outPath)
+		}
+		next := *s.pendingBuild
+		s.pendingBuild = nil
+		if ctx.Err() == nil {
+			s.launchAsyncBuild(ctx, next)
+		}
+		return
+	}
+	if res.gen != s.buildGen {
+		if res.outPath != "" {
+			_ = os.Remove(res.outPath)
+		}
+		return
+	}
+	s.finishRebuildAndSwap(ctx, res)
+}
+
 func (s *devSupervisor) rebuildAndSwap(ctx context.Context, reason string, coldReset bool) {
 	s.ui.startSpinner(reason)
 	if s.cfg.OnBuilding != nil {
@@ -84,19 +231,32 @@ func (s *devSupervisor) rebuildAndSwap(ctx context.Context, reason string, coldR
 	}
 	buildStart := time.Now()
 	errOut, err := s.compile(ctx, s.nextBin)
-	buildDur := time.Since(buildStart)
-	if err != nil {
+	s.finishRebuildAndSwap(ctx, buildResult{
+		outPath:   s.nextBin,
+		reason:    reason,
+		coldReset: coldReset,
+		errOut:    errOut,
+		err:       err,
+		buildDur:  time.Since(buildStart),
+	})
+}
+
+func (s *devSupervisor) finishRebuildAndSwap(ctx context.Context, res buildResult) {
+	if res.err != nil {
+		if res.outPath != "" {
+			_ = os.Remove(res.outPath)
+		}
 		if ctx.Err() != nil {
 			s.ui.stopSpinner()
 			return
 		}
 		s.buildErr = true
-		s.ui.logError(fmt.Sprintf("compile failed in %s (keeping pid %d alive)", term.FormatDuration(buildDur), s.ChildPID()), errOut)
+		s.ui.logError(fmt.Sprintf("compile failed in %s (keeping pid %d alive)", term.FormatDuration(res.buildDur), s.ChildPID()), res.errOut)
 		if s.cfg.OnBuildError != nil {
-			s.cfg.OnBuildError("Compile Error", errOut)
+			s.cfg.OnBuildError("Compile Error", res.errOut)
 		}
 		if s.cfg.OnBuildFailed != nil {
-			s.cfg.OnBuildFailed(errOut)
+			s.cfg.OnBuildFailed(res.errOut)
 		}
 		return
 	}
@@ -104,14 +264,15 @@ func (s *devSupervisor) rebuildAndSwap(ctx context.Context, reason string, coldR
 
 	swapStart := time.Now()
 	var stateFile string
-	if coldReset {
+	if res.coldReset {
 		s.clearReloadState()
 	} else if s.cfg.ReloadState {
 		stateFile = s.requestReloadState()
 	}
 
 	s.stopChildWithMode(true)
-	if err := os.Rename(s.nextBin, s.activeBin); err != nil {
+	if err := os.Rename(res.outPath, s.activeBin); err != nil {
+		_ = os.Remove(res.outPath)
 		s.ui.logError("binary swap failed", err.Error())
 		if s.cfg.OnBuildError != nil {
 			s.cfg.OnBuildError("Swap Failed", err.Error())
@@ -132,36 +293,71 @@ func (s *devSupervisor) rebuildAndSwap(ctx context.Context, reason string, coldR
 	s.replayTraceAsync()
 	swapDur := time.Since(swapStart)
 	if s.cfg.OnSynced != nil {
-		s.cfg.OnSynced(buildDur + swapDur)
+		s.cfg.OnSynced(res.buildDur + swapDur)
 	}
 	s.ui.logSuccess(fmt.Sprintf("rebuilt in %s · swapped in %s %s",
-		s.ui.st.BoldGreen(term.FormatDuration(buildDur)),
+		s.ui.st.BoldGreen(term.FormatDuration(res.buildDur)),
 		s.ui.st.Cyan(term.FormatDuration(swapDur)),
 		s.ui.st.Dim(fmt.Sprintf("(pid %d · #%d)", pid, s.reloads))))
 	if s.cfg.OnSwap != nil {
-		s.cfg.OnSwap(pid, buildDur, swapDur)
+		s.cfg.OnSwap(pid, res.buildDur, swapDur)
+	}
+}
+
+func (s *devSupervisor) stopDevOverrideReapply() {
+	s.overrideCancelMu.Lock()
+	ch := s.overrideCancel
+	s.overrideCancel = nil
+	s.overrideCancelMu.Unlock()
+	if ch != nil {
+		close(ch)
 	}
 }
 
 func (s *devSupervisor) reapplyDevOverrides() {
-	if !s.darkOverride && !s.rtlOverride && s.motionMode == 0 {
+	if s.cfg.CtlAddr == "" || (!s.darkOverride && !s.rtlOverride && s.motionMode == 0 && s.localeOverride == "") {
 		return
 	}
+	s.stopDevOverrideReapply()
+	stopCh := make(chan struct{})
+	s.overrideCancelMu.Lock()
+	s.overrideCancel = stopCh
+	s.overrideCancelMu.Unlock()
+
 	// Child listens on ctl slightly asynchronously after App.WhenReady; retry briefly.
-	go func(dark, rtl bool, mode int, addr string) {
+	go func(dark, rtl bool, mode int, locale, addr string, stop <-chan struct{}) {
 		var cl *ctl.Client
-		for range 20 {
+		for attempt := range 20 {
+			select {
+			case <-stop:
+				return
+			default:
+			}
 			c, err := ctl.Dial(addr)
 			if err == nil {
 				cl = c
 				break
 			}
-			time.Sleep(25 * time.Millisecond)
+			if attempt == 19 {
+				return
+			}
+			t := time.NewTimer(25 * time.Millisecond)
+			select {
+			case <-stop:
+				t.Stop()
+				return
+			case <-t.C:
+			}
 		}
 		if cl == nil {
 			return
 		}
 		defer cl.Close()
+		select {
+		case <-stop:
+			return
+		default:
+		}
 		if dark || rtl {
 			_, _ = cl.Command(fmt.Sprintf("env set dark=%t rtl=%t", dark, rtl))
 		}
@@ -171,7 +367,10 @@ func (s *devSupervisor) reapplyDevOverrides() {
 		case 2:
 			_, _ = cl.Command("motion pause")
 		}
-	}(s.darkOverride, s.rtlOverride, s.motionMode, s.cfg.CtlAddr)
+		if locale != "" {
+			_, _ = cl.Command("i18n locale " + locale)
+		}
+	}(s.darkOverride, s.rtlOverride, s.motionMode, s.localeOverride, s.cfg.CtlAddr, stopCh)
 }
 
 func (s *devSupervisor) stopReplayTrace() {
@@ -467,7 +666,7 @@ func (s *devSupervisor) stepMotion() {
 		s.motionMode = 2
 		_, _ = s.ctlSimple("motion pause")
 	}
-	resp, err := s.ctlSimple("motion step 16.67")
+	resp, err := s.ctlSimple("motion step 16.67ms")
 	if err != nil || !resp.OK {
 		s.ui.logWarn(fmt.Sprintf("motion step failed: %v %s", err, resp.Error))
 		return
@@ -576,6 +775,7 @@ func (s *devSupervisor) stopChild() {
 }
 
 func (s *devSupervisor) stopChildWithMode(reloading bool) {
+	s.stopDevOverrideReapply()
 	s.stopReplayTrace()
 	s.mu.Lock()
 	cp := s.child
@@ -595,23 +795,92 @@ func (s *devSupervisor) stopChildWithMode(reloading bool) {
 		_, _ = s.ctlSimple(cmd)
 	}
 	waitExit := func(d time.Duration) bool {
+		t := time.NewTimer(d)
+		defer t.Stop()
 		select {
 		case <-cp.doneCh:
 			return true
-		case <-time.After(d):
+		case <-t.C:
 			return false
 		}
 	}
 	if waitExit(1500 * time.Millisecond) {
+		reapProcessGroup(cp.pid)
 		return
 	}
 	terminateProcess(cp.cmd, waitExit, 1500*time.Millisecond)
+}
+
+func (s *devSupervisor) recordSelfGenFiles(paths ...string) {
+	s.selfGenMu.Lock()
+	defer s.selfGenMu.Unlock()
+	if s.selfGenFiles == nil {
+		s.selfGenFiles = make(map[string]selfGenSig)
+	}
+	for _, raw := range paths {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		p := filepath.Clean(raw)
+		if abs, err := filepath.Abs(p); err == nil {
+			p = filepath.Clean(abs)
+		}
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		s.selfGenFiles[p] = selfGenSig{
+			modUnix: info.ModTime().UnixNano(),
+			size:    info.Size(),
+			sha:     sha256.Sum256(data),
+		}
+	}
+}
+
+func (s *devSupervisor) isSelfGenEvent(ev watchEvent) bool {
+	if ev.Kind != changeGo || len(ev.GoFiles) == 0 {
+		return false
+	}
+	s.selfGenMu.Lock()
+	defer s.selfGenMu.Unlock()
+	if len(s.selfGenFiles) == 0 {
+		return false
+	}
+	for _, raw := range ev.GoFiles {
+		p := filepath.Clean(raw)
+		if abs, err := filepath.Abs(p); err == nil {
+			p = filepath.Clean(abs)
+		}
+		sig, ok := s.selfGenFiles[p]
+		if !ok {
+			return false
+		}
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() {
+			delete(s.selfGenFiles, p)
+			return false
+		}
+		if info.ModTime().UnixNano() == sig.modUnix && info.Size() == sig.size {
+			continue
+		}
+		data, rerr := os.ReadFile(p)
+		if rerr != nil || sha256.Sum256(data) != sig.sha {
+			delete(s.selfGenFiles, p)
+			return false
+		}
+	}
+	return true
 }
 
 func (s *devSupervisor) regenLocales(files []string) error {
 	start := time.Now()
 	seen := make(map[string]bool)
 	totalMsgs := 0
+	var generated []string
 	for _, f := range files {
 		dir := filepath.Dir(f)
 		if seen[dir] {
@@ -626,21 +895,19 @@ func (s *devSupervisor) regenLocales(files []string) error {
 		if err != nil {
 			return err
 		}
+		if res.OutPath != "" {
+			generated = append(generated, res.OutPath)
+		} else {
+			generated = append(generated, filepath.Join(dir, "catalog_gen.go"))
+		}
 		totalMsgs += res.Messages
 	}
-	s.lastLocaleGenAt = time.Now()
+	s.recordSelfGenFiles(generated...)
 	if len(seen) > 0 {
 		s.ui.logAction("i18n", fmt.Sprintf("compiled %d messages in %s",
 			totalMsgs, s.ui.st.BoldCyan(term.FormatDuration(time.Since(start)))))
 	}
 	return nil
-}
-
-func (s *devSupervisor) isSelfLocaleGenEvent(ev watchEvent) bool {
-	if s.lastLocaleGenAt.IsZero() || time.Since(s.lastLocaleGenAt) > 2*time.Second {
-		return false
-	}
-	return ev.Kind == changeGo && len(ev.GoFiles) == 1 && filepath.Base(ev.GoFiles[0]) == "catalog_gen.go"
 }
 
 func (s *devSupervisor) regenShaders() error {
@@ -653,28 +920,13 @@ func (s *devSupervisor) regenShaders() error {
 		return err
 	}
 	if len(res.Generated) > 0 {
-		s.lastShaderGenAt = time.Now()
+		s.recordSelfGenFiles(res.Generated...)
 	}
 	if len(res.Shaders) > 0 {
 		s.ui.logAction("shaders", fmt.Sprintf("compiled %d shader(s) in %s",
 			len(res.Shaders), s.ui.st.BoldCyan(term.FormatDuration(time.Since(start)))))
 	}
 	return nil
-}
-
-func (s *devSupervisor) isSelfShaderGenEvent(ev watchEvent) bool {
-	if s.lastShaderGenAt.IsZero() || time.Since(s.lastShaderGenAt) > 2*time.Second {
-		return false
-	}
-	if ev.Kind != changeGo || len(ev.GoFiles) == 0 {
-		return false
-	}
-	for _, f := range ev.GoFiles {
-		if !slices.Contains(buildcmd.GeneratedShaderFileNames, filepath.Base(f)) {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *devSupervisor) cycleLocale() {
@@ -698,6 +950,11 @@ func (s *devSupervisor) cycleLocale() {
 	if cerr != nil || !r2.OK {
 		s.ui.logWarn(fmt.Sprintf("i18n locale %s failed: %v %s", next, cerr, r2.Error))
 		return
+	}
+	if next == "reset" {
+		s.localeOverride = ""
+	} else {
+		s.localeOverride = next
 	}
 	label := next
 	if label == "reset" {

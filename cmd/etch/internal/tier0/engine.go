@@ -92,9 +92,10 @@ type Engine struct {
 	tags       string
 	overlayDir string
 
-	mu     sync.Mutex
-	nextID uint32
-	files  map[string]*instrumentedFile
+	prepareMu sync.Mutex
+	mu        sync.Mutex
+	nextID    uint32
+	files     map[string]*instrumentedFile
 }
 
 func NewEngine(workDir, pkg, tags, overlayDir string) *Engine {
@@ -108,10 +109,35 @@ func NewEngine(workDir, pkg, tags, overlayDir string) *Engine {
 	}
 }
 
-func (e *Engine) InvalidateCache() {}
+// InvalidateCache clears all cached Tier 0 file snapshots and removes any stale
+// generated overlay artifacts so subsequent edits fall back cleanly to a fresh rebuild.
+func (e *Engine) InvalidateCache() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.files = make(map[string]*instrumentedFile)
+	e.nextID = 1
+	e.mu.Unlock()
+	if e.overlayDir != "" {
+		_ = os.RemoveAll(e.overlayDir)
+	}
+}
+
+func (e *Engine) clearFilesOnError() {
+	e.mu.Lock()
+	e.files = make(map[string]*instrumentedFile)
+	e.nextID = 1
+	e.mu.Unlock()
+}
 
 func (e *Engine) PrepareOverlay(ctx context.Context) (overlayJSONPath string, slotCount int, err error) {
+	e.prepareMu.Lock()
 	overlayJSONPath, slotCount, err = e.prepareOverlayWork(ctx)
+	if err != nil {
+		e.clearFilesOnError()
+	}
+	e.prepareMu.Unlock()
 	// Return large transient go/types + go/importer + go list heap spans back
 	// to the OS now that the per-package typecheck stack frames have unwound.
 	debug.FreeOSMemory()
@@ -119,6 +145,9 @@ func (e *Engine) PrepareOverlay(ctx context.Context) (overlayJSONPath string, sl
 }
 
 func (e *Engine) prepareOverlayWork(ctx context.Context) (overlayJSONPath string, slotCount int, err error) {
+	if err := os.RemoveAll(e.overlayDir); err != nil {
+		return "", 0, err
+	}
 	if err := os.MkdirAll(e.overlayDir, 0o755); err != nil {
 		return "", 0, err
 	}
@@ -128,6 +157,7 @@ func (e *Engine) prepareOverlayWork(ctx context.Context) (overlayJSONPath string
 		return "", 0, err
 	}
 	if _, usesEtch := etchDeps[etchImportPath]; !usesEtch {
+		e.clearFilesOnError()
 		return "", 0, nil
 	}
 
@@ -258,7 +288,7 @@ func (e *Engine) instrumentPackage(
 			if !ok || tv.Type == nil {
 				continue
 			}
-			typeExpr, valKind, tok := resolveScalarTypeExpr(tv.Type, pkgTypes, fileImports)
+			typeExpr, valKind, tok := resolveScalarTypeExpr(tv.Type, pkgTypes, fileImports, cand.shadowed)
 			if !tok || typeExpr == "" {
 				continue
 			}
@@ -316,6 +346,7 @@ func (e *Engine) loadPackageGraph(ctx context.Context) ([]listedPackage, map[str
 
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = e.workDir
+	cmd.Env = tier0ListEnv(os.Environ(), e.workDir)
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("go list -export stdout pipe: %w", err)
@@ -364,6 +395,23 @@ func (e *Engine) loadPackageGraph(ctx context.Context) ([]listedPackage, map[str
 	}
 
 	return mainPkgs, exportMap, etchDeps, nil
+}
+
+// tier0ListEnv enforces CGO_ENABLED=0 and aligned PWD so `go list -export`
+// matches devcmd's pure-Go `go build -overlay` export graph.
+func tier0ListEnv(env []string, workDir string) []string {
+	out := make([]string, 0, len(env)+2)
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "CGO_ENABLED=") || strings.HasPrefix(entry, "PWD=") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	out = append(out, "CGO_ENABLED=0")
+	if workDir != "" {
+		out = append(out, "PWD="+workDir)
+	}
+	return out
 }
 
 // DiffFiles analyzes changedGoFiles against the active instrumented AST snapshots.

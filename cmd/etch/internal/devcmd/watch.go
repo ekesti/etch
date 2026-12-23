@@ -37,16 +37,18 @@ type watchEvent struct {
 type watcherConfig struct {
 	Roots       []string
 	TokenFiles  []string
+	LocaleDirs  []string
 	ExcludeDirs []string
 	Poll        time.Duration
 	Debounce    time.Duration
 }
 
 type watcher struct {
-	cfg       watcherConfig
-	tokenSet  map[string]struct{}
-	exclude   map[string]struct{}
-	snapshots map[string]fileSig
+	cfg        watcherConfig
+	tokenSet   map[string]struct{}
+	localeDirs map[string]struct{}
+	exclude    map[string]struct{}
+	snapshots  map[string]fileSig
 }
 
 func newWatcher(cfg watcherConfig) *watcher {
@@ -95,11 +97,37 @@ func newWatcher(cfg watcherConfig) *watcher {
 		excl[filepath.Clean(d)] = struct{}{}
 	}
 
+	locDirs := make(map[string]struct{}, len(cfg.LocaleDirs))
+	for _, ld := range cfg.LocaleDirs {
+		if strings.TrimSpace(ld) == "" {
+			continue
+		}
+		cleanDir := filepath.Clean(ld)
+		if abs, err := filepath.Abs(cleanDir); err == nil {
+			cleanDir = filepath.Clean(abs)
+		}
+		locDirs[cleanDir] = struct{}{}
+		// Ensure configured locale dir is watched even if outside explicit --watch roots.
+		if info, err := os.Stat(cleanDir); err == nil && info.IsDir() {
+			covered := false
+			for _, r := range cfg.Roots {
+				if rel, rerr := filepath.Rel(r, cleanDir); rerr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					covered = true
+					break
+				}
+			}
+			if !covered {
+				cfg.Roots = append(cfg.Roots, cleanDir)
+			}
+		}
+	}
+
 	w := &watcher{
-		cfg:       cfg,
-		tokenSet:  tokSet,
-		exclude:   excl,
-		snapshots: make(map[string]fileSig, 128),
+		cfg:        cfg,
+		tokenSet:   tokSet,
+		localeDirs: locDirs,
+		exclude:    excl,
+		snapshots:  make(map[string]fileSig, 128),
 	}
 	_, _ = w.scan(true)
 	return w
@@ -306,7 +334,14 @@ func (w *watcher) classify(cleanPath string) changeKind {
 		return changeToken
 	}
 	base := filepath.Base(cleanPath)
-	if filepath.Base(filepath.Dir(cleanPath)) == "locales" &&
+	dir := filepath.Dir(cleanPath)
+	isLocaleDir := false
+	if len(w.localeDirs) > 0 {
+		_, isLocaleDir = w.localeDirs[dir]
+	} else {
+		isLocaleDir = filepath.Base(dir) == "locales"
+	}
+	if isLocaleDir &&
 		strings.HasSuffix(base, ".json") &&
 		!strings.HasPrefix(base, ".") && !strings.HasPrefix(base, "_") {
 		return changeLocale
