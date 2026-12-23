@@ -313,11 +313,18 @@ func recordGlyphEntryLocked(p *atlasPool, key glyphKey, g glyphImg, frame uint64
 	return e.glyphImg
 }
 
+// validRasterScale reports whether scale is a finite, strictly positive
+// pixels-per-DIP factor safe for rasterization and placement calculations.
+func validRasterScale(scale float32) bool {
+	f := float64(scale)
+	return f > 0 && !math.IsInf(f, 0) && !math.IsNaN(f)
+}
+
 // GlyphRetained returns a translation-invariant glyph entry for retained GPU
 // text layers, keyed by font, glyph ID, scale, font-smoothing shade, and
 // subpixel mode (dx = 0).
 func (s *System) glyphRetained(f *Font, id uint32, scale float32, shade glyphShade, opaque bool) glyphImg {
-	if s == nil || f == nil || s.pool == nil || s.closed.Load() {
+	if s == nil || f == nil || s.pool == nil || s.closed.Load() || !validRasterScale(scale) {
 		return glyphImg{}
 	}
 	atomic.StoreUint64(&f.lastUsed, s.fontUseSeq.Add(1))
@@ -395,7 +402,7 @@ func (s *System) glyphAtBatchLocked(f *Font, id uint32, scale, x float32, shade 
 }
 
 func (s *System) glyphRetainedLocked(eng engine, f *Font, id uint32, scale float32, shade glyphShade, opaque bool) glyphImg {
-	if f == nil || eng == nil || s.closed.Load() {
+	if f == nil || eng == nil || s.closed.Load() || !validRasterScale(scale) {
 		return glyphImg{}
 	}
 	p := s.pool
@@ -417,7 +424,7 @@ func (s *System) glyphRetainedLocked(eng engine, f *Font, id uint32, scale float
 }
 
 func (s *System) glyph(f *Font, id uint32, scale, x float32, shade glyphShade, opaque bool, stroke, shadow uint16, derive func(s *System, eng engine, f *Font, id uint32, scale, dx float32, shade glyphShade, amount float32) glyphImg) glyphImg {
-	if s == nil || f == nil || s.pool == nil || s.closed.Load() {
+	if s == nil || f == nil || s.pool == nil || s.closed.Load() || !validRasterScale(scale) {
 		return glyphImg{}
 	}
 	atomic.StoreUint64(&f.lastUsed, s.fontUseSeq.Add(1))
@@ -481,7 +488,7 @@ func (s *System) glyph(f *Font, id uint32, scale, x float32, shade glyphShade, o
 }
 
 func (s *System) glyphLocked(eng engine, f *Font, id uint32, scale, x float32, shade glyphShade, opaque bool, stroke, shadow uint16, derive func(s *System, eng engine, f *Font, id uint32, scale, dx float32, shade glyphShade, amount float32) glyphImg) glyphImg {
-	if f == nil || eng == nil || s.closed.Load() {
+	if f == nil || eng == nil || s.closed.Load() || !validRasterScale(scale) {
 		return glyphImg{}
 	}
 	p := s.pool
@@ -518,7 +525,7 @@ func (s *System) glyphLocked(eng engine, f *Font, id uint32, scale, x float32, s
 // x device pixels from the left: at the position within a pixel the
 // system's text stack draws it at.
 func (s *System) Origin(f *Font, scale, x float32, opaque bool) float32 {
-	if s == nil || f == nil || s.pool == nil || s.closed.Load() {
+	if s == nil || f == nil || s.pool == nil || s.closed.Load() || !validRasterScale(scale) {
 		return x
 	}
 	s.lock()
@@ -566,7 +573,7 @@ func (s *System) place(f *Font, scale float32, subpixel bool, x float32) (q, n i
 }
 
 func (s *System) placeWith(eng engine, f *Font, scale float32, subpixel bool, x float32) (q, n int, carry float32) {
-	if eng == nil || f == nil || s.pool == nil {
+	if eng == nil || f == nil || s.pool == nil || !validRasterScale(scale) {
 		return 0, 1, 0
 	}
 	p := s.pool
@@ -607,6 +614,9 @@ func (s *System) baselineLocked(y float32) float32 {
 }
 
 func (s *System) rasterizeWith(eng engine, f *Font, id uint32, scale, dx float32, shade glyphShade, subpixel bool) glyphImg {
+	if !validRasterScale(scale) {
+		return glyphImg{}
+	}
 	b := eng.glyph(f, id, scale, dx, shade, subpixel)
 	if b.w <= 0 || b.h <= 0 || b.w > 2048 || b.h > 2048 {
 		return glyphImg{}
@@ -635,7 +645,7 @@ func (s *System) rasterizeWith(eng engine, f *Font, id uint32, scale, dx float32
 }
 
 func (s *System) uploadMaskBitmap(b bitmap) glyphImg {
-	if b.w > 2048 || b.h > 2048 {
+	if b.w <= 0 || b.h <= 0 || b.w > 2048 || b.h > 2048 {
 		return glyphImg{}
 	}
 	slot, ok := s.alloc(scene.AtlasMask, b.w, b.h)
@@ -714,7 +724,7 @@ func (s *System) alloc(kind scene.AtlasKind, w, h int) (atlas.Slot, bool) {
 // pixels wide (StrokeGlyph). It returns w×h bytes of coverage, color
 // glyphs' alpha, placed left and top pixels from the glyph's origin.
 func (s *System) GlyphBitmap(f *Font, id uint32, scale, dx, stroke float32) (left, top, w, h int, pix []byte) {
-	if s == nil || f == nil || s.pool == nil || s.closed.Load() {
+	if s == nil || f == nil || s.pool == nil || s.closed.Load() || !validRasterScale(scale) || math.IsNaN(float64(dx)) || math.IsInf(float64(dx), 0) {
 		return
 	}
 	s.lock()
@@ -751,7 +761,7 @@ func (s *System) GlyphBitmap(f *Font, id uint32, scale, dx, stroke float32) (lef
 // (4 bytes per pixel) placed left and top pixels from the glyph's origin.
 // Returns ok=false if the glyph is not colored or cannot be rasterized.
 func (s *System) ColorGlyphBitmap(f *Font, id uint32, scale float32) (left, top, w, h int, pix []byte, ok bool) {
-	if s == nil || f == nil || !f.isColor() || s.pool == nil || s.closed.Load() {
+	if s == nil || f == nil || !f.isColor() || s.pool == nil || s.closed.Load() || !validRasterScale(scale) {
 		return 0, 0, 0, 0, nil, false
 	}
 	s.lock()

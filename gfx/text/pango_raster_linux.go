@@ -4,6 +4,7 @@ package text
 
 import (
 	"math"
+	"runtime"
 	"unsafe"
 )
 
@@ -11,6 +12,10 @@ import (
 // context's options, but grayscale antialiasing instead of subpixel unless
 // subpixel.
 func (e *pangoEngine) scaledFont(f *Font, scale float32, subpixel bool) uintptr {
+	if f == nil || f.native == 0 || !validRasterScale(scale) {
+		return 0
+	}
+	defer runtime.KeepAlive(f)
 	key := scaledKey{f, scale, subpixel}
 	if sf, ok := e.scaled[key]; ok {
 		return sf
@@ -132,9 +137,10 @@ func (e *pangoEngine) join() bool { return true }
 // ink returns how far left and right of its origin a glyph's ink reaches,
 // in DIPs.
 func (e *pangoEngine) ink(f *Font, id uint32) (a, b float32, ok bool) {
-	if id == pangoGlyphEmpty || id&pangoGlyphUnknow != 0 {
+	if f == nil || f.native == 0 || id == pangoGlyphEmpty || id&pangoGlyphUnknow != 0 {
 		return 0, 0, false
 	}
+	defer runtime.KeepAlive(f)
 	idx := ((f.native >> 4) ^ uintptr(id)*2654435761) & 255
 	ce := &e.inkCache[idx]
 	if ce.font == f.native && ce.id == id {
@@ -155,6 +161,10 @@ func (e *pangoEngine) ink(f *Font, id uint32) (a, b float32, ok bool) {
 func (e *pangoEngine) baseline(y float32) float32 { return float32(math.Floor(float64(y) + 1e-3)) }
 
 func (e *pangoEngine) glyph(f *Font, id uint32, scale, dx float32, _ glyphShade, subpixel bool) bitmap {
+	if f == nil || f.native == 0 || !validRasterScale(scale) || math.IsNaN(float64(dx)) || math.IsInf(float64(dx), 0) {
+		return bitmap{}
+	}
+	defer runtime.KeepAlive(f)
 	if id == pangoGlyphEmpty {
 		return bitmap{}
 	}
@@ -248,6 +258,10 @@ var pangoGrayLUT = func() (t [256]byte) {
 // draw rasterizes a glyph with cairo: with subpixel antialiasing if
 // subpixel, else in grayscale, or in color for color fonts.
 func (e *pangoEngine) draw(f *Font, id uint32, scale, dx float32, subpixel bool) bitmap {
+	if f == nil || f.native == 0 || !validRasterScale(scale) || math.IsNaN(float64(dx)) || math.IsInf(float64(dx), 0) {
+		return bitmap{}
+	}
+	defer runtime.KeepAlive(f)
 	sf := e.scaledFont(f, scale, subpixel)
 	if sf == 0 {
 		return bitmap{}
@@ -264,14 +278,17 @@ func (e *pangoEngine) draw(f *Font, id uint32, scale, dx float32, subpixel bool)
 	if subpixel {
 		pad = 2
 	}
-	left := int(math.Floor(ext.xBearing+float64(dx))) - pad
-	top := int(math.Floor(ext.yBearing)) - pad
-	right := int(math.Ceil(ext.xBearing+ext.width+float64(dx))) + pad
-	bottom := int(math.Ceil(ext.yBearing+ext.height)) + pad
-	w, h := right-left, bottom-top
-	if w > 2048 || h > 2048 {
+	leftF := math.Floor(ext.xBearing+float64(dx)) - float64(pad)
+	topF := math.Floor(ext.yBearing) - float64(pad)
+	rightF := math.Ceil(ext.xBearing+ext.width+float64(dx)) + float64(pad)
+	bottomF := math.Ceil(ext.yBearing+ext.height) + float64(pad)
+	wF, hF := rightF-leftF, bottomF-topF
+	if !(wF > 0 && hF > 0 && wF <= 2048 && hF <= 2048) ||
+		math.Abs(leftF) > 1<<30 || math.Abs(topF) > 1<<30 {
 		return bitmap{}
 	}
+	left, top := int(leftF), int(topF)
+	w, h := int(wF), int(hF)
 	surface, cr, data, stride, scratchOwned := e.getScratchSurface(w, h)
 	if surface == 0 || cr == 0 || data == nil {
 		return bitmap{}
@@ -345,6 +362,9 @@ func (e *pangoEngine) draw(f *Font, id uint32, scale, dx float32, subpixel bool)
 // missingGlyphTofu draws a 1px rectangular outline so missing characters render
 // visibly on minimal Linux systems instead of disappearing as blank whitespace.
 func missingGlyphTofu(f *Font, scale float32) bitmap {
+	if !validRasterScale(scale) {
+		return bitmap{}
+	}
 	em := float32(12)
 	capH := float32(9)
 	if f != nil && f.Size > 0 {
@@ -357,8 +377,13 @@ func missingGlyphTofu(f *Font, scale float32) bitmap {
 			capH = em * 0.72
 		}
 	}
-	w := max(int(math.Round(float64(em*0.56*scale))), 4)
-	h := max(int(math.Round(float64(capH*scale))), 6)
+	wf := math.Round(float64(em) * 0.56 * float64(scale))
+	hf := math.Round(float64(capH) * float64(scale))
+	if math.IsNaN(wf) || math.IsInf(wf, 0) || math.IsNaN(hf) || math.IsInf(hf, 0) || wf > 2048 || hf > 2048 {
+		return bitmap{}
+	}
+	w := max(int(wf), 4)
+	h := max(int(hf), 6)
 	pix := make([]byte, w*h)
 	for x := range w {
 		pix[x] = 220
@@ -368,5 +393,10 @@ func missingGlyphTofu(f *Font, scale float32) bitmap {
 		pix[y*w] = 220
 		pix[y*w+w-1] = 220
 	}
-	return bitmap{left: max(int(math.Round(float64(0.06*em*scale))), 1), top: -h, w: w, h: h, pix: pix}
+	leftF := math.Round(0.06 * float64(em) * float64(scale))
+	left := 1
+	if !math.IsNaN(leftF) && !math.IsInf(leftF, 0) && leftF > 1 && leftF < 1<<30 {
+		left = int(leftF)
+	}
+	return bitmap{left: left, top: -h, w: w, h: h, pix: pix}
 }

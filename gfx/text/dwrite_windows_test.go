@@ -3,6 +3,7 @@
 package text
 
 import (
+	"math"
 	"runtime"
 	"slices"
 	"testing"
@@ -25,6 +26,15 @@ func TestDWriteRegisterKeepsFontDataInPlace(t *testing.T) {
 		i, m := width("iiiiiiii"), width("mmmmmmmm")
 		return i > m-0.5 && i < m+0.5
 	}
+	ownerRefs := func(p *byte) int64 {
+		fontData.mu.Lock()
+		o := fontData.owners[p]
+		fontData.mu.Unlock()
+		if o == nil {
+			return 0
+		}
+		return o.refs.Load()
+	}
 	var systems []*System
 	for i := range 3 {
 		s := newSystem()
@@ -33,14 +43,15 @@ func TestDWriteRegisterKeepsFontDataInPlace(t *testing.T) {
 			added := s.engine().(*dwrite).factory5 != 0
 			s.mu.Unlock()
 			if !added {
+				s.closeEngine()
 				t.Skip("no IDWriteFactory5 (Windows 10 version 1703)")
 			}
 		}
-		before := fontData.owner.refs.Load()
+		before := ownerRefs(&data[0])
 		if err := s.RegisterFont(data, family); err != nil {
 			t.Fatal(err)
 		}
-		if got := fontData.owner.refs.Load(); got <= before {
+		if got := ownerRefs(&data[0]); got <= before {
 			t.Errorf("engine %d: DirectWrite holds the owner of the font's data %d times, as before registering it: it copied the data", i+1, got)
 		}
 		if !monospaced(s) {
@@ -48,13 +59,47 @@ func TestDWriteRegisterKeepsFontDataInPlace(t *testing.T) {
 		}
 		systems = append(systems, s)
 	}
-	fontData.mu.Lock()
-	pinned := fontData.pinned[&data[0]]
-	fontData.mu.Unlock()
-	if !pinned {
+	if ownerRefs(&data[0]) == 0 {
 		t.Error("the font's data is not pinned")
 	}
+
+	// Failed registration must release its owner and unpin the invalid buffer.
+	bad := []byte("not a valid font buffer")
+	if err := systems[0].RegisterFont(bad, "Etch Bad Font"); err == nil {
+		t.Error("RegisterFont succeeded on invalid font data")
+	}
+	if got := ownerRefs(&bad[0]); got != 0 {
+		t.Errorf("invalid font buffer remained pinned with refs=%d", got)
+	}
+
+	// Closing every engine that registered data must drop all COM refs and unpin it.
+	for _, s := range systems {
+		s.closeEngine()
+	}
+	if got := ownerRefs(&data[0]); got != 0 {
+		t.Errorf("font buffer remained pinned after closing all engines: refs=%d", got)
+	}
 	runtime.KeepAlive(systems)
+}
+
+func TestDWriteClearTypeAliasedAndBounds(t *testing.T) {
+	t.Parallel()
+	e := &dwrite{clearType: true}
+	if e.useSubpixel(true, renderingModeAliased) {
+		t.Fatal("useSubpixel(true, renderingModeAliased) = true, want false")
+	}
+	if !e.useSubpixel(true, renderingModeNaturalSymmetric) {
+		t.Fatal("useSubpixel(true, renderingModeNaturalSymmetric) = false, want true")
+	}
+	if e.texture(renderingModeAliased, false) != textureAliased1x1 {
+		t.Fatalf("texture(renderingModeAliased, false) = %d, want textureAliased1x1", e.texture(renderingModeAliased, false))
+	}
+	f := &Font{Size: 16}
+	for _, scale := range []float32{0, -1, float32(math.NaN()), float32(math.Inf(1)), 1e9} {
+		if b := dwMissingGlyphTofu(f, scale); b.pix != nil {
+			t.Errorf("dwMissingGlyphTofu(scale=%v) returned non-empty bitmap %dx%d", scale, b.w, b.h)
+		}
+	}
 }
 
 func TestDWriteSerifCJKFallback(t *testing.T) {

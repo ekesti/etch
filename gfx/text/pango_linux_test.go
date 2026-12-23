@@ -5,6 +5,7 @@ package text
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -490,5 +491,32 @@ func TestPangoPreservesFractionalGlyphPositions(t *testing.T) {
 	}
 	if !fractional {
 		t.Fatalf("all glyph positions and advances were snapped to whole DIPs")
+	}
+}
+
+func TestPangoRasterInvalidScaleAndBounds(t *testing.T) {
+	t.Parallel()
+	f := &Font{Size: 16}
+	badScales := []float32{0, -1, float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1)), 1e9, math.MaxFloat32}
+	for _, sc := range badScales {
+		if b := missingGlyphTofu(f, sc); b.pix != nil || b.w != 0 || b.h != 0 {
+			t.Errorf("missingGlyphTofu(scale=%v) = %dx%d, want empty", sc, b.w, b.h)
+		}
+	}
+	e, err := newPango()
+	if err != nil {
+		t.Skip(err)
+	}
+	defer e.close()
+	lines := e.shape([]rune("A"), Style{Size: 16}, nil, 0, false, false)
+	if len(lines) == 0 || len(lines[0].runs) == 0 || len(lines[0].runs[0].glyphs) == 0 {
+		t.Fatal("missing shaped glyph")
+	}
+	run := lines[0].runs[0]
+	gid := run.glyphs[0].ID
+	for _, sc := range badScales {
+		if b := e.glyph(run.font, gid, sc, 0, 0, false); b.pix != nil || b.w != 0 || b.h != 0 {
+			t.Errorf("pangoEngine.glyph(scale=%v) = %dx%d, want empty", sc, b.w, b.h)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package text
 
 import (
+	"runtime"
 	"slices"
 	"sync"
 	"unsafe"
@@ -18,9 +19,10 @@ var (
 )
 
 func glyphPath(f *Font, id uint32) []PathSeg {
-	if f.native == 0 {
+	if f == nil || f.native == 0 {
 		return nil
 	}
+	defer runtime.KeepAlive(f)
 	pathMu.Lock()
 	defer pathMu.Unlock()
 	pathOnce.Do(func() {

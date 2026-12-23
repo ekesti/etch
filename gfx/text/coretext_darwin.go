@@ -124,7 +124,7 @@ var ctSym struct {
 //c0:c noreenter
 var (
 	//c0:fn ctSym.release
-	cfRelease func(obj uintptr)
+	ctCFRelease func(obj uintptr)
 	//c0:fn ctSym.retain
 	cfRetain func(obj uintptr) uintptr
 	//c0:fn ctSym.hash
@@ -176,7 +176,7 @@ var (
 	//c0:fn ctSym.fontWithTraits
 	ctFontWithTraits func(font uintptr, size float64, matrix uintptr, value, mask uint32) uintptr
 	//c0:fn ctSym.fontWithAttrs
-	ctFontWithAttrs func(font uintptr, size float64, matrix, desc uintptr) uintptr
+	ctFontWithAttrs func(font uintptr, size float64, matrix *cgAffineTransform, desc uintptr) uintptr
 	//c0:fn ctSym.descriptorWithAttrs
 	ctDescriptorWithAttrs func(attrs uintptr) uintptr
 	//c0:fn ctSym.descriptorMatching
@@ -286,6 +286,12 @@ var (
 	//c0:fn ctSym.poolPop reenter
 	objcPoolPop func(pool uintptr)
 )
+
+func cfRelease(obj uintptr) {
+	if obj != 0 {
+		ctCFRelease(obj)
+	}
+}
 
 func loadCoreText() error {
 	var missing []string

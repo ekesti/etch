@@ -3,6 +3,7 @@
 package text
 
 import (
+	"runtime"
 	"structs"
 	"sync"
 	"unsafe"
@@ -139,6 +140,7 @@ func glyphPath(f *Font, id uint32) []PathSeg {
 	if f == nil || f.native == 0 || f.Size <= 0 || f.isColor() {
 		return nil
 	}
+	defer runtime.KeepAlive(f)
 	if id == pangoGlyphEmpty || id&pangoGlyphUnknow != 0 {
 		return nil
 	}

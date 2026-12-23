@@ -143,6 +143,10 @@ func (e *dwrite) mode(f *Font, scale float32) (mode, gridFit uintptr) {
 	if e.aliased {
 		return renderingModeAliased, gridFitModeDefault
 	}
+	if f == nil || f.native == 0 || !validRasterScale(scale) {
+		return renderingModeNaturalSymmetric, gridFitModeDefault
+	}
+	defer runtime.KeepAlive(f)
 	mode, gridFit = renderingModeNaturalSymmetric, gridFitModeDefault
 	face := uintptr(0)
 	isFace3 := false
@@ -179,6 +183,10 @@ func (e *dwrite) mode(f *Font, scale float32) (mode, gridFit uintptr) {
 // natural, four in natural symmetric and two in downsampled rendering, and
 // whole pixels in aliased and GDI rendering.
 func (e *dwrite) positions(f *Font, scale float32, subpixel bool) (int, bool) {
+	if f == nil || f.native == 0 || !validRasterScale(scale) {
+		return 1, true
+	}
+	defer runtime.KeepAlive(f)
 	e.settings()
 	mode, _ := e.mode(f, scale)
 	switch {
@@ -226,7 +234,15 @@ func eighths(v float32) float32 { return float32(math.Ceil(float64(v)*8-0.5)) / 
 // baseline is the nearest whole pixel, where DirectWrite snaps baselines.
 func (e *dwrite) baseline(y float32) float32 { return float32(math.Round(float64(y))) }
 
+func (e *dwrite) useSubpixel(subpixel bool, mode uintptr) bool {
+	return subpixel && e.clearType && mode != renderingModeAliased
+}
+
 func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, shade glyphShade, subpixel bool) bitmap {
+	if f == nil || f.native == 0 || !validRasterScale(scale) || math.IsNaN(float64(dx)) || math.IsInf(float64(dx), 0) {
+		return bitmap{}
+	}
+	defer runtime.KeepAlive(f)
 	e.settings()
 	missing := id == dwGlyphMissing
 	index := uint16(id)
@@ -247,7 +263,7 @@ func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, shade glyphShade, 
 		}
 	}
 	mode, gridFit := e.mode(f, scale)
-	subpixel = subpixel && e.clearType
+	subpixel = e.useSubpixel(subpixel, mode)
 	a, r, ok := e.analyzeAs(&run, dx, 0, mode, gridFit, subpixel)
 	if !ok {
 		if missing {
@@ -257,6 +273,9 @@ func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, shade glyphShade, 
 	}
 	defer release(a)
 	w, h := int(r.right-r.left), int(r.bottom-r.top)
+	if w <= 0 || h <= 0 || w > 2048 || h > 2048 {
+		return bitmap{}
+	}
 	if subpixel {
 		pix := e.subpixels(a, r)
 		if pix == nil {
@@ -267,7 +286,7 @@ func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, shade glyphShade, 
 		}
 		return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: pix, subpixel: true}
 	}
-	alpha := e.alpha(a, r)
+	alpha := e.alpha(a, r, mode)
 	if alpha == nil {
 		if missing {
 			return dwMissingGlyphTofu(f, scale)
@@ -277,7 +296,7 @@ func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, shade glyphShade, 
 	if missing && isBlankMask(alpha) {
 		return dwMissingGlyphTofu(f, scale)
 	}
-	if !e.aliased && (f.shaded && shade != shadeFlat || shade == shadeThick) {
+	if !e.aliased && mode != renderingModeAliased && (f.shaded && shade != shadeFlat || shade == shadeThick) {
 		applyGrayLUT(alpha, e.grayLUTFor(shade, f.thin))
 	}
 	return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: alpha}
@@ -295,6 +314,9 @@ func isBlankMask(pix []byte) bool {
 // dwMissingGlyphTofu draws a 1px rectangular tofu outline when a custom font's
 // .notdef glyph has no visible contours, matching pango_raster_linux.go.
 func dwMissingGlyphTofu(f *Font, scale float32) bitmap {
+	if !validRasterScale(scale) {
+		return bitmap{}
+	}
 	em := float32(12)
 	capH := float32(9)
 	if f != nil && f.Size > 0 {
@@ -307,8 +329,13 @@ func dwMissingGlyphTofu(f *Font, scale float32) bitmap {
 			capH = em * 0.72
 		}
 	}
-	w := max(int(math.Round(float64(em*0.56*scale))), 4)
-	h := max(int(math.Round(float64(capH*scale))), 6)
+	wf := math.Round(float64(em) * 0.56 * float64(scale))
+	hf := math.Round(float64(capH) * float64(scale))
+	if math.IsNaN(wf) || math.IsInf(wf, 0) || math.IsNaN(hf) || math.IsInf(hf, 0) || wf > 2048 || hf > 2048 {
+		return bitmap{}
+	}
+	w := max(int(wf), 4)
+	h := max(int(hf), 6)
 	pix := make([]byte, w*h)
 	for x := range w {
 		pix[x] = 220
@@ -318,7 +345,12 @@ func dwMissingGlyphTofu(f *Font, scale float32) bitmap {
 		pix[y*w] = 220
 		pix[y*w+w-1] = 220
 	}
-	return bitmap{left: max(int(math.Round(float64(0.06*em*scale))), 1), top: -h, w: w, h: h, pix: pix}
+	leftF := math.Round(0.06 * float64(em) * float64(scale))
+	left := 1
+	if !math.IsNaN(leftF) && !math.IsInf(leftF, 0) && leftF > 1 && leftF < 1<<30 {
+		left = int(leftF)
+	}
+	return bitmap{left: left, top: -h, w: w, h: h, pix: pix}
 }
 
 func (e *dwrite) concurrentRaster() bool { return true }
@@ -332,6 +364,9 @@ func (e *dwrite) join() bool { return false }
 // level: none (0) is the mean of the three.
 func (e *dwrite) subpixels(a uintptr, r dwRect) []byte {
 	w, h := int(r.right-r.left), int(r.bottom-r.top)
+	if w <= 0 || h <= 0 || w > 2048 || h > 2048 {
+		return nil
+	}
 	n := 3 * w * h
 	bp, buf := acquireDWScratch(n)
 	defer releaseDWScratch(bp)
@@ -671,10 +706,13 @@ func (e *dwrite) texture(mode uintptr, clearType bool) uintptr {
 }
 
 // alpha returns the coverage of an analyzed run's pixels in r.
-func (e *dwrite) alpha(a uintptr, r dwRect) []byte {
+func (e *dwrite) alpha(a uintptr, r dwRect, mode uintptr) []byte {
 	w, h := int(r.right-r.left), int(r.bottom-r.top)
+	if w <= 0 || h <= 0 || w > 2048 || h > 2048 {
+		return nil
+	}
 	out := make([]byte, w*h)
-	if e.factory2 != 0 || e.aliased {
+	if e.factory2 != 0 || e.aliased || mode == renderingModeAliased {
 		if failed(call(a, glyphsCreateAlphaTexture, textureAliased1x1, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)))) {
 			return nil
 		}
@@ -720,7 +758,11 @@ func (e *dwrite) colorGlyph(run *dwGlyphRun, dx float32) (bitmap, bool) {
 		if !ok {
 			return
 		}
-		alpha := e.alpha(a, r)
+		mode := uintptr(renderingModeNaturalSymmetric)
+		if e.aliased {
+			mode = renderingModeAliased
+		}
+		alpha := e.alpha(a, r, mode)
 		release(a)
 		if alpha == nil {
 			return

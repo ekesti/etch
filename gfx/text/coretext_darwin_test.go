@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -778,5 +779,103 @@ func TestCoreTextNamedDescCache(t *testing.T) {
 	e.close()
 	if len(e.namedDescs) != 0 {
 		t.Fatalf("close() did not clear namedDescs: len=%d", len(e.namedDescs))
+	}
+}
+
+func TestCoreTextSyntheticItalicStackAndCFReleaseZero(t *testing.T) {
+	t.Parallel()
+	s := newSystem()
+	defer s.closeEngine()
+	e := s.engine().(*coreText)
+
+	// TXTPLAT-15: cfRelease(0) must be a safe no-op, never aborting CoreFoundation.
+	cfRelease(0)
+
+	// TXTPLAT-01: syntheticItalic must pass &matrix as a typed pointer (heap-escaped)
+	// so stack growth cannot leave a dangling uintptr.
+	font := e.ctFont(Style{Family: "PingFang SC", Size: 24})
+	if font == 0 {
+		t.Skip("PingFang SC unavailable")
+	}
+	var growAndSlant func(depth int) uintptr
+	growAndSlant = func(depth int) uintptr {
+		var pad [256]byte
+		pad[depth&255] = byte(depth)
+		if depth > 0 {
+			return growAndSlant(depth-1) + uintptr(pad[0]) - uintptr(pad[0])
+		}
+		return syntheticItalic(font)
+	}
+	for i := range 32 {
+		with := growAndSlant(64 + i%16)
+		if with == 0 {
+			t.Fatalf("iter %d: syntheticItalic returned 0", i)
+		}
+		m := ctFontGetMatrix(with)
+		cfRelease(with)
+		if math.Abs(m.c-obliqueSkew) > 1e-4 {
+			t.Fatalf("iter %d: matrix.c = %v, want %v", i, m.c, obliqueSkew)
+		}
+	}
+}
+
+func TestCoreTextRasterScaleAndBoundsGuards(t *testing.T) {
+	t.Parallel()
+	s := newSystem()
+	defer s.closeEngine()
+	l := s.Layout(Params{Text: "A", Style: Style{Size: 16}})
+	if len(l.Lines) == 0 || len(l.Lines[0].Glyphs) == 0 {
+		t.Fatal("layout produced no glyphs")
+	}
+	g := l.Lines[0].Glyphs[0]
+	e := s.engine().(*coreText)
+
+	badScales := []float32{0, -1, -0.25, float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1)), 1e9, math.MaxFloat32}
+	for _, sc := range badScales {
+		if _, _, w, h, pix := s.GlyphBitmap(g.Font, g.ID, sc, 0, 0); w != 0 || h != 0 || pix != nil {
+			t.Errorf("GlyphBitmap(scale=%v) = %dx%d, want empty", sc, w, h)
+		}
+		if _, _, w, h, pix, ok := s.ColorGlyphBitmap(g.Font, g.ID, sc); ok || w != 0 || h != 0 || pix != nil {
+			t.Errorf("ColorGlyphBitmap(scale=%v) = ok=%v %dx%d, want empty", sc, ok, w, h)
+		}
+		if img := s.rasterGlyph(g.Font, g.ID, sc, 0, 0, false); img.OK {
+			t.Errorf("rasterGlyph(scale=%v) returned OK", sc)
+		}
+		if img := s.glyphRetained(g.Font, g.ID, sc, 0, false); img.OK {
+			t.Errorf("glyphRetained(scale=%v) returned OK", sc)
+		}
+		if b := e.glyph(g.Font, g.ID, sc, 0, 0, false); b.pix != nil || b.w != 0 || b.h != 0 {
+			t.Errorf("coreText.glyph(scale=%v) = %dx%d, want empty", sc, b.w, b.h)
+		}
+	}
+	for _, dx := range []float32{float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1))} {
+		if _, _, w, h, pix := s.GlyphBitmap(g.Font, g.ID, 1, dx, 0); w != 0 || h != 0 || pix != nil {
+			t.Errorf("GlyphBitmap(dx=%v) = %dx%d, want empty", dx, w, h)
+		}
+		if b := e.glyph(g.Font, g.ID, 1, dx, 0, false); b.pix != nil {
+			t.Errorf("coreText.glyph(dx=%v) returned non-empty bitmap", dx)
+		}
+	}
+}
+
+func TestCoreTextGlyphAndPathKeepAliveUnderGC(t *testing.T) {
+	t.Parallel()
+	s := newSystem()
+	defer s.closeEngine()
+	l := s.Layout(Params{Text: "Ag", Style: Style{Size: 20}})
+	if len(l.Lines) == 0 || len(l.Lines[0].Glyphs) == 0 {
+		t.Fatal("layout produced no glyphs")
+	}
+	g := l.Lines[0].Glyphs[0]
+	for range 16 {
+		runtime.GC()
+		segs := GlyphPath(g.Font, g.ID)
+		if len(segs) == 0 {
+			t.Fatal("GlyphPath returned empty segments")
+		}
+		_, _, w, h, pix := s.GlyphBitmap(g.Font, g.ID, 2, 0, 0)
+		if w <= 0 || h <= 0 || len(pix) == 0 {
+			t.Fatalf("GlyphBitmap returned empty %dx%d", w, h)
+		}
 	}
 }

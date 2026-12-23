@@ -12,7 +12,7 @@ import (
 )
 
 func init() {
-	cfRelease = func(obj uintptr) { c0rt.GP1(uintptr(ctSym.release), obj) }
+	ctCFRelease = func(obj uintptr) { c0rt.GP1(uintptr(ctSym.release), obj) }
 	cfRetain = func(obj uintptr) uintptr { return c0rt.GP1(uintptr(ctSym.retain), obj) }
 	cfHash = func(obj uintptr) uint { return uint(c0rt.GP1(uintptr(ctSym.hash), obj)) }
 	cfEqual = func(a uintptr, b uintptr) bool { return uint8(c0rt.GP2(uintptr(ctSym.equal), a, b)) != 0 }
@@ -99,8 +99,9 @@ func init() {
 		_c0_gr, _ := c0rt.GPFP(uintptr(ctSym.fontWithTraits), [6]uintptr{font, matrix, uintptr(value), uintptr(mask)}, [8]uint64{math.Float64bits(size)})
 		return _c0_gr
 	}
-	ctFontWithAttrs = func(font uintptr, size float64, matrix uintptr, desc uintptr) uintptr {
-		_c0_gr, _ := c0rt.GPFP(uintptr(ctSym.fontWithAttrs), [6]uintptr{font, matrix, desc}, [8]uint64{math.Float64bits(size)})
+	ctFontWithAttrs = func(font uintptr, size float64, matrix *cgAffineTransform, desc uintptr) uintptr {
+		_c0_gr, _ := c0rt.GPFP(uintptr(ctSym.fontWithAttrs), [6]uintptr{font, c0rt.Ptr(unsafe.Pointer(matrix)), desc}, [8]uint64{math.Float64bits(size)})
+		runtime.KeepAlive(matrix)
 		return _c0_gr
 	}
 	ctDescriptorWithAttrs = func(attrs uintptr) uintptr { return c0rt.GP1(uintptr(ctSym.descriptorWithAttrs), attrs) }

@@ -136,9 +136,10 @@ func sinkEndFigure(this, figureEnd uintptr) uintptr {
 // (matching outline_darwin.go). Color fonts return nil so callers use
 // ColorGlyphBitmap / AtlasColor instead of monochrome silhouettes.
 func glyphPath(f *Font, id uint32) []PathSeg {
-	if f.native == 0 || f.Size <= 0 || f.isColor() {
+	if f == nil || f.native == 0 || f.Size <= 0 || f.isColor() {
 		return nil
 	}
+	defer runtime.KeepAlive(f)
 	if id == dwGlyphMissing {
 		id = 0
 	} else if id > 0xFFFF {

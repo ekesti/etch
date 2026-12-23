@@ -17,6 +17,9 @@ import (
 // leaves on: glyphs go to the position left of their pen, among fewer the
 // larger they are, at most five a pixel and one from 34 pixels an em.
 func (e *coreText) positions(f *Font, scale float32, _ bool) (int, bool) {
+	if f == nil || !validRasterScale(scale) {
+		return 1, false
+	}
 	px := float64(f.Size * scale)
 	if px <= 0 {
 		return 1, false
@@ -36,6 +39,10 @@ func (e *coreText) textParams() (textParams, bool) { return textParams{}, false 
 const scratchGlyphSize = 128
 
 func (e *coreText) glyph(f *Font, id uint32, scale, dx float32, shade glyphShade, _ bool) bitmap {
+	if f == nil || f.native == 0 || !validRasterScale(scale) || math.IsNaN(float64(dx)) || math.IsInf(float64(dx), 0) {
+		return bitmap{}
+	}
+	defer runtime.KeepAlive(f)
 	font := f.native
 	e.glyphID = uint16(id)
 	e.glyphRect = cgRect{}
@@ -53,14 +60,18 @@ func (e *coreText) glyph(f *Font, id uint32, scale, dx float32, shade glyphShade
 	}
 	// Core Graphics' y goes up: the box from r.y to r.y+r.h above the
 	// baseline is from -(r.y+r.h) to -r.y below it.
-	left := int(math.Floor(r.x*s+x)) - pad
-	right := int(math.Ceil((r.x+r.w)*s+x)) + pad
-	top := int(math.Floor(-(r.y+r.h)*s)) - pad
-	bottom := int(math.Ceil(-r.y*s)) + pad
-	w, h := right-left, bottom-top
-	if w > 2048 || h > 2048 {
+	leftF := math.Floor(r.x*s+x) - float64(pad)
+	rightF := math.Ceil((r.x+r.w)*s+x) + float64(pad)
+	topF := math.Floor(-(r.y+r.h)*s) - float64(pad)
+	bottomF := math.Ceil(-r.y*s) + float64(pad)
+	wF, hF := rightF-leftF, bottomF-topF
+	if !(wF > 0 && hF > 0 && wF <= 2048 && hF <= 2048) ||
+		math.Abs(leftF) > 1<<30 || math.Abs(topF) > 1<<30 {
 		return bitmap{}
 	}
+	left, top := int(leftF), int(topF)
+	bottom := int(bottomF)
+	w, h := int(wF), int(hF)
 	color := f.isColor()
 	bpp := 1
 	if color {
@@ -227,6 +238,10 @@ func (e *coreText) decorate(r decoRange) []Stroke {
 // below the baseline, and how thick it draws it, in points, caching the
 // metrics on f.
 func ctUnderline(f *Font) (center, thick float32) {
+	if f == nil || f.native == 0 {
+		return 0, 0
+	}
+	defer runtime.KeepAlive(f)
 	if f.decoCached&decoUnderline != 0 {
 		return -f.underlineTop, f.underlineThick
 	}
@@ -270,6 +285,10 @@ func ctUnderline(f *Font) (center, thick float32) {
 // the middle of the x-height, as thick as the underline, caching the metrics
 // on f.
 func ctStrikethrough(f *Font) (center, thick float32) {
+	if f == nil || f.native == 0 {
+		return 0, 0
+	}
+	defer runtime.KeepAlive(f)
 	if f.decoCached&decoStrike != 0 {
 		return f.strikeTop, f.strikeThick
 	}
@@ -319,6 +338,10 @@ type bandKey struct {
 // inkInBand returns how far left and right of its origin the outline of a
 // glyph reaches between lo and hi points above the baseline.
 func (e *coreText) inkInBand(f *Font, id uint32, lo, hi float32) (a, b float32, ok bool) {
+	if f == nil || f.native == 0 {
+		return 1, 0, false
+	}
+	defer runtime.KeepAlive(f)
 	key := bandKey{f, id, lo, hi}
 	if v, seen := e.bands[key]; seen {
 		return v[0], v[1], v[0] <= v[1]

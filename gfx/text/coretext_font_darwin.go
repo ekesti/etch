@@ -83,7 +83,7 @@ func (e *coreText) weighted(font uintptr, size float32, weight int) uintptr {
 		return 0
 	}
 	defer cfRelease(desc)
-	return ctFontWithAttrs(font, float64(size), 0, desc)
+	return ctFontWithAttrs(font, float64(size), nil, desc)
 }
 
 // named returns a font of a family the system has, owned, or 0.
@@ -216,7 +216,7 @@ func (e *coreText) ctFont(style Style) uintptr {
 			array := cfArrayCreate(0, &descs[0], len(descs), ct.arrayCallbacks)
 			attrs := cfDictionary([]uintptr{ct.cascadeList}, []uintptr{array})
 			desc := ctDescriptorWithAttrs(attrs)
-			if with := ctFontWithAttrs(font, 0, 0, desc); with != 0 {
+			if with := ctFontWithAttrs(font, 0, nil, desc); with != 0 {
 				cfRelease(font)
 				font = with
 			}
@@ -245,9 +245,7 @@ func syntheticItalic(font uintptr) uintptr {
 		return 0
 	}
 	matrix.c = obliqueSkew
-	with := ctFontWithAttrs(font, 0, uintptr(unsafe.Pointer(&matrix)), 0)
-	runtime.KeepAlive(&matrix)
-	return with
+	return ctFontWithAttrs(font, 0, &matrix, 0)
 }
 
 // runFont returns the Font of a run's CTFont, slanted when the run is
@@ -305,7 +303,7 @@ func withFeatures(font uintptr, fs []feature) uintptr {
 	desc := ctDescriptorWithAttrs(attrs)
 	cfRelease(attrs)
 	defer cfRelease(desc)
-	return ctFontWithAttrs(font, 0, 0, desc) // size 0 keeps the font's
+	return ctFontWithAttrs(font, 0, nil, desc) // size 0 keeps the font's
 }
 
 // registeredFont returns the font of the face of a registered family that
@@ -496,6 +494,9 @@ func (e *coreText) register(data []byte, family string) error {
 			if own := strings.ToLower(name); own != "" && own != gave {
 				e.ownFaces[own] = append(e.ownFaces[own], face)
 			}
+		} else {
+			cfRelease(face.desc)
+			continue
 		}
 		// Listed under the name the app gave it, which is the one it
 		// uses, or its own.

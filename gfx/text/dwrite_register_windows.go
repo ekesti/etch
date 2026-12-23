@@ -34,10 +34,14 @@ func (e *dwrite) register(data []byte, family string) error {
 		e.loader = loader
 	}
 	// With an owner, the loader keeps a pointer to the data rather than
-	// a copy of it (fontData).
-	owner := keepFontData(data)
+	// a copy of it (fontData). DirectWrite AddRefs owner on success; our
+	// temporary caller ref is dropped right after the call so failed
+	// registrations or closed engines unpin data automatically.
+	owner := acquireFontData(data)
 	var file uintptr
-	if hr := call(e.loader, loaderCreateInMemoryFontFileReference, e.factory, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), owner, uintptr(unsafe.Pointer(&file))); failed(hr) {
+	hr := call(e.loader, loaderCreateInMemoryFontFileReference, e.factory, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), owner, uintptr(unsafe.Pointer(&file)))
+	fontOwnerRelease(owner)
+	if failed(hr) {
 		return fmt.Errorf("etch: cannot add font (HRESULT %#08x)", uint32(hr))
 	}
 	set, err := e.fileSet(file)
@@ -118,49 +122,86 @@ func (e *dwrite) register(data []byte, family string) error {
 	return nil
 }
 
-// fontData keeps the data of the fonts engines register for the process,
-// as the app's fonts last, for their in-memory loaders to read in place:
-// without an owner, each isolated engine's loader would copy the font data
-// again. The data stays where it is, pinned, and owner is the IUnknown
-// each loader holds while it reads it: a COM object of Go whose methods
-// are created once (callbacks are never freed), which counts its references
-// but never lets go of the data.
+// fontData tracks per-buffer COM IUnknown owners (fontBufferOwner) passed to
+// DirectWrite's in-memory font file loader so registered font slices are read
+// in place without copying, while pinning each buffer only while DirectWrite
+// holds references to it (unpinning immediately on validation failure or when
+// all owning engines close). All owners share one static 3-entry COM vtbl
+// initialized via sync.Once so registering fonts never allocates extra
+// syscall.NewCallback slots.
 var fontData struct {
 	mu     sync.Mutex
-	pinner runtime.Pinner
-	pinned map[*byte]bool
-	vtbl   [3]uintptr
-	owner  fontOwner
+	owners map[*byte]*fontBufferOwner
+	byPtr  map[uintptr]*fontBufferOwner
 }
 
-type fontOwner struct {
-	vtbl *[3]uintptr
-	refs atomic.Int64
-}
+var (
+	fontOwnerVtblOnce sync.Once
+	fontOwnerVtbl     [3]uintptr
+)
 
-// keepFontData pins data for the process and returns the owner of it to
-// give DirectWrite.
-func keepFontData(data []byte) uintptr {
-	fontData.mu.Lock()
-	defer fontData.mu.Unlock()
-	if fontData.pinned == nil {
-		fontData.pinned = map[*byte]bool{}
-		fontData.vtbl = [3]uintptr{
+func getFontOwnerVtbl() *[3]uintptr {
+	fontOwnerVtblOnce.Do(func() {
+		fontOwnerVtbl = [3]uintptr{
 			syscall.NewCallback(fontOwnerQueryInterface),
 			syscall.NewCallback(fontOwnerAddRef),
 			syscall.NewCallback(fontOwnerRelease),
 		}
-		fontData.owner.vtbl = &fontData.vtbl
+	})
+	return &fontOwnerVtbl
+}
+
+type fontBufferOwner struct {
+	vtbl   *[3]uintptr
+	refs   atomic.Int64
+	data   []byte
+	key    *byte
+	pinner runtime.Pinner
+}
+
+// acquireFontData pins data for the lifetime of DirectWrite references and
+// returns its COM IUnknown pointer holding a temporary caller reference that
+// must be dropped with fontOwnerRelease once CreateInMemoryFontFileReference
+// returns.
+func acquireFontData(data []byte) uintptr {
+	vtbl := getFontOwnerVtbl()
+	p := &data[0]
+	fontData.mu.Lock()
+	defer fontData.mu.Unlock()
+	if fontData.owners == nil {
+		fontData.owners = map[*byte]*fontBufferOwner{}
+		fontData.byPtr = map[uintptr]*fontBufferOwner{}
 	}
-	if p := &data[0]; !fontData.pinned[p] {
-		fontData.pinner.Pin(p)
-		fontData.pinned[p] = true
+	if o := fontData.owners[p]; o != nil {
+		for {
+			r := o.refs.Load()
+			if r <= 0 {
+				break
+			}
+			if o.refs.CompareAndSwap(r, r+1) {
+				return uintptr(unsafe.Pointer(o))
+			}
+		}
 	}
-	return uintptr(unsafe.Pointer(&fontData.owner))
+	o := &fontBufferOwner{
+		vtbl: vtbl,
+		data: data,
+		key:  p,
+	}
+	o.refs.Store(1)
+	o.pinner.Pin(o)
+	o.pinner.Pin(p)
+	addr := uintptr(unsafe.Pointer(o))
+	fontData.owners[p] = o
+	fontData.byPtr[addr] = o
+	return addr
 }
 
 func fontOwnerQueryInterface(this, iid, out uintptr) uintptr {
-	if *(*guid)(ptr(iid)) == iidIUnknown {
+	if out == 0 {
+		return 0x80004003 // E_POINTER
+	}
+	if iid != 0 && *(*guid)(ptr(iid)) == iidIUnknown {
 		fontOwnerAddRef(this)
 		*(*uintptr)(ptr(out)) = this
 		return 0
@@ -170,11 +211,31 @@ func fontOwnerQueryInterface(this, iid, out uintptr) uintptr {
 }
 
 func fontOwnerAddRef(this uintptr) uintptr {
-	return uintptr(uint32((*fontOwner)(ptr(this)).refs.Add(1)))
+	return uintptr(uint32((*fontBufferOwner)(ptr(this)).refs.Add(1)))
 }
 
 func fontOwnerRelease(this uintptr) uintptr {
-	return uintptr(uint32((*fontOwner)(ptr(this)).refs.Add(-1)))
+	if this == 0 {
+		return 0
+	}
+	o := (*fontBufferOwner)(ptr(this))
+	n := o.refs.Add(-1)
+	if n == 0 {
+		fontData.mu.Lock()
+		if fontData.owners[o.key] == o {
+			delete(fontData.owners, o.key)
+		}
+		delete(fontData.byPtr, this)
+		fontData.mu.Unlock()
+		o.pinner.Unpin()
+		o.data = nil
+		return 0
+	}
+	if n < 0 {
+		o.refs.Store(0)
+		return 0
+	}
+	return uintptr(uint32(n))
 }
 
 // newCollection returns a font collection of the app's fonts.
