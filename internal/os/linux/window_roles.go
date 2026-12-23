@@ -556,7 +556,12 @@ func (w *window) completeRemap(activate, roundtrip bool) {
 	w.applyOpaqueRegion()
 	_ = w.surface.Commit()
 	if roundtrip && w.b.conn != nil {
-		_ = w.b.conn.Roundtrip()
+		if err := w.b.conn.Roundtrip(); err != nil {
+			err = fmt.Errorf("wayland: completeRemap roundtrip: %w", err)
+			w.b.loopErr = err
+			w.b.markQuitting()
+			return
+		}
 	} else {
 		w.b.flush()
 	}

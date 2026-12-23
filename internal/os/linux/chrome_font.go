@@ -4,6 +4,7 @@ package linux
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/color"
 	"math"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	gtfont "github.com/go-text/typesetting/font"
@@ -53,6 +55,7 @@ const (
 	chromeDefaultUpem       = 1000.0
 	chromeVarWeightRegular  = 400
 	chromeQuarterPxScale    = 4.0
+	chromeFontCmdTimeout    = 750 * time.Millisecond
 )
 
 type chromeFontSpec struct {
@@ -85,6 +88,10 @@ type glyphCacheKey struct {
 type chromeFontStack struct {
 	mu         sync.Mutex
 	listed     bool
+	probing    bool
+	probeDone  chan struct{}
+	loading    bool
+	loadDone   chan struct{}
 	noFonts    bool
 	candidates []chromeFontSpec
 	nextIdx    int
@@ -92,6 +99,9 @@ type chromeFontStack struct {
 	ascii      [128]resolvedGlyph
 	runeCache  map[rune]resolvedGlyph
 	glyphCache map[glyphCacheKey]*cachedGlyph
+
+	matchFn    func(ctx context.Context, pattern string) ([]byte, error) // test hook; nil uses fc-match
+	cmdTimeout time.Duration                                             // test hook; 0 uses chromeFontCmdTimeout
 }
 
 var (
@@ -111,94 +121,166 @@ var (
 	}
 )
 
-func (s *chromeFontStack) ensureCandidatesLocked() {
-	if s.listed {
+// Warmup probes Fontconfig candidates and preloads the primary vector face off
+// the UI main thread so chrome layout/rendering avoids cold subprocess and disk I/O.
+func (s *chromeFontStack) Warmup() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.noFonts {
 		return
 	}
-	s.listed = true
-	s.glyphCache = make(map[glyphCacheKey]*cachedGlyph, chromeGlyphCacheInit)
-	s.runeCache = make(map[rune]resolvedGlyph, chromeGlyphCacheInit)
-
-	seen := make(map[chromeFontSpec]struct{})
-	add := func(path string, idx int) {
-		path = strings.TrimSpace(path)
-		if path == "" {
-			return
-		}
-		spec := chromeFontSpec{path: path, ttcIndex: idx & 0xFFFF}
-		if _, dup := seen[spec]; dup {
-			return
-		}
-		seen[spec] = struct{}{}
-		s.candidates = append(s.candidates, spec)
-	}
-
-	// Query Fontconfig for Latin primary and CJK fallback lists concurrently
-	// so cold startup only pays one fc-match roundtrip.
-	patterns := [2]string{"sans-serif", "sans-serif:lang=zh"}
-	var outputs [2][]byte
-	var wg sync.WaitGroup
-	for i, pat := range patterns {
-		wg.Add(1)
-		go func(idx int, pattern string) {
-			defer wg.Done()
-			if out, err := exec.Command("fc-match", "-s", "-f", "%{file}\t%{index}\n", pattern).Output(); err == nil {
-				outputs[idx] = out
-			}
-		}(i, pat)
-	}
-	wg.Wait()
-
-	for _, out := range outputs {
-		if len(out) == 0 {
-			continue
-		}
-		for line := range strings.SplitSeq(string(out), "\n") {
-			if line == "" {
-				continue
-			}
-			path, idxStr, _ := strings.Cut(line, "\t")
-			idx, _ := strconv.Atoi(strings.TrimSpace(idxStr))
-			add(path, idx)
-			if len(s.candidates) >= chromeMaxFontCandidates {
-				break
-			}
-		}
-	}
-	for _, fallback := range fallbackFontPaths {
-		add(fallback, 0)
+	s.ensureCandidatesUnlocking()
+	if len(s.faces) == 0 {
+		s.loadNextFaceUnlocking()
 	}
 }
 
-func (s *chromeFontStack) loadNextFaceLocked() bool {
-	for s.nextIdx < len(s.candidates) {
+func (s *chromeFontStack) matchPattern(ctx context.Context, pattern string) ([]byte, error) {
+	if s.matchFn != nil {
+		return s.matchFn(ctx, pattern)
+	}
+	return exec.CommandContext(ctx, "fc-match", "-s", "-f", "%{file}\t%{index}\n", pattern).Output()
+}
+
+// ensureCandidatesUnlocking discovers Fontconfig candidates with s.mu released
+// around bounded fc-match subprocesses, deduplicating concurrent probes.
+// Caller must hold s.mu; s.mu is held on return.
+func (s *chromeFontStack) ensureCandidatesUnlocking() {
+	for {
+		if s.listed {
+			return
+		}
+		if s.probing {
+			done := s.probeDone
+			s.mu.Unlock()
+			<-done
+			s.mu.Lock()
+			continue
+		}
+		done := make(chan struct{})
+		s.probing = true
+		s.probeDone = done
+		timeout := s.cmdTimeout
+		if timeout <= 0 {
+			timeout = chromeFontCmdTimeout
+		}
+		s.mu.Unlock()
+
+		// Query Fontconfig for Latin primary and CJK fallback lists concurrently
+		// with a bounded deadline so a hung fc-match cannot block indefinitely.
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		patterns := [2]string{"sans-serif", "sans-serif:lang=zh"}
+		var outputs [2][]byte
+		var wg sync.WaitGroup
+		for i, pat := range patterns {
+			wg.Add(1)
+			go func(idx int, pattern string) {
+				defer wg.Done()
+				if out, err := s.matchPattern(ctx, pattern); err == nil {
+					outputs[idx] = out
+				}
+			}(i, pat)
+		}
+		wg.Wait()
+		cancel()
+
+		seen := make(map[chromeFontSpec]struct{})
+		var candidates []chromeFontSpec
+		add := func(path string, idx int) {
+			path = strings.TrimSpace(path)
+			if path == "" {
+				return
+			}
+			spec := chromeFontSpec{path: path, ttcIndex: idx & 0xFFFF}
+			if _, dup := seen[spec]; dup {
+				return
+			}
+			seen[spec] = struct{}{}
+			candidates = append(candidates, spec)
+		}
+		for _, out := range outputs {
+			if len(out) == 0 {
+				continue
+			}
+			for line := range strings.SplitSeq(string(out), "\n") {
+				if line == "" {
+					continue
+				}
+				path, idxStr, _ := strings.Cut(line, "\t")
+				idx, _ := strconv.Atoi(strings.TrimSpace(idxStr))
+				add(path, idx)
+				if len(candidates) >= chromeMaxFontCandidates {
+					break
+				}
+			}
+		}
+		for _, fallback := range fallbackFontPaths {
+			add(fallback, 0)
+		}
+
+		s.mu.Lock()
+		if s.glyphCache == nil {
+			s.glyphCache = make(map[glyphCacheKey]*cachedGlyph, chromeGlyphCacheInit)
+		}
+		if s.runeCache == nil {
+			s.runeCache = make(map[rune]resolvedGlyph, chromeGlyphCacheInit)
+		}
+		s.candidates = candidates
+		s.listed = true
+		s.probing = false
+		close(done)
+		return
+	}
+}
+
+// loadNextFaceUnlocking serializes font face loading in strict Fontconfig
+// priority order while performing disk reads and OpenType parsing without
+// holding s.mu. Caller must hold s.mu; s.mu is held on return.
+func (s *chromeFontStack) loadNextFaceUnlocking() bool {
+	for {
+		if s.loading {
+			done := s.loadDone
+			s.mu.Unlock()
+			<-done
+			s.mu.Lock()
+			// Re-check newly loaded faces before declaring exhaustion.
+			return true
+		}
+		if s.nextIdx >= len(s.candidates) {
+			return false
+		}
 		spec := s.candidates[s.nextIdx]
 		s.nextIdx++
+		done := make(chan struct{})
+		s.loading = true
+		s.loadDone = done
+		s.mu.Unlock()
 
-		raw, err := os.ReadFile(spec.path)
-		if err != nil {
-			continue
+		var loaded *gtfont.Face
+		if raw, err := os.ReadFile(spec.path); err == nil {
+			if loaders, err := gtot.NewLoaders(bytes.NewReader(raw)); err == nil && len(loaders) > 0 {
+				idx := spec.ttcIndex
+				if idx < 0 || idx >= len(loaders) {
+					idx = 0
+				}
+				if fontObj, err := gtfont.NewFont(loaders[idx]); err == nil && fontObj != nil {
+					face := gtfont.NewFace(fontObj)
+					face.SetVariations([]gtfont.Variation{
+						{Tag: gtot.NewTag('w', 'g', 'h', 't'), Value: chromeVarWeightRegular},
+					})
+					loaded = face
+				}
+			}
 		}
-		loaders, err := gtot.NewLoaders(bytes.NewReader(raw))
-		if err != nil || len(loaders) == 0 {
-			continue
+
+		s.mu.Lock()
+		s.loading = false
+		close(done)
+		if loaded != nil {
+			s.faces = append(s.faces, loaded)
+			return true
 		}
-		idx := spec.ttcIndex
-		if idx < 0 || idx >= len(loaders) {
-			idx = 0
-		}
-		fontObj, err := gtfont.NewFont(loaders[idx])
-		if err != nil || fontObj == nil {
-			continue
-		}
-		face := gtfont.NewFace(fontObj)
-		face.SetVariations([]gtfont.Variation{
-			{Tag: gtot.NewTag('w', 'g', 'h', 't'), Value: chromeVarWeightRegular},
-		})
-		s.faces = append(s.faces, face)
-		return true
 	}
-	return false
 }
 
 func faceUpem(face *gtfont.Face) float64 {
@@ -231,7 +313,18 @@ func (s *chromeFontStack) lookupLocked(r rune) resolvedGlyph {
 	if s.noFonts {
 		return resolvedGlyph{}
 	}
-	s.ensureCandidatesLocked()
+	s.ensureCandidatesUnlocking()
+	// Re-check caches after unlocking during candidate discovery.
+	if r >= 0 && r < 128 {
+		if rg := s.ascii[r]; rg.valid {
+			return rg
+		}
+	} else if rg, hit := s.runeCache[r]; hit {
+		return rg
+	}
+	if s.noFonts {
+		return resolvedGlyph{}
+	}
 
 	fallbackIdx := -1
 	var fallbackFace *gtfont.Face
@@ -264,15 +357,16 @@ func (s *chromeFontStack) lookupLocked(r rune) resolvedGlyph {
 		})
 	}
 
-	for i, f := range s.faces {
-		if g, hit := check(i, f); hit {
-			return resolve(i, f, g)
+	checked := 0
+	for {
+		for i := checked; i < len(s.faces); i++ {
+			if g, hit := check(i, s.faces[i]); hit {
+				return resolve(i, s.faces[i], g)
+			}
 		}
-	}
-	for s.loadNextFaceLocked() {
-		i := len(s.faces) - 1
-		if g, hit := check(i, s.faces[i]); hit {
-			return resolve(i, s.faces[i], g)
+		checked = len(s.faces)
+		if !s.loadNextFaceUnlocking() {
+			break
 		}
 	}
 	if fallbackFace != nil {

@@ -7,6 +7,7 @@
 package xdg
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -55,8 +57,12 @@ func isDBusNameHasNoOwner(err error) bool {
 }
 
 func queryNameOwner(conn *dbus.Conn, name string) (string, error) {
+	return queryNameOwnerContext(context.Background(), conn, name)
+}
+
+func queryNameOwnerContext(ctx context.Context, conn *dbus.Conn, name string) (string, error) {
 	var owner string
-	if err := conn.BusObject().Call(dbusDest+".GetNameOwner", 0, name).Store(&owner); err != nil {
+	if err := conn.BusObject().CallWithContext(ctx, dbusDest+".GetNameOwner", 0, name).Store(&owner); err != nil {
 		return "", err
 	}
 	return owner, nil
@@ -148,11 +154,18 @@ func parseNameOwnerChanged(sig *dbus.Signal) (name, oldOwner, newOwner string, o
 	return name, oldOwner, newOwner, ok1 && ok2 && ok3
 }
 
+type busDial struct {
+	done chan struct{}
+	conn *dbus.Conn
+	err  error
+}
+
 // busEndpoint holds one lazily opened D-Bus connection (session or system),
 // its active signal subscriptions, and tracked unique owners for well-known
 // bus names.
 type busEndpoint struct {
 	ownerMu sync.Mutex // serializes owner tracking setup/teardown; lock before Bus.mu
+	dial    *busDial   // single-flight in-progress dial (guarded by Bus.mu)
 	conn    *dbus.Conn
 	done    chan struct{}
 	ch      chan *dbus.Signal
@@ -164,18 +177,27 @@ type busEndpoint struct {
 // subscribed signals onto the caller's main thread via dispatch.
 type Bus struct {
 	mu       sync.Mutex
+	ctx      context.Context
+	cancel   context.CancelFunc
 	dispatch func(func())
 	appName  string
 	session  busEndpoint
 	system   busEndpoint
 	nextSub  uint64
 	closed   bool
+
+	// Test hooks for intercepting D-Bus dial without touching Bus.mu.
+	connectSessionFn func(ctx context.Context) (*dbus.Conn, error)
+	connectSystemFn  func(ctx context.Context) (*dbus.Conn, error)
 }
 
 // NewBus creates a Bus manager. dispatch marshals signal callbacks onto the
 // backend's main thread; if nil, callbacks run directly on the signal goroutine.
 func NewBus(dispatch func(func())) *Bus {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Bus{
+		ctx:      ctx,
+		cancel:   cancel,
 		dispatch: dispatch,
 		session: busEndpoint{
 			subs:   map[uint64]signalSub{},
@@ -186,6 +208,41 @@ func NewBus(dispatch func(func())) *Bus {
 			owners: map[string]ownerEntry{},
 		},
 	}
+}
+
+func (b *Bus) dialContextLocked() context.Context {
+	if b.ctx == nil {
+		b.ctx, b.cancel = context.WithCancel(context.Background())
+		if b.closed {
+			b.cancel()
+		}
+	}
+	return b.ctx
+}
+
+func (b *Bus) dialContext() context.Context {
+	if b == nil {
+		return context.Background()
+	}
+	b.mu.Lock()
+	ctx := b.dialContextLocked()
+	b.mu.Unlock()
+	return ctx
+}
+
+// existingSession returns the already-open session bus connection without
+// initiating a new D-Bus dial (used during shutdown cleanup).
+func (b *Bus) existingSession() *dbus.Conn {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	var conn *dbus.Conn
+	if !b.closed {
+		conn = b.session.conn
+	}
+	b.mu.Unlock()
+	return conn
 }
 
 func (b *Bus) isClosed() bool {
@@ -255,38 +312,123 @@ func (b *Bus) AppName() string {
 }
 
 // Session returns a shared connection to the session D-Bus, connecting lazily.
-func (b *Bus) Session() (*dbus.Conn, error) { return b.connect(&b.session, false) }
+func (b *Bus) Session() (*dbus.Conn, error) { return b.connectContext(b.dialContext(), &b.session, false) }
+
+// SessionContext returns a shared connection to the session D-Bus, honoring
+// caller ctx cancellation if the lazy dial/auth is blocked.
+func (b *Bus) SessionContext(ctx context.Context) (*dbus.Conn, error) {
+	return b.connectContext(ctx, &b.session, false)
+}
 
 // System returns a shared connection to the system D-Bus, connecting lazily.
-func (b *Bus) System() (*dbus.Conn, error) { return b.connect(&b.system, true) }
+func (b *Bus) System() (*dbus.Conn, error) { return b.connectContext(b.dialContext(), &b.system, true) }
 
-func (b *Bus) connect(ep *busEndpoint, system bool) (*dbus.Conn, error) {
+// SystemContext returns a shared connection to the system D-Bus, honoring
+// caller ctx cancellation if the lazy dial/auth is blocked.
+func (b *Bus) SystemContext(ctx context.Context) (*dbus.Conn, error) {
+	return b.connectContext(ctx, &b.system, true)
+}
+
+func (b *Bus) connectContext(ctx context.Context, ep *busEndpoint, system bool) (*dbus.Conn, error) {
+	if ctx == nil {
+		ctx = b.dialContext()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.closed {
+		b.mu.Unlock()
 		return nil, fmt.Errorf("xdg: bus closed")
 	}
 	if ep.conn != nil {
-		return ep.conn, nil
+		conn := ep.conn
+		b.mu.Unlock()
+		return conn, nil
 	}
-	var (
-		conn *dbus.Conn
-		err  error
-	)
-	if system {
-		conn, err = dbus.ConnectSystemBus()
+	d := ep.dial
+	if d == nil {
+		d = &busDial{done: make(chan struct{})}
+		ep.dial = d
+		busCtx := b.dialContextLocked()
+		connectSessionFn := b.connectSessionFn
+		connectSystemFn := b.connectSystemFn
+		b.mu.Unlock()
+
+		// Run the blocking dial/auth in a single-flight goroutine driven by
+		// busCtx without holding Bus.mu, so individual callers (e.g. Portal or
+		// ATSPI closing before Bus.Close) can unblock immediately on ctx.Done().
+		go func() {
+			var (
+				conn *dbus.Conn
+				err  error
+			)
+			if system {
+				if connectSystemFn != nil {
+					conn, err = connectSystemFn(busCtx)
+				} else {
+					conn, err = dbus.ConnectSystemBus(dbus.WithContext(busCtx))
+				}
+			} else {
+				if connectSessionFn != nil {
+					conn, err = connectSessionFn(busCtx)
+				} else {
+					conn, err = dbus.ConnectSessionBus(dbus.WithContext(busCtx))
+				}
+			}
+
+			b.mu.Lock()
+			if ep.dial == d {
+				ep.dial = nil
+			}
+			if err != nil {
+				d.err = err
+				b.mu.Unlock()
+				close(d.done)
+				return
+			}
+			if b.closed {
+				d.err = fmt.Errorf("xdg: bus closed")
+				b.mu.Unlock()
+				_ = conn.Close()
+				close(d.done)
+				return
+			}
+			if ep.subs == nil {
+				ep.subs = map[uint64]signalSub{}
+			}
+			if ep.owners == nil {
+				ep.owners = map[string]ownerEntry{}
+			}
+			ep.conn = conn
+			ep.ch = make(chan *dbus.Signal, 64)
+			ep.done = make(chan struct{})
+			conn.Signal(ep.ch)
+			go b.pump(ep, ep.ch, ep.done)
+			d.conn = conn
+			b.mu.Unlock()
+			close(d.done)
+		}()
 	} else {
-		conn, err = dbus.ConnectSessionBus()
+		b.mu.Unlock()
 	}
-	if err != nil {
-		return nil, err
+
+	select {
+	case <-d.done:
+		return d.conn, d.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	ep.conn = conn
-	ep.ch = make(chan *dbus.Signal, 64)
-	ep.done = make(chan struct{})
-	conn.Signal(ep.ch)
-	go b.pump(ep, ep.ch, ep.done)
-	return conn, nil
+}
+
+func (b *Bus) removeMatchBounded(conn *dbus.Conn, opts []dbus.MatchOption) {
+	if conn == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(b.dialContext(), 250*time.Millisecond)
+	defer cancel()
+	_ = conn.RemoveMatchSignalContext(ctx, opts...)
 }
 
 // Close closes any open session and system bus connections and stops signal
@@ -306,6 +448,7 @@ func (b *Bus) Close() {
 		return
 	}
 	b.closed = true
+	cancel := b.cancel
 	for _, ep := range [2]*busEndpoint{&b.session, &b.system} {
 		if ep.conn != nil {
 			toClose[nClose] = closingConn{conn: ep.conn, ch: ep.ch, done: ep.done}
@@ -319,6 +462,9 @@ func (b *Bus) Close() {
 	}
 	b.mu.Unlock()
 
+	if cancel != nil {
+		cancel()
+	}
 	for i := range nClose {
 		c := toClose[i]
 		c.conn.RemoveSignal(c.ch)
@@ -328,22 +474,30 @@ func (b *Bus) Close() {
 }
 
 func (b *Bus) subscribeSession(filter signalFilter, handler signalHandler) (func(), error) {
-	return b.subscribe(&b.session, false, filter, handler)
+	return b.subscribeContext(b.dialContext(), &b.session, false, filter, handler)
+}
+
+func (b *Bus) subscribeSessionContext(ctx context.Context, filter signalFilter, handler signalHandler) (func(), error) {
+	return b.subscribeContext(ctx, &b.session, false, filter, handler)
 }
 
 func (b *Bus) subscribeSystem(filter signalFilter, handler signalHandler) (func(), error) {
-	return b.subscribe(&b.system, true, filter, handler)
+	return b.subscribeContext(b.dialContext(), &b.system, true, filter, handler)
 }
 
 func (b *Bus) subscribeNameOwnerChanged(dest string, fn func(oldOwner, newOwner string)) (func(), error) {
-	return b.subscribeSession(nameOwnerChangedFilter(dest), func(sig *dbus.Signal) {
+	return b.subscribeNameOwnerChangedContext(b.dialContext(), dest, fn)
+}
+
+func (b *Bus) subscribeNameOwnerChangedContext(ctx context.Context, dest string, fn func(oldOwner, newOwner string)) (func(), error) {
+	return b.subscribeSessionContext(ctx, nameOwnerChangedFilter(dest), func(sig *dbus.Signal) {
 		if _, oldOwner, newOwner, ok := parseNameOwnerChanged(sig); ok && oldOwner != newOwner {
 			fn(oldOwner, newOwner)
 		}
 	})
 }
 
-func (b *Bus) retainOwner(ep *busEndpoint, conn *dbus.Conn, name string) (func(), error) {
+func (b *Bus) retainOwnerContext(ctx context.Context, ep *busEndpoint, conn *dbus.Conn, name string) (func(), error) {
 	ep.ownerMu.Lock()
 	defer ep.ownerMu.Unlock()
 
@@ -361,21 +515,21 @@ func (b *Bus) retainOwner(ep *busEndpoint, conn *dbus.Conn, name string) (func()
 	b.mu.Unlock()
 
 	ownerOpts := nameOwnerChangedFilter(name).matchOptions()
-	if err := conn.AddMatchSignal(ownerOpts...); err != nil {
+	if err := conn.AddMatchSignalContext(ctx, ownerOpts...); err != nil {
 		return func() {}, err
 	}
 
 	b.mu.Lock()
 	if b.closed || ep.conn != conn {
 		b.mu.Unlock()
-		_ = conn.RemoveMatchSignal(ownerOpts...)
+		b.removeMatchBounded(conn, ownerOpts)
 		return func() {}, fmt.Errorf("xdg: bus closed")
 	}
 	ep.owners[name] = ownerEntry{refs: 1}
 	b.mu.Unlock()
 
 	var curOwner string
-	call := conn.BusObject().Call(dbusDest+".GetNameOwner", 0, name)
+	call := conn.BusObject().CallWithContext(ctx, dbusDest+".GetNameOwner", 0, name)
 	if call.Err == nil {
 		_ = call.Store(&curOwner)
 	} else if !isDBusNameHasNoOwner(call.Err) {
@@ -421,7 +575,7 @@ func (b *Bus) releaseOwnerLocked(ep *busEndpoint, conn *dbus.Conn, name string) 
 	}
 	b.mu.Unlock()
 	if removeMatch {
-		_ = conn.RemoveMatchSignal(nameOwnerChangedFilter(name).matchOptions()...)
+		b.removeMatchBounded(conn, nameOwnerChangedFilter(name).matchOptions())
 	}
 }
 
@@ -431,27 +585,30 @@ func (b *Bus) releaseOwner(ep *busEndpoint, conn *dbus.Conn, name string) {
 	b.releaseOwnerLocked(ep, conn, name)
 }
 
-func (b *Bus) subscribe(ep *busEndpoint, system bool, filter signalFilter, handler signalHandler) (func(), error) {
-	conn, err := b.connect(ep, system)
+func (b *Bus) subscribeContext(ctx context.Context, ep *busEndpoint, system bool, filter signalFilter, handler signalHandler) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return func() {}, err
+	}
+	conn, err := b.connectContext(ctx, ep, system)
 	if err != nil {
 		return func() {}, err
 	}
 	releaseOwner := func() {}
 	if isWellKnownBusName(filter.Sender) {
-		releaseOwner, err = b.retainOwner(ep, conn, filter.Sender)
+		releaseOwner, err = b.retainOwnerContext(ctx, ep, conn, filter.Sender)
 		if err != nil {
 			return func() {}, err
 		}
 	}
 	opts := filter.matchOptions()
-	if err := conn.AddMatchSignal(opts...); err != nil {
+	if err := conn.AddMatchSignalContext(ctx, opts...); err != nil {
 		releaseOwner()
 		return func() {}, err
 	}
 	b.mu.Lock()
 	if b.closed || ep.conn != conn {
 		b.mu.Unlock()
-		_ = conn.RemoveMatchSignal(opts...)
+		b.removeMatchBounded(conn, opts)
 		releaseOwner()
 		return func() {}, fmt.Errorf("xdg: bus closed")
 	}
@@ -468,7 +625,7 @@ func (b *Bus) subscribe(ep *busEndpoint, system bool, filter signalFilter, handl
 			delete(ep.subs, id)
 			b.mu.Unlock()
 			if !closed {
-				_ = conn.RemoveMatchSignal(opts...)
+				b.removeMatchBounded(conn, opts)
 			}
 			releaseOwner()
 		})

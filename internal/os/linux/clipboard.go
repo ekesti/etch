@@ -5,7 +5,11 @@ package linux
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
+	"math"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +18,7 @@ import (
 	"ekesti.dev/wlx"
 	wldata "ekesti.dev/wlx/data"
 	"ekesti.dev/wlx/proto/core"
+	"golang.org/x/sys/unix"
 
 	"ekesti.dev/etch/internal/os/driver"
 	"ekesti.dev/etch/sys/transfer"
@@ -27,12 +32,17 @@ const (
 	mimePNG             = "image/png"
 	mimeURIList         = "text/uri-list"
 	mimeKDEPasswordHint = "x-kde-passwordManagerHint"
+	mimeSelfTokenPrefix = "application/x-etch-clip-owner-"
 
 	maxTransferReadDuration = 2 * time.Second
 	maxTransferReadBytes    = int64(32 << 20)
 	maxWildcardClipboardFmt = 16
 	defaultDropInlineWait   = 25 * time.Millisecond
 )
+
+func isInternalClipboardMIME(mime string) bool {
+	return strings.HasPrefix(mime, mimeSelfTokenPrefix)
+}
 
 var (
 	textMIMEs    = []string{mimeTextUTF8, mimeUTF8String, mimeTextPlain}
@@ -48,8 +58,12 @@ type wlClipboard struct {
 	ownedTransfer    transfer.Data
 	ownedRel         func()
 	ownedGen         uint64
-	ownedPending     bool // core wl_data_device selection submitted, awaiting compositor echo
-	ownedStaleSerial bool // submitted without fresh in-focus post-selection serial
+	ownedPending     bool          // core wl_data_device selection submitted, awaiting compositor echo
+	ownedStaleSerial bool          // submitted without fresh in-focus post-selection serial
+	ownedPrevSel     *wldata.Offer // selection offer active before SetSelection
+	ownedTokenMIME   string        // private per-write sentinel MIME identifying our own echoed offer
+
+	readWG sync.WaitGroup
 
 	coreSerialValid          bool
 	coreSerialAfterSelection bool
@@ -211,6 +225,27 @@ func (c *wlClipboard) offerMatchesOwned(offer *wldata.Offer) bool {
 	return matched == len(c.ownedData)
 }
 
+// offerIsOwned reports whether offer is a distinct compositor echo of our own
+// live wl_data_source. When a private sentinel MIME was offered, matching that
+// token unambiguously distinguishes our own accepted selection from an external
+// peer offer that remains active when a compositor (e.g. Mutter) silently
+// ignores a stale-serial set_selection.
+func (c *wlClipboard) offerIsOwned(offer *wldata.Offer) bool {
+	if offer == nil || c.ownedData == nil {
+		return false
+	}
+	if c.b == nil || c.b.dataDev == nil || !c.b.dataDev.OwnsSelection() {
+		return false
+	}
+	if offer == c.ownedPrevSel {
+		return false
+	}
+	if c.ownedTokenMIME != "" {
+		return offer.HasMIME(c.ownedTokenMIME)
+	}
+	return c.offerMatchesOwned(offer)
+}
+
 func (c *wlClipboard) selection() *wldata.Offer {
 	if c.b == nil || c.b.dataDev == nil {
 		return nil
@@ -222,13 +257,18 @@ func (c *wlClipboard) onSelectionChanged(offer *wldata.Offer) {
 	if !c.hasDataControl() {
 		if c.ownedData != nil {
 			if c.ownedPending {
-				if !c.ownedStaleSerial && offer != nil && c.offerMatchesOwned(offer) {
+				if c.offerIsOwned(offer) {
+					// Compositor accepted our set_selection and echoed our own
+					// wl_data_source; clear pending/stale state so reads serve
+					// from ownedData instead of deadlocking on our own pipe.
 					c.ownedPending = false
+					c.ownedStaleSerial = false
+					c.ownedPrevSel = nil
 				} else {
 					c.ownedStaleSerial = true
 					c.coreSerialAfterSelection = false
 				}
-			} else if offer != nil && !c.offerMatchesOwned(offer) {
+			} else if offer != nil && !c.offerIsOwned(offer) {
 				// Another client replaced the selection before cancelled arrived.
 				c.ownedPending = true
 				c.ownedStaleSerial = true
@@ -243,10 +283,129 @@ func (c *wlClipboard) onSelectionChanged(offer *wldata.Offer) {
 	}
 }
 
+func flushWaylandUntil(conn wlx.Transport, deadline time.Time, b *Backend) error {
+	if conn == nil {
+		return nil
+	}
+	for {
+		if b != nil && b.Stopping() {
+			return os.ErrDeadlineExceeded
+		}
+		err := conn.TryFlush()
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, unix.EAGAIN) && !errors.Is(err, unix.EWOULDBLOCK) {
+			return err
+		}
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return os.ErrDeadlineExceeded
+		}
+		fd := conn.DisplayFD()
+		if fd < 0 {
+			return err
+		}
+		ms := int(rem.Milliseconds())
+		if ms <= 0 {
+			ms = 1
+		}
+		if ms > 50 {
+			ms = 50
+		}
+		pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
+		_, perr := unix.Poll(pfd, ms)
+		if errors.Is(perr, unix.EINTR) {
+			continue
+		}
+		if perr != nil {
+			return perr
+		}
+	}
+}
+
+// readOfferPipe initiates wl_data_offer.receive on the Wayland thread, flushes
+// outbound requests non-reentrantly (never dispatching Wayland or user UI
+// callbacks while clipboardOperations > 0), and reads the transfer pipe in a
+// background goroutine so Stopping() or deadline expiry aborts promptly.
+func (c *wlClipboard) readOfferPipe(sel *wldata.Offer, mime string, deadline time.Time, maxBytes int64) ([]byte, error) {
+	if c.b != nil && c.b.Stopping() {
+		return nil, os.ErrDeadlineExceeded
+	}
+	r, err := sel.StartReceive(mime)
+	if err != nil {
+		return nil, err
+	}
+	var conn wlx.Transport
+	if c.b != nil {
+		conn = c.b.conn
+	}
+	if err := flushWaylandUntil(conn, deadline, c.b); err != nil {
+		_ = r.Close()
+		return nil, err
+	}
+	if !time.Now().Before(deadline) {
+		_ = r.Close()
+		return nil, os.ErrDeadlineExceeded
+	}
+	_ = r.SetReadDeadline(deadline)
+
+	type pipeResult struct {
+		data []byte
+		err  error
+	}
+	resCh := make(chan pipeResult, 1)
+	limit := maxBytes
+	if limit < math.MaxInt64 {
+		limit++
+	}
+	c.readWG.Add(1)
+	go func() {
+		defer c.readWG.Done()
+		defer func() { _ = r.Close() }()
+		payload, rerr := io.ReadAll(io.LimitReader(r, limit))
+		if rerr != nil {
+			resCh <- pipeResult{err: rerr}
+			return
+		}
+		if int64(len(payload)) > maxBytes {
+			resCh <- pipeResult{err: wldata.ErrOfferTooLarge}
+			return
+		}
+		resCh <- pipeResult{data: payload}
+	}()
+
+	var stopCh <-chan struct{}
+	if c.b != nil {
+		stopCh = c.b.quitSignal()
+	}
+	rem := time.Until(deadline)
+	if rem <= 0 {
+		_ = r.SetReadDeadline(time.Now())
+		return nil, os.ErrDeadlineExceeded
+	}
+	timer := time.NewTimer(rem)
+	defer timer.Stop()
+
+	select {
+	case res := <-resCh:
+		return res.data, res.err
+	case <-stopCh:
+		_ = r.SetReadDeadline(time.Now())
+		return nil, os.ErrDeadlineExceeded
+	case <-timer.C:
+		_ = r.SetReadDeadline(time.Now())
+		return nil, os.ErrDeadlineExceeded
+	}
+}
+
 // readMIMERawBudget returns the bytes for mime from the active selection within
 // deadline and maxBytes without cloning ownedData; callers returning []byte to
 // user code must clone when ownedData is active.
 func (c *wlClipboard) readMIMERawBudget(mime string, deadline time.Time, maxBytes int64) ([]byte, error, bool) {
+	if isInternalClipboardMIME(mime) {
+		return nil, nil, false
+	}
 	if c.canUseOwnedCache() {
 		b, ok := c.ownedData[mime]
 		return b, nil, ok
@@ -255,11 +414,13 @@ func (c *wlClipboard) readMIMERawBudget(mime string, deadline time.Time, maxByte
 	if sel == nil || !sel.HasMIME(mime) {
 		return nil, nil, false
 	}
-	rem := time.Until(deadline)
-	if rem <= 0 || maxBytes <= 0 {
+	if time.Until(deadline) <= 0 {
+		return nil, os.ErrDeadlineExceeded, false
+	}
+	if maxBytes <= 0 {
 		return nil, wldata.ErrOfferTooLarge, false
 	}
-	raw, err := sel.ReadLimited(mime, rem, maxBytes)
+	raw, err := c.readOfferPipe(sel, mime, deadline, maxBytes)
 	if err != nil {
 		return nil, err, false
 	}
@@ -289,6 +450,8 @@ func (c *wlClipboard) clearOwnedFields() func() {
 	c.ownedTransfer = transfer.Data{}
 	c.ownedPending = false
 	c.ownedStaleSerial = false
+	c.ownedPrevSel = nil
+	c.ownedTokenMIME = ""
 	rel := c.ownedRel
 	c.ownedRel = nil
 	return rel
@@ -332,7 +495,16 @@ func (c *wlClipboard) readDataBudget(formats []transfer.Format, timeout time.Dur
 	var cache map[string][]byte
 	var firstReadErr error
 	for _, f := range want {
-		if !time.Now().Before(deadline) || remBytes <= 0 {
+		if !time.Now().Before(deadline) {
+			if firstReadErr == nil {
+				firstReadErr = os.ErrDeadlineExceeded
+			}
+			break
+		}
+		if remBytes <= 0 {
+			if firstReadErr == nil {
+				firstReadErr = wldata.ErrOfferTooLarge
+			}
 			break
 		}
 		for _, m := range mimesForFormat(f) {
@@ -361,7 +533,7 @@ func (c *wlClipboard) readDataBudget(formats []transfer.Format, timeout time.Dur
 		}
 	}
 	if len(reps) == 0 {
-		if firstReadErr != nil && errors.Is(firstReadErr, wldata.ErrOfferTooLarge) {
+		if firstReadErr != nil && (errors.Is(firstReadErr, wldata.ErrOfferTooLarge) || errors.Is(firstReadErr, os.ErrDeadlineExceeded)) {
 			return transfer.Data{}, firstReadErr
 		}
 		if len(formats) > 0 {
@@ -437,14 +609,23 @@ func (c *wlClipboard) WriteData(data transfer.Data, concealed bool, released fun
 	prevRel := c.ownedRel
 	prevPending := c.ownedPending
 	prevStale := c.ownedStaleSerial
+	prevOwnedPrevSel := c.ownedPrevSel
+	prevTokenMIME := c.ownedTokenMIME
 
 	c.ownedGen++
 	gen := c.ownedGen
+	var tokenMIME string
+	if pending {
+		tokenMIME = fmt.Sprintf("%s%d-%d", mimeSelfTokenPrefix, os.Getpid(), gen)
+		mimes[tokenMIME] = []byte("1")
+	}
 	c.ownedData = mimes
 	c.ownedTransfer = data
 	c.ownedRel = fireReleased
 	c.ownedPending = pending
 	c.ownedStaleSerial = staleSerial
+	c.ownedPrevSel = c.selection()
+	c.ownedTokenMIME = tokenMIME
 
 	err = c.b.dataDev.SetSelection(mimes, c.b.lastInputSerial, func() {
 		if c.ownedGen == gen {
@@ -460,6 +641,8 @@ func (c *wlClipboard) WriteData(data transfer.Data, concealed bool, released fun
 			c.ownedRel = prevRel
 			c.ownedPending = prevPending
 			c.ownedStaleSerial = prevStale
+			c.ownedPrevSel = prevOwnedPrevSel
+			c.ownedTokenMIME = prevTokenMIME
 		}
 		if errors.Is(err, wlx.ErrUnsupported) {
 			return driver.ErrUnsupported
@@ -497,6 +680,7 @@ func (c *wlClipboard) Close() {
 	}
 	c.releaseOwned()
 	c.dropWG.Wait()
+	c.readWG.Wait()
 }
 
 func (c *wlClipboard) ReadText() string {
@@ -546,11 +730,25 @@ func (c *wlClipboard) AvailableFormats() []string {
 	if c.canUseOwnedCache() {
 		out := make([]string, 0, len(c.ownedData))
 		for m := range c.ownedData {
+			if isInternalClipboardMIME(m) {
+				continue
+			}
 			out = append(out, m)
 		}
 		return out
 	}
-	return c.selection().MIMEs()
+	raw := c.selection().MIMEs()
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, m := range raw {
+		if isInternalClipboardMIME(m) {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 func mimesForFormat(f transfer.Format) []string {
@@ -597,6 +795,9 @@ func parseOfferMIMEs(avail []string, allowSessionMIME bool) (formats []transfer.
 		return nil, ""
 	}
 	for _, m := range avail {
+		if isInternalClipboardMIME(m) {
+			continue
+		}
 		if m == string(driver.DragSessionFormat) {
 			if allowSessionMIME && firstMIME == "" {
 				firstMIME = m

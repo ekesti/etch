@@ -259,6 +259,7 @@ func (b *Backend) NewWindow(opts *driver.WindowOptions, h driver.WindowHandler) 
 	if err := b.conn.Roundtrip(); err != nil {
 		err = fmt.Errorf("wayland: newWindow roundtrip: %w", err)
 		b.loopErr = err
+		b.markQuitting()
 		w.close(false)
 		return nil, err
 	}

@@ -100,9 +100,6 @@ func (b *Backend) emitTouchGestureEvents(w *window, ms uint32, ts time.Duration,
 		ev.Pointer = driver.PointerTouch
 		ev.Buttons = b.pointerButtons
 		ev.Timestamp = ts
-		if ev.Kind == driver.PointerScroll && ev.ScrollPhase == driver.ScrollPhaseNone {
-			ev.ScrollPhase = driver.ScrollPhaseChanged
-		}
 		if ev.Kind == driver.PointerDown {
 			dc := b.doubleClick()
 			dc.DX, dc.DY = max(dc.DX, driver.TouchSlop), max(dc.DY, driver.TouchSlop)

@@ -4,6 +4,7 @@ package linux
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -104,10 +105,17 @@ type Backend struct {
 	appHidden            bool
 	activePopup          *popupMenu
 	activeModal          *messageBox
-	loopErr              error
-	quitting             atomic.Bool
-	frameTimerArmed      bool
-	xdgInitWG            sync.WaitGroup
+	loopErr           error
+	quitting          atomic.Bool
+	quitMu            sync.Mutex
+	quitCh            chan struct{}
+	frameTimerArmed   bool
+	xdgInitWG         sync.WaitGroup
+	bgNotifyWG        sync.WaitGroup
+	pendingDoneMu     sync.Mutex
+	pendingDoneClosed bool
+	pendingDone       map[uint64]func()
+	pendingDoneSeq    uint64
 
 	// Software cursor fallback for compositors without wp_cursor_shape_manager_v1.
 	cursorSurf          core.Surface
@@ -358,11 +366,12 @@ func (b *Backend) initXDG() {
 	})
 }
 
-// startXDGWatchers subscribes to Desktop Portal settings and AT-SPI2 status
-// off the main thread so D-Bus connection/AddMatch roundtrips do not block startup.
+// startXDGWatchers subscribes to Desktop Portal settings, AT-SPI2 status,
+// power signals, and warms D-Bus/font caches off the main thread so startup
+// and subsequent UI-thread queries do not block on D-Bus/subprocess roundtrips.
 func (b *Backend) startXDGWatchers() {
-	portal, atspi, power := b.portal, b.atspi, b.power
-	if portal == nil && atspi == nil && power == nil {
+	portal, atspi, power, notify := b.portal, b.atspi, b.power, b.notify
+	if portal == nil && atspi == nil && power == nil && notify == nil {
 		return
 	}
 	b.xdgInitWG.Add(1)
@@ -373,6 +382,15 @@ func (b *Backend) startXDGWatchers() {
 		}
 		if portal != nil {
 			portal.WatchSettings(b.onPortalSettingChanged)
+			if !b.Stopping() {
+				_ = portal.Version(xdg.GlobalShortcutsPortalIface)
+			}
+		}
+		if b.Stopping() {
+			return
+		}
+		if notify != nil {
+			_ = notify.Supported()
 		}
 		if b.Stopping() {
 			return
@@ -394,6 +412,10 @@ func (b *Backend) startXDGWatchers() {
 				b.Quit()
 			})
 		}
+		if b.Stopping() {
+			return
+		}
+		chromeFonts.Warmup()
 	}()
 }
 
@@ -465,7 +487,7 @@ func (b *Backend) stepLoop() error {
 	}
 	if err := b.loop.Step(); err != nil {
 		b.loopErr = err
-		b.quitting.Store(true)
+		b.markQuitting()
 		return err
 	}
 	return nil
@@ -496,8 +518,37 @@ func (b *Backend) Run() error {
 	return err
 }
 
-func (b *Backend) Quit() {
+func (b *Backend) quitSignal() <-chan struct{} {
+	b.quitMu.Lock()
+	if b.quitCh == nil {
+		b.quitCh = make(chan struct{})
+		if b.quitting.Load() {
+			close(b.quitCh)
+		}
+	}
+	ch := b.quitCh
+	b.quitMu.Unlock()
+	return ch
+}
+
+func (b *Backend) markQuitting() {
 	b.quitting.Store(true)
+	b.quitMu.Lock()
+	if b.quitCh == nil {
+		b.quitCh = make(chan struct{})
+		close(b.quitCh)
+	} else {
+		select {
+		case <-b.quitCh:
+		default:
+			close(b.quitCh)
+		}
+	}
+	b.quitMu.Unlock()
+}
+
+func (b *Backend) Quit() {
+	b.markQuitting()
 	if b.loop != nil {
 		b.loop.Quit()
 	}
@@ -508,8 +559,50 @@ func (b *Backend) Stopping() bool {
 	return b.quitting.Load() || (b.loop != nil && b.loop.Quitting())
 }
 
+// postOrFinishOnStop posts fn to the Wayland main loop while guaranteeing fn
+// still runs exactly once if the loop quits or closes before draining it.
+func (b *Backend) postOrFinishOnStop(fn func()) {
+	if fn == nil {
+		return
+	}
+	b.pendingDoneMu.Lock()
+	if b.pendingDoneClosed || b.Stopping() || b.loop == nil {
+		b.pendingDoneMu.Unlock()
+		fn()
+		return
+	}
+	b.pendingDoneSeq++
+	id := b.pendingDoneSeq
+	if b.pendingDone == nil {
+		b.pendingDone = map[uint64]func(){}
+	}
+	b.pendingDone[id] = fn
+	b.pendingDoneMu.Unlock()
+
+	b.loop.Post(func() {
+		b.pendingDoneMu.Lock()
+		cb := b.pendingDone[id]
+		delete(b.pendingDone, id)
+		b.pendingDoneMu.Unlock()
+		if cb != nil {
+			cb()
+		}
+	})
+}
+
+func (b *Backend) drainPendingDone() {
+	b.pendingDoneMu.Lock()
+	b.pendingDoneClosed = true
+	leftover := b.pendingDone
+	b.pendingDone = nil
+	b.pendingDoneMu.Unlock()
+	for _, cb := range leftover {
+		cb()
+	}
+}
+
 func (b *Backend) cleanup() {
-	b.quitting.Store(true)
+	b.markQuitting()
 	// Stop portal/AT-SPI/D-Bus background watchers and wait for startup warmup
 	// before tearing down windows so no concurrent D-Bus/portal goroutine can
 	// race against window or chrome destruction.
@@ -523,6 +616,8 @@ func (b *Backend) cleanup() {
 		b.bus.Close()
 	}
 	b.xdgInitWG.Wait()
+	b.bgNotifyWG.Wait()
+	b.drainPendingDone()
 
 	b.abortActivePopup()
 	// Close child popups deepest-first before their parent toplevel/layer
@@ -719,11 +814,49 @@ func (b *Backend) Capabilities() driver.Capability {
 	}
 	return caps
 }
-func (b *Backend) ShowNotification(n *driver.Notification, done func(error)) {
-	err := b.notify.Show(n)
-	if done != nil {
-		done(err)
+func cloneDriverNotification(n *driver.Notification) *driver.Notification {
+	if n == nil {
+		return nil
 	}
+	cp := *n
+	if len(n.Image) > 0 {
+		cp.Image = append([]byte(nil), n.Image...)
+	}
+	if n.Sender != nil {
+		s := *n.Sender
+		if len(n.Sender.Avatar) > 0 {
+			s.Avatar = append([]byte(nil), n.Sender.Avatar...)
+		}
+		cp.Sender = &s
+	}
+	return &cp
+}
+
+func (b *Backend) ShowNotification(n *driver.Notification, done func(error)) {
+	if b.notify == nil {
+		if done != nil {
+			done(driver.ErrUnsupported)
+		}
+		return
+	}
+	if b.Stopping() {
+		if done != nil {
+			done(errors.New("etch: event loop stopped"))
+		}
+		return
+	}
+	notifCopy := cloneDriverNotification(n)
+	b.bgNotifyWG.Add(1)
+	go func() {
+		defer b.bgNotifyWG.Done()
+		err := b.notify.Show(notifCopy)
+		if done == nil {
+			return
+		}
+		var once sync.Once
+		finish := func() { once.Do(func() { done(err) }) }
+		b.postOrFinishOnStop(finish)
+	}()
 }
 func (b *Backend) RemoveNotification(id string) { b.notify.Remove(id) }
 func (b *Backend) RemoveAllNotifications()      { b.notify.RemoveAll() }

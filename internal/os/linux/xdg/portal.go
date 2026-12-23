@@ -3,6 +3,7 @@
 package xdg
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -97,6 +98,8 @@ type Portal struct {
 	bgWG           sync.WaitGroup
 
 	mu                   sync.Mutex
+	ctx                  context.Context
+	cancel               context.CancelFunc
 	closed               bool
 	registered           bool
 	ownerListening       bool
@@ -111,6 +114,8 @@ type Portal struct {
 	settingsLoadGen      uint64
 	settingsCache        map[string]map[string]dbus.Variant
 	derived              portalDerivedSettings
+	versions             map[string]uint32
+	versionTimeout       time.Duration // test hook; 0 uses 500ms
 	unsubs               []func()
 	requests             map[dbus.ObjectPath]portalRequest
 	settingsListeners    []func(ns, key string, val dbus.Variant)
@@ -120,18 +125,38 @@ type Portal struct {
 
 // NewPortal creates a Portal helper backed by bus.
 func NewPortal(bus *Bus) *Portal {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Portal{
 		bus:      bus,
+		ctx:      ctx,
+		cancel:   cancel,
 		requests: map[dbus.ObjectPath]portalRequest{},
 	}
 }
 
-func (p *Portal) rawSessionObj() (*dbus.Conn, dbus.BusObject, error) {
-	conn, err := p.bus.Session()
+func (p *Portal) context() context.Context {
+	p.mu.Lock()
+	if p.ctx == nil {
+		p.ctx, p.cancel = context.WithCancel(context.Background())
+		if p.closed {
+			p.cancel()
+		}
+	}
+	ctx := p.ctx
+	p.mu.Unlock()
+	return ctx
+}
+
+func (p *Portal) rawSessionObjContext(ctx context.Context) (*dbus.Conn, dbus.BusObject, error) {
+	conn, err := p.bus.SessionContext(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	return conn, conn.Object(PortalDest, PortalPath), nil
+}
+
+func (p *Portal) rawSessionObj() (*dbus.Conn, dbus.BusObject, error) {
+	return p.rawSessionObjContext(p.context())
 }
 
 func (p *Portal) sessionObj() (*dbus.Conn, dbus.BusObject, error) {
@@ -193,9 +218,9 @@ func (p *Portal) subscribeOnce(done *bool, setup func() ([]func(), error)) error
 	return nil
 }
 
-func (p *Portal) ensurePortalOwnerWatch() error {
+func (p *Portal) ensurePortalOwnerWatchContext(ctx context.Context) error {
 	return p.subscribeOnce(&p.ownerListening, func() ([]func(), error) {
-		unsub, err := p.bus.subscribeNameOwnerChanged(PortalDest, p.handlePortalOwnerChanged)
+		unsub, err := p.bus.subscribeNameOwnerChangedContext(ctx, PortalDest, p.handlePortalOwnerChanged)
 		if err != nil {
 			return nil, err
 		}
@@ -203,17 +228,57 @@ func (p *Portal) ensurePortalOwnerWatch() error {
 	})
 }
 
-// Version returns the version property of a portal interface, or 0 if unavailable.
+func (p *Portal) ensurePortalOwnerWatch() error {
+	return p.ensurePortalOwnerWatchContext(p.context())
+}
+
+// Version returns the cached version property of a portal interface, querying
+// org.freedesktop.portal.Desktop with a bounded timeout on cache miss.
 func (p *Portal) Version(iface string) uint32 {
-	_, obj, err := p.rawSessionObj()
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return 0
+	}
+	if ver, ok := p.versions[iface]; ok {
+		p.mu.Unlock()
+		return ver
+	}
+	timeout := p.versionTimeout
+	p.mu.Unlock()
+
+	if timeout <= 0 {
+		timeout = 500 * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(p.context(), timeout)
+	defer cancel()
+
+	_, obj, err := p.rawSessionObjContext(ctx)
 	if err != nil {
 		return 0
 	}
 	var v dbus.Variant
-	if err := obj.Call(dbusPropsIface+".Get", 0, iface, "version").Store(&v); err != nil {
-		return 0
+	callErr := obj.CallWithContext(ctx, dbusPropsIface+".Get", 0, iface, "version").Store(&v)
+	var ver uint32
+	if callErr == nil {
+		ver, _ = toUint32(v)
 	}
-	ver, _ := toUint32(v)
+	// Never cache 0 on timeout or cancellation (e.g. cold portal activation);
+	// only cache confirmed D-Bus replies/errors, and subscribe to portal owner
+	// changes so restarts invalidate cached versions.
+	if ctx.Err() == nil {
+		_ = p.ensurePortalOwnerWatchContext(ctx)
+		if ctx.Err() == nil {
+			p.mu.Lock()
+			if !p.closed {
+				if p.versions == nil {
+					p.versions = map[string]uint32{}
+				}
+				p.versions[iface] = ver
+			}
+			p.mu.Unlock()
+		}
+	}
 	return ver
 }
 
@@ -251,7 +316,7 @@ func (p *Portal) ensureSettingsWatch() error {
 		return err
 	}
 	return p.subscribeOnce(&p.settingsListening, func() ([]func(), error) {
-		unsub, err := p.bus.subscribeSession(signalFilter{
+		unsub, err := p.bus.subscribeSessionContext(p.context(), signalFilter{
 			Sender: PortalDest,
 			Path:   PortalPath,
 			Iface:  SettingsPortalIface,
@@ -331,7 +396,7 @@ func (p *Portal) loadSettingsCache(expectedLoadGen uint64) bool {
 			return false
 		}
 		var all map[string]map[string]dbus.Variant
-		callErr := obj.Call(SettingsPortalIface+".ReadAll", 0, portalSettingsNamespaces).Store(&all)
+		callErr := obj.CallWithContext(p.context(), SettingsPortalIface+".ReadAll", 0, portalSettingsNamespaces).Store(&all)
 
 		p.mu.Lock()
 		if p.closed || p.settingsLoadGen != loadGen {
@@ -457,7 +522,7 @@ func (p *Portal) ReadAllSettings(namespaces ...string) (map[string]map[string]db
 		return nil, false
 	}
 	var all map[string]map[string]dbus.Variant
-	if err := obj.Call(SettingsPortalIface+".ReadAll", 0, namespaces).Store(&all); err != nil {
+	if err := obj.CallWithContext(p.context(), SettingsPortalIface+".ReadAll", 0, namespaces).Store(&all); err != nil {
 		return nil, false
 	}
 	return all, true
@@ -480,7 +545,7 @@ func (p *Portal) ReadSetting(namespace, key string) (any, bool) {
 		return nil, false
 	}
 	var v dbus.Variant
-	if err := obj.Call(SettingsPortalIface+".Read", 0, namespace, key).Store(&v); err != nil {
+	if err := obj.CallWithContext(p.context(), SettingsPortalIface+".Read", 0, namespace, key).Store(&v); err != nil {
 		return nil, false
 	}
 	return unwrapVariant(v), true
@@ -850,6 +915,7 @@ func (p *Portal) handlePortalOwnerChanged(oldOwner, newOwner string) {
 	p.mu.Lock()
 	closed := p.closed
 	p.registered = false
+	p.versions = nil
 	p.settingsLoaded = false
 	p.settingsLoading = false
 	p.settingsAvailable = false
@@ -995,9 +1061,13 @@ func (p *Portal) closeObject(handle dbus.ObjectPath, iface string) {
 	if handle == "" {
 		return
 	}
-	if conn, err := p.bus.Session(); err == nil {
-		_ = conn.Object(PortalDest, handle).Call(iface+".Close", 0).Err
+	conn := p.bus.existingSession()
+	if conn == nil {
+		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	_ = conn.Object(PortalDest, handle).CallWithContext(ctx, iface+".Close", 0).Err
 }
 
 // CloseRequest cancels an open portal request and drops its response handler.
@@ -1021,6 +1091,7 @@ func (p *Portal) closeSession(sess dbus.ObjectPath) {
 func (p *Portal) Close() {
 	p.mu.Lock()
 	p.closed = true
+	cancel := p.cancel
 	pending := p.requests
 	p.requests = map[dbus.ObjectPath]portalRequest{}
 	p.settingsListeners = nil
@@ -1029,6 +1100,7 @@ func (p *Portal) Close() {
 	p.settingsAvailable = false
 	p.settingsCache = nil
 	p.derived = portalDerivedSettings{}
+	p.versions = nil
 	p.settingsGen++
 	p.settingsLoadGen++
 	sess := p.shortcuts.session
@@ -1040,20 +1112,27 @@ func (p *Portal) Close() {
 	p.unsubs = nil
 	p.mu.Unlock()
 
+	// Cancel in-flight contextualized Settings.ReadAll / AddMatch RPCs BEFORE
+	// waiting on bgWG so a hung portal daemon can never stall shutdown.
+	if cancel != nil {
+		cancel()
+	}
 	p.bgWG.Wait()
 
 	for _, unsub := range unsubs {
 		unsub()
 	}
 	if len(pending) > 0 {
-		conn, connErr := p.bus.Session()
+		conn := p.bus.existingSession()
 		for handle, req := range pending {
-			if connErr == nil {
+			if conn != nil {
 				dest := req.owner
 				if dest == "" {
 					dest = PortalDest
 				}
-				_ = conn.Object(dest, handle).Call(PortalRequestIface+".Close", 0).Err
+				closeCtx, closeCancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+				_ = conn.Object(dest, handle).CallWithContext(closeCtx, PortalRequestIface+".Close", 0).Err
+				closeCancel()
 			}
 			if req.done != nil {
 				req.done(portalRespCanceled, nil)

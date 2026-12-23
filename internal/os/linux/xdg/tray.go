@@ -4,6 +4,7 @@ package xdg
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	"image/png"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	xdraw "golang.org/x/image/draw"
@@ -91,6 +93,8 @@ type Tray struct {
 	dispatch    func(func())
 
 	mu          sync.Mutex
+	ctx         context.Context
+	cancel      context.CancelFunc
 	conn        *dbus.Conn
 	serviceName string
 	unsubWatch  func()
@@ -125,8 +129,10 @@ func NewTray(
 	onMenuClick func(id int),
 	dispatch func(func()),
 ) (*Tray, error) {
-	conn, err := dbus.ConnectSessionBus()
+	ctx, cancel := context.WithCancel(context.Background())
+	conn, err := dbus.ConnectSessionBus(dbus.WithContext(ctx))
 	if err != nil {
+		cancel()
 		return nil, fmt.Errorf("etch: tray requires a D-Bus session: %w: %w", driver.ErrUnsupported, err)
 	}
 
@@ -148,6 +154,8 @@ func NewTray(
 		handler:     handler,
 		onMenuClick: onMenuClick,
 		dispatch:    dispatch,
+		ctx:         ctx,
+		cancel:      cancel,
 		conn:        conn,
 		id:          id,
 		dark:        dark,
@@ -158,13 +166,17 @@ func NewTray(
 	// Export SNI and DBusMenu interfaces before claiming a well-known bus name
 	// so watchers cannot observe a half-exported service.
 	if err := t.exportObjects(); err != nil {
+		cancel()
 		_ = conn.Close()
 		return nil, err
 	}
 
 	svcName := fmt.Sprintf("org.kde.StatusNotifierItem-%d-%d", os.Getpid(), seq)
-	reply, err := conn.RequestName(svcName, dbus.NameFlagDoNotQueue)
-	if err != nil || (reply != dbus.RequestNameReplyPrimaryOwner && reply != dbus.RequestNameReplyAlreadyOwner) {
+	reqCtx, reqCancel := context.WithTimeout(ctx, time.Second)
+	var reply uint32
+	err = conn.BusObject().CallWithContext(reqCtx, dbusDest+".RequestName", 0, svcName, uint32(dbus.NameFlagDoNotQueue)).Store(&reply)
+	reqCancel()
+	if err != nil || (dbus.RequestNameReply(reply) != dbus.RequestNameReplyPrimaryOwner && dbus.RequestNameReply(reply) != dbus.RequestNameReplyAlreadyOwner) {
 		// Fall back to unique bus name if well-known name acquisition failed.
 		if names := conn.Names(); len(names) > 0 {
 			svcName = names[0]
@@ -172,15 +184,31 @@ func NewTray(
 	}
 	t.serviceName = svcName
 
-	// Subscribe before the initial registration call so a StatusNotifierWatcher
-	// starting or restarting concurrently is never missed.
-	t.unsubWatch, _ = bus.subscribeNameOwnerChanged(sniWatcherDest, func(_, newOwner string) {
-		if newOwner != "" {
-			go t.registerWithWatcher()
+	// Subscribe and register with StatusNotifierWatcher asynchronously so
+	// NewTray does not block the UI thread on watcher D-Bus roundtrips.
+	go func() {
+		if t.destroyedOrCanceled() {
+			return
 		}
-	})
-
-	t.registerWithWatcher()
+		if bus != nil {
+			unsub, _ := bus.subscribeNameOwnerChangedContext(ctx, sniWatcherDest, func(_, newOwner string) {
+				if newOwner != "" {
+					go t.registerWithWatcher()
+				}
+			})
+			t.mu.Lock()
+			if t.destroyed {
+				t.mu.Unlock()
+				if unsub != nil {
+					unsub()
+				}
+				return
+			}
+			t.unsubWatch = unsub
+			t.mu.Unlock()
+		}
+		t.registerWithWatcher()
+	}()
 	return t, nil
 }
 
@@ -229,6 +257,13 @@ func (t *Tray) runMain(fn func()) {
 	}
 }
 
+func (t *Tray) destroyedOrCanceled() bool {
+	t.mu.Lock()
+	dead := t.destroyed
+	t.mu.Unlock()
+	return dead
+}
+
 func (t *Tray) registerWithWatcher() {
 	t.mu.Lock()
 	if t.destroyed || t.conn == nil {
@@ -236,14 +271,20 @@ func (t *Tray) registerWithWatcher() {
 		return
 	}
 	conn := t.conn
+	ctx := t.ctx
 	arg := t.serviceName
 	if strings.HasPrefix(arg, ":") {
 		arg = string(sniObjectPath)
 	}
 	t.mu.Unlock()
 
-	_ = conn.Object(sniWatcherDest, sniWatcherPath).Call(
-		sniWatcherIface+".RegisterStatusNotifierItem", 0, arg,
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_ = conn.Object(sniWatcherDest, sniWatcherPath).CallWithContext(
+		callCtx, sniWatcherIface+".RegisterStatusNotifierItem", 0, arg,
 	).Err
 }
 
@@ -474,12 +515,16 @@ func (t *Tray) Destroy() {
 		return
 	}
 	t.destroyed = true
+	cancel := t.cancel
 	conn := t.conn
 	unsub := t.unsubWatch
 	t.conn = nil
 	t.unsubWatch = nil
 	t.mu.Unlock()
 
+	if cancel != nil {
+		cancel()
+	}
 	if unsub != nil {
 		unsub()
 	}

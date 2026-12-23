@@ -4,12 +4,14 @@ package xdg
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	xdraw "golang.org/x/image/draw"
@@ -87,9 +89,11 @@ type Notifications struct {
 	subMu      sync.Mutex
 	subscribed bool
 
-	mu       sync.Mutex
-	byDBusID map[notifyKey]string
-	byAppID  map[string]notifyKey
+	mu             sync.Mutex
+	supportedKnown bool
+	supported      bool
+	byDBusID       map[notifyKey]string
+	byAppID        map[string]notifyKey
 }
 
 // NewNotifications creates a Notifications manager.
@@ -103,24 +107,45 @@ func NewNotifications(bus *Bus, onClicked func(id string)) *Notifications {
 }
 
 // Supported reports whether a FreeDesktop notifications service is running or
-// D-Bus-activatable on the session bus.
+// D-Bus-activatable on the session bus, caching the result so repeated UI-thread
+// queries do not issue synchronous D-Bus roundtrips.
 func (n *Notifications) Supported() bool {
 	if n == nil || n.bus == nil {
 		return false
 	}
-	conn, err := n.bus.Session()
+	n.mu.Lock()
+	if n.supportedKnown {
+		ok := n.supported
+		n.mu.Unlock()
+		return ok
+	}
+	n.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(n.bus.dialContext(), 500*time.Millisecond)
+	defer cancel()
+
+	conn, err := n.bus.SessionContext(ctx)
 	if err != nil {
 		return false
 	}
+
+	var ok bool
 	var hasOwner bool
-	if err := conn.BusObject().Call(dbusDest+".NameHasOwner", 0, notifyDest).Store(&hasOwner); err == nil && hasOwner {
-		return true
+	if err := conn.BusObject().CallWithContext(ctx, dbusDest+".NameHasOwner", 0, notifyDest).Store(&hasOwner); err == nil && hasOwner {
+		ok = true
+	} else if ctx.Err() == nil {
+		var activatable []string
+		if err := conn.BusObject().CallWithContext(ctx, dbusDest+".ListActivatableNames", 0).Store(&activatable); err == nil {
+			ok = slices.Contains(activatable, notifyDest)
+		}
 	}
-	var activatable []string
-	if err := conn.BusObject().Call(dbusDest+".ListActivatableNames", 0).Store(&activatable); err == nil {
-		return slices.Contains(activatable, notifyDest)
+	if ctx.Err() == nil {
+		n.mu.Lock()
+		n.supported = ok
+		n.supportedKnown = true
+		n.mu.Unlock()
 	}
-	return false
+	return ok
 }
 
 // Show displays or replaces a desktop notification.
@@ -174,8 +199,10 @@ func (n *Notifications) Show(notif *driver.Notification) error {
 		n.mu.Unlock()
 	}
 
+	ctx := n.bus.dialContext()
 	var dbusID uint32
-	err = conn.Object(notifyDest, notifyPath).Call(
+	err = conn.Object(notifyDest, notifyPath).CallWithContext(
+		ctx,
 		notifyIface+".Notify", 0,
 		n.bus.AppName(),
 		replaceID,
@@ -191,7 +218,7 @@ func (n *Notifications) Show(notif *driver.Notification) error {
 	}
 
 	if notif.ID != "" {
-		owner, err := queryNameOwner(conn, notifyDest)
+		owner, err := queryNameOwnerContext(ctx, conn, notifyDest)
 		if err != nil {
 			owner = n.bus.sessionOwner(notifyDest)
 		}
@@ -229,12 +256,14 @@ func (n *Notifications) Remove(id string) {
 	if !ok {
 		return
 	}
-	if conn, err := n.bus.Session(); err == nil {
+	if conn := n.bus.existingSession(); conn != nil {
 		dest := key.owner
 		if dest == "" {
 			dest = notifyDest
 		}
-		_ = conn.Object(dest, notifyPath).Call(notifyIface+".CloseNotification", 0, key.dbusID).Err
+		ctx, cancel := context.WithTimeout(n.bus.dialContext(), 500*time.Millisecond)
+		_ = conn.Object(dest, notifyPath).CallWithContext(ctx, notifyIface+".CloseNotification", 0, key.dbusID).Err
+		cancel()
 	}
 }
 
@@ -254,8 +283,8 @@ func (n *Notifications) RemoveAll() {
 	if len(keys) == 0 {
 		return
 	}
-	conn, err := n.bus.Session()
-	if err != nil {
+	conn := n.bus.existingSession()
+	if conn == nil {
 		return
 	}
 	for _, key := range keys {
@@ -263,7 +292,9 @@ func (n *Notifications) RemoveAll() {
 		if dest == "" {
 			dest = notifyDest
 		}
-		_ = conn.Object(dest, notifyPath).Call(notifyIface+".CloseNotification", 0, key.dbusID).Err
+		ctx, cancel := context.WithTimeout(n.bus.dialContext(), 500*time.Millisecond)
+		_ = conn.Object(dest, notifyPath).CallWithContext(ctx, notifyIface+".CloseNotification", 0, key.dbusID).Err
+		cancel()
 	}
 }
 
@@ -304,15 +335,23 @@ func (n *Notifications) handleNotificationClosed(sig *dbus.Signal) {
 }
 
 func (n *Notifications) handleOwnerChanged(oldOwner, newOwner string) {
-	if oldOwner == "" || oldOwner == newOwner {
+	if oldOwner == newOwner {
 		return
 	}
 	n.mu.Lock()
-	for key, appID := range n.byDBusID {
-		if key.owner == oldOwner || key.owner == "" {
-			delete(n.byDBusID, key)
-			if n.byAppID[appID] == key {
-				delete(n.byAppID, appID)
+	if newOwner != "" {
+		n.supported = true
+		n.supportedKnown = true
+	} else {
+		n.supportedKnown = false
+	}
+	if oldOwner != "" {
+		for key, appID := range n.byDBusID {
+			if key.owner == oldOwner || key.owner == "" {
+				delete(n.byDBusID, key)
+				if n.byAppID[appID] == key {
+					delete(n.byAppID, appID)
+				}
 			}
 		}
 	}

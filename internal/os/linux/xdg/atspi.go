@@ -3,6 +3,7 @@
 package xdg
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -112,7 +113,12 @@ type ATSPI struct {
 	bus      *Bus
 	dispatch func(func())
 
+	connectMu sync.Mutex // serializes AT-SPI bus dial/Auth/Hello/Embed off-main
+	bgWG      sync.WaitGroup
+
 	mu          sync.RWMutex
+	ctx         context.Context
+	cancel      context.CancelFunc
 	closed      bool
 	enabled     bool
 	conn        *dbus.Conn
@@ -127,12 +133,42 @@ type ATSPI struct {
 // NewATSPI creates an AT-SPI2 bridge backed by bus. onEnabled is called on the
 // main thread whenever desktop assistive technology toggles on or off.
 func NewATSPI(bus *Bus, dispatch func(func()), onEnabled func(bool)) *ATSPI {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &ATSPI{
 		bus:       bus,
 		dispatch:  dispatch,
+		ctx:       ctx,
+		cancel:    cancel,
 		windows:   map[uint64]*atspiWindow{},
 		onEnabled: onEnabled,
 	}
+}
+
+func (a *ATSPI) context() context.Context {
+	a.mu.Lock()
+	if a.ctx == nil {
+		a.ctx, a.cancel = context.WithCancel(context.Background())
+		if a.closed {
+			a.cancel()
+		}
+	}
+	ctx := a.ctx
+	a.mu.Unlock()
+	return ctx
+}
+
+func (a *ATSPI) runBG(fn func()) {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return
+	}
+	a.bgWG.Add(1)
+	a.mu.Unlock()
+	go func() {
+		defer a.bgWG.Done()
+		fn()
+	}()
 }
 
 func cancelUnsubs(fns []func()) {
@@ -153,12 +189,13 @@ func (a *ATSPI) Watch() {
 		return
 	}
 
-	conn, err := a.bus.Session()
+	ctx := a.context()
+	conn, err := a.bus.SessionContext(ctx)
 	if err != nil {
 		return
 	}
 
-	unsubProps, _ := a.bus.subscribeSession(signalFilter{
+	unsubProps, _ := a.bus.subscribeSessionContext(ctx, signalFilter{
 		Sender: atspiBusDest,
 		Path:   atspiBusPath,
 		Iface:  dbusPropsIface,
@@ -174,14 +211,16 @@ func (a *ATSPI) Watch() {
 		}
 		if v, ok := changed["IsEnabled"]; ok {
 			if on, ok := toBool(v); ok {
-				a.setEnabled(on)
+				// Bus.dispatchSignal runs on the UI main thread; offload
+				// blocking AT-SPI dial/Auth/Embed onto a tracked goroutine.
+				a.runBG(func() { a.setEnabled(on) })
 			}
 		}
 	})
 
-	unsubOwner, _ := a.bus.subscribeNameOwnerChanged(atspiBusDest, func(_, newOwner string) {
+	unsubOwner, _ := a.bus.subscribeNameOwnerChangedContext(ctx, atspiBusDest, func(_, newOwner string) {
 		if newOwner != "" {
-			a.syncStatus(conn)
+			a.runBG(func() { a.syncStatus(conn) })
 		}
 	})
 
@@ -201,7 +240,11 @@ func (a *ATSPI) Watch() {
 }
 
 func (a *ATSPI) syncStatus(sess *dbus.Conn) {
-	if v, err := sess.Object(atspiBusDest, atspiBusPath).GetProperty(atspiStatusIface + ".IsEnabled"); err == nil {
+	ctx := a.context()
+	var v dbus.Variant
+	if err := sess.Object(atspiBusDest, atspiBusPath).CallWithContext(
+		ctx, dbusPropsIface+".Get", 0, atspiStatusIface, "IsEnabled",
+	).Store(&v); err == nil {
 		if on, ok := toBool(v); ok {
 			a.setEnabled(on)
 		}
@@ -235,6 +278,9 @@ func (a *ATSPI) setEnabled(on bool) {
 }
 
 func (a *ATSPI) connect() error {
+	a.connectMu.Lock()
+	defer a.connectMu.Unlock()
+
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
@@ -253,18 +299,19 @@ func (a *ATSPI) connect() error {
 		_ = stale.Close()
 	}
 
-	sess, err := a.bus.Session()
+	ctx := a.context()
+	sess, err := a.bus.SessionContext(ctx)
 	if err != nil {
 		return err
 	}
 	var addr string
-	if err := sess.Object(atspiBusDest, atspiBusPath).Call(atspiBusIface+".GetAddress", 0).Store(&addr); err != nil {
+	if err := sess.Object(atspiBusDest, atspiBusPath).CallWithContext(ctx, atspiBusIface+".GetAddress", 0).Store(&addr); err != nil {
 		return fmt.Errorf("atspi: GetAddress failed: %w", err)
 	}
 	if addr == "" {
 		return fmt.Errorf("atspi: empty accessibility bus address")
 	}
-	conn, err := dbus.Dial(addr)
+	conn, err := dbus.Dial(addr, dbus.WithContext(ctx))
 	if err != nil {
 		return err
 	}
@@ -300,8 +347,8 @@ func (a *ATSPI) connect() error {
 
 	// Embed our application root in the desktop AT-SPI2 registry.
 	var regRef atspiRef
-	if err := conn.Object(atspiRegistryDest, atspiRegistryRoot).Call(
-		atspiSocketIface+".Embed", 0, atspiRef{BusName: busName, Path: atspiAppRootPath},
+	if err := conn.Object(atspiRegistryDest, atspiRegistryRoot).CallWithContext(
+		ctx, atspiSocketIface+".Embed", 0, atspiRef{BusName: busName, Path: atspiAppRootPath},
 	).Store(&regRef); err == nil {
 		a.mu.Lock()
 		if a.conn == conn {
@@ -317,6 +364,7 @@ func (a *ATSPI) Close() {
 	a.mu.Lock()
 	a.closed = true
 	a.enabled = false
+	cancel := a.cancel
 	conn := a.conn
 	unsubs := a.unsubs
 	a.conn = nil
@@ -327,10 +375,14 @@ func (a *ATSPI) Close() {
 	a.winOrder = nil
 	a.mu.Unlock()
 
+	if cancel != nil {
+		cancel()
+	}
 	cancelUnsubs(unsubs)
 	if conn != nil {
 		_ = conn.Close()
 	}
+	a.bgWG.Wait()
 }
 
 // RegisterWindow registers a window with the AT-SPI2 bridge.
