@@ -17,6 +17,14 @@ const (
 	schemeDark
 )
 
+const (
+	maxCSSMediaDepth  = 8
+	maxCSSVarDepth    = 16
+	maxCSSVarOutBytes = 4096
+	maxCSSVarSteps    = 256
+	maxSelectorParts  = 32
+)
+
 type compoundSelector struct {
 	tag     string
 	id      string
@@ -146,7 +154,7 @@ func collectStyleSheets(root *xmlNode, rep *unsupportedReport) styleSheet {
 		}
 		if n.name == "style" {
 			cssText := nodeTextContent(n)
-			parseCSSBlock(cssText, schemeAny, &sh, rep)
+			parseCSSBlock(cssText, schemeAny, 0, &sh, rep)
 		}
 		for _, ch := range n.children {
 			walk(ch)
@@ -186,7 +194,11 @@ func stripCSSComments(s string) string {
 	return b.String()
 }
 
-func parseCSSBlock(raw string, scheme uint8, sh *styleSheet, rep *unsupportedReport) {
+func parseCSSBlock(raw string, scheme uint8, depth int, sh *styleSheet, rep *unsupportedReport) {
+	if depth >= maxCSSMediaDepth {
+		rep.add("@media-depth-limit")
+		return
+	}
 	s := stripCSSComments(raw)
 	for i := 0; i < len(s); {
 		for i < len(s) && isCSSSpace(s[i]) {
@@ -219,7 +231,7 @@ func parseCSSBlock(raw string, scheme uint8, sh *styleSheet, rep *unsupportedRep
 				} else {
 					sh.hasScheme = true
 					if scheme == schemeAny || scheme == subScheme {
-						parseCSSBlock(inner, subScheme, sh, rep)
+						parseCSSBlock(inner, subScheme, depth+1, sh, rep)
 					}
 				}
 			} else {
@@ -437,6 +449,9 @@ func parseSelector(s string) (selector, bool) {
 			sel:        comp,
 			combinator: nextComb,
 		})
+		if len(out.parts) > maxSelectorParts {
+			return selector{}, false
+		}
 		nextComb = 0
 	}
 	return out, len(out.parts) > 0
@@ -562,36 +577,62 @@ func parseCSSDecls(raw string) []cssDecl {
 }
 
 func matchesSelector(n *xmlNode, sel selector) bool {
-	if len(sel.parts) == 0 || !matchesCompound(n, sel.parts[0].sel) {
+	if len(sel.parts) == 0 || len(sel.parts) > maxSelectorParts || !matchesCompound(n, sel.parts[0].sel) {
 		return false
 	}
-	cur := n
-	for pi := 1; pi < len(sel.parts); pi++ {
+	if len(sel.parts) == 1 {
+		return true
+	}
+	var ancestors [maxXMLDepth]*xmlNode
+	ancLen := 0
+	for p := n.parent; p != nil && ancLen < maxXMLDepth; p = p.parent {
+		ancestors[ancLen] = p
+		ancLen++
+	}
+	// Stack-allocated failed-state bitset indexed by (partIdx, ancestorIdx) bounds
+	// backtracking strictly to O(depth * parts) <= 4096 steps with zero heap allocs.
+	var failed [maxSelectorParts][2]uint64
+	var matchFrom func(pi, ancIdx int) bool
+	matchFrom = func(pi, ancIdx int) bool {
+		if pi >= len(sel.parts) {
+			return true
+		}
+		if ancIdx >= ancLen {
+			return false
+		}
+		word := ancIdx >> 6
+		bit := uint64(1) << (uint(ancIdx) & 63)
+		if failed[pi][word]&bit != 0 {
+			return false
+		}
 		comb := sel.parts[pi].combinator
 		target := sel.parts[pi].sel
 		switch comb {
 		case '>':
-			cur = cur.parent
-			if cur == nil || !matchesCompound(cur, target) {
-				return false
+			if matchesCompound(ancestors[ancIdx], target) && matchFrom(pi+1, ancIdx+1) {
+				return true
 			}
+			failed[pi][word] |= bit
+			return false
 		case ' ':
-			found := false
-			for p := cur.parent; p != nil; p = p.parent {
-				if matchesCompound(p, target) {
-					cur = p
-					found = true
+			for k := ancIdx; k < ancLen; k++ {
+				kw := k >> 6
+				kb := uint64(1) << (uint(k) & 63)
+				if failed[pi][kw]&kb != 0 {
 					break
 				}
+				if matchesCompound(ancestors[k], target) && matchFrom(pi+1, k+1) {
+					return true
+				}
+				failed[pi][kw] |= kb
 			}
-			if !found {
-				return false
-			}
+			return false
 		default:
+			failed[pi][word] |= bit
 			return false
 		}
 	}
-	return true
+	return matchFrom(1, 0)
 }
 
 func matchesCompound(n *xmlNode, c compoundSelector) bool {
@@ -741,7 +782,8 @@ func cascadeStyles(root *xmlNode, sh styleSheet, dark bool) {
 					}
 					continue
 				}
-				if res, ok := resolveCSSVars(v, custom, 0, nil); ok {
+				var budget cssVarBudget
+				if res, ok := resolveCSSVars(v, custom, 0, nil, &budget); ok {
 					n.resolved[k] = res
 					n.own[k] = true
 				}
@@ -764,11 +806,22 @@ func cascadeStyles(root *xmlNode, sh styleSheet, dark bool) {
 	walk(root)
 }
 
-func resolveCSSVars(val string, custom map[string]string, depth int, visiting map[string]bool) (string, bool) {
+type cssVarBudget struct {
+	steps int
+	bytes int
+}
+
+func resolveCSSVars(val string, custom map[string]string, depth int, visiting map[string]bool, budget *cssVarBudget) (string, bool) {
 	if !strings.Contains(val, "var(") {
+		if budget != nil {
+			budget.bytes += len(val)
+			if budget.bytes > maxCSSVarOutBytes {
+				return "", false
+			}
+		}
 		return val, true
 	}
-	if depth >= 16 {
+	if depth >= maxCSSVarDepth {
 		return "", false
 	}
 	var out strings.Builder
@@ -776,10 +829,31 @@ func resolveCSSVars(val string, custom map[string]string, depth int, visiting ma
 	for i < len(val) {
 		idx := strings.Index(val[i:], "var(")
 		if idx < 0 {
-			out.WriteString(val[i:])
+			lit := val[i:]
+			if out.Len()+len(lit) > maxCSSVarOutBytes {
+				return "", false
+			}
+			if budget != nil {
+				budget.bytes += len(lit)
+				if budget.bytes > maxCSSVarOutBytes {
+					return "", false
+				}
+			}
+			out.WriteString(lit)
 			break
 		}
-		out.WriteString(val[i : i+idx])
+		prefix := val[i : i+idx]
+		if out.Len()+len(prefix) > maxCSSVarOutBytes {
+			return "", false
+		}
+		if budget != nil {
+			budget.bytes += len(prefix)
+			budget.steps++
+			if budget.bytes > maxCSSVarOutBytes || budget.steps > maxCSSVarSteps {
+				return "", false
+			}
+		}
+		out.WriteString(prefix)
 		start := i + idx + 4
 		end := findClosingParen(val, start)
 		if end < 0 {
@@ -793,8 +867,8 @@ func resolveCSSVars(val string, custom map[string]string, depth int, visiting ma
 		}
 		if visiting != nil && visiting[name] {
 			if hasFallback {
-				fb, ok := resolveCSSVars(strings.TrimSpace(fallback), custom, depth+1, visiting)
-				if !ok {
+				fb, ok := resolveCSSVars(strings.TrimSpace(fallback), custom, depth+1, visiting, budget)
+				if !ok || out.Len()+len(fb) > maxCSSVarOutBytes {
 					return "", false
 				}
 				out.WriteString(fb)
@@ -808,17 +882,23 @@ func resolveCSSVars(val string, custom map[string]string, depth int, visiting ma
 				visiting = make(map[string]bool, 4)
 			}
 			visiting[name] = true
-			expanded, ok := resolveCSSVars(raw, custom, depth+1, visiting)
+			expanded, ok := resolveCSSVars(raw, custom, depth+1, visiting, budget)
 			delete(visiting, name)
 			if ok && expanded != "" {
+				if out.Len()+len(expanded) > maxCSSVarOutBytes {
+					return "", false
+				}
 				out.WriteString(expanded)
 				i = end + 1
 				continue
 			}
+			if budget != nil && (budget.steps > maxCSSVarSteps || budget.bytes > maxCSSVarOutBytes) {
+				return "", false
+			}
 		}
 		if hasFallback {
-			fb, ok := resolveCSSVars(strings.TrimSpace(fallback), custom, depth+1, visiting)
-			if !ok {
+			fb, ok := resolveCSSVars(strings.TrimSpace(fallback), custom, depth+1, visiting, budget)
+			if !ok || out.Len()+len(fb) > maxCSSVarOutBytes {
 				return "", false
 			}
 			out.WriteString(fb)

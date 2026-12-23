@@ -10,8 +10,12 @@ import (
 )
 
 const (
-	maxUseDepth      = 16
-	maxGradientChain = 8
+	maxUseDepth              = 16
+	maxMarkerDepth           = 8
+	maxGradientChain         = 8
+	maxCompiledOps           = 100000
+	maxCompileVisits         = 200000
+	maxCompiledGradientStops = 1024
 )
 
 var unsupportedElements = map[string]bool{
@@ -211,6 +215,11 @@ func parseViewBoxAttr(s string) (geom.RectF, bool) {
 	if len(vals) != 4 || vals[2] <= 0 || vals[3] <= 0 {
 		return geom.RectF{}, false
 	}
+	for _, v := range vals {
+		if !finiteF32(float64(v)) {
+			return geom.RectF{}, false
+		}
+	}
 	return geom.RectF{X: float64(vals[0]), Y: float64(vals[1]), W: float64(vals[2]), H: float64(vals[3])}, true
 }
 
@@ -223,20 +232,34 @@ type compiler struct {
 	textCount   int
 	usesCurrent bool
 	useStack    []string
+	markerStack []string
+	visitCount  int
+}
+
+func (c *compiler) budgetExceeded() bool {
+	if len(c.ops) >= maxCompiledOps || c.visitCount >= maxCompileVisits {
+		c.rep.add("compile-budget-limit")
+		return true
+	}
+	return false
 }
 
 func (c *compiler) compileRoot(root *xmlNode, vb geom.RectF) []drawOp {
 	c.ops = make([]drawOp, 0, 16)
 	for _, ch := range root.children {
+		if c.budgetExceeded() {
+			break
+		}
 		c.compileNode(ch, vb, 16, nil)
 	}
 	return c.ops
 }
 
 func (c *compiler) compileNode(n *xmlNode, vp geom.RectF, fontPx float64, override map[string]string) {
-	if n == nil || n.name == "#text" {
+	if n == nil || n.name == "#text" || c.budgetExceeded() {
 		return
 	}
+	c.visitCount++
 	switch n.name {
 	case "defs", "style", "symbol", "lineargradient", "radialgradient",
 		"clippath", "marker", "title", "desc", "metadata", "filter", "mask", "pattern":
@@ -325,6 +348,9 @@ func (c *compiler) compileNode(n *xmlNode, vp geom.RectF, fontPx float64, overri
 }
 
 func (c *compiler) compileNestedSVG(n *xmlNode, vp geom.RectF, fontPx float64, override map[string]string) {
+	if c.budgetExceeded() {
+		return
+	}
 	x := attrLen(n, "x", vp.W, fontPx, 0)
 	y := attrLen(n, "y", vp.H, fontPx, 0)
 	w := attrLen(n, "width", vp.W, fontPx, vp.W)
@@ -374,6 +400,9 @@ func (c *compiler) compileNestedSVG(n *xmlNode, vp geom.RectF, fontPx float64, o
 }
 
 func (c *compiler) compileUse(n *xmlNode, vp geom.RectF, fontPx float64, parentOverride map[string]string) {
+	if c.budgetExceeded() {
+		return
+	}
 	if len(c.useStack) >= maxUseDepth {
 		c.rep.add("use-depth-limit")
 		return
@@ -452,6 +481,9 @@ func (c *compiler) compileUse(n *xmlNode, vp geom.RectF, fontPx float64, parentO
 }
 
 func (c *compiler) compileShape(n *xmlNode, vp geom.RectF, fontPx float64, override map[string]string) {
+	if c.budgetExceeded() {
+		return
+	}
 	cmds := buildShapeCommands(n, vp, fontPx)
 	if len(cmds) == 0 {
 		return
@@ -634,6 +666,9 @@ func buildShapeCommands(n *xmlNode, vp geom.RectF, fontPx float64) []PathCmd {
 }
 
 func (c *compiler) compileText(n *xmlNode, vp geom.RectF, fontPx float64, override map[string]string) {
+	if c.budgetExceeded() {
+		return
+	}
 	baseX := float32(attrLen(n, "x", vp.W, fontPx, 0) + attrLen(n, "dx", vp.W, fontPx, 0))
 	baseY := float32(attrLen(n, "y", vp.H, fontPx, 0) + attrLen(n, "dy", vp.H, fontPx, 0))
 

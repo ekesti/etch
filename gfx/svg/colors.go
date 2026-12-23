@@ -161,13 +161,13 @@ func splitColorArgs(body string) ([]string, string) {
 func parseRGBComponent(s string) (float32, bool) {
 	if strings.HasSuffix(s, "%") {
 		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 64)
-		if err != nil || math.IsNaN(v) {
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 			return 0, false
 		}
 		return clampUnit(float32(v / 100.0)), true
 	}
 	v, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(v) {
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0, false
 	}
 	return clampUnit(float32(v / 255.0)), true
@@ -179,13 +179,13 @@ func parseAlphaValue(s string) (float32, bool) {
 	}
 	if strings.HasSuffix(s, "%") {
 		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 64)
-		if err != nil || math.IsNaN(v) {
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 			return 0, false
 		}
 		return clampUnit(float32(v / 100.0)), true
 	}
 	v, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(v) {
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0, false
 	}
 	return clampUnit(float32(v)), true
@@ -231,6 +231,7 @@ func parseHSLFunc(lower string) (rgbaColor, bool) {
 }
 
 func parseAngleDeg(s string) (float64, bool) {
+	s = strings.TrimSpace(s)
 	mult := 1.0
 	switch {
 	case strings.HasSuffix(s, "deg"):
@@ -245,17 +246,21 @@ func parseAngleDeg(s string) (float64, bool) {
 		s = strings.TrimSuffix(s, "turn")
 		mult = 360.0
 	}
-	v, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(v) {
+	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0, false
 	}
-	return v * mult, true
+	res := v * mult
+	if math.IsNaN(res) || math.IsInf(res, 0) {
+		return 0, false
+	}
+	return res, true
 }
 
 func parsePercent(s string) (float64, bool) {
 	s = strings.TrimSuffix(s, "%")
 	v, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(v) {
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0, false
 	}
 	return min(max(v/100.0, 0), 1), true
@@ -299,7 +304,7 @@ func hslToRGB(hDeg, s, l float64) (float64, float64, float64) {
 }
 
 func clampUnit(v float32) float32 {
-	if v <= 0 {
+	if !(v > 0) {
 		return 0
 	}
 	if v >= 1 {
@@ -350,7 +355,11 @@ func parseLength(s string, refPx, fontPx float64) (float64, bool) {
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0, false
 	}
-	return v * mult, true
+	res := v * mult
+	if !finiteF32(res) {
+		return 0, false
+	}
+	return res, true
 }
 
 func parseNumberOrPct(s string) (val float64, isPct bool, ok bool) {
@@ -363,7 +372,11 @@ func parseNumberOrPct(s string) (val float64, isPct bool, ok bool) {
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 			return 0, false, false
 		}
-		return v / 100.0, true, true
+		res := v / 100.0
+		if !finiteF32(res) {
+			return 0, false, false
+		}
+		return res, true, true
 	}
 	v, ok2 := parseLength(s, 1, 16)
 	return v, false, ok2

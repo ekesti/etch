@@ -140,6 +140,15 @@ func isIdentityTransform(m geom.Transform2D) bool {
 	return m == geom.Transform2D{1, 0, 0, 1, 0, 0} || m == (geom.Transform2D{})
 }
 
+func isFiniteTransform(m geom.Transform2D) bool {
+	for _, v := range m {
+		if !finiteF32(float64(v)) {
+			return false
+		}
+	}
+	return true
+}
+
 func transformScale(m geom.Transform2D) float32 {
 	sx := float32(math.Hypot(float64(m[0]), float64(m[1])))
 	sy := float32(math.Hypot(float64(m[2]), float64(m[3])))
@@ -231,7 +240,7 @@ func ParseTransform(s string) (geom.Transform2D, error) {
 			if n != 1 && n != 3 {
 				return geom.Identity(), fmt.Errorf("svg transform: rotate expects 1 or 3 args, got %d", n)
 			}
-			rad := float32(args[0] * math.Pi / 180.0)
+			rad := float32(math.Mod(args[0], 360.0) * math.Pi / 180.0)
 			m = rotateTransform(rad)
 			if n == 3 {
 				cx, cy := float32(args[1]), float32(args[2])
@@ -241,18 +250,31 @@ func ParseTransform(s string) (geom.Transform2D, error) {
 			if n != 1 {
 				return geom.Identity(), fmt.Errorf("svg transform: skewX expects 1 arg, got %d", n)
 			}
-			t := float32(math.Tan(args[0] * math.Pi / 180.0))
-			m = geom.Transform2D{1, 0, t, 1, 0, 0}
+			t := math.Tan(math.Mod(args[0], 360.0) * math.Pi / 180.0)
+			if !finiteF32(t) {
+				return geom.Identity(), fmt.Errorf("svg transform: non-finite skewX(%v)", args[0])
+			}
+			m = geom.Transform2D{1, 0, float32(t), 1, 0, 0}
 		case "skewY":
 			if n != 1 {
 				return geom.Identity(), fmt.Errorf("svg transform: skewY expects 1 arg, got %d", n)
 			}
-			t := float32(math.Tan(args[0] * math.Pi / 180.0))
-			m = geom.Transform2D{1, t, 0, 1, 0, 0}
+			t := math.Tan(math.Mod(args[0], 360.0) * math.Pi / 180.0)
+			if !finiteF32(t) {
+				return geom.Identity(), fmt.Errorf("svg transform: non-finite skewY(%v)", args[0])
+			}
+			m = geom.Transform2D{1, float32(t), 0, 1, 0, 0}
 		default:
 			return geom.Identity(), fmt.Errorf("svg transform: unknown function %q", name)
 		}
-		out = out.Mul(m)
+		if !isFiniteTransform(m) {
+			return geom.Identity(), fmt.Errorf("svg transform: non-finite %s()", name)
+		}
+		next := out.Mul(m)
+		if !isFiniteTransform(next) {
+			return geom.Identity(), fmt.Errorf("svg transform: matrix overflow after %s()", name)
+		}
+		out = next
 	}
 	return out, nil
 }

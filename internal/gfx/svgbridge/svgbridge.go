@@ -8,8 +8,11 @@ import (
 	"ekesti.dev/etch/internal/gfx/scene"
 )
 
+const maxGPUGradientStops = 255
+
 // PaintToBrushGPU converts a gradient svg.Paint into a scene.BrushGPU and ItemFlags,
-// emitting opacity-scaled stops via emitStop.
+// emitting opacity-scaled stops via emitStop (downsampling to 255 stops when n > 255
+// so the packed uint8 stop count never wraps mod 256).
 func PaintToBrushGPU(p svg.Paint, stopStart uint16, opacity float32, emitStop func(scene.GradientStopGPU)) (scene.BrushGPU, scene.ItemFlags, bool) {
 	n := p.StopCount()
 	if n == 0 || (p.Kind != svg.PaintLinearGradient && p.Kind != svg.PaintRadialGradient) {
@@ -18,9 +21,20 @@ func PaintToBrushGPU(p svg.Paint, stopStart uint16, opacity float32, emitStop fu
 	scaleCol := func(c [4]float32) [4]float32 {
 		return [4]float32{c[0] * opacity, c[1] * opacity, c[2] * opacity, c[3] * opacity}
 	}
-	for i := range n {
-		st := p.StopAt(i)
-		emitStop(scene.GradientStopGPU{Color: scaleCol(st.Color), Offset: st.Offset})
+	emitN := n
+	if n <= maxGPUGradientStops {
+		for i := range n {
+			st := p.StopAt(i)
+			emitStop(scene.GradientStopGPU{Color: scaleCol(st.Color), Offset: st.Offset})
+		}
+	} else {
+		emitN = maxGPUGradientStops
+		last := n - 1
+		for k := range maxGPUGradientStops {
+			idx := (k * last) / (maxGPUGradientStops - 1)
+			st := p.StopAt(idx)
+			emitStop(scene.GradientStopGPU{Color: scaleCol(st.Color), Offset: st.Offset})
+		}
 	}
 	c0, c1 := scaleCol(p.StopAt(0).Color), scaleCol(p.StopAt(n-1).Color)
 	flags := uint32(p.Spread)
@@ -36,7 +50,7 @@ func PaintToBrushGPU(p svg.Paint, stopStart uint16, opacity float32, emitStop fu
 		p1 = [2]float32{r0, r1}
 	}
 	return scene.BrushGPU{
-		Kind: bKind, Flags: scene.PackMultiStopBrushFlags(flags, stopStart, uint8(n)),
+		Kind: bKind, Flags: scene.PackMultiStopBrushFlags(flags, stopStart, uint8(emitN)),
 		P0: p0, P1: p1, Color0: c0, Color1: c1, Stops: [2]float32{p.StopAt(0).Offset, p.StopAt(n - 1).Offset},
 	}, gFl, true
 }

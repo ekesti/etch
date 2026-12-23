@@ -61,6 +61,7 @@ func ExpandStroke(cmds []PathCmd, st StrokeStyle) []PathCmd {
 	var cur flatSubpath
 	var curPt, startPt vec2
 	hasCur := false
+	hasStart := false
 
 	flushSub := func() {
 		if len(cur.pts) == 1 {
@@ -74,6 +75,9 @@ func ExpandStroke(cmds []PathCmd, st StrokeStyle) []PathCmd {
 	}
 
 	addPt := func(p vec2) {
+		if math.IsNaN(p.x) || math.IsNaN(p.y) || math.IsInf(p.x, 0) || math.IsInf(p.y, 0) {
+			return
+		}
 		if len(cur.pts) == 0 || p.sub(cur.pts[len(cur.pts)-1]).len() >= 1e-6 {
 			cur.pts = append(cur.pts, p)
 		}
@@ -83,36 +87,73 @@ func ExpandStroke(cmds []PathCmd, st StrokeStyle) []PathCmd {
 	for _, c := range cmds {
 		switch c.Op {
 		case PathMove:
+			if !finiteF32(float64(c.X0)) || !finiteF32(float64(c.Y0)) {
+				continue
+			}
 			flushSub()
 			startPt = vec2{float64(c.X0), float64(c.Y0)}
 			curPt = startPt
 			cur.pts = []vec2{startPt}
 			hasCur = true
+			hasStart = true
 		case PathLine:
-			if !hasCur {
-				startPt = vec2{float64(c.X0), float64(c.Y0)}
-				curPt = startPt
-				cur.pts = []vec2{startPt}
-				hasCur = true
+			if !finiteF32(float64(c.X0)) || !finiteF32(float64(c.Y0)) {
 				continue
+			}
+			if !hasCur {
+				if hasStart {
+					curPt = startPt
+					cur.pts = []vec2{startPt}
+					hasCur = true
+				} else {
+					startPt = vec2{float64(c.X0), float64(c.Y0)}
+					curPt = startPt
+					cur.pts = []vec2{startPt}
+					hasCur = true
+					hasStart = true
+					continue
+				}
 			}
 			addPt(vec2{float64(c.X0), float64(c.Y0)})
 		case PathQuad:
+			if !finiteF32(float64(c.X0)) || !finiteF32(float64(c.Y0)) ||
+				!finiteF32(float64(c.X1)) || !finiteF32(float64(c.Y1)) {
+				continue
+			}
 			if !hasCur {
-				startPt = vec2{float64(c.X0), float64(c.Y0)}
-				curPt = startPt
-				cur.pts = []vec2{startPt}
-				hasCur = true
+				if hasStart {
+					curPt = startPt
+					cur.pts = []vec2{startPt}
+					hasCur = true
+				} else {
+					startPt = vec2{float64(c.X0), float64(c.Y0)}
+					curPt = startPt
+					cur.pts = []vec2{startPt}
+					hasCur = true
+					hasStart = true
+				}
 			}
 			p1 := vec2{float64(c.X0), float64(c.Y0)}
 			p2 := vec2{float64(c.X1), float64(c.Y1)}
 			flattenQuad(curPt, p1, p2, tol, 0, addPt)
 		case PathCubic:
+			if !finiteF32(float64(c.X0)) || !finiteF32(float64(c.Y0)) ||
+				!finiteF32(float64(c.X1)) || !finiteF32(float64(c.Y1)) ||
+				!finiteF32(float64(c.X2)) || !finiteF32(float64(c.Y2)) {
+				continue
+			}
 			if !hasCur {
-				startPt = vec2{float64(c.X0), float64(c.Y0)}
-				curPt = startPt
-				cur.pts = []vec2{startPt}
-				hasCur = true
+				if hasStart {
+					curPt = startPt
+					cur.pts = []vec2{startPt}
+					hasCur = true
+				} else {
+					startPt = vec2{float64(c.X0), float64(c.Y0)}
+					curPt = startPt
+					cur.pts = []vec2{startPt}
+					hasCur = true
+					hasStart = true
+				}
 			}
 			p1 := vec2{float64(c.X0), float64(c.Y0)}
 			p2 := vec2{float64(c.X1), float64(c.Y1)}
@@ -203,20 +244,31 @@ func pointLineDist(p, a, b vec2) float64 {
 	return math.Abs(p.sub(a).cross(ab)) / l
 }
 
+const (
+	maxDashEntries  = 1024
+	minDashPeriod   = 1e-4
+	minMaxDashEntry = 1e-9
+	maxDashSegments = 65536
+)
+
 func normalizeDashArray(in []float32) []float64 {
-	if len(in) == 0 {
+	if len(in) == 0 || len(in) > maxDashEntries {
 		return nil
 	}
-	var total float64
+	var total, maxDash float64
 	out := make([]float64, 0, len(in)*2)
 	for _, v := range in {
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 {
+		fv := float64(v)
+		if math.IsNaN(fv) || math.IsInf(fv, 0) || fv < 0 {
 			return nil
 		}
-		out = append(out, float64(v))
-		total += float64(v)
+		out = append(out, fv)
+		total += fv
+		if fv > maxDash {
+			maxDash = fv
+		}
 	}
-	if total <= 0 {
+	if total <= minDashPeriod || maxDash <= minMaxDashEntry {
 		return nil
 	}
 	if len(out)%2 == 1 {
@@ -226,13 +278,49 @@ func normalizeDashArray(in []float32) []float64 {
 }
 
 func applyDashing(subs []flatSubpath, dashes []float64, offset float64) []flatSubpath {
-	var period float64
-	for _, d := range dashes {
-		period += d
-	}
-	if period <= 0 {
+	if len(dashes) == 0 || len(dashes) > maxDashEntries*2 {
 		return subs
 	}
+	var period, maxDash float64
+	for _, d := range dashes {
+		if math.IsNaN(d) || math.IsInf(d, 0) || d < 0 {
+			return subs
+		}
+		period += d
+		if d > maxDash {
+			maxDash = d
+		}
+	}
+	if period <= minDashPeriod || maxDash <= minMaxDashEntry || math.IsInf(period, 0) {
+		return subs
+	}
+	if math.IsNaN(offset) || math.IsInf(offset, 0) {
+		offset = 0
+	}
+
+	// Reject pathological totalPathLen / period ratios before allocating dash subpaths.
+	var totalPathLen float64
+	for _, sub := range subs {
+		if len(sub.pts) < 2 {
+			continue
+		}
+		segCount := len(sub.pts) - 1
+		if sub.closed {
+			segCount = len(sub.pts)
+		}
+		for si := range segCount {
+			segLen := sub.pts[(si+1)%len(sub.pts)].sub(sub.pts[si]).len()
+			if math.IsNaN(segLen) || math.IsInf(segLen, 0) {
+				return subs
+			}
+			totalPathLen += segLen
+		}
+	}
+	estPairs := float64(max(len(dashes)/2, 1))
+	if math.IsInf(totalPathLen, 0) || (totalPathLen/period)*estPairs > maxDashSegments {
+		return subs
+	}
+
 	off := math.Mod(offset, period)
 	if off < 0 {
 		off += period
@@ -246,7 +334,7 @@ func applyDashing(subs []flatSubpath, dashes []float64, offset float64) []flatSu
 		idx := 0
 		rem := dashes[0]
 		t := off
-		for t > 0 {
+		for steps := 0; t > 0 && steps <= len(dashes); steps++ {
 			if t < rem {
 				rem -= t
 				t = 0
@@ -266,6 +354,7 @@ func applyDashing(subs []flatSubpath, dashes []float64, offset float64) []flatSu
 
 		var subDashes []flatSubpath
 		var cur flatSubpath
+		overflow := false
 		advanceDash := func(pos vec2) {
 			if drawing && len(cur.pts) > 0 {
 				if len(cur.pts) == 1 {
@@ -273,6 +362,9 @@ func applyDashing(subs []flatSubpath, dashes []float64, offset float64) []flatSu
 				}
 				subDashes = append(subDashes, cur)
 				cur = flatSubpath{}
+				if len(out)+len(subDashes) > maxDashSegments {
+					overflow = true
+				}
 			}
 			idx = (idx + 1) % len(dashes)
 			rem = dashes[idx]
@@ -290,13 +382,21 @@ func applyDashing(subs []flatSubpath, dashes []float64, offset float64) []flatSu
 			a := sub.pts[si]
 			b := sub.pts[(si+1)%len(sub.pts)]
 			segLen := b.sub(a).len()
-			if segLen < 1e-9 {
+			if segLen < 1e-9 || math.IsNaN(segLen) || math.IsInf(segLen, 0) {
 				continue
 			}
 			dir := b.sub(a).mul(1.0 / segLen)
 			prog := 0.0
+			zeroSteps := 0
 			for prog < segLen-1e-9 {
+				if overflow {
+					return subs
+				}
 				if rem <= 1e-9 {
+					zeroSteps++
+					if zeroSteps > len(dashes) {
+						return subs
+					}
 					pos := a.add(dir.mul(prog))
 					if drawing && len(cur.pts) == 0 {
 						cur.pts = []vec2{pos}
@@ -304,6 +404,7 @@ func applyDashing(subs []flatSubpath, dashes []float64, offset float64) []flatSu
 					advanceDash(pos)
 					continue
 				}
+				zeroSteps = 0
 				avail := segLen - prog
 				step := min(rem, avail)
 				prog += step
@@ -321,6 +422,9 @@ func applyDashing(subs []flatSubpath, dashes []float64, offset float64) []flatSu
 					advanceDash(pos)
 				}
 			}
+		}
+		if overflow {
+			return subs
 		}
 		if drawing && len(cur.pts) > 0 {
 			if sub.closed && firstStartedAtOrigin {

@@ -166,6 +166,14 @@ func (c *compiler) compileGradientRef(id string, alpha float32, bbox, vp geom.Re
 	if len(stops) == 0 {
 		return compiledPaint{}
 	}
+	if len(stops) > maxCompiledGradientStops {
+		sampled := make([]gradStop, maxCompiledGradientStops)
+		last := len(stops) - 1
+		for k := range maxCompiledGradientStops {
+			sampled[k] = stops[(k*last)/(maxCompiledGradientStops-1)]
+		}
+		stops = sampled
+	}
 
 	userSpace := false
 	if gu, ok := mergedAttr("gradientunits"); ok && strings.EqualFold(strings.TrimSpace(gu), "userspaceonuse") {
@@ -371,6 +379,9 @@ func (c *compiler) emitClipPath(cp *xmlNode, vp geom.RectF, fontPx float64) bool
 }
 
 func (c *compiler) emitMarkersForShape(n *xmlNode, cmds []PathCmd, strokeW float32, vp geom.RectF, fontPx float64, override map[string]string) {
+	if c.budgetExceeded() {
+		return
+	}
 	ms := c.resolveProp(n, override, "marker-start")
 	mm := c.resolveProp(n, override, "marker-mid")
 	me := c.resolveProp(n, override, "marker-end")
@@ -382,6 +393,9 @@ func (c *compiler) emitMarkersForShape(n *xmlNode, cmds []PathCmd, strokeW float
 		return
 	}
 	for i, v := range verts {
+		if c.budgetExceeded() {
+			return
+		}
 		var ref string
 		isStart := i == 0
 		isEnd := i == len(verts)-1
@@ -403,7 +417,7 @@ func (c *compiler) emitMarkersForShape(n *xmlNode, cmds []PathCmd, strokeW float
 		if mk == nil || mk.name != "marker" {
 			continue
 		}
-		c.emitSingleMarker(mk, v, isStart, strokeW, fontPx, override)
+		c.emitSingleMarker(mk, id, v, isStart, strokeW, fontPx, override)
 	}
 }
 
@@ -414,11 +428,14 @@ type markerVertex struct {
 
 func extractMarkerVertices(cmds []PathCmd) []markerVertex {
 	var pts []vec2
-	var cur vec2
+	var cur, subStart vec2
+	hasSubStart := false
 	for _, cm := range cmds {
 		switch cm.Op {
 		case PathMove:
 			cur = vec2{float64(cm.X0), float64(cm.Y0)}
+			subStart = cur
+			hasSubStart = true
 			pts = append(pts, cur)
 		case PathLine:
 			cur = vec2{float64(cm.X0), float64(cm.Y0)}
@@ -430,8 +447,9 @@ func extractMarkerVertices(cmds []PathCmd) []markerVertex {
 			cur = vec2{float64(cm.X2), float64(cm.Y2)}
 			pts = append(pts, cur)
 		case PathClose:
-			if len(pts) > 1 {
-				pts = append(pts, pts[0])
+			if hasSubStart && len(pts) > 1 {
+				pts = append(pts, subStart)
+				cur = subStart
 			}
 		}
 	}
@@ -475,7 +493,18 @@ func extractMarkerVertices(cmds []PathCmd) []markerVertex {
 	return out
 }
 
-func (c *compiler) emitSingleMarker(mk *xmlNode, v markerVertex, isStart bool, strokeW float32, fontPx float64, override map[string]string) {
+func (c *compiler) emitSingleMarker(mk *xmlNode, id string, v markerVertex, isStart bool, strokeW float32, fontPx float64, override map[string]string) {
+	if c.budgetExceeded() {
+		return
+	}
+	if len(c.markerStack) >= maxMarkerDepth {
+		c.rep.add("marker-depth-limit")
+		return
+	}
+	if slices.Contains(c.markerStack, id) {
+		c.rep.add("marker-cycle")
+		return
+	}
 	mw := attrLen(mk, "markerwidth", 3, fontPx, 3)
 	mh := attrLen(mk, "markerheight", 3, fontPx, 3)
 	if mw <= 0 || mh <= 0 {
@@ -509,7 +538,7 @@ func (c *compiler) emitSingleMarker(mk *xmlNode, v markerVertex, isStart bool, s
 			}
 		default:
 			if deg, okA := parseAngleDeg(strings.TrimSpace(orStr)); okA {
-				angleRad = float32(deg * math.Pi / 180.0)
+				angleRad = float32(math.Mod(deg, 360.0) * math.Pi / 180.0)
 			}
 		}
 	}
@@ -532,10 +561,24 @@ func (c *compiler) emitSingleMarker(mk *xmlNode, v markerVertex, isStart bool, s
 	}
 	m = m.Mul(geom.Translate(-rx, -ry))
 	m = m.Mul(vbMat)
+	if !isFiniteTransform(m) {
+		return
+	}
 
+	c.markerStack = append(c.markerStack, id)
+	defer func() {
+		c.markerStack = c.markerStack[:len(c.markerStack)-1]
+	}()
+
+	startLen := len(c.ops)
 	c.ops = append(c.ops, drawOp{kind: opPushTransform, mat: m})
+	bodyStart := len(c.ops)
 	for _, ch := range mk.children {
 		c.compileNode(ch, vb, fontPx, override)
+	}
+	if len(c.ops) == bodyStart {
+		c.ops = c.ops[:startLen]
+		return
 	}
 	c.ops = append(c.ops, drawOp{kind: opPopTransform})
 }
@@ -564,7 +607,7 @@ func parseURLRef(val string) (string, string, bool) {
 
 func parseUnitFloat(s string) (float32, bool) {
 	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-	if err != nil || math.IsNaN(v) {
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0, false
 	}
 	return clampUnit(float32(v)), true

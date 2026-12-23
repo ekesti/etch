@@ -120,6 +120,10 @@ func hashPathCmds(cmds []PathCmd) uint64 {
 	return h
 }
 
+func finiteF32(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && math.Abs(v) <= math.MaxFloat32
+}
+
 // PathBounds returns the tight control-point bounding box of cmds.
 func PathBounds(cmds []PathCmd) geom.RectF {
 	if len(cmds) == 0 {
@@ -129,6 +133,9 @@ func PathBounds(cmds []PathCmd) geom.RectF {
 	maxX, maxY := math.Inf(-1), math.Inf(-1)
 	addPt := func(x, y float32) {
 		fx, fy := float64(x), float64(y)
+		if math.IsNaN(fx) || math.IsInf(fx, 0) || math.IsNaN(fy) || math.IsInf(fy, 0) {
+			return
+		}
 		if fx < minX {
 			minX = fx
 		}
@@ -230,6 +237,13 @@ func ParsePath(d string) ([]PathCmd, error) {
 	var lastCX, lastCY float64
 	var lastCmd byte
 	hasStart := false
+	justClosed := false
+	ensureSubpath := func() {
+		if justClosed {
+			pb.MoveTo(float32(startX), float32(startY))
+			justClosed = false
+		}
+	}
 
 	for {
 		p.skipWSP()
@@ -248,13 +262,16 @@ func ParsePath(d string) ([]PathCmd, error) {
 
 		switch cmd {
 		case 'Z', 'z':
-			pb.Close()
-			curX, curY = startX, startY
-			lastCmd = 'Z'
 			p.skipWSP()
 			if p.pos < len(p.s) && !isSVGCommand(p.s[p.pos]) {
 				return nil, fmt.Errorf("svg path: unexpected token %q after %c at offset %d", p.s[p.pos], cmd, p.pos)
 			}
+			if !justClosed {
+				pb.Close()
+				curX, curY = startX, startY
+				justClosed = true
+			}
+			lastCmd = 'Z'
 
 		case 'M', 'm':
 			rel := cmd == 'm'
@@ -270,6 +287,10 @@ func ParsePath(d string) ([]PathCmd, error) {
 				x += curX
 				y += curY
 			}
+			if !finiteF32(x) || !finiteF32(y) {
+				return nil, fmt.Errorf("svg path: coordinate overflow in %c", cmd)
+			}
+			justClosed = false
 			pb.MoveTo(float32(x), float32(y))
 			curX, curY = x, y
 			startX, startY = x, y
@@ -295,6 +316,9 @@ func ParsePath(d string) ([]PathCmd, error) {
 				if rel {
 					lx += curX
 					ly += curY
+				}
+				if !finiteF32(lx) || !finiteF32(ly) {
+					return nil, fmt.Errorf("svg path: coordinate overflow in %c", cmd)
 				}
 				pb.LineTo(float32(lx), float32(ly))
 				curX, curY = lx, ly
@@ -326,6 +350,10 @@ func ParsePath(d string) ([]PathCmd, error) {
 					x += curX
 					y += curY
 				}
+				if !finiteF32(x) || !finiteF32(y) {
+					return nil, fmt.Errorf("svg path: coordinate overflow in %c", cmd)
+				}
+				ensureSubpath()
 				pb.LineTo(float32(x), float32(y))
 				curX, curY = x, y
 				lastCmd = 'L'
@@ -352,6 +380,10 @@ func ParsePath(d string) ([]PathCmd, error) {
 				if rel {
 					x += curX
 				}
+				if !finiteF32(x) {
+					return nil, fmt.Errorf("svg path: coordinate overflow in %c", cmd)
+				}
+				ensureSubpath()
 				pb.LineTo(float32(x), float32(curY))
 				curX = x
 				lastCmd = 'H'
@@ -378,6 +410,10 @@ func ParsePath(d string) ([]PathCmd, error) {
 				if rel {
 					y += curY
 				}
+				if !finiteF32(y) {
+					return nil, fmt.Errorf("svg path: coordinate overflow in %c", cmd)
+				}
+				ensureSubpath()
 				pb.LineTo(float32(curX), float32(y))
 				curY = y
 				lastCmd = 'V'
@@ -429,6 +465,10 @@ func ParsePath(d string) ([]PathCmd, error) {
 					x += curX
 					y += curY
 				}
+				if !finiteF32(c1x) || !finiteF32(c1y) || !finiteF32(c2x) || !finiteF32(c2y) || !finiteF32(x) || !finiteF32(y) {
+					return nil, fmt.Errorf("svg path: coordinate overflow in %c", cmd)
+				}
+				ensureSubpath()
 				pb.CubicTo(float32(c1x), float32(c1y), float32(c2x), float32(c2y), float32(x), float32(y))
 				lastCX, lastCY = c2x, c2y
 				curX, curY = x, y
@@ -476,6 +516,10 @@ func ParsePath(d string) ([]PathCmd, error) {
 					x += curX
 					y += curY
 				}
+				if !finiteF32(c1x) || !finiteF32(c1y) || !finiteF32(c2x) || !finiteF32(c2y) || !finiteF32(x) || !finiteF32(y) {
+					return nil, fmt.Errorf("svg path: coordinate overflow in %c", cmd)
+				}
+				ensureSubpath()
 				pb.CubicTo(float32(c1x), float32(c1y), float32(c2x), float32(c2y), float32(x), float32(y))
 				lastCX, lastCY = c2x, c2y
 				curX, curY = x, y
@@ -518,6 +562,10 @@ func ParsePath(d string) ([]PathCmd, error) {
 					x += curX
 					y += curY
 				}
+				if !finiteF32(cx) || !finiteF32(cy) || !finiteF32(x) || !finiteF32(y) {
+					return nil, fmt.Errorf("svg path: coordinate overflow in %c", cmd)
+				}
+				ensureSubpath()
 				pb.QuadTo(float32(cx), float32(cy), float32(x), float32(y))
 				lastCX, lastCY = cx, cy
 				curX, curY = x, y
@@ -555,6 +603,10 @@ func ParsePath(d string) ([]PathCmd, error) {
 					x += curX
 					y += curY
 				}
+				if !finiteF32(cx) || !finiteF32(cy) || !finiteF32(x) || !finiteF32(y) {
+					return nil, fmt.Errorf("svg path: coordinate overflow in %c", cmd)
+				}
+				ensureSubpath()
 				pb.QuadTo(float32(cx), float32(cy), float32(x), float32(y))
 				lastCX, lastCY = cx, cy
 				curX, curY = x, y
@@ -607,7 +659,13 @@ func ParsePath(d string) ([]PathCmd, error) {
 					x += curX
 					y += curY
 				}
-				arcToCubics(&pb, curX, curY, rx, ry, rotDeg, largeArc, sweep, x, y)
+				if !finiteF32(x) || !finiteF32(y) {
+					return nil, fmt.Errorf("svg path: coordinate overflow in %c", cmd)
+				}
+				if x != curX || y != curY {
+					ensureSubpath()
+					arcToCubics(&pb, curX, curY, rx, ry, rotDeg, largeArc, sweep, x, y)
+				}
 				curX, curY = x, y
 				lastCmd = 'A'
 				first = false
@@ -831,7 +889,7 @@ func (p *svgParser) readFloat(allowComma bool) (float64, error) {
 		}
 	}
 	v, err := strconv.ParseFloat(p.s[start:p.pos], 64)
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+	if err != nil || !finiteF32(v) {
 		return 0, fmt.Errorf("svg path: invalid number %q at offset %d", p.s[start:p.pos], start)
 	}
 	return v, nil
@@ -856,14 +914,21 @@ func arcToCubics(pb *PathBuilder, x1, y1, rx, ry, rotDeg float64, largeArc, swee
 	if x1 == x2 && y1 == y2 {
 		return
 	}
+	if !finiteF32(x1) || !finiteF32(y1) || !finiteF32(x2) || !finiteF32(y2) {
+		return
+	}
+	if math.IsNaN(rx) || math.IsInf(rx, 0) || math.IsNaN(ry) || math.IsInf(ry, 0) || math.IsNaN(rotDeg) || math.IsInf(rotDeg, 0) {
+		pb.LineTo(float32(x2), float32(y2))
+		return
+	}
 	rx = math.Abs(rx)
 	ry = math.Abs(ry)
-	if rx == 0 || ry == 0 {
+	if rx <= 1e-12 || ry <= 1e-12 {
 		pb.LineTo(float32(x2), float32(y2))
 		return
 	}
 
-	phi := rotDeg * (math.Pi / 180.0)
+	phi := math.Mod(rotDeg, 360.0) * (math.Pi / 180.0)
 	sinPhi, cosPhi := math.Sincos(phi)
 
 	dx2 := (x1 - x2) * 0.5
@@ -871,37 +936,44 @@ func arcToCubics(pb *PathBuilder, x1, y1, rx, ry, rotDeg float64, largeArc, swee
 	x1p := cosPhi*dx2 + sinPhi*dy2
 	y1p := -sinPhi*dx2 + cosPhi*dy2
 
-	rx2 := rx * rx
-	ry2 := ry * ry
-	x1p2 := x1p * x1p
-	y1p2 := y1p * y1p
-	lambda := x1p2/rx2 + y1p2/ry2
-	if lambda > 1 {
-		s := math.Sqrt(lambda)
-		rx *= s
-		ry *= s
-		rx2 = rx * rx
-		ry2 = ry * ry
-	}
-
-	den := rx2*y1p2 + ry2*x1p2
-	if den == 0 {
+	// Normalize by radii before squaring so extreme rx/ry never overflow/underflow rx^2*ry^2.
+	u := x1p / rx
+	v := y1p / ry
+	r2 := u*u + v*v
+	if math.IsNaN(r2) || math.IsInf(r2, 0) || r2 == 0 {
 		pb.LineTo(float32(x2), float32(y2))
 		return
 	}
-	num := rx2*ry2 - rx2*y1p2 - ry2*x1p2
-	if num < 0 {
-		num = 0
+	if r2 > 1 {
+		s := math.Sqrt(r2)
+		rx *= s
+		ry *= s
+		if math.IsNaN(rx) || math.IsInf(rx, 0) || math.IsNaN(ry) || math.IsInf(ry, 0) {
+			pb.LineTo(float32(x2), float32(y2))
+			return
+		}
+		u /= s
+		v /= s
+		r2 = 1
 	}
-	k := math.Sqrt(num / den)
+
+	kSq := (1.0 - r2) / r2
+	if kSq < 0 {
+		kSq = 0
+	}
+	k := math.Sqrt(kSq)
 	if largeArc == sweep {
 		k = -k
 	}
-	cxp := k * (rx * y1p) / ry
-	cyp := -k * (ry * x1p) / rx
+	cxp := k * (rx * v)
+	cyp := -k * (ry * u)
 
 	cx := cosPhi*cxp - sinPhi*cyp + (x1+x2)*0.5
 	cy := sinPhi*cxp + cosPhi*cyp + (y1+y2)*0.5
+	if math.IsNaN(cx) || math.IsInf(cx, 0) || math.IsNaN(cy) || math.IsInf(cy, 0) {
+		pb.LineTo(float32(x2), float32(y2))
+		return
+	}
 
 	v1x := (x1p - cxp) / rx
 	v1y := (y1p - cyp) / ry
@@ -923,6 +995,7 @@ func arcToCubics(pb *PathBuilder, x1, y1, rx, ry, rotDeg float64, largeArc, swee
 	delta := dTheta / float64(segs)
 	alpha := (4.0 / 3.0) * math.Tan(delta*0.25)
 
+	var cubics [4]PathCmd
 	for i := range segs {
 		t1 := theta1 + float64(i)*delta
 		t2 := t1 + delta
@@ -944,6 +1017,19 @@ func arcToCubics(pb *PathBuilder, x1, y1, rx, ry, rotDeg float64, largeArc, swee
 			ex = cx + cosPhi*(rx*cos2) - sinPhi*(ry*sin2)
 			ey = cy + sinPhi*(rx*cos2) + cosPhi*(ry*sin2)
 		}
-		pb.CubicTo(float32(c1x), float32(c1y), float32(c2x), float32(c2y), float32(ex), float32(ey))
+		if !finiteF32(c1x) || !finiteF32(c1y) || !finiteF32(c2x) || !finiteF32(c2y) || !finiteF32(ex) || !finiteF32(ey) {
+			pb.LineTo(float32(x2), float32(y2))
+			return
+		}
+		cubics[i] = PathCmd{
+			Op: PathCubic,
+			X0: float32(c1x), Y0: float32(c1y),
+			X1: float32(c2x), Y1: float32(c2y),
+			X2: float32(ex), Y2: float32(ey),
+		}
+	}
+	for i := range segs {
+		c := cubics[i]
+		pb.CubicTo(c.X0, c.Y0, c.X1, c.Y1, c.X2, c.Y2)
 	}
 }
