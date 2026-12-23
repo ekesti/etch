@@ -27,11 +27,14 @@ func TestSYS16WinHTTPAutoProxyHonorsContextCancelAndCaches(t *testing.T) {
 	clear(winHTTPCache)
 	winHTTPCacheMu.Unlock()
 
+	started := make(chan struct{})
 	release := make(chan struct{})
-	defer close(release)
+	done := make(chan struct{})
 
 	winHTTPQueryFn = func(targetStr string, autoDetect bool, autoConfigURL string) winHTTPAutoProxyResult {
+		close(started)
 		<-release
+		close(done)
 		return winHTTPAutoProxyResult{ok: true, accessType: winHTTPAccessTypeNoProxy}
 	}
 
@@ -46,6 +49,19 @@ func TestSYS16WinHTTPAutoProxyHonorsContextCancelAndCaches(t *testing.T) {
 	}
 	if time.Since(start) > time.Second {
 		t.Fatalf("resolveWinHTTPAutoProxy ignored ctx timeout (took %v)", time.Since(start))
+	}
+	// Ensure the stalled worker goroutine has exited before mutating
+	// winHTTPQueryFn or clearing winHTTPCache.
+	<-started
+	close(release)
+	<-done
+	// Wait for the worker's post-query cache write + semaphore release to settle
+	// by acquiring and releasing all semaphore slots.
+	for range winHTTPMaxWorkers {
+		winHTTPWorkerSem <- struct{}{}
+	}
+	for range winHTTPMaxWorkers {
+		<-winHTTPWorkerSem
 	}
 
 	// Verify caching for repeated lookups on the same (autoDetect, url, scheme, host).

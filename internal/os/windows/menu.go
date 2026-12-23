@@ -251,7 +251,7 @@ func (w *window) installMenu(m *driver.Menu) {
 
 // flushPendingMenu applies any deferred installMenu once no menu loop is active.
 func (w *window) flushPendingMenu() {
-	if w.closed || w.inMenuLoop() || !w.hasPendingMenu {
+	if w.closed || w.destroying || w.inMenuLoop() || !w.hasPendingMenu {
 		return
 	}
 	m := w.pendingMenu

@@ -1093,7 +1093,7 @@ func (w *window) destroy() {
 		w.inSizeMove = false
 		procKillTimer.Call(w.hwnd, timerSizeMove)
 	}
-	if w.opts.Modal && w.parent != nil && !w.parent.closed && !w.parent.hasModal() {
+	if w.opts != nil && w.opts.Modal && w.parent != nil && !w.parent.closed && !w.parent.hasModal() {
 		procEnableWindow.Call(w.parent.hwnd, 1)
 		// And give it the activation while w has it, as EndDialog does:
 		// Windows otherwise activates the window under w, another app's
@@ -1120,7 +1120,7 @@ func (w *window) cleanup() {
 		w.inSizeMove = false
 		procKillTimer.Call(w.hwnd, timerSizeMove)
 	}
-	if w.opts.Modal && w.parent != nil && !w.parent.closed && !w.parent.hasModal() {
+	if w.opts != nil && w.opts.Modal && w.parent != nil && !w.parent.closed && !w.parent.hasModal() {
 		procEnableWindow.Call(w.parent.hwnd, 1)
 	}
 	if w.caption != nil {

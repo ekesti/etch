@@ -206,10 +206,11 @@ func resolveWinHTTPAutoProxy(ctx context.Context, target *url.URL, autoDetect bo
 	}
 
 	targetStr := target.String()
+	queryFn := winHTTPQueryFn
 	resCh := make(chan winHTTPAutoProxyResult, 1)
 	go func() {
 		defer func() { <-winHTTPWorkerSem }()
-		res := winHTTPQueryFn(targetStr, autoDetect, autoConfigURL)
+		res := queryFn(targetStr, autoDetect, autoConfigURL)
 		winHTTPCacheMu.Lock()
 		if len(winHTTPCache) >= winHTTPCacheMaxEntries {
 			clear(winHTTPCache)

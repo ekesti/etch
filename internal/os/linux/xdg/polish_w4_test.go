@@ -87,12 +87,13 @@ func TestLINUX12FileIconThemeInheritanceAndNegativeCache(t *testing.T) {
 		t.Fatalf("TypeIconWithTheme via Inherits failed: len=%d err=%v", len(got), err)
 	}
 
-	// Missing icon must populate negative cache.
+	// Missing icon must populate negative cache (use lookupIconPNGWithTheme so
+	// mimeIconNames' text-x-generic fallback does not match the test fixture).
 	iconCacheMu.Lock()
 	clear(iconCache)
 	iconCacheMu.Unlock()
-	if _, err := TypeIconWithTheme(".no-such-ext-xyz", "MyTheme", 32); err == nil {
-		t.Fatal("expected error for missing icon")
+	if _, ok := lookupIconPNGWithTheme([]string{"definitely-missing-etch-icon-xyz"}, "MyTheme", 32); ok {
+		t.Fatal("expected miss for nonexistent icon name")
 	}
 	iconCacheMu.Lock()
 	negEntries := 0

@@ -94,4 +94,25 @@ func TestSYS02RenameToIgnoredAndMoveOutCleansWDs(t *testing.T) {
 	if _, ok := be.wdToReal[11]; ok {
 		t.Fatal("child wd 11 leaked after unmatched IN_MOVED_FROM")
 	}
+
+	// Case 3: chained same-batch rename mv a -> b (b already moved away -> ENOENT
+	// in watchTree), then mv b -> ignored: old WDs still mapped under "a" must be dropped.
+	aDir := filepath.Join(root, "a")
+	be.wdToReal[30] = aDir
+	be.wdToReal[31] = filepath.Join(aDir, "child")
+	be.realToWD[aDir] = 30
+	be.realToWD[filepath.Join(aDir, "child")] = 31
+
+	var batch3 []byte
+	batch3 = append(batch3, encodeInotifyEvent(1, unix.IN_MOVED_FROM|unix.IN_ISDIR, 101, "a")...)
+	batch3 = append(batch3, encodeInotifyEvent(1, unix.IN_MOVED_TO|unix.IN_ISDIR, 101, "b")...)
+	batch3 = append(batch3, encodeInotifyEvent(1, unix.IN_MOVED_FROM|unix.IN_ISDIR, 102, "b")...)
+	batch3 = append(batch3, encodeInotifyEvent(1, unix.IN_MOVED_TO|unix.IN_ISDIR, 102, "ignored")...)
+	be.processEvents(batch3)
+	if _, ok := be.wdToReal[30]; ok {
+		t.Fatal("wd 30 leaked after chained same-batch rename")
+	}
+	if _, ok := be.wdToReal[31]; ok {
+		t.Fatal("child wd 31 leaked after chained same-batch rename")
+	}
 }

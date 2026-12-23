@@ -132,10 +132,12 @@ func TestWIN09DestroyedTrayNeverResurrectsAndPersistentNotificationReclaims(t *t
 
 func TestWIN10MenuLoopDefersInstallAndCleanupBalancesHook(t *testing.T) {
 	b := &Backend{
-		menus: newMenuTable(),
+		menus:   newMenuTable(),
+		windows: map[uintptr]*window{},
 	}
 	w := &window{
 		b:             b,
+		opts:          &driver.WindowOptions{},
 		menuLoopDepth: 1,
 	}
 	nextMenu := &driver.Menu{Items: []*driver.MenuItem{{ID: 1, Label: "File", Visible: true, Enabled: true}}}

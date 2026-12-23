@@ -360,12 +360,19 @@ func (b *linuxBackend) processEvents(data []byte) {
 		})
 	}
 
-	// Track WDs captured at IN_MOVED_FROM time by cookie so that:
+	// Track WDs captured at IN_MOVED_FROM time by cookie (along with oldPrefix) so that:
 	//  - Moving a directory to an ignored destination immediately drops its old
 	//    watches (preventing ghost events under stale paths and WD leaks).
+	//  - Chained same-batch moves (e.g. mv a -> b, then mv b -> ignored/outside)
+	//    where watchTree(b) gets ENOENT still drop any captured WDs that remain
+	//    mapped under oldPrefix instead of leaking them.
 	//  - Moving a directory out and immediately recreating a new directory at
 	//    the same path drops only the old inode's WDs without touching the new one.
-	var pendingMovedFrom map[uint32][]int32
+	type movedFromEntry struct {
+		oldPrefix string
+		wds       []int32
+	}
+	var pendingMovedFrom map[uint32]movedFromEntry
 
 	for _, raw := range parsed {
 		if raw.mask&unix.IN_Q_OVERFLOW != 0 {
@@ -419,9 +426,12 @@ func (b *linuxBackend) processEvents(data []byte) {
 			if wds := b.collectWatchedWDs(realPath); len(wds) > 0 {
 				if raw.cookie != 0 {
 					if pendingMovedFrom == nil {
-						pendingMovedFrom = make(map[uint32][]int32)
+						pendingMovedFrom = make(map[uint32]movedFromEntry)
 					}
-					pendingMovedFrom[raw.cookie] = append(pendingMovedFrom[raw.cookie], wds...)
+					prev := pendingMovedFrom[raw.cookie]
+					prev.oldPrefix = realPath
+					prev.wds = append(prev.wds, wds...)
+					pendingMovedFrom[raw.cookie] = prev
 				} else {
 					b.removeWDs(wds)
 				}
@@ -443,15 +453,27 @@ func (b *linuxBackend) processEvents(data []byte) {
 				// immediately so subsequent changes on the moved inode cannot
 				// emit ghost events under the old path.
 				if raw.cookie != 0 && pendingMovedFrom != nil {
-					if wds, has := pendingMovedFrom[raw.cookie]; has {
-						b.removeWDs(wds)
+					if entry, has := pendingMovedFrom[raw.cookie]; has {
+						b.removeWDs(entry.wds)
 						delete(pendingMovedFrom, raw.cookie)
 					}
 				}
 			} else {
 				_ = b.watchTree(realPath, true)
 				if raw.cookie != 0 && pendingMovedFrom != nil {
-					delete(pendingMovedFrom, raw.cookie)
+					if entry, has := pendingMovedFrom[raw.cookie]; has {
+						// If realPath moved again before watchTree ran (ENOENT),
+						// old WDs are still mapped under entry.oldPrefix and must
+						// be removed so chained same-batch renames never leak WDs.
+						var unclaimed []int32
+						for _, wd := range entry.wds {
+							if p, ok := b.wdToReal[wd]; ok && (p == entry.oldPrefix || hasPathPrefix(p, entry.oldPrefix)) {
+								unclaimed = append(unclaimed, wd)
+							}
+						}
+						b.removeWDs(unclaimed)
+						delete(pendingMovedFrom, raw.cookie)
+					}
 				}
 			}
 		} else if isDir && raw.name != "" && !ignored && (raw.mask&unix.IN_CREATE != 0) {
@@ -464,8 +486,8 @@ func (b *linuxBackend) processEvents(data []byte) {
 	// Any IN_MOVED_FROM still pending had no non-ignored IN_MOVED_TO in this
 	// batch (moved outside the watched tree or into an already-ignored parent):
 	// remove the exact captured old WDs.
-	for _, wds := range pendingMovedFrom {
-		b.removeWDs(wds)
+	for _, entry := range pendingMovedFrom {
+		b.removeWDs(entry.wds)
 	}
 }
 

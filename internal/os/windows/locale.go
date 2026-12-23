@@ -138,10 +138,10 @@ func (a appController) SetLanguages(tags []string, _ bool) {
 	}
 	a.b.languages = slices.Clone(tags)
 	flags, list := preferredUILanguagesArgs(tags)
-	var ptr uintptr
-	if len(list) > 0 {
-		ptr = uintptr(unsafe.Pointer(&list[0]))
-	}
 	var n uint32
-	procSetProcessPreferredUILanguages.Call(flags, ptr, uintptr(unsafe.Pointer(&n)))
+	if len(list) == 0 {
+		procSetProcessPreferredUILanguages.Call(0, 0, uintptr(unsafe.Pointer(&n)))
+		return
+	}
+	procSetProcessPreferredUILanguages.Call(flags, uintptr(unsafe.Pointer(&list[0])), uintptr(unsafe.Pointer(&n)))
 }
