@@ -489,7 +489,7 @@ func (v *Root) emitRichTextLayout(tx *textNodeState, ox, oy float32, defaultCol 
 		}
 		v.glyphInputScratch = buf
 
-		// Pass 3: emit underline / strikethrough strokes per span per line.
+		// Pass 3: emit underline / strikethrough strokes per contiguous visual glyph run per span per line.
 		for si, sp := range tx.spans {
 			if (!sp.Underline && !sp.Strikethrough) || spanRanges[si][1] <= spanRanges[si][0] {
 				continue
@@ -498,34 +498,38 @@ func (v *Root) emitRichTextLayout(tx *textNodeState, ox, oy float32, defaultCol 
 			sStart, sEnd := spanRanges[si][0], spanRanges[si][1]
 			for li := l0; li < l1; li++ {
 				line := &layout.Lines[li]
-				gFirst, gLast := -1, -1
-				for gi := range line.Glyphs {
+				gi := 0
+				for gi < len(line.Glyphs) {
 					cl := line.GlyphCluster(line.Glyphs[gi])
-					if cl >= sStart && cl < sEnd {
-						if gFirst < 0 {
-							gFirst = gi
+					if cl < sStart || cl >= sEnd {
+						gi++
+						continue
+					}
+					runStart := gi
+					for gi < len(line.Glyphs) {
+						c2 := line.GlyphCluster(line.Glyphs[gi])
+						if c2 < sStart || c2 >= sEnd {
+							break
 						}
-						gLast = gi + 1
+						gi++
 					}
-				}
-				if gFirst < 0 {
-					continue
-				}
-				beforeDec := uint32(v.enc.ItemCount())
-				if sp.Underline {
-					for _, st := range v.textSys.Decorate(layout, li, gFirst, gLast, ox, oy, surfScale, text.Underline, text.LineStyle{}) {
-						v.enc.FillRect(geom.RectF{X: float64(st.X0 / surfScale), Y: float64(st.Top / surfScale), W: float64((st.X1 - st.X0) / surfScale), H: float64(max(st.Bottom-st.Top, 1) / surfScale)}, [4]float32{}, sc, 0, scene.KindRect, scene.BucketUnified)
+					runEnd := gi
+					beforeDec := uint32(v.enc.ItemCount())
+					if sp.Underline {
+						for _, st := range v.textSys.Decorate(layout, li, runStart, runEnd, ox, oy, surfScale, text.Underline, text.LineStyle{}) {
+							v.enc.FillRect(geom.RectF{X: float64(st.X0 / surfScale), Y: float64(st.Top / surfScale), W: float64((st.X1 - st.X0) / surfScale), H: float64(max(st.Bottom-st.Top, 1) / surfScale)}, [4]float32{}, sc, 0, scene.KindRect, scene.BucketUnified)
+						}
 					}
-				}
-				if sp.Strikethrough {
-					for _, st := range v.textSys.Decorate(layout, li, gFirst, gLast, ox, oy, surfScale, text.Strikethrough, text.LineStyle{}) {
-						v.enc.FillRect(geom.RectF{X: float64(st.X0 / surfScale), Y: float64(st.Top / surfScale), W: float64((st.X1 - st.X0) / surfScale), H: float64(max(st.Bottom-st.Top, 1) / surfScale)}, [4]float32{}, sc, 0, scene.KindRect, scene.BucketUnified)
+					if sp.Strikethrough {
+						for _, st := range v.textSys.Decorate(layout, li, runStart, runEnd, ox, oy, surfScale, text.Strikethrough, text.LineStyle{}) {
+							v.enc.FillRect(geom.RectF{X: float64(st.X0 / surfScale), Y: float64(st.Top / surfScale), W: float64((st.X1 - st.X0) / surfScale), H: float64(max(st.Bottom-st.Top, 1) / surfScale)}, [4]float32{}, sc, 0, scene.KindRect, scene.BucketUnified)
+						}
 					}
-				}
-				if isDef {
-					afterDec := uint32(v.enc.ItemCount())
-					for s := beforeDec; s < afterDec; s++ {
-						v.textDefaultFgSlots = append(v.textDefaultFgSlots, s)
+					if isDef {
+						afterDec := uint32(v.enc.ItemCount())
+						for s := beforeDec; s < afterDec; s++ {
+							v.textDefaultFgSlots = append(v.textDefaultFgSlots, s)
+						}
 					}
 				}
 			}

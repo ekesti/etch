@@ -98,7 +98,7 @@ func (tv *TestRoot) EnableFlyouts() *MockFlyoutHost {
 			Width:   360,
 			Height:  320,
 		}
-		childEnv := env
+		childEnv := surf.Env()
 		childEnv.ShowsMaterial = spec.Material
 		childEnv.AccessibilityOn = true
 		if child != nil {

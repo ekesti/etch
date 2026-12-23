@@ -5,6 +5,7 @@ import (
 	"ekesti.dev/etch/gfx/gpu"
 	igpu "ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/gfx/scene"
+	"ekesti.dev/etch/internal/rt"
 	"ekesti.dev/etch/sys/input"
 )
 
@@ -133,19 +134,16 @@ func (v *Root) emitImageNode(id NodeID, rect geom.RectF, im *imageNodeState) {
 	if im.filterNearest {
 		flags |= scene.FlagFilterNearest
 	}
-	if im.tint != (Color{}) {
+	hasDynTint := im.tint.exprHandle() != 0
+	if im.tint != (Color{}) || hasDynTint {
 		tint = im.tint.Premul()
 	}
 	var extra0 float32
 	if id != 0 && v.hdr(id).ClipMode != ClipRounded {
-		if r := v.vis(id).Radii; r[0] > 0 && r[0] == r[1] && r[1] == r[2] && r[2] == r[3] {
-			extra0 = r[0]
-			switch v.resolveCornerStyle(v.hdr(id).CornerStyle) {
-			case CornerContinuous:
-				flags |= scene.FlagSquircle
-			case CornerBevel:
-				flags |= scene.FlagBevel
-			}
+		if r := v.vis(id).Radii; r != ([4]float32{}) {
+			var rFl scene.ItemFlags
+			extra0, rFl = rt.PackRadii4(r)
+			flags |= rFl | v.cornerStyleFlagsFor(v.hdr(id).CornerStyle, r, false)
 		}
 	}
 	srcW, srcH := im.srcW, im.srcH
@@ -153,10 +151,15 @@ func (v *Root) emitImageNode(id NodeID, rect geom.RectF, im *imageNodeState) {
 		srcW, srcH = mediaIntrinsicSize(v, im.isTex, imgID, texID, float32(srcW), float32(srcH))
 	}
 	dst, uv := computeImageFitRects(rect, srcW, srcH, im.fit)
-	v.enc.EmitItem(scene.KindImage, scene.ParamID(itemID), 0, scene.PackXFFlags(v.enc.CurrentTransform(), flags),
+	it := v.enc.EmitItem(scene.KindImage, scene.ParamID(itemID), 0, scene.PackXFFlags(v.enc.CurrentTransform(), flags),
 		[4]float32{float32(dst.X), float32(dst.Y), float32(dst.W), float32(dst.H)}, tint,
 		[4]float32{float32(uv.X), float32(uv.Y), float32(uv.W), float32(uv.H)}, extra0,
 		[4]float32{float32(dst.X), float32(dst.Y), float32(dst.X + dst.W), float32(dst.Y + dst.H)}, scene.BucketUnified)
+	if hasDynTint && it.Gen != 0 {
+		if ch, fromC, toC, mixOklab, okCh := v.resolveColorChannelSpace(im.tint, &v.ctx); okCh {
+			v.enc.BindChannel(rt.ChannelBind{TargetKind: rt.TargetParamColor, Channel: ch, ItemSlot: it.Slot, FromColor: fromC, ToColor: toC, MixOklab: mixOklab, Bounds: dst})
+		}
+	}
 }
 
 func computeImageFitRects(b geom.RectF, srcW, srcH float64, fit ImageFit) (dst, uv geom.RectF) {

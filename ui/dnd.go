@@ -215,11 +215,19 @@ func (v *Root) maybeStartDragOnMove(ev input.SurfaceEvent, dropHits []rt.DropHit
 	return true
 }
 
+func (v *Root) isDropTargetEligible(id NodeID) bool {
+	return id != 0 && v.nodeAlive(id) &&
+		v.isNodeVisibleInTree(id) &&
+		!v.hasExitingAncestor(id) &&
+		!v.isNodeDisabled(id) &&
+		!v.hasPassThroughSubtreeAncestor(id)
+}
+
 func (v *Root) dropTargetAcceptsNode(id NodeID, formats []transfer.Format, isLocal bool, topModal *portalEntry) bool {
-	if id == 0 || !v.nodeAlive(id) || v.hdr(id).Flags&nodeFlagHidden != 0 {
+	if !v.isDropTargetEligible(id) {
 		return false
 	}
-	if topModal != nil && !v.isDescendantOrEqual(id, topModal.node) {
+	if topModal != nil && !v.isDescendantOrEqual(id, topModal.node) && !v.isInModalExemptPortal(id) {
 		return false
 	}
 	dt, ok := v.dropTargets[id]
@@ -265,18 +273,21 @@ func (v *Root) callDragLeave(target liveNode) {
 }
 
 func (v *Root) negotiateDrop(hoverNode *liveNode, next NodeID, de *DragEvent, isDrop bool) (transfer.Operation, bool) {
+	prevHover := *hoverNode
 	nextLive := v.liveHandle(next)
 	if !nextLive.valid() {
-		v.callDragLeave(*hoverNode)
+		v.callDragLeave(prevHover)
 		*hoverNode = liveNode{}
 		return transfer.None, false
 	}
 	dt := v.dropTargets[next]
-	if !isDrop && *hoverNode != nextLive {
-		v.callDragLeave(*hoverNode)
-		*hoverNode = nextLive
-		if dt.OnDragEnter != nil {
-			dt.OnDragEnter(de)
+	if prevHover != nextLive {
+		v.callDragLeave(prevHover)
+		if !isDrop {
+			*hoverNode = nextLive
+			if dt.OnDragEnter != nil {
+				dt.OnDragEnter(de)
+			}
 		}
 	}
 	eff := de.Allowed
@@ -530,7 +541,7 @@ func (v *Root) syncDropFormats() {
 	}
 	var fmts []transfer.Format
 	for id, dt := range v.dropTargets {
-		if v.nodeAlive(id) && v.hdr(id).Flags&nodeFlagHidden == 0 {
+		if v.isDropTargetEligible(id) {
 			for _, f := range dt.AcceptFormats {
 				if !slices.Contains(fmts, f) {
 					fmts = append(fmts, f)

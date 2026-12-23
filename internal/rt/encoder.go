@@ -1005,17 +1005,20 @@ func (e *Encoder) AddViewport(vp ViewportWindow) {
 	e.seg.Viewports = append(e.seg.Viewports, vp)
 }
 
-// AddCompositorLayer appends a promoted OS compositor layer bound to the active transform when XFIdx == 0.
-func (e *Encoder) AddCompositorLayer(layer scene.CompositorLayer) {
+// AddCompositorLayer appends a promoted OS compositor layer bound to the active transform when XFIdx == 0,
+// returning its index within the transaction's CompositorLayers slice.
+func (e *Encoder) AddCompositorLayer(layer scene.CompositorLayer) uint32 {
 	if !e.active() {
-		return
+		return 0
 	}
 	if layer.XFIdx == 0 {
 		layer.XFIdx = e.curTransform
 	}
 	e.txn.HasOSLayers = true
+	idx := uint32(len(e.txn.CompositorLayers))
 	e.txn.CompositorLayers = append(e.txn.CompositorLayers, layer)
 	e.txn.CompositorClips = append(e.txn.CompositorClips, e.curClip)
+	return idx
 }
 
 // AddOverlayLayer appends a floating OS overlay candidate bound to the active transform.

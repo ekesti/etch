@@ -399,7 +399,8 @@ func (tv *TestRoot) DispatchAccessAction(id uint64, action input.AccessActionKin
 
 func applyEnvField[T any](ovVal *T, saved **T, dst *T, mask *osinput.EnvMask, bit osinput.EnvMask) {
 	if ovVal != nil {
-		*saved = ovVal
+		v := *ovVal
+		*saved = &v
 	}
 	if *saved != nil {
 		*dst = **saved
@@ -418,6 +419,7 @@ func (tv *TestRoot) OverrideEnv(ov EnvOverride) {
 		h.hasBaseEnv = true
 	}
 	env := h.baseEnv
+	env.AccessibilityOn = h.surface.AccessibilityOn()
 	var mask osinput.EnvMask
 	applyEnvField(ov.Dark, &h.override.Dark, &env.Dark, &mask, osinput.EnvDark)
 	applyEnvField(ov.RightToLeft, &h.override.RightToLeft, &env.RightToLeft, &mask, osinput.EnvRightToLeft)
@@ -438,6 +440,9 @@ func (tv *TestRoot) OverrideEnv(ov EnvOverride) {
 	applyEnvField(ov.TextScale, &h.override.TextScale, &env.Preferences.TextScale, &mask, osinput.EnvPreferences)
 	applyEnvField(ov.Scale, &h.override.Scale, &env.Scale, &mask, osinput.EnvScale)
 	h.surface.SetEnv(env, mask)
+	if env.Scale > 0 && float32(env.Scale) != h.scale {
+		h.syncScale(float32(env.Scale))
+	}
 	h.pending.Store(true)
 	tv.StepFrame(16 * time.Millisecond)
 }
@@ -462,7 +467,12 @@ func (tv *TestRoot) ResetEnvOverrides() {
 	h := tv.harness
 	h.override = EnvOverride{}
 	if h.hasBaseEnv {
-		h.surface.SetEnv(h.baseEnv, osinput.EnvAll)
+		env := h.baseEnv
+		env.AccessibilityOn = h.surface.AccessibilityOn()
+		h.surface.SetEnv(env, osinput.EnvAll)
+		if env.Scale > 0 && float32(env.Scale) != h.scale {
+			h.syncScale(float32(env.Scale))
+		}
 	}
 	h.pending.Store(true)
 	tv.StepFrame(16 * time.Millisecond)

@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"slices"
 	"time"
 
 	"ekesti.dev/etch/internal/rt/probe/ctl"
@@ -176,20 +175,22 @@ func (v *Root) runScopeBuild(c *Ctx, scID scopeID, force bool) {
 	v.scopes[scID].building = true
 	v.beginScopeExtAttach(scID)
 	if scID >= 2 {
+		ss.lastRebuiltFrame = v.frameSeq
+		ss.lastRebuiltIdx = len(v.rebuiltScopes)
 		v.rebuiltScopes = append(v.rebuiltScopes, scID)
 	} else {
 		v.nonScopeLayoutDirty = true
 	}
 
+	devOn := v.devActive()
+	rebuiltStart := len(v.rebuiltScopes)
 	var buildStart time.Time
-	var rebuiltStart int
-	if v.dev != nil {
+	if devOn {
 		buildStart = time.Now()
-		rebuiltStart = len(v.rebuiltScopes)
 	}
 
 	v.pushParent(c, ss.node)
-	if v.dev != nil {
+	if devOn {
 		ctl.EnterDevParamBuild()
 		ss.callBuilder(c)
 		ctl.ExitDevParamBuild()
@@ -199,7 +200,7 @@ func (v *Root) runScopeBuild(c *Ctx, scID scopeID, force bool) {
 	v.popParent(c)
 
 	var buildDur time.Duration
-	if v.dev != nil {
+	if devOn {
 		buildDur = time.Since(buildStart)
 	}
 
@@ -302,16 +303,20 @@ func (v *Root) runScopeBuild(c *Ctx, scID scopeID, force bool) {
 	if v.dev != nil {
 		if !v.dev.ctlAttached.Load() && ctl.Active() != nil {
 			v.attachDevControl()
+			devOn = true
 		}
-		nodeCount := v.countRebuiltScopeNodes(ss.node, scID, v.rebuiltScopes[rebuiltStart:])
+		nodeCount := 0
+		if devOn {
+			nodeCount = v.countRebuiltScopeNodes(ss.node, scID, v.frameSeq, rebuiltStart)
+		}
 		v.devRecordScopeRebuild(scID, nodeCount, buildDur, v.curBuildHadInputOrResize)
-		if wasDrivenWake {
+		if devOn && wasDrivenWake {
 			v.devRecordDrivenRebuild(scID, nodeCount, buildDur, drivenCallsite)
 		}
 	}
 }
 
-func (v *Root) countRebuiltScopeNodes(parent NodeID, scID scopeID, rebuiltChildren []scopeID) int {
+func (v *Root) countRebuiltScopeNodes(parent NodeID, scID scopeID, frameSeq uint64, rebuiltStart int) int {
 	if parent == 0 || int(parent) >= v.nodeLen() {
 		return 0
 	}
@@ -322,11 +327,13 @@ func (v *Root) countRebuiltScopeNodes(parent NodeID, scID scopeID, rebuiltChildr
 			continue
 		}
 		count++
-		if h.OwnedScope != 0 && h.OwnedScope != scID && !slices.Contains(rebuiltChildren, h.OwnedScope) {
-			continue
+		if h.OwnedScope != 0 && h.OwnedScope != scID {
+			if int(h.OwnedScope) >= len(v.scopes) || v.scopes[h.OwnedScope].lastRebuiltFrame != frameSeq || v.scopes[h.OwnedScope].lastRebuiltIdx < rebuiltStart {
+				continue
+			}
 		}
 		if h.FirstChild != 0 {
-			count += v.countRebuiltScopeNodes(ch, scID, rebuiltChildren)
+			count += v.countRebuiltScopeNodes(ch, scID, frameSeq, rebuiltStart)
 		}
 	}
 	return count
@@ -353,7 +360,7 @@ func (v *Root) layoutPass() {
 		}
 		v.flushPendingDraws()
 		v.layoutAll()
-		if pass == 2 && v.dev != nil {
+		if pass == 2 && v.devActive() {
 			v.onLayoutGen++
 			if v.dispatchOnLayoutHooks() {
 				v.emitDevWarning("layout_cycle", "warning",

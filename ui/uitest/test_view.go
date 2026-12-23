@@ -333,11 +333,25 @@ func (h *Harness) Resize(w, height int, scale float64) {
 	h.width, h.height, h.scale = float32(w), float32(height), sc
 	h.pxW = max(int(math.Round(float64(w)*float64(sc))), 1)
 	h.pxH = max(int(math.Round(float64(height)*float64(sc))), 1)
+	h.baseEnv.Scale = float64(sc)
+	h.override.Scale = nil
 	h.surface.Resize(h.width, h.height, h.scale)
 	if h.renderer != nil {
 		_ = h.renderer.Resize(h.pxW, h.pxH, h.scale)
 	}
 	h.pending.Store(true)
+}
+
+func (h *Harness) syncScale(sc float32) {
+	if h == nil || sc <= 0 || sc == h.scale {
+		return
+	}
+	h.scale = sc
+	h.pxW = max(int(math.Round(float64(h.width)*float64(sc))), 1)
+	h.pxH = max(int(math.Round(float64(h.height)*float64(sc))), 1)
+	if h.renderer != nil {
+		_ = h.renderer.Resize(h.pxW, h.pxH, h.scale)
+	}
 }
 
 // SendEvent dispatches a synthesized Event synchronously to the View.
@@ -403,6 +417,7 @@ func (h *Harness) SetAccessibility(on bool) {
 	if h == nil || h.view == nil {
 		return
 	}
+	h.baseEnv.AccessibilityOn = on
 	kind := osinput.AccessibilityOff
 	if on {
 		kind = osinput.AccessibilityOn

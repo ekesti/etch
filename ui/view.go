@@ -195,12 +195,13 @@ type glyphPathKey struct {
 }
 
 type drivenChanEntry struct {
-	ch        rt.ChannelID
-	scope     scopeID
-	lastVal   float32
-	wasActive bool
-	used      bool
-	callsite  string
+	ch              rt.ChannelID
+	scope           scopeID
+	lastVal         float32
+	wasActive       bool
+	used            bool
+	callsiteChecked bool
+	callsite        string
 }
 
 // Ctx is passed synchronously during UI scope execution.
@@ -388,20 +389,21 @@ func (v *Root) registerDrivenChan(ch rt.ChannelID, sc scopeID, curVal float32, a
 			e.lastVal = curVal
 			e.wasActive = active
 			e.used = true
-			needCallsite := v.dev != nil && e.callsite == ""
+			needCallsite := !e.callsiteChecked && v.devActive()
 			v.drivenMu.Unlock()
 			if needCallsite {
 				loc := captureCallerLoc(3)
-				if loc != "" {
-					v.drivenMu.Lock()
-					for j := range v.drivenChans {
-						if v.drivenChans[j].ch == ch && v.drivenChans[j].scope == sc && v.drivenChans[j].callsite == "" {
+				v.drivenMu.Lock()
+				for j := range v.drivenChans {
+					if v.drivenChans[j].ch == ch && v.drivenChans[j].scope == sc {
+						v.drivenChans[j].callsiteChecked = true
+						if v.drivenChans[j].callsite == "" {
 							v.drivenChans[j].callsite = loc
-							break
 						}
+						break
 					}
-					v.drivenMu.Unlock()
 				}
+				v.drivenMu.Unlock()
 			}
 			return
 		}
@@ -409,8 +411,10 @@ func (v *Root) registerDrivenChan(ch rt.ChannelID, sc scopeID, curVal float32, a
 	v.drivenMu.Unlock()
 
 	var loc string
-	if v.dev != nil {
+	checked := false
+	if v.devActive() {
 		loc = captureCallerLoc(3)
+		checked = true
 	}
 	v.drivenMu.Lock()
 	for i := range v.drivenChans {
@@ -418,20 +422,24 @@ func (v *Root) registerDrivenChan(ch rt.ChannelID, sc scopeID, curVal float32, a
 			v.drivenChans[i].lastVal = curVal
 			v.drivenChans[i].wasActive = active
 			v.drivenChans[i].used = true
-			if v.drivenChans[i].callsite == "" {
-				v.drivenChans[i].callsite = loc
+			if checked {
+				v.drivenChans[i].callsiteChecked = true
+				if v.drivenChans[i].callsite == "" {
+					v.drivenChans[i].callsite = loc
+				}
 			}
 			v.drivenMu.Unlock()
 			return
 		}
 	}
 	v.drivenChans = append(v.drivenChans, drivenChanEntry{
-		ch:        ch,
-		scope:     sc,
-		lastVal:   curVal,
-		wasActive: active,
-		used:      true,
-		callsite:  loc,
+		ch:              ch,
+		scope:           sc,
+		lastVal:         curVal,
+		wasActive:       active,
+		used:            true,
+		callsiteChecked: checked,
+		callsite:        loc,
 	})
 	v.drivenMu.Unlock()
 }
@@ -1217,12 +1225,7 @@ func (v *Root) adjustZOrderParent(parent NodeID, inc bool) {
 	}
 }
 func (v *Root) resolvePendingFocusAndScroll() {
-	if v.pendingFocus.pending && v.pendingFocus.ref != nil {
-		if id := v.pendingFocus.ref.nodeID(); id != 0 && v.isNodeFocusable(id) {
-			v.setFocusedNode(id, v.pendingFocus.opts, !v.pendingFocus.opts.Quiet)
-		}
-		v.pendingFocus.pending = false
-	}
+	v.flushPendingFocus()
 	for _, ps := range v.pendingScrolls {
 		if ps.ref != nil {
 			if id := ps.ref.nodeID(); id != 0 {

@@ -290,9 +290,9 @@ func (v *Root) resolveMaterialEffects(id NodeID, hdr *nodeHeader) (mat Material,
 	return
 }
 
-func (v *Root) emitMaterialGlassLayer(id NodeID, vis *visualFacet, rect geom.RectF, m Material, zOrder int32, opacity float32, hasClip bool, clip geom.RectF) {
+func (v *Root) emitMaterialGlassLayer(id NodeID, vis *visualFacet, rect geom.RectF, m Material, zOrder int32, opacity float32, hasClip bool, clip geom.RectF) (uint32, bool) {
 	if m.Kind != MaterialKindNativeGlass || rect.W <= 0 || rect.H <= 0 {
-		return
+		return 0, false
 	}
 	matID := scene.CompositorMaterialGlassRegular
 	if m.Clarity() == GlassClarityClear {
@@ -311,7 +311,7 @@ func (v *Root) emitMaterialGlassLayer(id NodeID, vis *visualFacet, rect geom.Rec
 		flags |= scene.CompositorFlagClipped
 		clipRect = clip
 	}
-	v.enc.AddCompositorLayer(scene.CompositorLayer{
+	idx := v.enc.AddCompositorLayer(scene.CompositorLayer{
 		ID:         uint32(id),
 		Kind:       scene.CompositorVibrancy,
 		Flags:      flags,
@@ -322,6 +322,7 @@ func (v *Root) emitMaterialGlassLayer(id NodeID, vis *visualFacet, rect geom.Rec
 		Rect:       rect,
 		Clip:       clipRect,
 	})
+	return idx, true
 }
 
 func (v *Root) emitShaderItem(
@@ -329,6 +330,7 @@ func (v *Root) emitShaderItem(
 	rect geom.RectF,
 	shader gpu.MaterialHandle,
 	tint [4]float32,
+	allowZeroTint bool,
 	radii [4]float32,
 	cornerFlags scene.ItemFlags,
 	backdropBlur float32,
@@ -337,7 +339,7 @@ func (v *Root) emitShaderItem(
 	uniforms [3][4]float32,
 	uniformChannels [3][4]Channel,
 ) rt.ItemHandle {
-	if enc == nil || !shader.Valid() || rect.W <= 0 || rect.H <= 0 || tint[3] <= 0 {
+	if enc == nil || !shader.Valid() || rect.W <= 0 || rect.H <= 0 || (!allowZeroTint && tint[3] <= 0) {
 		return rt.ItemHandle{}
 	}
 	var resolved [12]rt.ChannelID
@@ -427,13 +429,21 @@ func (v *Root) emitMaterialShader(id NodeID, hdr *nodeHeader, vis *visualFacet, 
 	if !shader.Valid() {
 		return
 	}
+	hasDynTint := m.Tint.exprHandle() != 0
 	tint := [4]float32{1, 1, 1, 1}
-	if !m.Tint.IsZero() {
+	if !m.Tint.IsZero() || hasDynTint {
 		tint = m.Tint.Premul()
 	}
 	cornerFlags := v.cornerStyleFlagsFor(hdr.CornerStyle, vis.Radii, false)
-	it := v.emitShaderItem(v.enc, rect, shader, tint, vis.Radii, cornerFlags, m.BackdropBlur, m.Tex, m.FilterNearest(), m.Uniforms, m.UniformChannels)
-	if devOn && it.Gen != 0 {
-		v.enc.TagDevItem(it.Slot, uint64(id))
+	it := v.emitShaderItem(v.enc, rect, shader, tint, hasDynTint, vis.Radii, cornerFlags, m.BackdropBlur, m.Tex, m.FilterNearest(), m.Uniforms, m.UniformChannels)
+	if it.Gen != 0 {
+		if hasDynTint {
+			if ch, fromC, toC, mixOklab, okCh := v.resolveColorChannelSpace(m.Tint, &v.ctx); okCh {
+				v.enc.BindChannel(rt.ChannelBind{TargetKind: rt.TargetParamColor, Channel: ch, ItemSlot: it.Slot, FromColor: fromC, ToColor: toC, MixOklab: mixOklab, Bounds: rect})
+			}
+		}
+		if devOn {
+			v.enc.TagDevItem(it.Slot, uint64(id))
+		}
 	}
 }

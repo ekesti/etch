@@ -25,6 +25,7 @@ type pendingFocusReq struct {
 	key     NodeKey
 	ref     *Ref
 	opts    FocusOpts
+	blur    bool
 	pending bool
 }
 
@@ -382,9 +383,15 @@ func (c *Ctx) Blur() {
 	}
 }
 func (v *Root) Blur() {
-	if v != nil && !v.detached.Load() {
-		v.setFocusedNode(0, FocusOpts{Quiet: true, PreventScroll: true}, false)
+	if v == nil || v.detached.Load() {
+		return
 	}
+	if len(v.ctx.buildFrames) > 0 {
+		v.pendingFocus = pendingFocusReq{blur: true, pending: true}
+		v.markLayoutDirty()
+		return
+	}
+	v.setFocusedNode(0, FocusOpts{Quiet: true, PreventScroll: true}, false)
 }
 func (v *Root) FocusedKey() (NodeKey, bool) {
 	v.recordGlobalFocusRead()
@@ -408,8 +415,18 @@ func (v *Root) flushPendingFocus() {
 	}
 	req := v.pendingFocus
 	v.pendingFocus = pendingFocusReq{}
+	if req.blur {
+		if req.ref != nil {
+			if id := req.ref.nodeID(); id != 0 && v.focusedID() == id {
+				v.setFocusedNode(0, FocusOpts{Quiet: true, PreventScroll: true}, false)
+			}
+			return
+		}
+		v.setFocusedNode(0, FocusOpts{Quiet: true, PreventScroll: true}, false)
+		return
+	}
 	if req.ref != nil {
-		if id := req.ref.nodeID(); id != 0 {
+		if id := req.ref.nodeID(); id != 0 && v.isNodeFocusable(id) {
 			v.setFocusedNode(id, req.opts, !req.opts.Quiet)
 		}
 		return

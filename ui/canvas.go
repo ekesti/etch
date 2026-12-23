@@ -299,15 +299,25 @@ func (c *Canvas) DrawShader(dst geom.RectF, shader gpu.ShaderSource, opts ...Sha
 	if !mat.Valid() {
 		return
 	}
+	hasDynTint := o.Tint.exprHandle() != 0
 	tint := [4]float32{c.curOp, c.curOp, c.curOp, c.curOp}
-	if !o.Tint.IsZero() {
+	if !o.Tint.IsZero() || hasDynTint {
 		tint = c.premulColor(o.Tint)
 	}
 	radii := o.Radii
 	if o.Radius > 0 {
 		radii = [4]float32{o.Radius, o.Radius, o.Radius, o.Radius}
 	}
-	c.v.emitShaderItem(c.enc, dst, mat, tint, radii, 0, max(o.BackdropBlur, 0), [4]gpu.TextureHandle{o.Tex0, o.Tex1, o.Tex2, o.Tex3}, o.FilterNearest, o.Uniforms, o.UniformChannels)
+	it := c.v.emitShaderItem(c.enc, dst, mat, tint, hasDynTint, radii, 0, max(o.BackdropBlur, 0), [4]gpu.TextureHandle{o.Tex0, o.Tex1, o.Tex2, o.Tex3}, o.FilterNearest, o.Uniforms, o.UniformChannels)
+	if hasDynTint && it.Gen != 0 {
+		if ch, fromC, toC, mixOklab, okCh := c.v.resolveColorChannelSpace(o.Tint, &c.v.ctx); okCh {
+			if c.curOp < 1 {
+				fromC = scalePremulRGBA(fromC, c.curOp)
+				toC = scalePremulRGBA(toC, c.curOp)
+			}
+			c.enc.BindChannel(rt.ChannelBind{TargetKind: rt.TargetParamColor, Channel: ch, ItemSlot: it.Slot, FromColor: fromC, ToColor: toC, MixOklab: mixOklab, Bounds: dst})
+		}
+	}
 }
 func (c *Canvas) premulColor(col Color) [4]float32 {
 	p := col.Premul()
@@ -354,15 +364,15 @@ func (c *Canvas) Shadow(r geom.RectF, radii [4]float32, sh Shadow) {
 	if col[3] <= 0 {
 		return
 	}
-	maxRad := max(max(radii[0], radii[1]), max(radii[2], radii[3]))
+	extra0, rFl := rt.PackRadii4(radii)
 	pad := float32(math.Ceil(float64(max(sh.Spread, 0) + max(sh.Blur, 0)*2.5)))
 	sx, sy := float32(r.X)+sh.OffsetX, float32(r.Y)+sh.OffsetY
-	var fl scene.ItemFlags
+	fl := rFl
 	if sh.Inset {
-		fl = scene.FlagInsetShadow
+		fl |= scene.FlagInsetShadow
 	}
 	c.enc.EmitItem(scene.KindShadow, 0, 0, scene.PackXFFlags(c.enc.CurrentTransform(), fl),
-		[4]float32{sx, sy, float32(r.W), float32(r.H)}, col, [4]float32{sh.Blur, sh.Spread, maxRad, 0}, 0,
+		[4]float32{sx, sy, float32(r.W), float32(r.H)}, col, [4]float32{sh.Blur, sh.Spread, extra0, 0}, extra0,
 		[4]float32{sx - pad, sy - pad, sx + float32(r.W) + pad, sy + float32(r.H) + pad}, scene.BucketUnified)
 }
 func (c *Canvas) Line(p0, p1 [2]float32, width float32, col Color) {
@@ -506,6 +516,14 @@ func (c *Canvas) DrawTextColored(x, y float32, layout *text.Layout, defaultCol C
 		}
 	}
 
+	flushRun := func() {
+		if len(buf) > 0 {
+			c.enc.EmitGlyphRun(buf, x, y, runCol, 0, scene.BucketUnified)
+			buf = buf[:0]
+		}
+		c.v.flushGlyphCurveCmdsAt(x, y, runCol)
+	}
+
 	textbridge.Lock(c.v.textSys)
 	for li := range layout.Lines {
 		line := &layout.Lines[li]
@@ -528,16 +546,16 @@ func (c *Canvas) DrawTextColored(x, y float32, layout *text.Layout, defaultCol C
 			if !hasRun {
 				runCol, runShade, hasRun = prem, textShadeForColor(prem), true
 			} else if prem != runCol {
-				if len(buf) > 0 {
-					c.enc.EmitGlyphRun(buf, x, y, runCol, 0, scene.BucketUnified)
-					buf = buf[:0]
+				if len(buf) > 0 || len(c.v.glyphCurveCmds) > 0 {
+					textbridge.Unlock(c.v.textSys)
+					flushRun()
+					textbridge.Lock(c.v.textSys)
 				}
-				c.v.flushGlyphCurveCmds(runCol)
 				runCol, runShade = prem, textShadeForColor(prem)
 			}
 			if vectorMode {
 				if segs := c.v.cachedGlyphPath(g.Font, g.ID); len(segs) > 0 {
-					c.v.appendGlyphOutlineCmds(segs, x+g.X, y+line.GlyphY(g))
+					c.v.appendGlyphOutlineCmds(segs, g.X, line.GlyphY(g))
 					continue
 				}
 			}
@@ -545,11 +563,10 @@ func (c *Canvas) DrawTextColored(x, y float32, layout *text.Layout, defaultCol C
 		}
 	}
 	textbridge.Unlock(c.v.textSys)
-	c.v.glyphInputScratch = buf
-	if len(buf) > 0 {
-		c.enc.EmitGlyphRun(buf, x, y, runCol, 0, scene.BucketUnified)
+	if len(buf) > 0 || len(c.v.glyphCurveCmds) > 0 {
+		flushRun()
 	}
-	c.v.flushGlyphCurveCmds(runCol)
+	c.v.glyphInputScratch = buf
 	if len(c.layerStk) > 0 && c.enc.ItemCount() > beforeItems && layout.Width > 0 && layout.Height > 0 {
 		c.recordLayerExtra(c.enc.CurrentTransform(), geom.RectF{X: float64(x), Y: float64(y), W: float64(layout.Width), H: float64(layout.Height)})
 	}

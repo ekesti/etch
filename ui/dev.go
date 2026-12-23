@@ -108,6 +108,7 @@ type viewDevState struct {
 	hasOverrides atomic.Bool
 	overrides    map[NodeID]*devNodeOverride
 
+	hasTasks  atomic.Bool
 	tasksMu   sync.Mutex
 	tasks     map[uint64]*devTaskRecord
 	taskOrder []uint64
@@ -130,11 +131,15 @@ func (v *Root) attachDev() {
 	v.attachDevControl()
 }
 
-func (v *Root) devEmitItemNodesActive() bool {
+func (v *Root) devActive() bool {
 	if v == nil || v.dev == nil {
 		return false
 	}
 	return v.dev.enabled.Load() || v.dev.ctlAttached.Load() || ctl.Active() != nil
+}
+
+func (v *Root) devEmitItemNodesActive() bool {
+	return v.devActive()
 }
 
 // Pick returns the topmost alive UI NodeID at surface coordinates (x, y).

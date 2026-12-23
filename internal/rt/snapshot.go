@@ -61,6 +61,7 @@ const (
 	TargetClipSize
 	TargetBorderWidth
 	TargetShaderUniform
+	TargetCompositorOpacity
 )
 
 // ExprOp selects a topological expression operator on ChanExpr slots.
@@ -203,6 +204,7 @@ type AnimNode struct {
 
 	HasLayerOp  bool
 	LayerOpSlot uint32 // Work.LayerOps slot for Opacity
+	CompLayerID uint32 // Work.CompositorLayers matching ID for Opacity (0 = none)
 
 	HasClip         bool
 	ClipSlot        int32   // Work.Clips slot for Size FLIP and Clip Radius

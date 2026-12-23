@@ -51,17 +51,16 @@ type asyncSnapshot[T any] struct {
 }
 
 type asyncSlot[K comparable, T any] struct {
-	task          taskSlot[asyncTaskKey[K]]
-	state         State[asyncSnapshot[T]]
-	reloadGen     State[uint64]
-	reloadCounter atomic.Uint64
-	seq           atomic.Uint64
-	reloadFn      func()
+	task      taskSlot[asyncTaskKey[K]]
+	state     State[asyncSnapshot[T]]
+	reloadGen State[uint64]
+	seq       atomic.Uint64
+	reloadFn  func()
 }
 
 func initAsyncSlot[K comparable, T any](s *asyncSlot[K, T]) {
 	s.reloadFn = func() {
-		s.reloadGen.Set(s.reloadCounter.Add(1))
+		s.reloadGen.Update(func(n uint64) uint64 { return n + 1 })
 	}
 }
 

@@ -119,8 +119,9 @@ var targetKindSlotSpec = [...]bindSlotSpec{
 	TargetTransform2D:   {target: domainTransform},
 	TargetTransform3D:   {target: domainTransform},
 	TargetLayerOpacity:  {target: domainLayerOp},
-	TargetHoverChannel:  {},
-	TargetShaderUniform: {hasItem: true, target: domainParam},
+	TargetHoverChannel:      {},
+	TargetShaderUniform:     {hasItem: true, target: domainParam},
+	TargetCompositorOpacity: {},
 }
 
 func rebaseUint16(base, off uint32) uint16 {

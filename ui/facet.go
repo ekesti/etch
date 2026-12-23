@@ -167,6 +167,8 @@ const (
 )
 
 // Border configures a rounded, per-side, gradient, or styled stroke on a container node.
+// DashPeriod, DashLen, and DashPhase are currently reserved for future custom dash patterns;
+// BorderDashed and BorderDotted currently render using the shader's built-in dash pattern.
 type Border struct {
 	Width      float32
 	Sides      [4]float32 // Top, Right, Bottom, Left overrides when non-zero
@@ -174,9 +176,9 @@ type Border struct {
 	Brush      Brush
 	Style      BorderStyle
 	Position   BorderPosition
-	DashPeriod float32
-	DashLen    float32
-	DashPhase  float32
+	DashPeriod float32 // reserved; shader currently uses built-in dash period
+	DashLen    float32 // reserved; shader currently uses built-in dash length
+	DashPhase  float32 // reserved; shader currently uses built-in dash phase
 }
 
 // Stroke constructs a solid Border with uniform width in DIPs and col.
@@ -618,10 +620,11 @@ func (s Visual) hasTransform() bool {
 
 // Interactive configures zero-idle-cost L1 transient leases for Hover, Press,
 // and FocusVisible states across Bg, Fg, Border, Opacity, Scale, and TranslateX/Y.
+// Source is currently reserved; L1 interactive hover tracks pointer hit-test state.
 type Interactive struct {
 	Hover, Press, Focus Visual
 	Spring              SpringSpec
-	Source              HoverSource
+	Source              HoverSource // reserved; L1 hover currently tracks pointer hit-testing
 }
 
 // Merge overlays all fields set in over onto s and returns the combined Style.

@@ -244,6 +244,7 @@ func (v *Root) recordTaskStart(id uint64, meta taskLaunchMeta) {
 		running:     true,
 	}
 	d.tasks[id] = rec
+	d.hasTasks.Store(true)
 	d.taskOrder = append(d.taskOrder, id)
 	if len(d.taskOrder) > 256 {
 		old := d.taskOrder[0]
@@ -254,7 +255,7 @@ func (v *Root) recordTaskStart(id uint64, meta taskLaunchMeta) {
 }
 
 func (v *Root) recordTaskEnd(id uint64, reason string) {
-	if v == nil || v.dev == nil || id == 0 {
+	if v == nil || v.dev == nil || id == 0 || !v.dev.hasTasks.Load() {
 		return
 	}
 	d := v.dev
@@ -299,6 +300,7 @@ func (dv DevRoot) ClearTaskHistory() {
 		}
 	}
 	d.taskOrder = kept
+	d.hasTasks.Store(len(d.tasks) > 0)
 	d.tasksMu.Unlock()
 }
 

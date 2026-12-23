@@ -79,8 +79,10 @@ type ChannelBank struct {
 	animMutItems         []uint32
 	animMutParams        []uint32
 	animMutLayers        []uint32
+	animMutComp          []uint32
 	directMutItems       []uint32
 	directMutParams      []uint32
+	directMutComp        []uint32
 	animLayerBase        map[uint64]animLayerBaseEntry
 	animAncestorBases    []animAncestorLayerBase
 	animAncestorSnap     uint64
@@ -1392,6 +1394,7 @@ func (b *ChannelBank) recordXFKeyBoundsDamage(key uint64, bounds geom.RectF, xfG
 func (b *ChannelBank) applyDirectBinds(meta *SceneMeta, work *scene.GPUScene, grid *DirtyGrid, forceAll, reprojectedLayers bool) (mutated int, damage geom.RectF) {
 	b.directMutItems = b.directMutItems[:0]
 	b.directMutParams = b.directMutParams[:0]
+	b.directMutComp = b.directMutComp[:0]
 	for _, bindIdx := range b.directBinds {
 		if bindIdx >= len(meta.ChannelBinds) {
 			continue
@@ -1620,9 +1623,35 @@ func (b *ChannelBank) applyDirectBinds(meta *SceneMeta, work *scene.GPUScene, gr
 					}
 				}
 			}
+		case TargetCompositorOpacity:
+			if idx := findCompositorLayer(work.CompositorLayers, cb.TargetSlot, uint32(cb.NodeID)); idx >= 0 {
+				opVal := min(max(val, 0), 1)
+				if work.CompositorLayers[idx].Opacity != opVal {
+					work.CompositorLayers[idx].Opacity = opVal
+					mutated++
+					damage = projectSceneDamage(work, grid, damage, cb.ParentXF, cb.Bounds)
+				}
+				if interActive || s.dirty || forceAll {
+					b.directMutComp = append(b.directMutComp, work.CompositorLayers[idx].ID)
+				}
+			}
 		}
 	}
 	return mutated, damage
+}
+
+func findCompositorLayer(layers []scene.CompositorLayer, hint uint32, id uint32) int {
+	if int(hint) < len(layers) && (id == 0 || layers[hint].ID == id) {
+		return int(hint)
+	}
+	if id != 0 {
+		for i := range layers {
+			if layers[i].ID == id {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 func (b *ChannelBank) expandEnclosingLayerBounds(work *scene.GPUScene, itemSlot uint32, xfIdx uint16, localRect geom.RectF, grid *DirtyGrid, damage geom.RectF) (mutated int, outDamage geom.RectF) {

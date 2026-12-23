@@ -215,7 +215,7 @@ func acquireUseSlot(c *Ctx, callerSkip int) (NodeKey, int) {
 	nk := c.consumeSlotKey(1)
 	matchIdx := findUseSlot(ss, nk)
 	if matchIdx >= 0 && ss.uses[matchIdx].used {
-		if c.v.dev != nil {
+		if c.v.devActive() {
 			c.v.emitDevWarning("duplicate_use_key", "warning",
 				fmt.Sprintf("sc=%d:p=%d:k=%d", c.curScope, c.curParent, nk),
 				fmt.Sprintf("duplicate ui.Use key under parent #%d in scope %d — disambiguated to prevent state aliasing", c.curParent, c.curScope),
@@ -243,7 +243,7 @@ func acquireTypedUseSlot[V any](c *Ctx, kindName string) (NodeKey, int, V, bool)
 		if typed, ok := u.val.(V); ok {
 			return nk, matchIdx, typed, true
 		}
-		if c.v.dev != nil {
+		if c.v.devActive() {
 			var zero V
 			c.v.emitDevWarning("hook_type_mismatch", "warning",
 				fmt.Sprintf("sc=%d:k=%d", c.curScope, nk),

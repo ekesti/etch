@@ -372,9 +372,11 @@ type scopeSlot struct {
 	vpScopeIdx      int32 // 1-based index into Root.viewportScopes (0 = absent)
 	scaleScopeIdx   int32 // 1-based index into Root.scaleScopes (0 = absent)
 	readsEnvMask    uint32
-	depth           uint16
-	gen             uint32
-	node            NodeID
+	depth            uint16
+	gen              uint32
+	lastRebuiltFrame uint64
+	lastRebuiltIdx   int
+	node             NodeID
 	parent          scopeID
 	key             NodeKey
 	fn              func(*Ctx)

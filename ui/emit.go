@@ -342,8 +342,12 @@ func (v *Root) emitSnapshot() {
 	var clearCol [4]float32
 	opaque := false
 	if !v.surf.Env().ShowsMaterial && v.vis(v.rootNode).HasBg {
-		clearCol = v.vis(v.rootNode).BgRGBA
-		opaque = clearCol[3] >= 0.999
+		rv := v.vis(v.rootNode)
+		hasDynRootBg := v.hdr(v.rootNode).SparseMask&sparseColorBind != 0 && v.colorBinds[v.rootNode].bg.exprHandle() != 0
+		if (!rv.HasOpacity || rv.Opacity >= 0.999) && rv.Radii == ([4]float32{}) && !hasDynRootBg {
+			clearCol = rv.BgRGBA
+			opaque = clearCol[3] >= 0.999
+		}
 	}
 	accessOn := v.surf.AccessibilityOn()
 	devOn := v.devEmitItemNodesActive()
@@ -373,7 +377,7 @@ func (v *Root) emitSnapshot() {
 		}
 	}
 
-	fullDamage := !v.hasEmittedOnce || v.pendingFullDamage || atlasRepacked || vp != v.lastEmitVP || scale != v.lastEmitScale || clearCol != v.lastEmitClear || accessOn != v.lastEmitAccess
+	fullDamage := !v.hasEmittedOnce || v.pendingFullDamage || atlasRepacked || vp != v.lastEmitVP || scale != v.lastEmitScale || clearCol != v.lastEmitClear || opaque != v.lastEmitOpaque || accessOn != v.lastEmitAccess
 	inPlaceOnly := !fullDamage && !v.orderEmitDirty && !v.nonLeafEmitDirty &&
 		len(v.deletedSegIDs) == 0 && len(v.dirtySegNodes) > 0 &&
 		v.canEmitRetainedSeedsInPlace(scale, accessOn, devOn)
@@ -390,6 +394,7 @@ func (v *Root) emitSnapshot() {
 		txn.Scale = scale
 		txn.ClearColor = clearCol
 		txn.Opaque = opaque
+		txn.HasClearState = true
 		txn.HasExplicitDamage = true
 		txn.FullDamage = fullDamage
 		txn.FullReplace = !inPlaceOnly && (!v.hasEmittedOnce || atlasRepacked)

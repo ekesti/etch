@@ -463,11 +463,18 @@ func (h Node) DragSource(ds DragSource) Node {
 }
 func (h Node) DropTarget(dt DropTarget) Node {
 	if h.ok() {
-		if h.c.v.isExtTarget(h.id) {
-			h.c.v.recordExtOp(h.id, extOp{kind: extOpDropTarget, fn: dt})
+		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpDropTarget, fn: dt})
 		}
-		setNodeSparse(h.c.v, h.id, sparseDropTarget, &h.c.v.dropTargets, dt)
-		h.c.v.hdr(h.id).HitFlags |= uint16(hit.FlagDropTarget)
+		hdr := v.hdr(h.id)
+		reused := v.inScopeBuild && hdr.Flags&nodeFlagReusedBuild != 0
+		prev, had := v.dropTargets[h.id]
+		setNodeSparse(v, h.id, sparseDropTarget, &v.dropTargets, dt)
+		hdr.HitFlags |= uint16(hit.FlagDropTarget)
+		if !reused || !had || !slices.Equal(prev.AcceptFormats, dt.AcceptFormats) {
+			v.markSemanticEmitDirty(h.id)
+		}
 	}
 	return h
 }

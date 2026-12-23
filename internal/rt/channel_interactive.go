@@ -430,7 +430,7 @@ func (b *ChannelBank) hasActiveInteractiveOnDirectBindLocked(meta *SceneMeta, cb
 	if len(b.interactiveLeases) == 0 || meta == nil {
 		return false
 	}
-	if cb.TargetKind != TargetBorderColor && cb.TargetKind != TargetParamColor {
+	if cb.TargetKind != TargetBorderColor && cb.TargetKind != TargetParamColor && cb.TargetKind != TargetCompositorOpacity {
 		return false
 	}
 	for i := range b.interactiveLeases {
@@ -445,6 +445,10 @@ func (b *ChannelBank) hasActiveInteractiveOnDirectBindLocked(meta *SceneMeta, cb
 		icb := &meta.ChannelBinds[il.bindIdx]
 		if cb.TargetKind == TargetBorderColor {
 			if icb.ItemSlot == cb.ItemSlot {
+				return true
+			}
+		} else if cb.TargetKind == TargetCompositorOpacity {
+			if icb.NodeID == cb.NodeID {
 				return true
 			}
 		} else if cb.TargetSlot != 0 {
@@ -472,6 +476,14 @@ func (b *ChannelBank) wasAnimMutLayer(slot uint32) bool {
 	return len(b.animMutLayers) > 0 && slices.Contains(b.animMutLayers, slot)
 }
 
+func (b *ChannelBank) wasDirectMutComp(id uint32) bool {
+	return len(b.directMutComp) > 0 && slices.Contains(b.directMutComp, id)
+}
+
+func (b *ChannelBank) wasAnimMutComp(id uint32) bool {
+	return len(b.animMutComp) > 0 && slices.Contains(b.animMutComp, id)
+}
+
 func (b *ChannelBank) applyInteractiveLeases(meta *SceneMeta, work *scene.GPUScene, grid *DirtyGrid) (mutated int, damage geom.RectF) {
 	if len(b.interactiveLeases) == 0 {
 		return 0, geom.RectF{}
@@ -490,6 +502,8 @@ func (b *ChannelBank) applyInteractiveLeases(meta *SceneMeta, work *scene.GPUSce
 		switch {
 		case cb.TargetKind == TargetLayerOpacity:
 			slot = cb.TargetSlot
+		case cb.TargetKind == TargetCompositorOpacity:
+			slot = uint32(cb.NodeID)
 		case cb.TargetKind == TargetParamColor && cb.TargetSlot != 0:
 			slot = cb.TargetSlot
 			isParam = true
@@ -568,6 +582,86 @@ func (b *ChannelBank) applyInteractiveLeases(meta *SceneMeta, work *scene.GPUSce
 					} else if firstCB != nil {
 						damage = projectSceneDamage(work, grid, damage, firstCB.ParentXF, firstCB.Bounds)
 					}
+				}
+			}
+
+		case TargetCompositorOpacity:
+			directTouched := b.wasDirectMutComp(tk.slot)
+			animTouched := b.wasAnimMutComp(tk.slot)
+			var opVal float32
+			var firstCB *ChannelBind
+			var lastApplied [4]float32
+			allApplied := true
+			anyContrib := false
+
+			for prio := uint8(1); prio <= 3; prio++ {
+				for i := range b.interactiveLeases {
+					il := &b.interactiveLeases[i]
+					if il.targetKind != TargetCompositorOpacity || il.bindIdx < 0 || il.bindIdx >= len(meta.ChannelBinds) {
+						continue
+					}
+					cb := &meta.ChannelBinds[il.bindIdx]
+					if uint32(cb.NodeID) != tk.slot || interactiveBindPriority(TargetCompositorOpacity, il.eventMask) != prio {
+						continue
+					}
+					if il.nodeGen != cb.NodeGen {
+						b.DroppedStaleBinds++
+						continue
+					}
+					if il.eventMask == EventHover && cb.SuppressHover {
+						il.hasApplied = false
+						continue
+					}
+					if !anyContrib {
+						firstCB = cb
+						if directTouched {
+							opVal = 1
+						} else if animTouched {
+							if idx := findCompositorLayer(work.CompositorLayers, cb.TargetSlot, tk.slot); idx >= 0 {
+								opVal = work.CompositorLayers[idx].Opacity
+							} else {
+								opVal = cb.FromScalar[0]
+							}
+						} else {
+							opVal = cb.FromScalar[0]
+						}
+						lastApplied = il.lastColor
+					}
+					if !il.hasApplied {
+						allApplied = false
+					}
+					w := float32(min(max(il.spring.Value(), 0), 1))
+					opVal = opVal + (cb.ToScalar[0]-opVal)*w
+					anyContrib = true
+				}
+			}
+			if !anyContrib || firstCB == nil {
+				continue
+			}
+			idx := findCompositorLayer(work.CompositorLayers, firstCB.TargetSlot, tk.slot)
+			if idx < 0 {
+				continue
+			}
+			if directTouched {
+				opVal = min(max(work.CompositorLayers[idx].Opacity*min(max(opVal, 0), 1), 0), 1)
+			} else {
+				opVal = min(max(opVal, 0), 1)
+			}
+			valVec := [4]float32{opVal}
+			if !allApplied || valVec != lastApplied || directTouched || animTouched {
+				for i := range b.interactiveLeases {
+					il := &b.interactiveLeases[i]
+					if il.targetKind == TargetCompositorOpacity && il.bindIdx >= 0 && il.bindIdx < len(meta.ChannelBinds) {
+						cb := &meta.ChannelBinds[il.bindIdx]
+						if uint32(cb.NodeID) == tk.slot && il.nodeGen == cb.NodeGen && !(il.eventMask == EventHover && cb.SuppressHover) {
+							il.lastColor, il.hasApplied, il.everApplied = valVec, true, true
+						}
+					}
+				}
+				if work.CompositorLayers[idx].Opacity != opVal {
+					work.CompositorLayers[idx].Opacity = opVal
+					mutated++
+					damage = projectSceneDamage(work, grid, damage, firstCB.ParentXF, firstCB.Bounds)
 				}
 			}
 

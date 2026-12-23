@@ -57,7 +57,7 @@ type BorderStyle uint8
 const (
 	BorderSolid BorderStyle = iota
 	BorderDashed
-	BorderDotted
+	BorderDotted // currently rendered with the shader's built-in dashed pattern
 )
 
 // MixSpace selects perceptual Oklab or straight sRGB color interpolation.

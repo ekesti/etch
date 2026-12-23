@@ -473,17 +473,38 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 	itemStartNode := v.enc.ItemCount()
 	// 3. Node own outer chrome (outer drop shadows, Material, Fill, Brush, Border, Hover).
 	v.emitBoxShadows(id, hdr, vis, rect, false)
+	var glassCompLayerID uint32
 	if hasMat {
 		if mat.Kind == MaterialKindShader {
 			v.emitMaterialShader(id, hdr, vis, rect, mat, ws.devOn)
 		} else {
 			if mat.Kind == MaterialKindNativeGlass && v.surf != nil && v.surf.Env().ShowsMaterial && rect.W > 0 && rect.H > 0 {
-				v.emitMaterialGlassLayer(id, vis, rect, mat, effZ, initOpacity, childHasClip, childClip)
+				if compIdx, emitted := v.emitMaterialGlassLayer(id, vis, rect, mat, effZ, initOpacity, childHasClip, childClip); emitted {
+					glassCompLayerID = uint32(id)
+					if !exiting {
+						if hasOpCh {
+							v.enc.BindChannel(rt.ChannelBind{TargetKind: rt.TargetCompositorOpacity, Channel: opCh, TargetSlot: compIdx, NodeID: uint64(id), NodeGen: hdr.Gen, Bounds: rect})
+							if interactiveOpacity {
+								v.bindInteractiveCompositorOpacity(id, hdr.Gen, compIdx, 1, rect, in.interactive)
+							}
+						} else if interactiveOpacity {
+							v.bindInteractiveCompositorOpacity(id, hdr.Gen, compIdx, initOpacity, rect, in.interactive)
+						}
+					}
+				}
 			}
-			if matHasTint && matTint[3] > 0 && rect.W > 0 && rect.H > 0 {
+			hasDynMatTint := mat.Tint.exprHandle() != 0
+			if ((matHasTint && matTint[3] > 0) || hasDynMatTint) && rect.W > 0 && rect.H > 0 {
 				mtItem := v.enc.FillRectBorderFlags(rect, vis.Radii, matTint, 0, [4]float32{}, 0, scene.KindRect, v.cornerStyleFlagsFor(hdr.CornerStyle, vis.Radii, false), scene.BucketUnified)
-				if ws.devOn && mtItem.Gen != 0 {
-					v.enc.TagDevItem(mtItem.Slot, uint64(id))
+				if mtItem.Gen != 0 {
+					if hasDynMatTint {
+						if ch, fromC, toC, mixOklab, okCh := v.resolveColorChannelSpace(mat.Tint, &v.ctx); okCh {
+							v.enc.BindChannel(rt.ChannelBind{TargetKind: rt.TargetParamColor, Channel: ch, ItemSlot: mtItem.Slot, FromColor: fromC, ToColor: toC, MixOklab: mixOklab, Bounds: rect})
+						}
+					}
+					if ws.devOn {
+						v.enc.TagDevItem(mtItem.Slot, uint64(id))
+					}
 				}
 			}
 		}
@@ -951,7 +972,7 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 	} else if hdr.ClipMode != ClipNone && childHasClip && rect.W > 0 && rect.H > 0 {
 		childClip = rectIntersectClip(childClip, rect)
 	}
-	if !noHit && hdr.SparseMask&sparseDropTarget != 0 {
+	if !noHit && hdr.SparseMask&sparseDropTarget != 0 && !v.isNodeDisabled(id) {
 		if dt, ok := v.dropTargets[id]; ok {
 			v.enc.AddDropTarget(uint64(id), hdr.Gen, dt.AcceptFormats)
 		}
@@ -1081,7 +1102,7 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 		}
 		v.emitAnimNode(
 			id, animSpec, vis, box, tr, rect, dmgRect,
-			animXFSlot, animParXF, initOpacity, animHasLayerOp, animLayerOpSlot,
+			animXFSlot, animParXF, initOpacity, animHasLayerOp, animLayerOpSlot, glassCompLayerID,
 			bgItem, finalBorder, textItemStart, textItemEnd, svgParamStart, svgParamCount,
 			animHasClip, animClipSlot, animClipBaseW, animClipBaseH, animClipRadInset,
 		)
@@ -1174,7 +1195,7 @@ func buildLocalTransform2D(tr *transformNodeState, box *layoutBox) (t2, baseT2 s
 func (v *Root) emitAnimNode(
 	id NodeID, spec animNodeSpec, vis *visualFacet, box *layoutBox, tr *transformNodeState,
 	rect, dmgRect geom.RectF, xfSlot, parXF uint16,
-	initOpacity float32, hasLayerOp bool, layerOpSlot uint32,
+	initOpacity float32, hasLayerOp bool, layerOpSlot, compLayerID uint32,
 	bgItem, borderItem rt.ItemHandle, textStart, textEnd uint32, fgParamStart scene.ParamID, fgParamCount uint16,
 	hasClip bool, clipSlot int32, clipBaseW, clipBaseH, clipRadInset float32,
 ) {
@@ -1287,6 +1308,7 @@ func (v *Root) emitAnimNode(
 		OriginY:         oy,
 		HasLayerOp:      hasLayerOp,
 		LayerOpSlot:     layerOpSlot,
+		CompLayerID:     compLayerID,
 		HasClip:         hasClip,
 		ClipSlot:        clipSlot,
 		ClipBaseW:       clipBaseW,
@@ -1397,6 +1419,23 @@ func (v *Root) bindInteractiveOpacity(id NodeID, gen uint32, opSlot uint32, init
 		}
 		v.enc.BindChannel(makeInteractiveBind(rt.ChannelBind{
 			TargetKind: rt.TargetLayerOpacity, TargetSlot: opSlot,
+			NodeID: uint64(id), NodeGen: gen,
+			FromScalar: [4]float32{initOpacity}, ToScalar: [4]float32{clamp01(st.opacity)},
+			Bounds: bounds,
+		}, mask, st, spec.Spring))
+	}
+	emit(rt.EventHover, spec.Hover)
+	emit(rt.EventPress, spec.Press)
+	emit(rt.EventFocusVisible, spec.Focus)
+}
+
+func (v *Root) bindInteractiveCompositorOpacity(id NodeID, gen uint32, compIdx uint32, initOpacity float32, bounds geom.RectF, spec Interactive) {
+	emit := func(mask rt.EventMask, st Visual) {
+		if st.mask&styleOpacity == 0 {
+			return
+		}
+		v.enc.BindChannel(makeInteractiveBind(rt.ChannelBind{
+			TargetKind: rt.TargetCompositorOpacity, TargetSlot: compIdx,
 			NodeID: uint64(id), NodeGen: gen,
 			FromScalar: [4]float32{initOpacity}, ToScalar: [4]float32{clamp01(st.opacity)},
 			Bounds: bounds,

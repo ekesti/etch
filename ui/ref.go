@@ -61,7 +61,7 @@ func (h Node) Ref(r *Ref) Node {
 		v.recordExtOp(h.id, extOp{kind: extOpRef, ref: r})
 	}
 	prevID, _ := unpackRefBound(r.bound.Load())
-	if r.v.Load() == v && r.lastBindSeq == v.frameSeq && prevID != h.id && v.dev != nil {
+	if r.v.Load() == v && r.lastBindSeq == v.frameSeq && prevID != h.id && v.devActive() {
 		v.emitDevWarning("duplicate_ref", "warning",
 			fmt.Sprintf("ref=%p:p=%d:id=%d", r, h.c.curParent, h.id),
 			fmt.Sprintf("ui.Ref bound to multiple nodes in the same build pass (#%d and #%d)", prevID, h.id),
@@ -148,11 +148,19 @@ func (r *Ref) Blur() {
 }
 
 func (r *Ref) blurInline() {
+	v := r.v.Load()
+	if v == nil || v.detached.Load() {
+		return
+	}
+	if len(v.ctx.buildFrames) > 0 {
+		v.pendingFocus = pendingFocusReq{ref: r, blur: true, pending: true}
+		v.markLayoutDirty()
+		return
+	}
 	id := r.nodeID()
 	if id == 0 {
 		return
 	}
-	v := r.v.Load()
 	if v.focusedID() == id {
 		v.Blur()
 	}

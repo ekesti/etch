@@ -707,6 +707,7 @@ func (b *ChannelBank) applyAnimPropsLocked(meta *SceneMeta, work *scene.GPUScene
 	b.animMutItems = b.animMutItems[:0]
 	b.animMutParams = b.animMutParams[:0]
 	b.animMutLayers = b.animMutLayers[:0]
+	b.animMutComp = b.animMutComp[:0]
 	if len(b.animAncestorBases) > 0 {
 		b.prepareAnimAncestorLayersLocked(meta, work)
 	}
@@ -1006,6 +1007,16 @@ func (b *ChannelBank) applyAnimPropsLocked(meta *SceneMeta, work *scene.GPUScene
 				if op.Bounds.W > 0 && op.Bounds.H > 0 {
 					damage = markSceneDamage(grid, damage, op.Bounds)
 				} else {
+					damage = projectSceneDamage(work, grid, damage, an.ParentXF, an.Rect)
+				}
+			}
+		}
+		if hasOpacity && an.CompLayerID != 0 {
+			if idx := findCompositorLayer(work.CompositorLayers, 0, an.CompLayerID); idx >= 0 {
+				if work.CompositorLayers[idx].Opacity != opacity {
+					work.CompositorLayers[idx].Opacity = opacity
+					b.animMutComp = append(b.animMutComp, an.CompLayerID)
+					mutated++
 					damage = projectSceneDamage(work, grid, damage, an.ParentXF, an.Rect)
 				}
 			}

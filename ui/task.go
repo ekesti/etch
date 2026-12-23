@@ -44,7 +44,7 @@ func (t *taskSlot[K]) sync(c *Ctx, key K, fn func(context.Context)) bool {
 		t.taskID = 0
 	}
 	var meta taskLaunchMeta
-	if c.v.dev != nil {
+	if c.v.devActive() {
 		var nodeID NodeID
 		var slotKey uint64
 		if int(c.curScope) < len(c.v.scopes) {

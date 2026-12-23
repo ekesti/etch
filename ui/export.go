@@ -113,8 +113,12 @@ func visualEqual(a, b Visual) bool {
 		a.ty == b.ty &&
 		a.border.Width == b.border.Width &&
 		a.border.Color == b.border.Color &&
+		a.border.Style == b.border.Style &&
 		a.border.Position == b.border.Position &&
 		a.border.Sides == b.border.Sides &&
+		a.border.DashPeriod == b.border.DashPeriod &&
+		a.border.DashLen == b.border.DashLen &&
+		a.border.DashPhase == b.border.DashPhase &&
 		a.outSpring == b.outSpring &&
 		a.hasOutSpring == b.hasOutSpring
 }
