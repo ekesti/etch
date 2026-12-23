@@ -354,7 +354,7 @@ FunctionEnd
 
 func nsisAssociations(cfg *appconfig.Config, exe string) (register, unregister string) {
 	var r, u strings.Builder
-	open := `'"$INSTDIR\` + nsisEscape(exe) + `" "%1"'`
+	open := `"$\"$INSTDIR\` + nsisEscape(exe) + `$\" $\"%1$\""`
 	prefix := strings.Map(func(r rune) rune {
 		if r < 0x80 && (r == '.' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')) {
 			return r

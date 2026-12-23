@@ -199,3 +199,38 @@ func TestChainWaitUntilHostNotifyAndDepthGuard(t *testing.T) {
 		t.Fatalf("expected deep chain recursion guard to fail cleanly: %+v", loopRes)
 	}
 }
+
+func TestPROBE17ChainWaitReportsNonZeroWaitedMS(t *testing.T) {
+	t.Parallel()
+	rec := probe.NewRecorder(false)
+	srv, err := ListenWithOptions("127.0.0.1:0", rec, ServerOptions{DisableGlobals: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	cl, err := Dial(srv.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+
+	spec := ChainSpec{Steps: []ChainStep{{WaitMS: 15}}}
+	raw, _ := json.Marshal(spec)
+	var res ChainResult
+	if err := cl.DoJSON("chain "+string(raw), &res); err != nil {
+		t.Fatalf("chain wait: %v", err)
+	}
+	if !res.OK || len(res.Steps) != 1 {
+		t.Fatalf("unexpected wait chain result: %+v", res)
+	}
+	var payload struct {
+		WaitedMS float64 `json:"waited_ms"`
+	}
+	if err := json.Unmarshal(res.Steps[0].Data, &payload); err != nil {
+		t.Fatalf("unmarshal wait data: %v", err)
+	}
+	if payload.WaitedMS <= 0 {
+		t.Fatalf("expected waited_ms > 0, got %v (step duration_ms=%v)", payload.WaitedMS, res.Steps[0].DurationMS)
+	}
+}

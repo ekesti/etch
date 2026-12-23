@@ -289,22 +289,22 @@ func BuildDebFlat(cfg *appconfig.Config, stageDir, execName, goarch string, inst
 		md5Lines = append(md5Lines, fmt.Sprintf("%x  %s", md5.Sum(b), target))
 	}
 
-	hasIcon := iconPath != ""
+	icons, err := linuxHicolorIcons(iconPath)
+	if err != nil {
+		return "", err
+	}
+	hasIcon := len(icons) > 0
 	desktop := []byte(LinuxDesktopEntry(cfg, "/"+optDir+"/"+execName, slug, hasIcon))
 	desktopTarget := "usr/share/applications/" + slug + ".desktop"
 	addFile(desktopTarget, 0o644, desktop)
 	totalBytes += int64(len(desktop))
 	md5Lines = append(md5Lines, fmt.Sprintf("%x  %s", md5.Sum(desktop), desktopTarget))
 
-	icons, err := linuxHicolorIcons(iconPath)
-	if err != nil {
-		return "", err
-	}
 	for _, ic := range icons {
-		target := ic.dir() + "/" + slug + ".png"
-		addFile(target, 0o644, ic.png)
-		totalBytes += int64(len(ic.png))
-		md5Lines = append(md5Lines, fmt.Sprintf("%x  %s", md5.Sum(ic.png), target))
+		target := ic.targetPath(slug)
+		addFile(target, 0o644, ic.data)
+		totalBytes += int64(len(ic.data))
+		md5Lines = append(md5Lines, fmt.Sprintf("%x  %s", md5.Sum(ic.data), target))
 	}
 
 	dataTarGz, err := buildDebTarGz(func(tw *tar.Writer) error {
@@ -407,12 +407,13 @@ func optEntries(installed []string, execName string) []string {
 }
 
 type hicolorIcon struct {
-	size int
-	png  []byte
+	subDir string // e.g. "256x256/apps" or "scalable/apps"
+	ext    string // ".png" or ".svg"
+	data   []byte
 }
 
-func (i hicolorIcon) dir() string {
-	return fmt.Sprintf("usr/share/icons/hicolor/%dx%d/apps", i.size, i.size)
+func (i hicolorIcon) targetPath(slug string) string {
+	return "usr/share/icons/hicolor/" + i.subDir + "/" + slug + i.ext
 }
 
 func linuxHicolorIcons(iconPath string) ([]hicolorIcon, error) {
@@ -425,6 +426,13 @@ func linuxHicolorIcons(iconPath string) ([]hicolorIcon, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(resIcon.SVG) > 0 {
+		return []hicolorIcon{{
+			subDir: "scalable/apps",
+			ext:    ".svg",
+			data:   resIcon.SVG,
+		}}, nil
 	}
 	if len(resIcon.PNG) == 0 {
 		return nil, nil
@@ -441,7 +449,11 @@ func linuxHicolorIcons(iconPath string) ([]hicolorIcon, error) {
 		if err := png.Encode(&b, dst); err != nil {
 			return nil, err
 		}
-		out = append(out, hicolorIcon{size: px, png: b.Bytes()})
+		out = append(out, hicolorIcon{
+			subDir: fmt.Sprintf("%dx%d/apps", px, px),
+			ext:    ".png",
+			data:   b.Bytes(),
+		})
 	}
 	return out, nil
 }

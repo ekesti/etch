@@ -3,12 +3,14 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"ekesti.dev/etch/cmd/etch/internal/appconfig"
 	"ekesti.dev/etch/cmd/etch/internal/buildcmd"
 	"ekesti.dev/etch/cmd/etch/internal/devcmd"
 	"ekesti.dev/etch/cmd/etch/internal/i18ncmd"
@@ -170,8 +172,8 @@ func newBuildCmd() *cobra.Command {
 	f.StringVar(&opts.ConfigPath, "config", "", "path to etch.json")
 	f.BoolVar(&opts.NoI18n, "no-i18n", false, "skip automatic i18n catalog compilation")
 	f.BoolVar(&opts.NoShaders, "no-shaders", false, "skip automatic *.etch.wgsl AOT shader compilation")
-	f.BoolVar(&opts.SkipSign, "skip-sign", false, "skip automatic codesign on macOS")
-	f.StringVar(&opts.Sign, "sign", "", `macOS signing identity (default macos.signingIdentity, $ETCH_APPLE_SIGN_IDENTITY, or "-" ad-hoc)`)
+	f.BoolVar(&opts.SkipSign, "skip-sign", false, "skip code signing and notarization")
+	f.StringVar(&opts.Sign, "sign", "", `macOS signing identity (default $ETCH_APPLE_SIGN_IDENTITY, macos.signingIdentity, or "-" ad-hoc)`)
 	f.BoolVar(&opts.Notarize, "notarize", false, "notarize macOS .app and .dmg with Apple notary service")
 	f.BoolVar(&opts.SkipNotarize, "skip-notarize", false, "skip notarization even when macos.notarize is set")
 	f.BoolVar(&opts.SkipDMG, "skip-dmg", false, "skip macOS .dmg creation in release mode")
@@ -228,6 +230,17 @@ func newShadersCmd() *cobra.Command {
 			}
 			runOpts := opts
 			runOpts.WorkDir = wd
+			if cfg, cerr := appconfig.Load(wd); cerr == nil && cfg != nil {
+				if strings.TrimSpace(cfg.MacOS.MinVersion) != "" {
+					runOpts.MacOSMinVersion = cfg.MacOS.MinVersion
+				}
+				if root := cfg.Root(); root != "" {
+					runOpts.CacheDir = filepath.Join(root, ".etch", "cache", "shaders")
+				}
+			}
+			if runOpts.CacheDir == "" {
+				runOpts.CacheDir = filepath.Join(wd, ".etch", "cache", "shaders")
+			}
 			if len(args) > 0 {
 				runOpts.WorkDir = args[0]
 			}
@@ -303,7 +316,7 @@ func newSignCmd() *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&opts.Identity, "identity", "", `signing identity (default $ETCH_APPLE_SIGN_IDENTITY or "-" ad-hoc)`)
+	f.StringVar(&opts.Identity, "identity", "", `signing identity (default $ETCH_APPLE_SIGN_IDENTITY, macos.signingIdentity, or "-" ad-hoc)`)
 	f.StringVar(&opts.Entitlements, "entitlements", "", "macOS entitlements plist path")
 	f.BoolVar(&opts.VerifyOnly, "verify", false, "verify existing signature without re-signing")
 	f.BoolVar(&opts.NoVerify, "no-verify", false, "skip strict verification after signing")
@@ -353,11 +366,11 @@ func newPackageCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "package [flags] <bundle-or-exe>",
 		GroupID: "build",
-		Short:   "Package a built bundle into distributables (.dmg, .tar.gz, .deb, .zip)",
+		Short:   "Package a built bundle into distributables (.dmg, .tar.gz, .deb, .rpm, .zip)",
 		Args:    cobra.ExactArgs(1),
 		Example: strings.TrimSpace(`
   $ etch package --checksums dist/darwin-arm64/MyApp.app
-  $ etch package --format tar.gz,deb --arch amd64 dist/linux-amd64/MyApp.AppDir
+  $ etch package --format tar.gz,deb,rpm --arch amd64 dist/linux-amd64/MyApp.AppDir
 `),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			fwd := forwardChangedFlags(cmd, "format", "out", "arch", "volume-name", "sign", "notarize", "checksums", "config")
@@ -366,7 +379,7 @@ func newPackageCmd() *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.String("format", "", "comma-separated formats: dmg, tar.gz, deb, zip")
+	f.String("format", "", "comma-separated formats: dmg, tar.gz, deb, rpm, zip")
 	f.StringP("out", "o", "", "output directory (default artifact parent)")
 	f.String("arch", runtime.GOARCH, "target architecture label (arm64, amd64, universal)")
 	f.String("volume-name", "", "macOS DMG volume name")

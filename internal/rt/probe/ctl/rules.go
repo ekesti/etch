@@ -35,8 +35,6 @@ type activeRule struct {
 	enabled       bool
 	consec        int
 	pendingPost   int
-	pendingFrame  uint64
-	pendingSeq    uint64
 	pendingSum    RuleEventSummary
 	fires         uint64
 	dropped       uint64
@@ -952,8 +950,6 @@ func (e *ruleEngine) onFrame(rec probe.FrameRecord) {
 		sum := frameSummary(rec)
 		if ar.spec.PostFrames > 0 {
 			ar.pendingPost = ar.spec.PostFrames
-			ar.pendingFrame = rec.Frame
-			ar.pendingSeq = rec.Seq
 			ar.pendingSum = sum
 			ar.hasPending.Store(true)
 			ar.hasState.Store(true)

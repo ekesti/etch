@@ -15,6 +15,7 @@ import (
 	"image/png"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -87,15 +88,15 @@ func Run(args []string) int {
 		return 1
 	}
 
-	src := strings.TrimSpace(*inPath)
-	fallbackPNG := strings.TrimSpace(*basePNG)
+	src := cleanPath(strings.TrimSpace(*inPath))
+	fallbackPNG := cleanPath(strings.TrimSpace(*basePNG))
 	macOSIcon := ""
 	if src == "" {
 		if cfg.MacOS.Icon != "" {
-			macOSIcon = cfg.ResolvePath(cfg.MacOS.Icon)
+			macOSIcon = cleanPath(cfg.ResolvePath(cfg.MacOS.Icon))
 		}
 		if cfg.Icon != "" {
-			src = cfg.ResolvePath(cfg.Icon)
+			src = cleanPath(cfg.ResolvePath(cfg.Icon))
 		} else if macOSIcon != "" {
 			src = macOSIcon
 		}
@@ -240,6 +241,8 @@ func Run(args []string) int {
 
 // Resolve resolves and converts configured icons for opts.TargetOS.
 func Resolve(opts ResolveOptions) (*Resolved, error) {
+	opts.Icon = cleanPath(opts.Icon)
+	opts.MacOSIcon = cleanPath(opts.MacOSIcon)
 	if opts.CacheDir == "" {
 		if base, err := os.UserCacheDir(); err == nil && base != "" {
 			opts.CacheDir = filepath.Join(base, "etch", "icons")
@@ -700,7 +703,7 @@ func ResizeSquare(img image.Image, size int) *image.NRGBA {
 				}
 			} else {
 				fx, fy := (float64(x)+0.5)*sx-0.5, (float64(y)+0.5)*sy-0.5
-				x0, y0 := int(fx), int(fy)
+				x0, y0 := int(math.Floor(fx)), int(math.Floor(fy))
 				dx, dy := fx-float64(x0), fy-float64(y0)
 				for _, s := range [4]struct {
 					x, y int
@@ -719,14 +722,22 @@ func ResizeSquare(img image.Image, size int) *image.NRGBA {
 				continue
 			}
 			dst.SetNRGBA(x, y, color.NRGBA{
-				R: uint8(min(int(r/a+0.5), 255)),
-				G: uint8(min(int(g/a+0.5), 255)),
-				B: uint8(min(int(bl/a+0.5), 255)),
-				A: uint8(min(int(a/n+0.5), 255)),
+				R: uint8(max(0, min(int(r/a+0.5), 255))),
+				G: uint8(max(0, min(int(g/a+0.5), 255))),
+				B: uint8(max(0, min(int(bl/a+0.5), 255))),
+				A: uint8(max(0, min(int(a/n+0.5), 255))),
 			})
 		}
 	}
 	return dst
+}
+
+func cleanPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	return filepath.Clean(p)
 }
 
 func firstNonEmpty(vals ...string) string {

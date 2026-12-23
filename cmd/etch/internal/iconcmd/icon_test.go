@@ -157,3 +157,28 @@ func TestCompileAppleIconRejectsInvalidDir(t *testing.T) {
 		t.Fatal("expected error for non-directory .icon path")
 	}
 }
+
+func TestCLI13ResizeSquareUpscaleEdgeClamp(t *testing.T) {
+	t.Parallel()
+	// Dark border (0,0,0,255) next to bright interior (255,255,255,255) triggers negative fx/fy
+	// on upscale; without math.Floor and >=0 clamp, border pixels wrap modulo 256 to bright glitches.
+	src := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	for y := range 8 {
+		for x := range 8 {
+			if x == 0 || y == 0 {
+				src.SetNRGBA(x, y, color.NRGBA{R: 0, G: 0, B: 0, A: 255})
+			} else {
+				src.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+			}
+		}
+	}
+	dst := ResizeSquare(src, 32)
+	corner := dst.NRGBAAt(0, 0)
+	if corner.R != 0 || corner.G != 0 || corner.B != 0 || corner.A != 255 {
+		t.Fatalf("upscaled (0,0) corner glitched to %+v, want {0,0,0,255}", corner)
+	}
+	edge := dst.NRGBAAt(0, 16)
+	if edge.R != 0 || edge.G != 0 || edge.B != 0 || edge.A != 255 {
+		t.Fatalf("upscaled (0,16) edge glitched to %+v, want {0,0,0,255}", edge)
+	}
+}

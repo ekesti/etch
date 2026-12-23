@@ -8,9 +8,12 @@ import (
 
 	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/internal/gfx/gpu"
+	"ekesti.dev/etch/internal/os/content"
+	"ekesti.dev/etch/internal/os/driver"
 	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/rt"
 	"ekesti.dev/etch/internal/uibridge"
+	"ekesti.dev/etch/sys/transfer"
 	"ekesti.dev/etch/ui"
 )
 
@@ -115,18 +118,24 @@ func newOffscreenView(root func(*ui.Ctx), opts OffscreenViewOptions, failOnErr b
 	surf := rt.NewSurface(nil, float32(w), float32(h), scale)
 	env := opts.Env
 	env.Scale = float64(scale)
-	surf.SetEnv(env, input.EnvAll)
-	surf.SetResources(opts.Resources)
 
 	ov := &OffscreenView{surf: surf, renderer: r, ownRenderer: ownRenderer, resources: opts.Resources, opts: opts, width: w, height: h, scale: scale, pxW: pxW, pxH: pxH, initErr: initErr}
 	ov.needsFrame.Store(true)
 
-	surf.SetWakeFunc(func() {
-		ov.needsFrame.Store(true)
-		if ov.opts.OnRequestFrame != nil {
-			ov.opts.OnRequestFrame()
-		}
+	var hostSurf driver.Surface = &offscreenHostSurface{ov: ov}
+	if opts.OnAccessDelta != nil {
+		hostSurf = &offscreenDeltaHostSurface{offscreenHostSurface: offscreenHostSurface{ov: ov}}
+	}
+	surf.AttachConn(&content.Conn{
+		Surface: hostSurf,
+		Host:    hostSurf,
+		Env:     env,
+		Post:    opts.Post,
 	})
+	surf.SetEnv(env, input.EnvAll)
+	surf.SetResources(opts.Resources)
+
+	surf.SetWakeFunc(ov.markNeedsFrame)
 
 	wrappedRoot := root
 	if opts.Resources.Textures != nil && root != nil {
@@ -323,14 +332,96 @@ func (o *OffscreenView) SetAccessibility(enabled bool) {
 	uibridge.DispatchEvent(o.v, input.SurfaceEvent{Kind: kind})
 }
 
+func (o *OffscreenView) markNeedsFrame() {
+	if o == nil || o.surf == nil {
+		return
+	}
+	o.needsFrame.Store(true)
+	if o.opts.OnRequestFrame != nil {
+		o.opts.OnRequestFrame()
+	}
+}
+
+type offscreenHostSurface struct {
+	ov *OffscreenView
+}
+
+func (h *offscreenHostSurface) Caps() driver.HostCaps        { return 0 }
+func (h *offscreenHostSurface) Native() driver.SurfaceNative { return driver.SurfaceNative{} }
+func (h *offscreenHostSurface) Size() (width, height, scale float64) {
+	if h.ov == nil {
+		return 0, 0, 1
+	}
+	return h.ov.width, h.ov.height, float64(h.ov.scale)
+}
+func (h *offscreenHostSurface) RefreshRate() float64               { return 60 }
+func (h *offscreenHostSurface) Occluded() bool                     { return false }
+func (h *offscreenHostSurface) WideGamut() bool                    { return false }
+func (h *offscreenHostSurface) ShowsMaterial() bool                { return false }
+func (h *offscreenHostSurface) RequestFrame(driver.FrameUrgency)   { h.ov.markNeedsFrame() }
+func (h *offscreenHostSurface) FrameNow()                          { h.ov.markNeedsFrame() }
+func (h *offscreenHostSurface) SetFrameRate(float64)               {}
+func (h *offscreenHostSurface) SetResidency(driver.ResidencyTier)  {}
+func (h *offscreenHostSurface) SetBackground(driver.Color)         {}
+func (h *offscreenHostSurface) SetOpaque(bool)                     {}
+func (h *offscreenHostSurface) FirstFrame()                        {}
+func (h *offscreenHostSurface) PresentPixels([]byte, int, int, int) {}
+func (h *offscreenHostSurface) SetCursor(c driver.Cursor) {
+	if h.ov != nil && c != h.ov.cursor {
+		h.ov.cursor = c
+		if h.ov.opts.OnCursor != nil {
+			h.ov.opts.OnCursor(c)
+		}
+	}
+}
+func (h *offscreenHostSurface) SetTextInput(t driver.TextInputState) {
+	if h.ov != nil && h.ov.opts.OnTextInput != nil {
+		h.ov.opts.OnTextInput(t)
+	}
+}
+func (h *offscreenHostSurface) UpdateAccessibility(tree *driver.AccessTree) {
+	if h.ov != nil && h.ov.opts.OnAccessTree != nil {
+		h.ov.opts.OnAccessTree(tree)
+	}
+}
+func (h *offscreenHostSurface) StartDataDrag(driver.DragRequest) {}
+func (h *offscreenHostSurface) CancelDataDrag()                  {}
+func (h *offscreenHostSurface) SetDropFormats([]transfer.Format) {}
+
+type offscreenDeltaHostSurface struct {
+	offscreenHostSurface
+}
+
+func (h *offscreenDeltaHostSurface) ApplyAccessibilityDelta(delta *driver.AccessDelta) {
+	if h.ov == nil {
+		return
+	}
+	if h.ov.opts.OnAccessDelta != nil {
+		h.ov.opts.OnAccessDelta(delta)
+	}
+	if h.ov.opts.OnAccessTree != nil {
+		h.ov.opts.OnAccessTree(h.ov.AccessTree())
+	}
+}
+
 func (o *OffscreenView) Cursor() input.Cursor {
 	if o == nil {
 		return 0
 	}
 	return o.cursor
 }
-func (o *OffscreenView) TextInputState() input.TextInputState { return input.TextInputState{} }
-func (o *OffscreenView) AccessTree() *input.AccessTree        { return nil }
+func (o *OffscreenView) TextInputState() input.TextInputState {
+	if o == nil || o.surf == nil {
+		return input.TextInputState{}
+	}
+	return o.surf.TextInputState()
+}
+func (o *OffscreenView) AccessTree() *input.AccessTree {
+	if o == nil || o.surf == nil {
+		return nil
+	}
+	return o.surf.AccessTree()
+}
 
 // Close detaches the View, destroys the Surface, and destroys an owned offscreen gpu.Renderer cleanly.
 func (o *OffscreenView) Close() {
@@ -340,6 +431,7 @@ func (o *OffscreenView) Close() {
 	o.needsFrame.Store(false)
 	if o.surf != nil {
 		o.surf.SetWakeFunc(nil)
+		o.surf.AttachConn(nil)
 	}
 	if o.v != nil {
 		o.v.Detach()

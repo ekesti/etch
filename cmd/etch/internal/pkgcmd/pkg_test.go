@@ -197,6 +197,96 @@ func TestBuildZipAndChecksums(t *testing.T) {
 	}
 }
 
+func TestGateG15BuildDebAndRPMCoLocatedResources(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	appDir := filepath.Join(dir, "Demo.AppDir")
+	_ = os.MkdirAll(filepath.Join(appDir, "usr", "bin", "assets"), 0o755)
+	_ = os.MkdirAll(filepath.Join(appDir, "usr", "share", "demo"), 0o755)
+	_ = os.WriteFile(filepath.Join(appDir, "usr", "bin", "Demo"), []byte("#!/bin/sh\necho ok\n"), 0o755)
+	_ = os.WriteFile(filepath.Join(appDir, "usr", "bin", "assets", "theme.json"), []byte(`{"v":1}`), 0o644)
+	_ = os.WriteFile(filepath.Join(appDir, "usr", "share", "demo", "legacy.txt"), []byte("legacy"), 0o644)
+	_ = os.WriteFile(filepath.Join(appDir, "Demo.desktop"), []byte("[Desktop Entry]\nName=Demo\nExec=Demo %U\n"), 0o644)
+
+	cfg := &appconfig.Config{
+		Name:    "Demo",
+		Slug:    "demo",
+		Version: "1.0.0",
+		Linux:   appconfig.LinuxConfig{Command: []string{"demo"}},
+	}
+
+	debOut := filepath.Join(dir, "demo.deb")
+	if err := BuildDeb(cfg, appDir, "amd64", debOut); err != nil {
+		t.Fatalf("BuildDeb: %v", err)
+	}
+	rawDeb, _ := os.ReadFile(debOut)
+	members := parseArMembers(t, rawDeb[len("!<arch>\n"):])
+	dataFiles := readTarGzMap(t, members["data.tar.gz"])
+	for _, want := range []string{"opt/demo/Demo", "opt/demo/assets/theme.json", "opt/demo/legacy.txt"} {
+		if _, ok := dataFiles[want]; !ok {
+			t.Fatalf("BuildDeb data.tar.gz missing %q (keys: %v)", want, dataFiles)
+		}
+	}
+	if _, ok := dataFiles["usr/share/demo/legacy.txt"]; ok {
+		t.Fatalf("BuildDeb should place resources in opt/demo/, not usr/share/demo/")
+	}
+
+	rpmOut := filepath.Join(dir, "demo.rpm")
+	if err := BuildRPM(cfg, appDir, "amd64", rpmOut); err != nil {
+		t.Fatalf("BuildRPM: %v", err)
+	}
+	rawRPM, err := os.ReadFile(rpmOut)
+	if err != nil || !bytes.HasPrefix(rawRPM, []byte{0xed, 0xab, 0xee, 0xdb}) {
+		t.Fatalf("BuildRPM produced invalid RPM: err=%v len=%d", err, len(rawRPM))
+	}
+}
+
+func TestCLI14ZipSymlinksAndErrorCleanup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink test requires Unix")
+	}
+	t.Parallel()
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "Demo.app")
+	_ = os.MkdirAll(filepath.Join(srcDir, "Versions", "A"), 0o755)
+	_ = os.WriteFile(filepath.Join(srcDir, "Versions", "A", "lib.txt"), []byte("ok"), 0o644)
+	if err := os.Symlink("A", filepath.Join(srcDir, "Versions", "Current")); err != nil {
+		t.Fatal(err)
+	}
+
+	zipOut := filepath.Join(dir, "demo.zip")
+	if err := BuildZip(srcDir, zipOut); err != nil {
+		t.Fatalf("BuildZip with dir symlink failed: %v", err)
+	}
+	zr, err := zip.OpenReader(zipOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	foundLink := false
+	for _, f := range zr.File {
+		if f.Name == "Demo.app/Versions/Current" && f.Mode()&os.ModeSymlink != 0 {
+			rc, _ := f.Open()
+			b, _ := io.ReadAll(rc)
+			rc.Close()
+			if string(b) == "A" {
+				foundLink = true
+			}
+		}
+	}
+	if !foundLink {
+		t.Fatal("expected BuildZip to preserve directory symlink target 'A'")
+	}
+
+	badOut := filepath.Join(dir, "bad.zip")
+	if err := BuildZip(filepath.Join(dir, "does-not-exist"), badOut); err == nil {
+		t.Fatal("expected BuildZip error for missing source")
+	}
+	if _, err := os.Stat(badOut); !os.IsNotExist(err) {
+		t.Fatalf("expected partial zip %s to be removed on error", badOut)
+	}
+}
+
 func TestBuildLiveDMGOnDarwin(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("DMG creation requires macOS")

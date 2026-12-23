@@ -342,3 +342,72 @@ func TestPROBE07OffscreenViewLifecycleNeedsFrameResizeAndClose(t *testing.T) {
 	ovClose.Close()
 	_ = time.Millisecond
 }
+
+func TestPROBE17OffscreenViewHostCallbacksAndNilSafeGetters(t *testing.T) {
+	t.Parallel()
+	var posted atomic.Int32
+	var gotTI atomic.Bool
+	var gotDelta atomic.Int32
+	var gotTree atomic.Int32
+
+	ov := NewOffscreenView(func(c *ui.Ctx) {
+		ui.Box(c).W(ui.Px(120)).H(ui.Px(40)).Access(ui.Access{Role: input.RoleButton, Label: "Submit"})
+	}, OffscreenViewOptions{
+		Backend: "software",
+		Width:   120,
+		Height:  40,
+		Scale:   1,
+		Post: func(fn func()) {
+			posted.Add(1)
+			fn()
+		},
+		OnTextInput: func(st input.TextInputState) {
+			if st.Active {
+				gotTI.Store(true)
+			}
+		},
+		OnAccessDelta: func(d *input.AccessDelta) {
+			if d != nil {
+				gotDelta.Add(1)
+			}
+		},
+		OnAccessTree: func(tr *input.AccessTree) {
+			if tr != nil {
+				gotTree.Add(1)
+			}
+		},
+	})
+	defer ov.Close()
+
+	// Post callback is wired through Surface.Post.
+	var ran bool
+	ov.Surface().Post(func() { ran = true })
+	if !ran || posted.Load() != 1 {
+		t.Fatalf("expected OffscreenViewOptions.Post to run, ran=%v posted=%d", ran, posted.Load())
+	}
+
+	// OnTextInput and TextInputState() reflect Surface.SetTextInput.
+	ov.Surface().SetTextInput(input.TextInputState{Active: true})
+	if !gotTI.Load() || !ov.TextInputState().Active {
+		t.Fatalf("expected OnTextInput and TextInputState active, gotTI=%v state=%+v", gotTI.Load(), ov.TextInputState())
+	}
+
+	// Accessibility callbacks and AccessTree() work when enabled.
+	ov.SetAccessibility(true)
+	ov.Render()
+	if tr := ov.AccessTree(); tr == nil || len(tr.Nodes) == 0 {
+		t.Fatalf("expected non-empty AccessTree, got %+v", tr)
+	}
+	if gotDelta.Load() == 0 || gotTree.Load() == 0 {
+		t.Fatalf("expected OnAccessDelta and OnAccessTree callbacks, delta=%d tree=%d", gotDelta.Load(), gotTree.Load())
+	}
+
+	// Nil-safe after Close().
+	ov.Close()
+	if st := ov.TextInputState(); st.Active {
+		t.Fatalf("expected zero TextInputState after Close, got %+v", st)
+	}
+	if tr := ov.AccessTree(); tr != nil {
+		t.Fatalf("expected nil AccessTree after Close, got %+v", tr)
+	}
+}

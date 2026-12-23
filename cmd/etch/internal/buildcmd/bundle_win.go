@@ -40,16 +40,27 @@ type winResGroup struct {
 	items  []winResLeaf
 }
 
-func writeWindowsSyso(pkgDir, targetArch, name, displayName, bundleID, version, copyright string, icoBytes []byte) (string, error) {
-	// Clean up stale temporary Etch .syso files from interrupted builds.
-	if stale, err := filepath.Glob(filepath.Join(pkgDir, "rsrc_etch_*_windows_*.syso")); err == nil {
+func writeWindowsSyso(pkgDir, targetArch, name, displayName, bundleID, version, copyright string, icoBytes []byte) (func(), error) {
+	if targetArch == "" {
+		targetArch = "amd64"
+	}
+	unlock, err := lockWindowsSyso(pkgDir, targetArch)
+	if err != nil {
+		return nil, err
+	}
+	cleanupOnErr := func() { unlock() }
+
+	// Clean up stale temporary Etch .syso files for this architecture only so
+	// concurrent multi-arch builds against the same pkgDir never delete each other's files.
+	if stale, err := filepath.Glob(filepath.Join(pkgDir, fmt.Sprintf("rsrc_etch_*_windows_%s.syso", targetArch))); err == nil {
 		for _, p := range stale {
 			_ = os.Remove(p)
 		}
 	}
 	machine, relocType, err := coffTargetForArch(targetArch)
 	if err != nil {
-		return "", err
+		cleanupOnErr()
+		return nil, err
 	}
 	if bundleID == "" {
 		bundleID = "com.ekesti.etch.app"
@@ -65,7 +76,8 @@ func writeWindowsSyso(pkgDir, targetArch, name, displayName, bundleID, version, 
 	if len(icoBytes) > 0 {
 		icons, groupData, ierr := parseICOForResources(icoBytes)
 		if ierr != nil {
-			return "", fmt.Errorf("parse windows icon: %w", ierr)
+			cleanupOnErr()
+			return nil, fmt.Errorf("parse windows icon: %w", ierr)
 		}
 		if len(icons) > 0 {
 			groups = append(groups, winResGroup{typeID: rtIcon, items: icons})
@@ -98,20 +110,26 @@ func writeWindowsSyso(pkgDir, targetArch, name, displayName, bundleID, version, 
 	coffBytes := buildCOFFRsrc(machine, relocType, groups)
 	f, err := os.CreateTemp(pkgDir, fmt.Sprintf("rsrc_etch_*_windows_%s.syso", targetArch))
 	if err != nil {
-		return "", err
+		cleanupOnErr()
+		return nil, err
 	}
 	sysoPath := f.Name()
 	_, writeErr := f.Write(coffBytes)
 	closeErr := f.Close()
 	if writeErr != nil {
 		_ = os.Remove(sysoPath)
-		return "", writeErr
+		cleanupOnErr()
+		return nil, writeErr
 	}
 	if closeErr != nil {
 		_ = os.Remove(sysoPath)
-		return "", closeErr
+		cleanupOnErr()
+		return nil, closeErr
 	}
-	return sysoPath, nil
+	return func() {
+		_ = os.Remove(sysoPath)
+		unlock()
+	}, nil
 }
 
 func coffTargetForArch(arch string) (machine uint16, relocType uint16, err error) {

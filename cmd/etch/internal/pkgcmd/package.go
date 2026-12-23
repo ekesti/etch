@@ -15,9 +15,9 @@ import (
 // Run executes `etch package`.
 func Run(args []string) int {
 	fs := flag.NewFlagSet("package", flag.ContinueOnError)
-	formats := fs.String("format", "", "comma-separated formats: dmg, tar.gz, deb, zip (default inferred from artifact)")
+	formats := fs.String("format", "", "comma-separated formats: dmg, tar.gz, deb, rpm, zip (default inferred from artifact)")
 	outDir := fs.String("out", "", "output directory (default artifact parent directory)")
-	arch := fs.String("arch", runtime.GOARCH, "target architecture label for filenames/deb (e.g. arm64, amd64, universal)")
+	arch := fs.String("arch", runtime.GOARCH, "target architecture label for filenames/deb/rpm (e.g. arm64, amd64, universal)")
 	volName := fs.String("volume-name", "", "macOS DMG volume name (default from etch.json or app name)")
 	signID := fs.String("sign", "", "signing identity for output package (macOS Developer ID)")
 	notarize := fs.Bool("notarize", false, "notarize .app (before DMG) and resulting .dmg")
@@ -30,7 +30,12 @@ func Run(args []string) int {
 		fmt.Fprintln(os.Stderr, "etch package: missing artifact path (usage: etch package [flags] <bundle-or-exe>)")
 		return 2
 	}
-	artifact := fs.Arg(0)
+	artifact := strings.TrimSpace(fs.Arg(0))
+	if artifact == "" {
+		fmt.Fprintln(os.Stderr, "etch package: artifact path must not be empty")
+		return 2
+	}
+	artifact = filepath.Clean(artifact)
 
 	var cfg *appconfig.Config
 	var err error
@@ -66,13 +71,19 @@ func Run(args []string) int {
 			if archLabel == "universal" || archLabel == "" {
 				dmgName = fmt.Sprintf("%s-%s.dmg", slug, ver)
 			}
+			notaryOpts := signcmd.NotarizeOptions{}
+			if cfg.MacOS.Notarize != nil {
+				notaryOpts.KeychainProfile = cfg.MacOS.Notarize.KeychainProfile
+				notaryOpts.Keychain = cfg.MacOS.Notarize.Keychain
+			}
+			effSignID := firstNonEmpty(*signID, os.Getenv("ETCH_APPLE_SIGN_IDENTITY"), cfg.MacOS.SigningIdentity)
 			out, err := BuildDMG(DMGOptions{
 				AppPath:      artifact,
 				OutPath:      filepath.Join(destDir, dmgName),
 				VolumeName:   firstNonEmpty(*volName, cfg.MacOS.DMGTitle, cfg.Name),
-				SignIdentity: strings.TrimSpace(*signID),
-				Notarize:     *notarize,
-				NotaryOpts:   signcmd.NotarizeOptions{},
+				SignIdentity: effSignID,
+				Notarize:     *notarize || cfg.MacOS.Notarize != nil,
+				NotaryOpts:   notaryOpts,
 			})
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "etch package (dmg): %v\n", err)
@@ -95,6 +106,19 @@ func Run(args []string) int {
 				return 1
 			}
 			outputs = append(outputs, out)
+		case "rpm":
+			rpmArchName, ok := RPMArch(archLabel)
+			if !ok {
+				fmt.Fprintf(os.Stderr, "etch package (rpm): unsupported RPM architecture %q\n", archLabel)
+				return 1
+			}
+			rpmName := fmt.Sprintf("%s-%s-%s.%s.rpm", slug, RPMVersion(ver), rpmRelease, rpmArchName)
+			out := filepath.Join(destDir, rpmName)
+			if err := BuildRPM(cfg, artifact, archLabel, out); err != nil {
+				fmt.Fprintf(os.Stderr, "etch package (rpm): %v\n", err)
+				return 1
+			}
+			outputs = append(outputs, out)
 		case "zip":
 			zipName := fmt.Sprintf("%s-%s-%s.zip", slug, ver, archLabel)
 			out := filepath.Join(destDir, zipName)
@@ -104,7 +128,7 @@ func Run(args []string) int {
 			}
 			outputs = append(outputs, out)
 		default:
-			fmt.Fprintf(os.Stderr, "etch package: unsupported format %q (supported: dmg, tar.gz, deb, zip)\n", f)
+			fmt.Fprintf(os.Stderr, "etch package: unsupported format %q (supported: dmg, tar.gz, deb, rpm, zip)\n", f)
 			return 2
 		}
 	}

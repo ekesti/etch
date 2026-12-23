@@ -23,6 +23,14 @@ func TestBuildCodesignArgs(t *testing.T) {
 			t.Fatalf("Developer ID args missing %q: %v", want, devID)
 		}
 	}
+	// CLI-10: .dmg/.pkg Developer ID signing must omit --options runtime & --entitlements while keeping --timestamp.
+	dmgArgs := buildCodesignArgsForArtifact("/tmp/Demo.dmg", "Developer ID Application: Test (TEAM)", "", false, false)
+	if slices.Contains(dmgArgs, "--options") || slices.Contains(dmgArgs, "runtime") || slices.Contains(dmgArgs, "--entitlements") {
+		t.Fatalf("DMG codesign args must not contain runtime or entitlements: %v", dmgArgs)
+	}
+	if !slices.Contains(dmgArgs, "--timestamp") {
+		t.Fatalf("DMG Developer ID codesign args must retain --timestamp: %v", dmgArgs)
+	}
 }
 
 func TestNotaryAuthMaterializationAndPrecedence(t *testing.T) {
@@ -79,6 +87,24 @@ func TestParseNotaryResult(t *testing.T) {
 	res, ok := parseNotaryResult(raw)
 	if !ok || res.ID != "abc-123" || res.Status != "Accepted" {
 		t.Fatalf("unexpected parsed result: %+v ok=%v", res, ok)
+	}
+
+	// CLI-09: nested JSON object and trailing stderr text must still parse id/status cleanly.
+	nested := []byte("Progress...\n{\"id\":\"def-456\",\"status\":\"Invalid\",\"message\":\"Failed\",\"meta\":{\"code\":42}}\nwarning: trailing text\n")
+	res2, ok := parseNotaryResult(nested)
+	if !ok || res2.ID != "def-456" || res2.Status != "Invalid" {
+		t.Fatalf("nested/trailing parseNotaryResult = %+v ok=%v", res2, ok)
+	}
+
+	// CLI-09: materializePrivateKey must never echo secret material in errors.
+	const secret = "SUPER_SECRET_INVALID_BASE64_TOKEN_!!!"
+	_, cleanup, err := materializePrivateKey(secret)
+	defer cleanup()
+	if err == nil {
+		t.Fatal("expected materializePrivateKey error for invalid base64")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("materializePrivateKey leaked secret into error: %v", err)
 	}
 }
 

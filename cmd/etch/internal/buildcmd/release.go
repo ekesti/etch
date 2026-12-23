@@ -71,11 +71,14 @@ func executeRelease(opts Options, cfg *appconfig.Config, name string, targets []
 	cfg = &cfgCopy
 
 	// Determine macOS signing & notarization configuration upfront.
-	signID := cmp.Or(strings.TrimSpace(opts.Sign), strings.TrimSpace(cfg.MacOS.SigningIdentity), strings.TrimSpace(os.Getenv("ETCH_APPLE_SIGN_IDENTITY")), "-")
-	wantNotarize := (opts.Notarize || cfg.MacOS.Notarize != nil) && !opts.SkipNotarize
+	if opts.SkipSign && opts.Notarize {
+		return nil, fmt.Errorf("--skip-sign cannot be combined with --notarize")
+	}
+	signID := cmp.Or(strings.TrimSpace(opts.Sign), strings.TrimSpace(os.Getenv("ETCH_APPLE_SIGN_IDENTITY")), strings.TrimSpace(cfg.MacOS.SigningIdentity), "-")
+	wantNotarize := (opts.Notarize || cfg.MacOS.Notarize != nil) && !opts.SkipNotarize && !opts.SkipSign
 	hasDarwin := slices.ContainsFunc(targets, func(t targetSpec) bool { return t.goos == "darwin" })
 	if hasDarwin && runtime.GOOS == "darwin" && wantNotarize && signID == "-" && strings.TrimSpace(cfg.MacOS.SignCommand) == "" {
-		return nil, fmt.Errorf("notarization requires a Developer ID signing identity: set macos.signingIdentity, pass --sign, or pass --skip-notarize")
+		return nil, fmt.Errorf("notarization requires a Developer ID signing identity: set $ETCH_APPLE_SIGN_IDENTITY or macos.signingIdentity, pass --sign, or pass --skip-notarize")
 	}
 
 	outRoot := opts.Out
@@ -193,11 +196,15 @@ func buildReleaseTarget(
 			if goarch == "universal" {
 				dmgName = fmt.Sprintf("%s-%s.dmg", cfg.Slug, cfg.Version)
 			}
+			dmgSignID := signID
+			if opts.SkipSign {
+				dmgSignID = ""
+			}
 			dmgOut, err := pkgcmd.BuildDMG(pkgcmd.DMGOptions{
 				AppPath:      builtApp,
 				OutPath:      filepath.Join(stage, dmgName),
 				VolumeName:   cmp.Or(cfg.MacOS.DMGTitle, cfg.Name),
-				SignIdentity: signID,
+				SignIdentity: dmgSignID,
 				Notarize:     wantNotarize,
 				NotaryOpts:   notaryOpts,
 			})
@@ -234,7 +241,7 @@ func buildReleaseTarget(
 		if err := copyResources(resFiles, stage); err != nil {
 			return nil, err
 		}
-		if runtime.GOOS == "windows" && strings.TrimSpace(os.Getenv("ETCH_WINDOWS_CERT")) != "" {
+		if !opts.SkipSign && runtime.GOOS == "windows" && strings.TrimSpace(os.Getenv("ETCH_WINDOWS_CERT")) != "" {
 			if err := signcmd.Sign(signcmd.Options{Artifact: exePath, ConfigPath: opts.ConfigPath}); err != nil {
 				return nil, err
 			}
@@ -255,7 +262,7 @@ func buildReleaseTarget(
 			if setupPath == "" {
 				fmt.Fprintf(os.Stderr, "etch build: warning: skipping Windows installer for %s: makensis not found (install NSIS or pass --skip-installer)\n", target)
 			} else {
-				if runtime.GOOS == "windows" && strings.TrimSpace(os.Getenv("ETCH_WINDOWS_CERT")) != "" {
+				if !opts.SkipSign && runtime.GOOS == "windows" && strings.TrimSpace(os.Getenv("ETCH_WINDOWS_CERT")) != "" {
 					if err := signcmd.Sign(signcmd.Options{Artifact: setupPath, ConfigPath: opts.ConfigPath}); err != nil {
 						return nil, err
 					}
@@ -408,6 +415,7 @@ func runSignCommand(workDir, tmpl, appPath string) error {
 		cmd = exec.Command("/bin/sh", "-c", cmdLine)
 	}
 	cmd.Dir = workDir
+	cmd.Env = append(os.Environ(), "ETCH_SIGN_ARTIFACT="+appPath)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("macos.signCommand failed: %w\n%s", err, strings.TrimSpace(string(out)))
 	}
@@ -446,11 +454,11 @@ func buildWindowsExecutable(opts Options, cfg *appconfig.Config, name, outPath, 
 		displayName = cfg.WindowsDisplayName()
 		copyright = cfg.Copyright
 	}
-	sysoPath, err := writeWindowsSyso(pkgDir, opts.TargetArch, name, displayName, opts.BundleID, opts.Version, copyright, icoBytes)
+	sysoCleanup, err := writeWindowsSyso(pkgDir, opts.TargetArch, name, displayName, opts.BundleID, opts.Version, copyright, icoBytes)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(sysoPath)
+	defer sysoCleanup()
 
 	return runGoBuild(opts.WorkDir, opts.Pkg, outPath, opts.Tags, ldflags, opts.TargetOS, opts.TargetArch)
 }

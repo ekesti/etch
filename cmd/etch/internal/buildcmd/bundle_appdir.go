@@ -1,7 +1,9 @@
 package buildcmd
 
 import (
+	"bytes"
 	"fmt"
+	"image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -20,15 +22,12 @@ func buildLinuxAppDir(opts Options, cfg *appconfig.Config, name, ldflags string)
 		if !filepath.IsAbs(finalDir) {
 			finalDir = filepath.Join(opts.WorkDir, finalDir)
 		}
-		if st, err := os.Stat(finalDir); err == nil && st.IsDir() && !strings.HasSuffix(finalDir, ".AppDir") {
+		st, statErr := os.Stat(finalDir)
+		isDir := opts.outIsDir || (statErr == nil && st.IsDir())
+		if isDir && !strings.HasSuffix(finalDir, ".AppDir") {
 			finalDir = filepath.Join(finalDir, name+".AppDir")
 		} else if !strings.HasSuffix(finalDir, ".AppDir") {
-			// If cfg.HasFile() used Out/<goos>-<goarch>, put <name>.AppDir inside that directory.
-			if cfg != nil && cfg.HasFile() && opts.Out == filepath.Join(cfg.Path(cfg.Out), opts.TargetOS+"-"+opts.TargetArch) {
-				finalDir = filepath.Join(finalDir, name+".AppDir")
-			} else {
-				finalDir += ".AppDir"
-			}
+			finalDir += ".AppDir"
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(finalDir), 0o755); err != nil {
@@ -72,7 +71,15 @@ func buildLinuxAppDir(opts Options, cfg *appconfig.Config, name, ldflags string)
 			iconSubDir = filepath.Join(stageDir, "usr", "share", "icons", "hicolor", "scalable", "apps")
 		case len(resIcon.PNG) > 0:
 			iconExt = ".png"
-			iconBytes = resIcon.PNG
+			img, derr := png.Decode(bytes.NewReader(resIcon.PNG))
+			if derr != nil {
+				return "", fmt.Errorf("decode linux icon %q: %w", opts.Icon, derr)
+			}
+			var pngBuf bytes.Buffer
+			if eerr := png.Encode(&pngBuf, iconcmd.ResizeSquare(img, 256)); eerr != nil {
+				return "", fmt.Errorf("encode linux 256x256 icon %q: %w", opts.Icon, eerr)
+			}
+			iconBytes = pngBuf.Bytes()
 			iconSubDir = filepath.Join(stageDir, "usr", "share", "icons", "hicolor", "256x256", "apps")
 		default:
 			return "", fmt.Errorf("linux AppDir icon %q must be .svg or .png", opts.Icon)
@@ -93,7 +100,15 @@ func buildLinuxAppDir(opts Options, cfg *appconfig.Config, name, ldflags string)
 		if err != nil {
 			return "", err
 		}
-		if err := copyResources(resFiles, filepath.Join(stageDir, "usr", "share", cfg.Slug)); err != nil {
+		for _, r := range resFiles {
+			if filepath.Clean(filepath.FromSlash(r.RelPath)) == name {
+				return "", fmt.Errorf("linux AppDir resource %q collides with executable %q", r.RelPath, name)
+			}
+		}
+		// Co-locate resources alongside usr/bin/<name> so sys/paths.Resources
+		// (which resolves to filepath.Dir(os.Executable()) on Linux) finds them
+		// directly inside .AppDir / AppImage bundles and BuildDeb packages.
+		if err := copyResources(resFiles, usrBin); err != nil {
 			return "", err
 		}
 	}

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"ekesti.dev/etch/cmd/etch/internal/appconfig"
 	"ekesti.dev/etch/cmd/etch/internal/keygencmd"
@@ -136,6 +137,89 @@ func TestResolveSigningKeysEnvErrors(t *testing.T) {
 			t.Fatalf("expected key parse error for inline %q, got %v", badInline, err)
 		}
 	}
+
+	// CLI-09: long malformed inline multi-key (>255 bytes -> ENAMETOOLONG on ReadFile) must not leak secret in error.
+	longSecret := strings.Repeat("SECRETKEYMATERIAL", 20)
+	t.Setenv("ETCH_UPDATER_PRIVATE_KEY", longSecret)
+	if _, err := resolveSigningKeys(cfg, ""); err == nil {
+		t.Fatal("expected error for malformed long inline key")
+	} else if strings.Contains(err.Error(), longSecret) || strings.Contains(err.Error(), "reading ETCH_UPDATER_PRIVATE_KEY") {
+		t.Fatalf("resolveSigningKeys leaked or misclassified long inline key: %v", err)
+	}
+	if _, err := resolveSigningKeys(cfg, longSecret); err == nil {
+		t.Fatal("expected error for malformed --update-key inline key")
+	} else if strings.Contains(err.Error(), longSecret) {
+		t.Fatalf("--update-key leaked secret in error: %v", err)
+	}
+}
+
+func TestCLI10SkipSignAndCLI11TransientHistoryError(t *testing.T) {
+	// Save/restore retry sleep so 500 retries complete immediately.
+	prevWait := updateRetryWait
+	updateRetryWait = func(time.Duration) {}
+	t.Cleanup(func() { updateRetryWait = prevWait })
+
+	k1, err := keygencmd.Generate(keygencmd.Options{OutDir: filepath.Join(t.TempDir(), "k1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	proj := t.TempDir()
+	_ = os.WriteFile(filepath.Join(proj, "go.mod"), []byte("module example.com/cli11\n\ngo 1.24\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(proj, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(proj, "etch.json"), []byte(fmt.Sprintf(`{
+  "name": "Cli11",
+  "slug": "cli11",
+  "id": "com.example.cli11",
+  "version": "1.1.0",
+  "updates": {
+    "publicKey": %q,
+    "feedUrl": %q,
+    "url": %q
+  }
+}`, k1.PublicKey, srv.URL, srv.URL)), 0o644)
+
+	// CLI-10: --skip-sign combined with explicit --notarize must error.
+	if _, err := ExecuteAll(Options{
+		WorkDir:   proj,
+		Release:   true,
+		Platform:  "darwin/arm64",
+		SkipSign:  true,
+		Notarize:  true,
+		NoI18n:    true,
+		NoShaders: true,
+	}); err == nil || !strings.Contains(err.Error(), "--skip-sign") {
+		t.Fatalf("expected --skip-sign + --notarize conflict error, got %v", err)
+	}
+
+	// CLI-11: transient HTTP 500 fetching previous manifest must fail instead of silently wiping history.
+	if _, err := ExecuteAll(Options{
+		WorkDir:      proj,
+		Release:      true,
+		Platform:     "linux/amd64",
+		NoI18n:       true,
+		NoShaders:    true,
+		SkipNotarize: true,
+		UpdateKey:    k1.PrivateKeyPath,
+	}); err == nil {
+		t.Fatal("expected error on transient HTTP 500 fetching previous manifest")
+	}
+
+	// CLI-11: GitHub {version} feed in updateFeedFor must not panic with nil Getter.
+	prevAPI := update.GitHubAPI
+	update.GitHubAPI = srv.URL
+	t.Cleanup(func() { update.GitHubAPI = prevAPI })
+	ghFeedCfg := &appconfig.Config{
+		Updates: &appconfig.UpdatesConfig{
+			PublicKey: k1.PublicKey,
+			FeedURL:   "https://github.com/acme/demo/releases/download/v{version}/update-linux-amd64.json",
+		},
+	}
+	_ = updateFeedFor(ghFeedCfg, "linux-amd64", "prerelease")
 }
 
 func TestReleaseBuildMultiPlatformAndDeltaSequence(t *testing.T) {

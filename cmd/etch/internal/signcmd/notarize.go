@@ -1,7 +1,9 @@
 package signcmd
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"flag"
@@ -83,6 +85,7 @@ func Notarize(opts NotarizeOptions) error {
 	if strings.TrimSpace(opts.Artifact) == "" {
 		return errors.New("artifact path must not be empty")
 	}
+	opts.Artifact = filepath.Clean(strings.TrimSpace(opts.Artifact))
 	if _, err := os.Stat(opts.Artifact); err != nil {
 		return err
 	}
@@ -109,8 +112,15 @@ func Notarize(opts NotarizeOptions) error {
 
 	submitArgs := append([]string{"notarytool", "submit", submitFile}, authArgs...)
 	submitArgs = append(submitArgs, "--wait", "--output-format", "json")
-	out, submitErr := exec.Command("xcrun", submitArgs...).CombinedOutput()
-	res, _ := parseNotaryResult(out)
+	cmd := exec.Command("xcrun", submitArgs...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	submitErr := cmd.Run()
+	res, ok := parseNotaryResult(stdout.Bytes())
+	if !ok {
+		res, _ = parseNotaryResult(stderr.Bytes())
+	}
 
 	if submitErr != nil || res.Status != "Accepted" {
 		msg := fmt.Sprintf("notarization failed (%s)", strings.TrimSpace(res.Status+" "+res.Message))
@@ -124,7 +134,8 @@ func Notarize(opts NotarizeOptions) error {
 			}
 			msg += fmt.Sprintf(" (id=%s)", res.ID)
 		}
-		return fmt.Errorf("%s\n%s", msg, strings.TrimSpace(string(out)))
+		diag := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
+		return fmt.Errorf("%s\n%s", msg, diag)
 	}
 
 	if !opts.NoStaple && !strings.HasSuffix(strings.ToLower(opts.Artifact), ".zip") {
@@ -187,7 +198,7 @@ func materializePrivateKey(val string) (path string, cleanup func(), err error) 
 	} else {
 		decoded, derr := base64.StdEncoding.DecodeString(trimmed)
 		if derr != nil {
-			return "", cleanup, fmt.Errorf("notarization key %q is neither an existing .p8 file, PEM content, nor valid base64: %w", trimmed, derr)
+			return "", cleanup, fmt.Errorf("notarization key is neither an existing .p8 file, PEM content, nor valid base64: %w", derr)
 		}
 		pemData = decoded
 	}
@@ -215,15 +226,30 @@ func materializePrivateKey(val string) (path string, cleanup func(), err error) 
 }
 
 func parseNotaryResult(out []byte) (notaryResult, bool) {
-	idx := strings.LastIndexByte(string(out), '{')
-	if idx < 0 {
-		return notaryResult{}, false
+	var best notaryResult
+	var found bool
+	for pos := 0; pos < len(out); {
+		rel := bytes.IndexByte(out[pos:], '{')
+		if rel < 0 {
+			break
+		}
+		start := pos + rel
+		dec := jsontext.NewDecoder(bytes.NewReader(out[start:]))
+		var res notaryResult
+		if err := json.UnmarshalDecode(dec, &res); err == nil {
+			if !found || res.Status != "" || res.ID != "" {
+				best = res
+				found = true
+			}
+			adv := int(dec.InputOffset())
+			if adv > 0 {
+				pos = start + adv
+				continue
+			}
+		}
+		pos = start + 1
 	}
-	var res notaryResult
-	if err := json.Unmarshal(out[idx:], &res); err != nil {
-		return notaryResult{}, false
-	}
-	return res, true
+	return best, found
 }
 
 func firstNonEmpty(vals ...string) string {

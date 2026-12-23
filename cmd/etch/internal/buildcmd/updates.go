@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -69,13 +68,21 @@ func effectiveKeyring(u *appconfig.UpdatesConfig) (update.Keyring, string, error
 	return ring, update.EncodeKeyring(pubs), nil
 }
 
+func updateFeedGetter(ctx context.Context, rawURL string) (io.ReadCloser, error) {
+	resp, err := updateGetContext(ctx, rawURL, 30*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
+}
+
 func updateFeedFor(cfg *appconfig.Config, target, channel string) string {
 	u := cfg.Updates
 	if u == nil {
 		return ""
 	}
 	if u.GitHub == "" {
-		res, err := update.ResolveChannelFeed(context.Background(), u.EffectiveFeed(), target, channel, nil)
+		res, err := update.ResolveChannelFeed(context.Background(), u.EffectiveFeed(), target, channel, updateFeedGetter)
 		if err == nil {
 			return res
 		}
@@ -231,12 +238,12 @@ func resolveSigningKeys(cfg *appconfig.Config, flagKey string) ([]ed25519.Privat
 		raw := strings.TrimSpace(flagKey)
 		if _, err := update.ParsePrivateKeys(raw); err == nil {
 			text = raw
-		} else {
-			b, err := readKeyFile(cfg, raw)
-			if err != nil {
-				return nil, fmt.Errorf("reading --update-key %q: %w", raw, err)
-			}
+		} else if b, rerr := readKeyFile(cfg, raw); rerr == nil {
 			text = string(b)
+		} else if looksLikeKeyPath(raw) || isExistingDir(cfg, raw) {
+			return nil, fmt.Errorf("reading --update-key: %w", rerr)
+		} else {
+			text = raw
 		}
 	case strings.TrimSpace(os.Getenv("ETCH_UPDATER_PRIVATE_KEY")) != "":
 		raw := strings.TrimSpace(os.Getenv("ETCH_UPDATER_PRIVATE_KEY"))
@@ -244,8 +251,8 @@ func resolveSigningKeys(cfg *appconfig.Config, flagKey string) ([]ed25519.Privat
 			text = raw
 		} else if b, rerr := readKeyFile(cfg, raw); rerr == nil {
 			text = string(b)
-		} else if !errors.Is(rerr, fs.ErrNotExist) || looksLikeKeyPath(raw) {
-			return nil, fmt.Errorf("reading ETCH_UPDATER_PRIVATE_KEY %q: %w", raw, rerr)
+		} else if looksLikeKeyPath(raw) || isExistingDir(cfg, raw) {
+			return nil, fmt.Errorf("reading ETCH_UPDATER_PRIVATE_KEY: %w", rerr)
 		} else {
 			text = raw
 		}
@@ -286,6 +293,16 @@ func looksLikeKeyPath(p string) bool {
 	}
 	lower := strings.ToLower(p)
 	return strings.HasSuffix(lower, ".key") || strings.HasSuffix(lower, ".pem")
+}
+
+func isExistingDir(cfg *appconfig.Config, p string) bool {
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(home, rest)
+		}
+	}
+	st, err := os.Stat(cfg.Path(p))
+	return err == nil && st.IsDir()
 }
 
 func readKeyFile(cfg *appconfig.Config, p string) ([]byte, error) {
@@ -447,12 +464,15 @@ func writeUpdateArtifacts(cfg *appconfig.Config, opts Options, stage, target str
 	}
 
 	// Fetch any previously published manifest to maintain monotonic Sequence
-	// and reuse as delta base fallback.
+	// and reuse as delta base fallback. Propagate transient network/HTTP errors
+	// so CI does not silently regress Sequence or wipe delta history.
 	var prevManifest *update.Manifest
 	var prevManifestURL string
 	if pm, pmURL, ferr := fetchDeltaManifest(cfg, ring, target, channel); ferr == nil && pm != nil {
 		prevManifest = pm
 		prevManifestURL = pmURL
+	} else if ferr != nil && !errors.Is(ferr, errNotPublished) {
+		return nil, fmt.Errorf("fetching previous manifest for %s: %w", target, ferr)
 	}
 
 	now := time.Now().UTC()
@@ -574,10 +594,10 @@ func writeDeltas(
 	}
 	bases, err := fetchDeltaBases(cfg, get, target, channel, prevManifest, prevManifestURL)
 	if err != nil {
-		if !errors.Is(err, errNotPublished) {
-			fmt.Fprintf(os.Stderr, "etch build: warning: no delta updates for %s: %v\n", target, err)
+		if errors.Is(err, errNotPublished) {
+			return nil, nil, nil
 		}
-		return nil, nil, nil
+		return nil, nil, fmt.Errorf("fetching delta history for %s: %w", target, err)
 	}
 
 	var filtered []update.Archive
@@ -633,7 +653,11 @@ func fetchDeltaBases(
 	prevManifestURL string,
 ) ([]update.Archive, error) {
 	if histURL := historyFeedFor(cfg, target, channel); histURL != "" {
-		if hist := fetchHistoryJSON(get, histURL); len(hist) > 0 {
+		hist, err := fetchHistoryJSON(get, histURL)
+		if err != nil && !errors.Is(err, errNotPublished) {
+			return nil, err
+		}
+		if len(hist) > 0 {
 			return hist, nil
 		}
 	}
@@ -642,7 +666,11 @@ func fetchDeltaBases(
 	}
 	if strings.HasSuffix(prevManifestURL, "/"+update.ManifestName(target)) {
 		sib := strings.TrimSuffix(prevManifestURL, update.ManifestName(target)) + update.HistoryName(target)
-		if hist := fetchHistoryJSON(get, sib); len(hist) > 0 {
+		hist, err := fetchHistoryJSON(get, sib)
+		if err != nil && !errors.Is(err, errNotPublished) {
+			return nil, err
+		}
+		if len(hist) > 0 {
 			return hist, nil
 		}
 	}
@@ -656,21 +684,24 @@ func fetchDeltaBases(
 	}}, nil
 }
 
-func fetchHistoryJSON(get archiveGetter, u string) []update.Archive {
+func fetchHistoryJSON(get archiveGetter, u string) ([]update.Archive, error) {
 	resp, err := get(context.Background(), u)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, update.MaxManifestSize))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, update.MaxManifestSize+1))
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("reading %s: %w", u, err)
+	}
+	if len(raw) > update.MaxManifestSize {
+		return nil, fmt.Errorf("reading %s: history too large", u)
 	}
 	var idx update.ReleaseIndex
 	if err := json.Unmarshal(raw, &idx); err != nil {
-		return nil
+		return nil, fmt.Errorf("decoding %s: %w", u, err)
 	}
-	return idx.History
+	return idx.History, nil
 }
 
 func buildSingleDelta(
@@ -726,14 +757,8 @@ func buildSingleDelta(
 }
 
 func fetchManifest(feed string, ring update.Keyring) (*update.Manifest, string, error) {
-	u, err := update.ResolveFeed(context.Background(), feed, func(_ context.Context, rawURL string) (io.ReadCloser, error) {
-		resp, err := updateGetContext(context.Background(), rawURL, 30*time.Second)
-		if err != nil {
-			return nil, err
-		}
-		return resp.Body, nil
-	})
-	if errors.Is(err, update.ErrNotPublished) {
+	u, err := update.ResolveFeed(context.Background(), feed, updateFeedGetter)
+	if errors.Is(err, update.ErrNotPublished) || errors.Is(err, errNotPublished) {
 		return nil, "", errNotPublished
 	}
 	if err != nil {

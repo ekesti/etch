@@ -46,6 +46,8 @@ type Options struct {
 	SkipDMG       bool
 	SkipInstaller bool
 	UpdateKey     string
+
+	outIsDir bool
 }
 
 // Run executes the `etch build` CLI subcommand.
@@ -66,9 +68,9 @@ func Run(args []string) int {
 	cfgPath := fs.String("config", "", "path to etch.json (default <workdir>/etch.json)")
 	noI18n := fs.Bool("no-i18n", false, "skip automatic i18n catalog compilation before building")
 	noShaders := fs.Bool("no-shaders", false, "skip automatic *.etch.wgsl AOT shader compilation before building")
-	skipSign := fs.Bool("skip-sign", false, "skip automatic codesign on macOS bundles")
+	skipSign := fs.Bool("skip-sign", false, "skip code signing and notarization")
 	release := fs.Bool("release", false, "build full release deliverables (installers, signed update archives, deltas, manifests, SHA256SUMS)")
-	sign := fs.String("sign", "", `macOS signing identity (default macos.signingIdentity, $ETCH_APPLE_SIGN_IDENTITY, or "-" ad-hoc)`)
+	sign := fs.String("sign", "", `macOS signing identity (default $ETCH_APPLE_SIGN_IDENTITY, macos.signingIdentity, or "-" ad-hoc)`)
 	notarize := fs.Bool("notarize", false, "notarize macOS .app and .dmg with Apple notary service")
 	skipNotarize := fs.Bool("skip-notarize", false, "skip notarization even when macos.notarize is configured")
 	skipDMG := fs.Bool("skip-dmg", false, "skip macOS .dmg creation in release mode")
@@ -310,15 +312,20 @@ func ExecuteAll(opts Options) (*Result, error) {
 		targetOpts := opts
 		targetOpts.TargetOS = t.goos
 		targetOpts.TargetArch = t.goarch
+		if strings.HasSuffix(targetOpts.Out, "/") || strings.HasSuffix(targetOpts.Out, string(filepath.Separator)) {
+			targetOpts.outIsDir = true
+		}
 		if targetOpts.Out == "" && cfg.HasFile() && cfg.Out != "" {
 			// Inside etch.json ("out": "dist"), write into dist/<os>-<arch>/...
 			targetOpts.Out = filepath.Join(cfg.Path(cfg.Out), t.goos+"-"+t.goarch)
+			targetOpts.outIsDir = true
 		} else if len(targets) > 1 && targetOpts.Out != "" {
 			baseOut := targetOpts.Out
 			if !filepath.IsAbs(baseOut) {
 				baseOut = filepath.Join(targetOpts.WorkDir, baseOut)
 			}
 			targetOpts.Out = filepath.Join(baseOut, t.goos+"-"+t.goarch)
+			targetOpts.outIsDir = true
 		}
 
 		ldflags, err := composeLDFlags(targetOpts, cfg, t.String())
@@ -355,12 +362,8 @@ func ExecuteAll(opts Options) (*Result, error) {
 			if !filepath.IsAbs(outPath) {
 				outPath = filepath.Join(targetOpts.WorkDir, outPath)
 			}
-			if st, serr := os.Stat(outPath); serr == nil && st.IsDir() {
-				outPath = filepath.Join(outPath, name)
-				if t.goos == "windows" && !strings.HasSuffix(strings.ToLower(outPath), ".exe") {
-					outPath += ".exe"
-				}
-			} else if len(targets) > 1 {
+			st, serr := os.Stat(outPath)
+			if targetOpts.outIsDir || (serr == nil && st.IsDir()) || len(targets) > 1 {
 				outPath = filepath.Join(outPath, name)
 				if t.goos == "windows" && !strings.HasSuffix(strings.ToLower(outPath), ".exe") {
 					outPath += ".exe"
@@ -408,15 +411,12 @@ func buildDarwinAppBundle(opts Options, cfg *appconfig.Config, name, ldflags str
 		if !filepath.IsAbs(finalDir) {
 			finalDir = filepath.Join(opts.WorkDir, finalDir)
 		}
-		if st, err := os.Stat(finalDir); err == nil && st.IsDir() && !strings.HasSuffix(finalDir, ".app") {
+		st, statErr := os.Stat(finalDir)
+		isDir := opts.outIsDir || (statErr == nil && st.IsDir())
+		if isDir && !strings.HasSuffix(finalDir, ".app") {
 			finalDir = filepath.Join(finalDir, name+".app")
 		} else if !strings.HasSuffix(finalDir, ".app") {
-			// If cfg.HasFile() used Out/<goos>-<goarch>, put <name>.app inside that directory.
-			if cfg != nil && cfg.HasFile() && opts.Out == filepath.Join(cfg.Path(cfg.Out), opts.TargetOS+"-"+opts.TargetArch) {
-				finalDir = filepath.Join(finalDir, name+".app")
-			} else {
-				finalDir += ".app"
-			}
+			finalDir += ".app"
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(finalDir), 0o755); err != nil {
@@ -526,9 +526,9 @@ func buildWindowsBundle(opts Options, cfg *appconfig.Config, name, ldflags strin
 		if !filepath.IsAbs(outPath) {
 			outPath = filepath.Join(opts.WorkDir, outPath)
 		}
-		if st, err := os.Stat(outPath); err == nil && st.IsDir() {
-			outPath = filepath.Join(outPath, name+".exe")
-		} else if cfg != nil && cfg.HasFile() && opts.Out == filepath.Join(cfg.Path(cfg.Out), opts.TargetOS+"-"+opts.TargetArch) {
+		st, statErr := os.Stat(outPath)
+		isDir := opts.outIsDir || (statErr == nil && st.IsDir())
+		if isDir {
 			outPath = filepath.Join(outPath, name+".exe")
 		} else if !strings.HasSuffix(strings.ToLower(outPath), ".exe") {
 			outPath += ".exe"
@@ -577,11 +577,11 @@ func buildWindowsBundle(opts Options, cfg *appconfig.Config, name, ldflags strin
 		displayName = cfg.Windows.DisplayName
 		copyright = cfg.Copyright
 	}
-	sysoPath, err := writeWindowsSyso(pkgDir, opts.TargetArch, name, displayName, opts.BundleID, opts.Version, copyright, icoBytes)
+	sysoCleanup, err := writeWindowsSyso(pkgDir, opts.TargetArch, name, displayName, opts.BundleID, opts.Version, copyright, icoBytes)
 	if err != nil {
 		return "", err
 	}
-	defer os.Remove(sysoPath)
+	defer sysoCleanup()
 
 	stageDir, err := os.MkdirTemp(filepath.Dir(outPath), ".staging-win-*")
 	if err != nil {

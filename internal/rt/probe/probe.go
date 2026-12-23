@@ -452,9 +452,10 @@ type Recorder struct {
 	store atomic.Pointer[probeStore]
 	mu    sync.Mutex
 
-	overlayMu     sync.Mutex
-	overlayNextID uint64
-	overlayHooks  []overlayListener
+	overlayNotifyMu sync.Mutex
+	overlayMu       sync.Mutex
+	overlayNextID   uint64
+	overlayHooks    []overlayListener
 
 	// Live atomic-gated event observers (nil snapshot & 0 mask when idle).
 	obsMask   atomic.Uint32
@@ -642,6 +643,8 @@ func (r *Recorder) SetOverlay(m OverlayMode) {
 	if r == nil {
 		return
 	}
+	r.overlayNotifyMu.Lock()
+	defer r.overlayNotifyMu.Unlock()
 	prev := OverlayMode(r.overlay.Swap(uint32(m)))
 	if prev == m {
 		return

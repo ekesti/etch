@@ -48,21 +48,25 @@ func RenderInstallScript(opts InstallScriptOptions) string {
 		"API":        "",
 		"TagPrefix":  "",
 		"PublicKey":  "",
+		"GitHub":     "",
 		"Updates":    "",
 		"Curl":       "",
 	}
 	if u := c.Updates; u != nil {
 		data["Updates"] = "yes"
-		if rawKeys := u.RawPublicKeys(); len(rawKeys) > 0 {
-			data["PublicKey"] = rawKeys[0]
+		if keys := splitInstallPublicKeys(u.RawPublicKeys()); len(keys) > 0 {
+			data["PublicKey"] = strings.Join(keys, " ")
 		}
+		isPrerelease := opts.Channel == "prerelease"
 		switch {
-		case u.Tagged():
+		case u.Tagged() || (u.GitHub != "" && isPrerelease):
+			data["GitHub"] = "yes"
 			data["Releases"] = "https://github.com/" + u.GitHub + "/releases/download/"
 			data["API"] = GitHubAPIBase + "/repos/" + u.GitHub + "/releases?per_page=100"
-			data["TagPrefix"] = u.TagPrefix
-			data["Curl"] = "curl -fsSL " + releaseFileURL(c, InstallScriptName, false) + " | sh"
+			data["TagPrefix"] = cmp.Or(u.TagPrefix, "v")
+			data["Curl"] = "curl -fsSL " + releaseFileURL(c, InstallScriptName, !u.Tagged() && !isPrerelease) + " | sh"
 		case u.GitHub != "":
+			data["GitHub"] = "yes"
 			data["Releases"] = releaseFileURL(c, "", true)
 			data["Feed"] = data["Releases"]
 			data["Curl"] = "curl -fsSL " + releaseFileURL(c, InstallScriptName, true) + " | sh"
@@ -126,6 +130,21 @@ func shQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+func splitInstallPublicKeys(rawKeys []string) []string {
+	var out []string
+	for _, raw := range rawKeys {
+		tokens := strings.FieldsFunc(raw, func(r rune) bool {
+			return r == ',' || r == ';' || r == '\n' || r == '\r' || r == '\t' || r == ' '
+		})
+		for _, tok := range tokens {
+			if tok = strings.TrimSpace(tok); tok != "" {
+				out = append(out, tok)
+			}
+		}
+	}
+	return out
+}
+
 func commandsPhrase(list string) string {
 	names := strings.Fields(list)
 	switch n := len(names); n {
@@ -162,6 +181,7 @@ releases={{q .Releases}}
 {{- if .Updates}}
 feed={{q .Feed}}
 api={{q .API}}
+github={{q .GitHub}}
 tag_prefix={{q .TagPrefix}}
 channel={{q .Channel}}
 public_key={{q .PublicKey}}
@@ -256,7 +276,7 @@ linux() {
 			tag="$(latest_tag)" || fail "could not list the releases at $api"
 			[ -n "$tag" ] || fail "no release of $app_name is published"
 			manifest="$releases$tag/update-$target.json"
-		elif [ -n "$download_url" ]; then
+		elif [ -n "$download_url" ] || [ -n "$github" ]; then
 			manifest="${feed}update-$target.json"
 		else
 			manifest="${feed}${channel}/update-$target.json"
@@ -316,7 +336,13 @@ linux() {
 		while IFS= read -r line || [ -n "$line" ]; do
 			case "$line" in
 			"Exec=$name" | "Exec=$name "*) line="Exec=\"$app_dir/$name\"${line#"Exec=$name"}" ;;
-			"Icon=$name") if [ -f "$app_dir/$name.png" ]; then line="Icon=$app_dir/$name.png"; fi ;;
+			"Icon=$name")
+				if [ -f "$app_dir/$name.png" ]; then
+					line="Icon=$app_dir/$name.png"
+				elif [ -f "$app_dir/$name.svg" ]; then
+					line="Icon=$app_dir/$name.svg"
+				fi
+				;;
 			esac
 			printf '%s\n' "$line"
 		done <"$app_dir/$name.desktop" >"$desktop_file"
@@ -339,14 +365,18 @@ linux() {
 
 latest_tag() {
 	page=1
+	want_pre=0
+	if [ "$channel" = prerelease ]; then
+		want_pre=1
+	fi
 	while [ "$page" -le 10 ]; do
 		fetch "$api&page=$page" >"$work/releases.json" || return 1
 		tr -d '\n' <"$work/releases.json" |
 			grep -oE '"(tag_name|draft|prerelease)": *("[^"]*"|true|false)' >"$work/fields" || true
-		tag="$(awk -v prefix="$tag_prefix" '
+		tag="$(awk -v prefix="$tag_prefix" -v want_pre="$want_pre" '
 			/^"tag_name"/ { sub(/^"tag_name": *"/, ""); sub(/"$/, ""); tag = $0; draft = 0; next }
 			/^"draft"/ { draft = /true$/; next }
-			/^"prerelease"/ { if (!draft && /false$/ && index(tag, prefix) == 1) { print tag; exit } }
+			/^"prerelease"/ { if (!draft && (want_pre == 1 || /false$/) && index(tag, prefix) == 1) { print tag; exit } }
 		' "$work/fields")"
 		if [ -n "$tag" ]; then
 			echo "$tag"
@@ -412,13 +442,19 @@ archive_field() {
 }
 
 verify_openssl() {
-	printf '%s' "$public_key" | grep -Eq '^[A-Za-z0-9+/]{43}=$' || return 1
+	[ -n "$public_key" ] || return 1
 	printf '%s' "$2" | grep -Eq '^[A-Za-z0-9+/]{86}==$' || return 1
 	{
 		printf 'app-update-artifact-v2\n'
 		openssl dgst -sha256 -binary <"$1"
 	} >"$work/digest" || return 1
-	ed25519_verify "MCowBQYDK2VwAyEA$public_key" "$2" "$work/digest"
+	for k in $public_key; do
+		printf '%s' "$k" | grep -Eq '^[A-Za-z0-9+/]{43}=$' || continue
+		if ed25519_verify "MCowBQYDK2VwAyEA$k" "$2" "$work/digest"; then
+			return 0
+		fi
+	done
+	return 1
 }
 
 ed25519_verify() {

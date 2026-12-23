@@ -177,7 +177,8 @@ func BuildDeb(cfg *appconfig.Config, appDir, goarch, outPath string) error {
 	var installedKB int64
 
 	// Install binary into /opt/<slug>/<execName>.
-	binSrc := filepath.Join(appDir, "usr", "bin", execName)
+	binDir := filepath.Join(appDir, "usr", "bin")
+	binSrc := filepath.Join(binDir, execName)
 	binData, err := os.ReadFile(binSrc)
 	if err != nil {
 		return fmt.Errorf("missing AppDir binary %s: %w", binSrc, err)
@@ -186,20 +187,32 @@ func BuildDeb(cfg *appconfig.Config, appDir, goarch, outPath string) error {
 	installedKB += int64((len(binData) + 1023) / 1024)
 	md5Lines = append(md5Lines, md5Line(optDir+"/"+execName, binData))
 
-	// Copy any non-usr/desktop files (e.g. usr/share/<slug> resources) or icons/desktop entries cleanly.
-	shareResDir := filepath.Join(appDir, "usr", "share", slug)
-	if _, serr := os.Stat(shareResDir); serr == nil {
-		addDir("usr")
-		addDir("usr/share")
-		addDir("usr/share/" + slug)
-		_ = filepath.WalkDir(shareResDir, func(p string, d fs.DirEntry, werr error) error {
-			if werr != nil || p == shareResDir {
+	// Copy co-located resources from AppDir/usr/bin/ (excluding the main executable)
+	// into /opt/<slug>/ so paths.Get(paths.Resources) resolves them alongside the binary.
+	// Also check legacy AppDir/usr/share/<slug>/ as a fallback for pre-existing AppDirs.
+	addedOpt := map[string]bool{optDir + "/" + execName: true}
+	copyAppDirResources := func(srcRoot string, skipName string) error {
+		if _, serr := os.Stat(srcRoot); serr != nil {
+			return nil
+		}
+		return filepath.WalkDir(srcRoot, func(p string, d fs.DirEntry, werr error) error {
+			if werr != nil || p == srcRoot {
 				return werr
 			}
-			rel, _ := filepath.Rel(shareResDir, p)
-			target := "usr/share/" + slug + "/" + filepath.ToSlash(rel)
+			rel, rerr := filepath.Rel(srcRoot, p)
+			if rerr != nil {
+				return rerr
+			}
+			slashRel := filepath.ToSlash(rel)
+			if skipName != "" && slashRel == skipName {
+				return nil
+			}
+			target := optDir + "/" + slashRel
 			if d.IsDir() {
 				addDir(target)
+				return nil
+			}
+			if addedOpt[target] {
 				return nil
 			}
 			data, rerr := os.ReadFile(p)
@@ -211,11 +224,18 @@ func BuildDeb(cfg *appconfig.Config, appDir, goarch, outPath string) error {
 			if info != nil && info.Mode().Perm()&0o111 != 0 {
 				mode = 0o755
 			}
+			addedOpt[target] = true
 			addFile(target, mode, data)
 			installedKB += int64((len(data) + 1023) / 1024)
 			md5Lines = append(md5Lines, md5Line(target, data))
 			return nil
 		})
+	}
+	if err := copyAppDirResources(binDir, execName); err != nil {
+		return err
+	}
+	if err := copyAppDirResources(filepath.Join(appDir, "usr", "share", slug), ""); err != nil {
+		return err
 	}
 
 	// Desktop file in /usr/share/applications/<slug>.desktop

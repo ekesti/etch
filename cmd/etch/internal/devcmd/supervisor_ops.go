@@ -646,7 +646,8 @@ func (s *devSupervisor) isSelfLocaleGenEvent(ev watchEvent) bool {
 func (s *devSupervisor) regenShaders() error {
 	start := time.Now()
 	res, err := buildcmd.CompileShaders(buildcmd.ShaderOptions{
-		WorkDir: s.cfg.WorkDir,
+		WorkDir:         s.cfg.WorkDir,
+		MacOSMinVersion: s.cfg.MacOSMinVersion,
 	})
 	if err != nil {
 		return err

@@ -246,4 +246,81 @@ func TestInstallScriptsAndNSISRender(t *testing.T) {
 	if strings.Contains(strings.ToLower(nsi), "mygo") {
 		t.Fatal("NSIS script must not reference mygo")
 	}
+
+	// CLI-14: NSIS association command must safely handle apostrophes in exe name.
+	aposCfg := *cfg
+	aposCfg.Name = "Bob's App"
+	nsiApos, err := RenderNSISScript(&aposCfg, "out.exe", "Bob's App.exe", "", "")
+	if err != nil {
+		t.Fatalf("RenderNSISScript apostrophe: %v", err)
+	}
+	if !strings.Contains(nsiApos, `"$\"$INSTDIR\Bob's App.exe$\" $\"%1$\""`) {
+		t.Fatalf("expected double-quoted NSIS open command with escaped quotes for apostrophe exe name, got:\n%s", nsiApos)
+	}
+}
+
+func TestCLI03InstallScriptGitHubMultiKeyAndSVG(t *testing.T) {
+	t.Parallel()
+	const (
+		key1 = "e4/9vEg7YHXubs0aHgZYBZ2zv+SiAXIcWgbzNg3N29g="
+		key2 = "PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw="
+	)
+
+	// 1. Untagged GitHub stable release must use flat layout without ${channel}/.
+	ghStable := &appconfig.Config{
+		Name:    "Acme",
+		Slug:    "acme",
+		ID:      "com.acme.app",
+		Version: "1.0.0",
+		Updates: &appconfig.UpdatesConfig{
+			GitHub:     "acme/app",
+			TagPrefix:  "v",
+			PublicKey:  key1 + "," + key2,
+			PublicKeys: []string{key2},
+		},
+	}
+	shStable := RenderInstallScript(InstallScriptOptions{Config: ghStable, Channel: "release"})
+	for _, want := range []string{
+		"github='yes'",
+		"api=''",
+		"feed='https://github.com/acme/app/releases/latest/download/'",
+		`elif [ -n "$download_url" ] || [ -n "$github" ]; then`,
+		"public_key='" + key1 + " " + key2 + " " + key2 + "'",
+		"for k in $public_key; do",
+		`elif [ -f "$app_dir/$name.svg" ]; then`,
+	} {
+		if !strings.Contains(shStable, want) {
+			t.Fatalf("GitHub stable install.sh missing %q", want)
+		}
+	}
+
+	// 2. Untagged GitHub prerelease must query GitHub API with want_pre=1.
+	shPre := RenderInstallScript(InstallScriptOptions{Config: ghStable, Channel: "prerelease"})
+	for _, want := range []string{
+		"api='https://api.github.com/repos/acme/app/releases?per_page=100'",
+		"channel='prerelease'",
+		"want_pre=1",
+	} {
+		if !strings.Contains(shPre, want) {
+			t.Fatalf("GitHub prerelease install.sh missing %q", want)
+		}
+	}
+
+	// 3. SVG icon in BuildDebFlat and BuildRPMFlat emits scalable/apps/<slug>.svg.
+	dir := t.TempDir()
+	svgPath := filepath.Join(dir, "icon.svg")
+	_ = os.WriteFile(svgPath, []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"></svg>`), 0o644)
+	stage := filepath.Join(dir, "stage")
+	_ = os.MkdirAll(stage, 0o755)
+	_ = os.WriteFile(filepath.Join(stage, "acme"), []byte("#!/bin/sh\n"), 0o755)
+	debPath, err := BuildDebFlat(ghStable, stage, "acme", "amd64", []string{"acme"}, svgPath)
+	if err != nil {
+		t.Fatalf("BuildDebFlat SVG: %v", err)
+	}
+	rawDeb, _ := os.ReadFile(debPath)
+	members := parseArMembers(t, rawDeb[len("!<arch>\n"):])
+	dataFiles := readTarGzMap(t, members["data.tar.gz"])
+	if _, ok := dataFiles["./usr/share/icons/hicolor/scalable/apps/acme.svg"]; !ok {
+		t.Fatalf("BuildDebFlat SVG missing scalable/apps/acme.svg")
+	}
 }

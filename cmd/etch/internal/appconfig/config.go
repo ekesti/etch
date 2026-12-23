@@ -359,8 +359,10 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("i18n.dir %q must be a relative subdirectory inside the project (e.g. locales)", c.I18n.Dir)
 		}
 	}
-	if ext := strings.ToLower(filepath.Ext(c.MacOS.Icon)); c.MacOS.Icon != "" && ext != ".icon" && ext != ".car" && ext != ".icns" && ext != ".png" {
-		return fmt.Errorf("macos.icon %q must have extension .icon, .car, .icns, or .png", c.MacOS.Icon)
+	if c.MacOS.Icon != "" {
+		if ext := strings.ToLower(filepath.Ext(filepath.Clean(c.MacOS.Icon))); ext != ".icon" && ext != ".car" && ext != ".icns" && ext != ".png" {
+			return fmt.Errorf("macos.icon %q must have extension .icon, .car, .icns, or .png", c.MacOS.Icon)
+		}
 	}
 	for k, v := range c.MacOS.HelperEntitlements {
 		if strings.TrimSpace(k) == "" || strings.TrimSpace(v) == "" {
@@ -465,8 +467,11 @@ func (u *UpdatesConfig) Validate() error {
 			}
 		}
 	}
-	hasCustom := u.URL != "" || u.FeedURL != "" || u.ArtifactsURL != ""
+	hasFeed := u.URL != "" || u.FeedURL != ""
+	hasCustom := hasFeed || u.ArtifactsURL != ""
 	switch {
+	case u.GitHub == "" && u.ArtifactsURL != "" && !hasFeed:
+		return errors.New("updates.artifactsUrl requires updates.feedUrl or updates.url")
 	case (u.GitHub == "") == !hasCustom:
 		return errors.New("updates requires either github (owner/name) or url/feedUrl")
 	case u.GitHub != "" && (strings.Count(u.GitHub, "/") != 1 || strings.HasPrefix(u.GitHub, "/") || strings.HasSuffix(u.GitHub, "/")):
@@ -573,6 +578,7 @@ func (c *Config) CollectResources(goos, goarch string) ([]Resource, error) {
 		return nil, nil
 	}
 	seen := make(map[string]Resource)
+	seenArch := make(map[string]string)
 	var order []string
 
 	resRoot := filepath.Join(c.root, "resources")
@@ -591,6 +597,7 @@ func (c *Config) CollectResources(goos, goarch string) ([]Resource, error) {
 			slashRel := filepath.ToSlash(rel)
 
 			// Handle top-level platform-scoped folders (e.g. resources/darwin, resources/linux-amd64).
+			var matchedArch string
 			top, rest, _ := strings.Cut(slashRel, "/")
 			if platOS, platArch, isPlat := parsePlatformFolder(top); isPlat {
 				if !platformMatches(platOS, platArch, goos, goarch) {
@@ -603,6 +610,7 @@ func (c *Config) CollectResources(goos, goarch string) ([]Resource, error) {
 					return nil
 				}
 				slashRel = rest
+				matchedArch = platArch
 			}
 
 			if d.IsDir() {
@@ -622,10 +630,18 @@ func (c *Config) CollectResources(goos, goarch string) ([]Resource, error) {
 			if err != nil {
 				return err
 			}
+			if goos == "darwin" && goarch == "universal" && (matchedArch == "amd64" || matchedArch == "arm64") {
+				if prevArch := seenArch[slashRel]; prevArch != "" && prevArch != matchedArch && (prevArch == "amd64" || prevArch == "arm64") {
+					return fmt.Errorf("darwin/universal resource collision for %q between darwin-%s and darwin-%s (place a universal artifact in resources/darwin-universal/ or use distinct filenames)", slashRel, prevArch, matchedArch)
+				}
+			}
 			if _, ok := seen[slashRel]; !ok {
 				order = append(order, slashRel)
 			}
 			seen[slashRel] = Resource{Src: p, RelPath: slashRel, Mode: info.Mode().Perm()}
+			if matchedArch != "" {
+				seenArch[slashRel] = matchedArch
+			}
 			return nil
 		})
 		if err != nil {

@@ -63,6 +63,7 @@ type supervisorConfig struct {
 	LiveHostAddr     string
 	I18nSource       string
 	I18nLookup       bool
+	MacOSMinVersion  string
 	OnBuilding       func(reason string)
 	OnBuildError     func(title, errText string)
 	OnSynced         func(totalDur time.Duration)
@@ -255,8 +256,9 @@ func parseDevConfig(args []string, wd string) (supervisorConfig, error) {
 		LiveMode:    *liveMode,
 		LiveDiff:    *liveDiff,
 		NoTier0:     *noTier0,
-		I18nSource:  i18nSource,
-		I18nLookup:  i18nLookup,
+		I18nSource:      i18nSource,
+		I18nLookup:      i18nLookup,
+		MacOSMinVersion: strings.TrimSpace(appCfg.MacOS.MinVersion),
 	}, nil
 }
 

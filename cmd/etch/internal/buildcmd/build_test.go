@@ -510,3 +510,118 @@ func TestBuildBundleLinuxWithEtchJSONOut(t *testing.T) {
 		t.Fatalf("missing bundled Linux binary: st=%v err=%v", st, err)
 	}
 }
+
+func TestGateG15AppDirResourcesCoLocatedAndResizedIcon(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/g15\n\ngo 1.24\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644)
+	_ = os.MkdirAll(filepath.Join(dir, "resources", "sub"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "resources", "sub", "data.json"), []byte(`{"ok":true}`), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "icon.png"), makeSquarePNGBytes(t, 128), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "etch.json"), []byte(`{
+  "name": "G15App",
+  "slug": "g15app",
+  "id": "com.example.g15app",
+  "icon": "icon.png",
+  "out": "dist"
+}`), 0o644)
+
+	appDir, err := Execute(Options{
+		WorkDir:   dir,
+		Bundle:    true,
+		Platform:  "linux/amd64",
+		NoI18n:    true,
+		NoShaders: true,
+	})
+	if err != nil {
+		t.Fatalf("Execute linux AppDir: %v", err)
+	}
+	// Gate G-15: resources must be co-located beside usr/bin/<name> so paths.Resources finds them.
+	gotRes, err := os.ReadFile(filepath.Join(appDir, "usr", "bin", "sub", "data.json"))
+	if err != nil || string(gotRes) != `{"ok":true}` {
+		t.Fatalf("expected resource in AppDir/usr/bin/sub/data.json, got %q err=%v", string(gotRes), err)
+	}
+	if _, err := os.Stat(filepath.Join(appDir, "usr", "share", "g15app")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected legacy usr/share/g15app directory in AppDir")
+	}
+	// CLI-14: 128x128 PNG icon must be resized to 256x256 in hicolor/256x256/apps.
+	hicolorIcon, err := os.ReadFile(filepath.Join(appDir, "usr", "share", "icons", "hicolor", "256x256", "apps", "G15App.png"))
+	if err != nil {
+		t.Fatalf("missing hicolor 256x256 icon: %v", err)
+	}
+	cfgPNG, err := png.DecodeConfig(bytes.NewReader(hicolorIcon))
+	if err != nil || cfgPNG.Width != 256 || cfgPNG.Height != 256 {
+		t.Fatalf("hicolor 256x256 icon dimensions = %dx%d (err=%v), want 256x256", cfgPNG.Width, cfgPNG.Height, err)
+	}
+}
+
+func TestCLI05NonBundleOutDirAndMultiTargetOut(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/cli05\n\ngo 1.24\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644)
+	_ = os.MkdirAll(filepath.Join(dir, "resources", "windows-amd64"), 0o755)
+	_ = os.MkdirAll(filepath.Join(dir, "resources", "windows-arm64"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "resources", "windows-amd64", "arch.txt"), []byte("amd64"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "resources", "windows-arm64", "arch.txt"), []byte("arm64"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "etch.json"), []byte(`{
+  "name": "Cli05",
+  "slug": "cli05",
+  "id": "com.example.cli05",
+  "out": "dist"
+}`), 0o644)
+
+	// Bare non-bundle build in etch.json project writes dist/linux-amd64/Cli05 (directory, not flat file).
+	binOut, err := Execute(Options{
+		WorkDir:   dir,
+		Platform:  "linux/amd64",
+		NoI18n:    true,
+		NoShaders: true,
+	})
+	if err != nil {
+		t.Fatalf("non-bundle Execute linux/amd64: %v", err)
+	}
+	wantBin := filepath.Join(dir, "dist", "linux-amd64", "Cli05")
+	if binOut != wantBin {
+		t.Fatalf("non-bundle output = %q, want %q", binOut, wantBin)
+	}
+	// Subsequent --bundle into the same dist/linux-amd64 must succeed (no ENOTDIR collision).
+	appDir, err := Execute(Options{
+		WorkDir:   dir,
+		Bundle:    true,
+		Platform:  "linux/amd64",
+		NoI18n:    true,
+		NoShaders: true,
+	})
+	if err != nil {
+		t.Fatalf("bundle Execute after non-bundle failed: %v", err)
+	}
+	if appDir != filepath.Join(dir, "dist", "linux-amd64", "Cli05.AppDir") {
+		t.Fatalf("bundle output = %q", appDir)
+	}
+
+	// Multi-target -o custom puts each Windows arch and its resources in isolated custom/<os>-<arch>/ dirs.
+	res, err := ExecuteAll(Options{
+		WorkDir:   dir,
+		Out:       "custom",
+		Bundle:    true,
+		Platform:  "windows/amd64,windows/arm64",
+		NoI18n:    true,
+		NoShaders: true,
+	})
+	if err != nil {
+		t.Fatalf("multi-target -o custom failed: %v", err)
+	}
+	if len(res.Artifacts) != 2 {
+		t.Fatalf("expected 2 artifacts, got %v", res.Artifacts)
+	}
+	gotAMD, err := os.ReadFile(filepath.Join(dir, "custom", "windows-amd64", "arch.txt"))
+	if err != nil || string(gotAMD) != "amd64" {
+		t.Fatalf("windows-amd64 resource = %q err=%v, want amd64", string(gotAMD), err)
+	}
+	gotARM, err := os.ReadFile(filepath.Join(dir, "custom", "windows-arm64", "arch.txt"))
+	if err != nil || string(gotARM) != "arm64" {
+		t.Fatalf("windows-arm64 resource = %q err=%v, want arm64", string(gotARM), err)
+	}
+}

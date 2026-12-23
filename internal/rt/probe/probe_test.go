@@ -3,6 +3,7 @@ package probe
 import (
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -440,5 +441,47 @@ func TestProbeJankGCAttribution(t *testing.T) {
 	FillGoMemStats(&m)
 	if !m.HasGoMemStats || m.HeapSys == 0 || (runtime.GOOS != "windows" && m.LastPauseNS == 0) {
 		t.Fatalf("expected HeapSys & LastPauseNS in FillGoMemStats, got %+v", m)
+	}
+}
+
+func TestPROBE17SetOverlayOrderingAndReentrantUnregister(t *testing.T) {
+	t.Parallel()
+	r := NewRecorder(false)
+
+	// 1. Re-entrant unregister inside OnOverlayChange callback must not deadlock.
+	var calls int
+	var unreg func()
+	unreg = r.OnOverlayChange(func(m OverlayMode) {
+		calls++
+		unreg()
+	})
+	r.SetOverlay(OverlayDamage)
+	r.SetOverlay(OverlayOff)
+	if calls != 1 {
+		t.Fatalf("re-entrant unregister callback calls = %d, want 1", calls)
+	}
+
+	// 2. Concurrent SetOverlay calls must deliver notifications strictly in final-state order
+	// (no out-of-order callback leaving observer disagreeing with r.Overlay()).
+	var lastSeen atomic.Uint32
+	unreg2 := r.OnOverlayChange(func(m OverlayMode) {
+		lastSeen.Store(uint32(m))
+	})
+	defer unreg2()
+
+	var wg sync.WaitGroup
+	modes := []OverlayMode{OverlayDamage, OverlayRebuildHotspots, OverlayLayout, OverlayHits, OverlayOff}
+	for g := range 4 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := range 50 {
+				r.SetOverlay(modes[(id+i)%len(modes)])
+			}
+		}(g)
+	}
+	wg.Wait()
+	if got, want := OverlayMode(lastSeen.Load()), r.Overlay(); got != want {
+		t.Fatalf("last notified overlay %v != final r.Overlay() %v (out-of-order notification)", got, want)
 	}
 }

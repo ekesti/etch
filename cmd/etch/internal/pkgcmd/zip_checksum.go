@@ -14,7 +14,7 @@ import (
 )
 
 // BuildZip creates a zip archive of srcPath (file or directory) at outPath.
-func BuildZip(srcPath, outPath string) error {
+func BuildZip(srcPath, outPath string) (retErr error) {
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		return err
 	}
@@ -23,17 +23,23 @@ func BuildZip(srcPath, outPath string) error {
 		return err
 	}
 	zw := zip.NewWriter(outFile)
+	closed := false
+	defer func() {
+		if retErr != nil {
+			if !closed {
+				_ = zw.Close()
+				_ = outFile.Close()
+			}
+			_ = os.Remove(outPath)
+		}
+	}()
 
-	info, err := os.Stat(srcPath)
+	info, err := os.Lstat(srcPath)
 	if err != nil {
-		zw.Close()
-		outFile.Close()
 		return err
 	}
 	if !info.IsDir() {
 		if err := addZipEntry(zw, srcPath, filepath.Base(srcPath), info); err != nil {
-			zw.Close()
-			outFile.Close()
 			return err
 		}
 	} else {
@@ -53,15 +59,15 @@ func BuildZip(srcPath, outPath string) error {
 			return addZipEntry(zw, p, filepath.ToSlash(filepath.Join(base, rel)), finfo)
 		})
 		if err != nil {
-			zw.Close()
-			outFile.Close()
 			return err
 		}
 	}
 	if err := zw.Close(); err != nil {
-		outFile.Close()
+		_ = outFile.Close()
+		closed = true
 		return err
 	}
+	closed = true
 	return outFile.Close()
 }
 
@@ -71,6 +77,20 @@ func addZipEntry(zw *zip.Writer, srcPath, archiveName string, info fs.FileInfo) 
 		return err
 	}
 	hdr.Name = archiveName
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(srcPath)
+		if err != nil {
+			return err
+		}
+		hdr.Method = zip.Store
+		hdr.SetMode(info.Mode())
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			return err
+		}
+		_, err = io.WriteString(w, target)
+		return err
+	}
 	hdr.Method = zip.Deflate
 	w, err := zw.CreateHeader(hdr)
 	if err != nil {

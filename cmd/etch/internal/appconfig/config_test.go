@@ -233,6 +233,7 @@ func TestUpdatesConfigValidationAndDefaults(t *testing.T) {
 		{"non_loopback_http", `{"name":"A","updates":{"publicKey":"` + validPub + `","url":"http://dl.example.com"}}`},
 		{"url_with_query", `{"name":"A","updates":{"publicKey":"` + validPub + `","url":"https://dl.example.com?a=1"}}`},
 		{"feed_query_no_placeholder", `{"name":"A","updates":{"publicKey":"` + validPub + `","feedUrl":"https://updates.example.com?a=1"}}`},
+		{"artifacts_only_no_feed", `{"name":"A","updates":{"publicKey":"` + validPub + `","artifactsUrl":"https://dl.example.com/v{version}"}}`},
 		{"negative_deltas", `{"name":"A","updates":{"publicKey":"` + validPub + `","url":"https://dl.example.com","deltas":-1}}`},
 	}
 	for _, tc := range badCases {
@@ -246,5 +247,33 @@ func TestUpdatesConfigValidationAndDefaults(t *testing.T) {
 				t.Fatalf("expected error for %s", tc.name)
 			}
 		})
+	}
+}
+
+func TestCLI20UniversalResourceCollisionAndCLI12IconSlash(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, rel := range []string{
+		"resources/darwin-arm64/helper",
+		"resources/darwin-amd64/helper",
+	} {
+		p := filepath.Join(dir, rel)
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		_ = os.WriteFile(p, []byte(rel), 0o755)
+	}
+	_ = os.WriteFile(filepath.Join(dir, FileName), []byte(`{
+  "name": "Uni",
+  "macos": { "icon": "assets/AppIcon.icon/" }
+}`), 0o644)
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load with trailing slash on macos.icon failed: %v", err)
+	}
+	if _, err := cfg.CollectResources("darwin", "universal"); err == nil {
+		t.Fatal("expected darwin/universal resource collision error for identical darwin-amd64/helper and darwin-arm64/helper")
+	}
+	// Single-arch builds must still collect cleanly.
+	if res, err := cfg.CollectResources("darwin", "arm64"); err != nil || len(res) != 1 {
+		t.Fatalf("CollectResources(darwin, arm64) = %v err=%v", res, err)
 	}
 }

@@ -128,6 +128,7 @@ func registerCompletions(root *cobra.Command) {
 				"dmg\tmacOS compressed disk image",
 				"tar.gz\tPortable Linux tarball",
 				"deb\tDebian / Ubuntu .deb package",
+				"rpm\tFedora / RHEL / openSUSE .rpm package",
 				"zip\tCross-platform zip archive",
 			})
 		})

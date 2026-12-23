@@ -248,7 +248,8 @@ func (s *Server) execChainStep(idx int, step ChainStep, ctx TemplateContext, cha
 		if err := s.sleepCancellable(d); err != nil {
 			return finishErr(err.Error(), nil)
 		}
-		return finishOK(map[string]any{"waited_ms": out.DurationMS})
+		waitedMS := float64(time.Since(t0).Microseconds()) / 1000.0
+		return finishOK(map[string]any{"waited_ms": waitedMS})
 
 	case "wait_frames":
 		frames, err := s.waitForFrames(step.WaitFrames, chainDeadline)

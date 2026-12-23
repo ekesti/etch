@@ -41,7 +41,7 @@ type Options struct {
 // Run executes `etch sign`.
 func Run(args []string) int {
 	fsFlag := flag.NewFlagSet("sign", flag.ContinueOnError)
-	identity := fsFlag.String("identity", "", "signing identity (default $ETCH_APPLE_SIGN_IDENTITY or \"-\" ad-hoc on macOS)")
+	identity := fsFlag.String("identity", "", `signing identity (default $ETCH_APPLE_SIGN_IDENTITY, macos.signingIdentity, or "-" ad-hoc on macOS)`)
 	ent := fsFlag.String("entitlements", "", "macOS entitlements plist path (default from etch.json)")
 	verifyOnly := fsFlag.Bool("verify", false, "verify existing signature without re-signing")
 	noVerify := fsFlag.Bool("no-verify", false, "skip strict verification after signing")
@@ -84,6 +84,7 @@ func Sign(opts Options) error {
 	if strings.TrimSpace(opts.Artifact) == "" {
 		return errors.New("artifact path must not be empty")
 	}
+	opts.Artifact = filepath.Clean(strings.TrimSpace(opts.Artifact))
 	if opts.VerifyOnly {
 		return Verify(opts.Artifact)
 	}
@@ -111,13 +112,23 @@ func Sign(opts Options) error {
 	if identity == "" {
 		identity = strings.TrimSpace(os.Getenv("ETCH_APPLE_SIGN_IDENTITY"))
 	}
+	if identity == "" && cfg != nil {
+		identity = strings.TrimSpace(cfg.MacOS.SigningIdentity)
+	}
 	if identity == "" {
 		identity = "-"
 	}
 
-	entitlements := opts.Entitlements
-	if entitlements == "" && cfg != nil && cfg.MacOS.Entitlements != "" {
-		entitlements = cfg.ResolvePath(cfg.MacOS.Entitlements)
+	// Disk images (.dmg) and installer packages (.pkg) must not receive app
+	// entitlements or --options runtime, while still keeping --timestamp for
+	// Developer ID notarization.
+	isContainerArtifact := ext == ".dmg" || ext == ".pkg"
+	entitlements := ""
+	if !isContainerArtifact {
+		entitlements = opts.Entitlements
+		if entitlements == "" && cfg != nil && cfg.MacOS.Entitlements != "" {
+			entitlements = cfg.ResolvePath(cfg.MacOS.Entitlements)
+		}
 	}
 	helpers := opts.HelperEntitlements
 	if len(helpers) == 0 && cfg != nil && len(cfg.MacOS.HelperEntitlements) > 0 {
@@ -150,7 +161,7 @@ func Sign(opts Options) error {
 		}
 	}
 
-	args := buildCodesignArgs(opts.Artifact, identity, entitlements, false)
+	args := buildCodesignArgsForArtifact(opts.Artifact, identity, entitlements, false, !isContainerArtifact)
 	if out, cerr := runCodesignWithPatience(filepath.Base(opts.Artifact), identity, args...); cerr != nil {
 		return fmt.Errorf("codesign %s: %w\n%s", opts.Artifact, cerr, strings.TrimSpace(string(out)))
 	}
@@ -161,16 +172,32 @@ func Sign(opts Options) error {
 	return nil
 }
 
-// Verify strictly validates a macOS bundle or binary signature.
+// Verify strictly validates a macOS bundle/binary or Windows Authenticode signature.
 func Verify(path string) error {
-	if runtime.GOOS != "darwin" {
-		return fmt.Errorf("signature verification on %s is only implemented on macOS", runtime.GOOS)
+	if strings.TrimSpace(path) == "" {
+		return errors.New("artifact path must not be empty")
 	}
-	out, err := exec.Command("codesign", "--verify", "--deep", "--strict", path).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("codesign verify %s: %w\n%s", path, err, strings.TrimSpace(string(out)))
+	path = filepath.Clean(strings.TrimSpace(path))
+	switch runtime.GOOS {
+	case "darwin":
+		out, err := exec.Command("codesign", "--verify", "--deep", "--strict", path).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("codesign verify %s: %w\n%s", path, err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	case "windows":
+		signtool, err := findSigntool()
+		if err != nil {
+			return err
+		}
+		out, err := exec.Command(signtool, "verify", "/pa", "/v", path).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("signtool verify %s: %w\n%s", path, err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	default:
+		return fmt.Errorf("signature verification on %s is only supported on macOS and Windows", runtime.GOOS)
 	}
-	return nil
 }
 
 func lookupHelperEntitlement(resDir, item string, helpers map[string]string) string {
@@ -185,13 +212,20 @@ func lookupHelperEntitlement(resDir, item string, helpers map[string]string) str
 }
 
 func buildCodesignArgs(path, identity, entitlements string, deep bool) []string {
+	return buildCodesignArgsForArtifact(path, identity, entitlements, deep, true)
+}
+
+func buildCodesignArgsForArtifact(path, identity, entitlements string, deep, runtimeOpt bool) []string {
 	args := []string{"--force"}
 	if deep {
 		args = append(args, "--deep")
 	}
 	args = append(args, "--sign", identity)
 	if identity != "" && identity != "-" {
-		args = append(args, "--options", "runtime", "--timestamp")
+		if runtimeOpt {
+			args = append(args, "--options", "runtime")
+		}
+		args = append(args, "--timestamp")
 	}
 	if entitlements != "" {
 		args = append(args, "--entitlements", entitlements)
@@ -323,9 +357,9 @@ func signWindows(opts Options) error {
 	if ts == "" {
 		ts = "http://timestamp.digicert.com"
 	}
-	signtool, err := exec.LookPath("signtool")
+	signtool, err := findSigntool()
 	if err != nil {
-		return fmt.Errorf("signtool not found in PATH: %w", err)
+		return err
 	}
 	args := []string{"sign", "/f", cert, "/fd", "sha256", "/tr", ts, "/td", "sha256"}
 	if pass != "" {
@@ -335,5 +369,41 @@ func signWindows(opts Options) error {
 	if out, err := exec.Command(signtool, args...).CombinedOutput(); err != nil {
 		return fmt.Errorf("signtool failed: %w\n%s", err, strings.TrimSpace(string(out)))
 	}
+	if !opts.NoVerify {
+		return Verify(opts.Artifact)
+	}
 	return nil
+}
+
+func findSigntool() (string, error) {
+	if p, err := exec.LookPath("signtool"); err == nil {
+		return p, nil
+	}
+	if runtime.GOOS == "windows" {
+		archDirs := []string{"x64", "arm64", "x86"}
+		if runtime.GOARCH == "arm64" {
+			archDirs = []string{"arm64", "x64", "x86"}
+		}
+		for _, env := range []string{"ProgramFiles(x86)", "ProgramFiles"} {
+			base := os.Getenv(env)
+			if base == "" {
+				continue
+			}
+			kitsBin := filepath.Join(base, "Windows Kits", "10", "bin")
+			for _, arch := range archDirs {
+				matches, _ := filepath.Glob(filepath.Join(kitsBin, "*", arch, "signtool.exe"))
+				sort.Sort(sort.Reverse(sort.StringSlice(matches)))
+				for _, m := range matches {
+					if st, err := os.Stat(m); err == nil && !st.IsDir() {
+						return m, nil
+					}
+				}
+				direct := filepath.Join(kitsBin, arch, "signtool.exe")
+				if st, err := os.Stat(direct); err == nil && !st.IsDir() {
+					return direct, nil
+				}
+			}
+		}
+	}
+	return "", errors.New("signtool not found in PATH or Windows Kits SDK directories")
 }

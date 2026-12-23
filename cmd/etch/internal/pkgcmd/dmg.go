@@ -34,6 +34,13 @@ func BuildDMG(opts DMGOptions) (string, error) {
 	if runtime.GOOS != "darwin" {
 		return "", errors.New("building a macOS .dmg requires macOS (hdiutil)")
 	}
+	if strings.TrimSpace(opts.AppPath) == "" {
+		return "", errors.New("BuildDMG expected a non-empty .app bundle path")
+	}
+	opts.AppPath = filepath.Clean(strings.TrimSpace(opts.AppPath))
+	if strings.TrimSpace(opts.OutPath) != "" {
+		opts.OutPath = filepath.Clean(strings.TrimSpace(opts.OutPath))
+	}
 	info, err := os.Stat(opts.AppPath)
 	if err != nil {
 		return "", err

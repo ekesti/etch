@@ -160,54 +160,193 @@ func BuildRPMFlat(cfg *appconfig.Config, stageDir, execName, goarch string, inst
 	if xmlData := MIMEPackageXML(cfg); xmlData != "" {
 		addReg("/usr/share/mime/packages/"+slug+".xml", []byte(xmlData), 0o644)
 	}
-	hasIcon := iconPath != ""
-	desktop := LinuxDesktopEntry(cfg, optDir+"/"+execName, slug, hasIcon)
-	addReg("/usr/share/applications/"+slug+".desktop", []byte(desktop), 0o644)
-
 	icons, err := linuxHicolorIcons(iconPath)
 	if err != nil {
 		return "", err
 	}
+	hasIcon := len(icons) > 0
+	desktop := LinuxDesktopEntry(cfg, optDir+"/"+execName, slug, hasIcon)
+	addReg("/usr/share/applications/"+slug+".desktop", []byte(desktop), 0o644)
+
 	for _, ic := range icons {
-		addReg("/"+ic.dir()+"/"+slug+".png", ic.png, 0o644)
+		addReg("/"+ic.targetPath(slug), ic.data, 0o644)
 	}
 
+	outPath := filepath.Join(stageDir, fmt.Sprintf("%s-%s-%s.%s.rpm", slug, ver, rpmRelease, archInfo.name))
+	if err := writeRPMArchive(cfg, slug, ver, archInfo.name, archInfo.num, now, files, outPath); err != nil {
+		return "", err
+	}
+	return outPath, nil
+}
+
+// BuildRPM builds a pure-Go RPM v3 binary package from a built Linux .AppDir
+// bundle, installing under /opt/<slug> with desktop entry, hicolor icons, and
+// /usr/bin symlinks.
+func BuildRPM(cfg *appconfig.Config, appDir, goarch, outPath string) error {
+	archInfo, ok := rpmArchMap[goarch]
+	if !ok {
+		return fmt.Errorf("unsupported RPM architecture %q", goarch)
+	}
+	if cfg == nil {
+		cfg = &appconfig.Config{}
+		cfg.ApplyDefaults()
+	}
+	slug := cfg.Slug
+	if slug == "" {
+		slug = appconfig.Slugify(cfg.Name)
+	}
+	ver := RPMVersion(cfg.Version)
+	execName := cfg.ExecutableName()
+	now := uint32(time.Now().UTC().Unix())
+
+	var files []rpmPayloadFile
+	seenPaths := map[string]bool{}
+	addFile := func(f rpmPayloadFile) {
+		f.absPath = path.Clean("/" + strings.TrimPrefix(f.absPath, "/"))
+		if seenPaths[f.absPath] {
+			return
+		}
+		seenPaths[f.absPath] = true
+		if f.mtime == 0 {
+			f.mtime = now
+		}
+		files = append(files, f)
+	}
+	addDir := func(p string) {
+		addFile(rpmPayloadFile{absPath: p, mode: 0o040755, mtime: now})
+	}
+	addReg := func(p string, data []byte, perm uint16) {
+		addFile(rpmPayloadFile{absPath: p, mode: 0o100000 | (perm & 0o7777), data: data, mtime: now})
+	}
+	addLink := func(p, target string) {
+		addFile(rpmPayloadFile{absPath: p, mode: 0o120777, linkTo: target, mtime: now})
+	}
+
+	optDir := "/opt/" + slug
+	addDir(optDir)
+
+	binDir := filepath.Join(appDir, "usr", "bin")
+	binSrc := filepath.Join(binDir, execName)
+	binData, err := os.ReadFile(binSrc)
+	if err != nil {
+		return fmt.Errorf("missing AppDir binary %s: %w", binSrc, err)
+	}
+	addReg(optDir+"/"+execName, binData, 0o755)
+
+	copyAppDirResources := func(srcRoot, skipName string) error {
+		if _, serr := os.Stat(srcRoot); serr != nil {
+			return nil
+		}
+		return filepath.WalkDir(srcRoot, func(p string, d fs.DirEntry, werr error) error {
+			if werr != nil || p == srcRoot {
+				return werr
+			}
+			rel, rerr := filepath.Rel(srcRoot, p)
+			if rerr != nil {
+				return rerr
+			}
+			slashRel := filepath.ToSlash(rel)
+			if skipName != "" && slashRel == skipName {
+				return nil
+			}
+			target := optDir + "/" + slashRel
+			if d.IsDir() {
+				addDir(target)
+				return nil
+			}
+			data, rerr := os.ReadFile(p)
+			if rerr != nil {
+				return rerr
+			}
+			info, _ := d.Info()
+			perm := uint16(0o644)
+			if info != nil && info.Mode().Perm()&0o111 != 0 {
+				perm = 0o755
+			}
+			addReg(target, data, perm)
+			return nil
+		})
+	}
+	if err := copyAppDirResources(binDir, execName); err != nil {
+		return err
+	}
+	if err := copyAppDirResources(filepath.Join(appDir, "usr", "share", slug), ""); err != nil {
+		return err
+	}
+
+	if desktopData, err := os.ReadFile(filepath.Join(appDir, execName+".desktop")); err == nil {
+		rewritten := strings.ReplaceAll(string(desktopData),
+			"Exec="+execName,
+			"Exec=/opt/"+slug+"/"+execName)
+		rewritten = strings.ReplaceAll(rewritten,
+			`Exec="`+execName+`"`,
+			`Exec="/opt/`+slug+`/`+execName+`"`)
+		addReg("/usr/share/applications/"+slug+".desktop", []byte(rewritten), 0o644)
+	}
+
+	iconRoot := filepath.Join(appDir, "usr", "share", "icons", "hicolor")
+	if _, err := os.Stat(iconRoot); err == nil {
+		_ = filepath.WalkDir(iconRoot, func(p string, d fs.DirEntry, werr error) error {
+			if werr != nil || d.IsDir() {
+				return werr
+			}
+			rel, _ := filepath.Rel(filepath.Join(appDir, "usr"), p)
+			data, rerr := os.ReadFile(p)
+			if rerr != nil {
+				return rerr
+			}
+			addReg("/usr/"+filepath.ToSlash(rel), data, 0o644)
+			return nil
+		})
+	}
+
+	cmds := cfg.Linux.Command
+	if len(cmds) == 0 {
+		cmds = []string{slug}
+	}
+	for _, cmd := range cmds {
+		addLink("/usr/bin/"+cmd, "/opt/"+slug+"/"+execName)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		return err
+	}
+	return writeRPMArchive(cfg, slug, ver, archInfo.name, archInfo.num, now, files, outPath)
+}
+
+func writeRPMArchive(cfg *appconfig.Config, slug, ver, archName string, archNum uint16, now uint32, files []rpmPayloadFile, outPath string) error {
 	slices.SortFunc(files, func(a, b rpmPayloadFile) int {
 		return strings.Compare(a.absPath, b.absPath)
 	})
 
 	cpioRaw, err := buildCPIONewc(files)
 	if err != nil {
-		return "", err
+		return err
 	}
 	var gzBuf bytes.Buffer
 	gz, err := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if _, err := gz.Write(cpioRaw); err != nil {
-		return "", err
+		return err
 	}
 	if err := gz.Close(); err != nil {
-		return "", err
+		return err
 	}
 	payload := gzBuf.Bytes()
 
-	header := buildRPMMainHeader(cfg, slug, ver, archInfo.name, now, files)
+	header := buildRPMMainHeader(cfg, slug, ver, archName, now, files)
 	sigHeader := buildRPMSigHeader(header, payload, uint32(len(cpioRaw)))
-	lead := buildRPMLead(fmt.Sprintf("%s-%s-%s", slug, ver, rpmRelease), archInfo.num)
+	lead := buildRPMLead(fmt.Sprintf("%s-%s-%s", slug, ver, rpmRelease), archNum)
 
-	outPath := filepath.Join(stageDir, fmt.Sprintf("%s-%s-%s.%s.rpm", slug, ver, rpmRelease, archInfo.name))
 	var out bytes.Buffer
 	out.Grow(len(lead) + len(sigHeader) + len(header) + len(payload))
 	out.Write(lead)
 	out.Write(sigHeader)
 	out.Write(header)
 	out.Write(payload)
-	if err := os.WriteFile(outPath, out.Bytes(), 0o644); err != nil {
-		return "", err
-	}
-	return outPath, nil
+	return os.WriteFile(outPath, out.Bytes(), 0o644)
 }
 
 func buildRPMLead(nevra string, archNum uint16) []byte {

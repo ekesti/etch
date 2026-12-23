@@ -201,6 +201,9 @@ type release struct {
 }
 
 func getReleases(ctx context.Context, get Getter, u string) ([]release, error) {
+	if get == nil {
+		return nil, errors.New("update: nil HTTP getter")
+	}
 	body, err := get(ctx, u)
 	if err != nil {
 		return nil, err
