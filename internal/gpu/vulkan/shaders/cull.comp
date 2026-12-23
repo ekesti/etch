@@ -19,7 +19,9 @@ layout(std430, set = 0, binding = 21) writeonly buffer AllB { uint visAllIds[]; 
 layout(std430, set = 0, binding = 22) writeonly buffer OpqB { uint visOpqIds[]; };
 layout(std430, set = 0, binding = 23) writeonly buffer IndB { IndirectDrawArgs indArgs[]; };
 
-bool cull_project_hit(CullBounds b, Item it) {
+bool cull_project_hit(CullBounds b, Item it, uint cullDomain, vec4 cullRect) {
+    if (cullDomain == CULL_DOMAIN_VIEWPORT_DIRTY && (u.sceneFlags & SCENE_FLAG_DIRTY_EMPTY) != 0u) return false;
+    if (cullDomain == CULL_DOMAIN_TARGET_ROI && (cullRect.z <= 0.0 || cullRect.w <= 0.0)) return false;
     if (b.lx1 <= b.lx0 || b.ly1 <= b.ly0) return false;
     TransformGPU xf = xforms[b.xfFlags & 0xFFFFu];
     if (xf.frontFacing == 0u) return false;
@@ -64,6 +66,10 @@ bool cull_project_hit(CullBounds b, Item it) {
             sx0 = min(sx0, p.x); sy0 = min(sy0, p.y); sx1 = max(sx1, p.x); sy1 = max(sy1, p.y);
         }
     }
+    if (cullDomain == CULL_DOMAIN_NONE) return true;
+    if (cullDomain == CULL_DOMAIN_TARGET_ROI) {
+        return sx1 > cullRect.x && sx0 < cullRect.x + cullRect.z && sy1 > cullRect.y && sy0 < cullRect.y + cullRect.w;
+    }
     if (sx1 <= 0.0 || sx0 >= u.vpW || sy1 <= 0.0 || sy0 >= u.vpH) return false;
     if (u.dirtyRectCount == 0u) return true;
     for (uint d = 0u; d < u.dirtyRectCount; d++) {
@@ -107,12 +113,16 @@ void main() {
     uint tgid = gl_WorkGroupID.x, lid = gl_LocalInvocationID.x;
     if (tgid >= u.chunkCount) return;
     SpanChunkGPU ck = chunks[tgid];
+    vec4 cullRect = vec4(0.0);
+    if (ck.cullDomain == CULL_DOMAIN_TARGET_ROI && ck.spanIdx < u.spanCount) {
+        cullRect = spans[ck.spanIdx].cullRect;
+    }
     uint gAll = 0u, gOpq = 0u;
     if (lid < ck.itemCount) {
         uint i = ck.firstItem + lid;
         CullBounds b = bounds[i];
         Item it = items[i];
-        if (!is_param_color_transparent(it, b.xfFlags) && cull_project_hit(b, it)) {
+        if (!is_param_color_transparent(it, b.xfFlags) && cull_project_hit(b, it, ck.cullDomain, cullRect)) {
             gAll = max(b.glyphCount, 1u);
             if (is_earlyz_opaque(it, b.xfFlags)) gOpq = 1u;
         }
@@ -159,11 +169,15 @@ void main() {
     uint tgid = gl_WorkGroupID.x, lid = gl_LocalInvocationID.x;
     if (tgid >= u.chunkCount) return;
     SpanChunkGPU ck = chunks[tgid];
+    vec4 cullRect = vec4(0.0);
+    if (ck.cullDomain == CULL_DOMAIN_TARGET_ROI && ck.spanIdx < u.spanCount) {
+        cullRect = spans[ck.spanIdx].cullRect;
+    }
     uint gAll = 0u, gOpq = 0u, idx = ck.firstItem + lid;
     if (lid < ck.itemCount) {
         CullBounds b = bounds[idx];
         Item it = items[idx];
-        if (!is_param_color_transparent(it, b.xfFlags) && cull_project_hit(b, it)) {
+        if (!is_param_color_transparent(it, b.xfFlags) && cull_project_hit(b, it, ck.cullDomain, cullRect)) {
             gAll = max(b.glyphCount, 1u);
             if (is_earlyz_opaque(it, b.xfFlags)) gOpq = 1u;
         }

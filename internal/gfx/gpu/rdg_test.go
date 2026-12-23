@@ -787,3 +787,127 @@ func TestRDGBackdropPadFallbackEmptyTargetsAndMainNeedsDepthPreserve(t *testing.
 		t.Fatalf("expected parent & child HasDraws=true, got parent=%v child=%v", plan.Targets[1].HasDraws, plan.Targets[2].HasDraws)
 	}
 }
+
+func TestRDGCullDomainForExportOnlyAndCachedSubtree(t *testing.T) {
+	sc := &scene.GPUScene{
+		Scale: 1, LayoutWidth: 200, LayoutHeight: 200,
+		Spans: []scene.SpanDesc{
+			{FirstItem: 0, ItemCount: 1}, // mainFB
+			{FirstItem: 1, ItemCount: 1}, // cached layer direct
+			{FirstItem: 2, ItemCount: 1}, // nested opacity child inside cached layer
+			{FirstItem: 3, ItemCount: 1}, // ExportOnly
+		},
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 1, CacheKey: 42, CacheGen: 1, Bounds: geom.RectF{X: -40, Y: 10, W: 100, H: 80}},
+			{Kind: scene.LayerOpPush, SpanIdx: 2, Opacity: 0.5, Bounds: geom.RectF{X: -35, Y: 15, W: 40, H: 40}},
+			{Kind: scene.LayerOpPop, SpanIdx: 3},
+			{Kind: scene.LayerOpPop, SpanIdx: 3},
+			{Kind: scene.LayerOpExport, SpanIdx: 3, SpanCount: 1, ExportID: 7, ExportOnly: true, Bounds: geom.RectF{X: 10, Y: 10, W: 64, H: 64}},
+		},
+	}
+	var c RDGCompiler
+	var plan RDGPlan
+	c.Compile(sc, Caps{Backend: BackendMetal, UnifiedMemory: true, MaxMemorylessDepth: 4}, scene.CullGPU, geom.RectF{W: 200, H: 200}, &plan)
+
+	// Cache miss: spans 1, 2, 3 get CullTargetROI with their target ROIs; span 0 stays CullViewportDirty.
+	var specs []scene.SpanCullSpec
+	specs = BuildSpanCullSpecs(&plan, len(sc.Spans), make([]bool, len(plan.Targets)), specs)
+	if len(specs) != 4 {
+		t.Fatalf("len(specs) = %d, want 4", len(specs))
+	}
+	if specs[0].Domain != scene.CullViewportDirty {
+		t.Fatalf("span 0 domain = %v, want CullViewportDirty", specs[0].Domain)
+	}
+	if specs[1].Domain != scene.CullTargetROI || specs[1].Rect.X != -40 || specs[1].Rect.W != 100 {
+		t.Fatalf("cached layer span 1 spec = %+v, want CullTargetROI at X=-40 W=100", specs[1])
+	}
+	if specs[2].Domain != scene.CullTargetROI || specs[2].Rect.X != -35 || specs[2].Rect.W != 40 {
+		t.Fatalf("nested child inside cached layer span 2 spec = %+v, want CullTargetROI at X=-35 W=40", specs[2])
+	}
+	if specs[3].Domain != scene.CullTargetROI || specs[3].Rect != (geom.RectF{X: 10, Y: 10, W: 64, H: 64}) {
+		t.Fatalf("ExportOnly span 3 spec = %+v, want CullTargetROI (10,10,64,64)", specs[3])
+	}
+
+	// Cache hit on target 0: spans 1 & 2 get empty CullTargetROI (0 culled items), while ExportOnly span 3 keeps its ROI.
+	hits := make([]bool, len(plan.Targets))
+	hits[0] = true
+	specs = BuildSpanCullSpecs(&plan, len(sc.Spans), hits, specs)
+	if specs[1].Domain != scene.CullTargetROI || specs[1].Rect.W != 0 || specs[2].Domain != scene.CullTargetROI || specs[2].Rect.W != 0 {
+		t.Fatalf("cache-hit subtree should have empty CullTargetROI: span1=%+v span2=%+v", specs[1], specs[2])
+	}
+	if specs[3].Domain != scene.CullTargetROI || specs[3].Rect.W != 64 {
+		t.Fatalf("ExportOnly span 3 should retain ROI on cache hit: %+v", specs[3])
+	}
+
+	allocs := testing.AllocsPerRun(50, func() {
+		specs = BuildSpanCullSpecs(&plan, len(sc.Spans), hits, specs)
+	})
+	if allocs != 0 {
+		t.Fatalf("warm BuildSpanCullSpecs allocs = %v, want 0", allocs)
+	}
+}
+
+func TestMarkPartialDirtySkippedTargets(t *testing.T) {
+	// Cached layer T0 [100..200, 0..100] contains a nested blurred opacity child T1 [100..140, 0..100]
+	// (producing blur target B1) followed by a direct span S1 of T0, plus an ExportOnly target E0.
+	sc := &scene.GPUScene{
+		Scale: 1, LayoutWidth: 200, LayoutHeight: 100,
+		Spans: []scene.SpanDesc{
+			{FirstItem: 0, ItemCount: 1}, // mainFB
+			{FirstItem: 1, ItemCount: 1}, // T1 child inside T0
+			{FirstItem: 2, ItemCount: 1}, // T0 direct span S1
+			{FirstItem: 3, ItemCount: 1}, // ExportOnly E0
+		},
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 1, CacheKey: 99, CacheGen: 1, Bounds: geom.RectF{X: 100, Y: 0, W: 100, H: 100}},
+			{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 0.5, BlurRadius: 2, Bounds: geom.RectF{X: 100, Y: 0, W: 40, H: 100}},
+			{Kind: scene.LayerOpPop, SpanIdx: 2},
+			{Kind: scene.LayerOpPop, SpanIdx: 3},
+			{Kind: scene.LayerOpExport, SpanIdx: 3, SpanCount: 1, ExportID: 5, ExportOnly: true, Bounds: geom.RectF{X: 150, Y: 0, W: 32, H: 32}},
+		},
+	}
+	var c RDGCompiler
+	var plan RDGPlan
+	c.Compile(sc, Caps{Backend: BackendMetal, UnifiedMemory: true, MaxMemorylessDepth: 4}, scene.CullGPU, geom.RectF{W: 200, H: 100}, &plan)
+
+	if len(plan.Targets) < 4 {
+		t.Fatalf("expected >= 4 targets (T0, T1, B1, E0), got %d", len(plan.Targets))
+	}
+
+	// Case 1: activeDirty [0..50] is strictly disjoint from T0 [100..200].
+	// T0, child T1, and child blur B1 MUST all be marked skipped before pass execution
+	// (preventing half-baked T0 cache poisoning), while ExportOnly E0 MUST stay active!
+	skipped := make([]bool, len(plan.Targets))
+	dirtyDisjoint := []geom.RectF{{X: 0, Y: 0, W: 50, H: 50}}
+	MarkPartialDirtySkippedTargets(&plan, dirtyDisjoint, skipped)
+	for ti, td := range plan.Targets {
+		if td.ExportID != 0 {
+			if skipped[ti] {
+				t.Fatalf("Export target %d wrongly marked skipped on partialDirty", ti)
+			}
+			continue
+		}
+		if !skipped[ti] {
+			t.Fatalf("disjoint cached target/descendant %d (storage=%v parent=%d) not marked skipped", ti, td.Storage, td.ParentTargetIdx)
+		}
+	}
+
+	// Case 2: activeDirty [160..200] overlaps T0 [100..200] ONLY on the right (disjoint from child T1 [100..140]).
+	// T0 AND its child T1/B1 MUST ALL stay active so T0 bakes completely without dropping T1!
+	clear(skipped)
+	dirtyOverlapsT0 := []geom.RectF{{X: 160, Y: 0, W: 40, H: 50}}
+	MarkPartialDirtySkippedTargets(&plan, dirtyOverlapsT0, skipped)
+	for ti, td := range plan.Targets {
+		if skipped[ti] {
+			t.Fatalf("active cached target/descendant %d (storage=%v parent=%d) wrongly skipped when parent overlaps dirty", ti, td.Storage, td.ParentTargetIdx)
+		}
+	}
+
+	allocs := testing.AllocsPerRun(50, func() {
+		clear(skipped)
+		MarkPartialDirtySkippedTargets(&plan, dirtyDisjoint, skipped)
+	})
+	if allocs != 0 {
+		t.Fatalf("MarkPartialDirtySkippedTargets allocs = %v, want 0", allocs)
+	}
+}

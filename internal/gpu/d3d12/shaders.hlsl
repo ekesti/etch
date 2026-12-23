@@ -23,6 +23,11 @@ static const uint FLAG_FILTER_NEAREST = 1u << 14;
 static const uint FLAG_EXTERNAL_TEX   = 1u << 15;
 
 static const uint SCENE_FLAG_HAS_AXIS_CLIP = 1u << 0;
+static const uint SCENE_FLAG_DIRTY_EMPTY   = 1u << 1;
+
+static const uint CULL_DOMAIN_VIEWPORT_DIRTY = 0u;
+static const uint CULL_DOMAIN_TARGET_ROI     = 1u;
+static const uint CULL_DOMAIN_NONE           = 2u;
 
 static const uint CLIP_FLAG_SQUIRCLE  = 1u << 0;
 static const uint CLIP_FLAG_BEVEL     = 1u << 1;
@@ -121,11 +126,12 @@ struct CurveShapeGPU {
 };
 
 struct SpanDescGPU {
-    uint firstItem, itemCount, chunkStart, chunkCount;
+    uint   firstItem, itemCount, chunkStart, chunkCount;
+    float4 cullRect;
 };
 
 struct SpanChunkGPU {
-    uint firstItem, itemCount, spanIdx, pad;
+    uint firstItem, itemCount, spanIdx, cullDomain;
 };
 
 struct IndirectCmdArgs {
@@ -693,7 +699,9 @@ float4 sample_tex_item(TexMeta meta, float2 uv, bool nearest) {
 
 // ---- Compute Kernels: Cull, ROI Blur ----
 
-bool cull_project_hit(CullBounds b, Item it, FrameUniforms uni) {
+bool cull_project_hit(CullBounds b, Item it, uint cullDomain, float4 cullRect, FrameUniforms uni) {
+    if (cullDomain == CULL_DOMAIN_VIEWPORT_DIRTY && (uni.sceneFlags & SCENE_FLAG_DIRTY_EMPTY) != 0u) return false;
+    if (cullDomain == CULL_DOMAIN_TARGET_ROI && (cullRect.z <= 0.0 || cullRect.w <= 0.0)) return false;
     if (b.lx1 <= b.lx0 || b.ly1 <= b.ly0) return false;
     TransformGPU xf = g_xforms[b.xfFlags & 0xFFFFu];
     if (xf.frontFacing == 0u) return false;
@@ -737,6 +745,10 @@ bool cull_project_hit(CullBounds b, Item it, FrameUniforms uni) {
             sx0 = min(sx0, p.x); sy0 = min(sy0, p.y); sx1 = max(sx1, p.x); sy1 = max(sy1, p.y);
         }
     }
+    if (cullDomain == CULL_DOMAIN_NONE) return true;
+    if (cullDomain == CULL_DOMAIN_TARGET_ROI) {
+        return sx1 > cullRect.x && sx0 < cullRect.x + cullRect.z && sy1 > cullRect.y && sy0 < cullRect.y + cullRect.w;
+    }
     if (sx1 <= 0.0 || sx0 >= uni.vpW || sy1 <= 0.0 || sy0 >= uni.vpH) return false;
     if (uni.dirtyRectCount == 0u) return true;
     for (uint d = 0u; d < uni.dirtyRectCount; d++) {
@@ -771,11 +783,15 @@ void cs_cull(uint3 tgid3 : SV_GroupID, uint3 lid3 : SV_GroupThreadID) {
     uint gAll = 0u, gOpq = 0u;
     if (tgid < uni.chunkCount) {
         SpanChunkGPU ck = g_chunks[tgid];
+        float4 cullRect = float4(0.0, 0.0, 0.0, 0.0);
+        if (ck.cullDomain == CULL_DOMAIN_TARGET_ROI && ck.spanIdx < uni.spanCount) {
+            cullRect = g_spans[ck.spanIdx].cullRect;
+        }
         if (lid < ck.itemCount) {
             uint i = ck.firstItem + lid;
             CullBounds b = g_bounds[i];
             Item it = g_items[i];
-            if (cull_project_hit(b, it, uni)) {
+            if (cull_project_hit(b, it, ck.cullDomain, cullRect, uni)) {
                 gAll = max(b.glyphCount, 1u);
                 if (is_earlyz_opaque(it, b.xfFlags, uni)) gOpq = 1u;
             }
@@ -846,11 +862,15 @@ void cs_cull_scatter(uint3 tgid3 : SV_GroupID, uint3 lid3 : SV_GroupThreadID) {
     uint gAll = 0u, gOpq = 0u, idx = 0u;
     if (tgid < uni.chunkCount) {
         SpanChunkGPU ck = g_chunks[tgid];
+        float4 cullRect = float4(0.0, 0.0, 0.0, 0.0);
+        if (ck.cullDomain == CULL_DOMAIN_TARGET_ROI && ck.spanIdx < uni.spanCount) {
+            cullRect = g_spans[ck.spanIdx].cullRect;
+        }
         idx = ck.firstItem + lid;
         if (lid < ck.itemCount) {
             CullBounds b = g_bounds[idx];
             Item it = g_items[idx];
-            if (cull_project_hit(b, it, uni)) {
+            if (cull_project_hit(b, it, ck.cullDomain, cullRect, uni)) {
                 gAll = max(b.glyphCount, 1u);
                 if (is_earlyz_opaque(it, b.xfFlags, uni)) gOpq = 1u;
             }

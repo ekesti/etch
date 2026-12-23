@@ -483,7 +483,7 @@ func (s *frameSlot) ensureAllStatic(dev uintptr) bool {
 	strides := [23]uint32{
 		64, 32, 112, 48, 32, 8, 32,
 		32, 32, 8, 4,
-		64, 32, 16, 16, 16,
+		64, 32, 16, uint32(unsafe.Sizeof(spanDescGPU{})), 16,
 		4, 32,
 		4, 4, 4, 4, uint32(unsafe.Sizeof(indirectCmdArgsGPU{})),
 	}

@@ -3,6 +3,7 @@
 package vulkan
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"math"
@@ -138,6 +139,7 @@ type (
 		dirtyPxRects                                                                                                       []image.Rectangle
 		waitSems                                                                                                           []waitSemRec
 		spansHost                                                                                                          []spanDescGPU
+		spanCullSpecs                                                                                                      []scene.SpanCullSpec
 		chunksHost                                                                                                         []spanChunkGPU
 		clearRects                                                                                                         []vkClearRect
 		scImgInfos                                                                                                         [maxTexSlots]vkDescriptorImageInfo
@@ -578,6 +580,11 @@ func (r *Renderer) rebuildSwapchain(w, h uint32) error {
 		err = r.swap.initOrRebuild(r.dev, w, h, opaque, paced, r.timelineVal.Load())
 	}
 	if err != nil {
+		if errors.Is(err, errSwapchainMinimized) {
+			// Preserve swapDirty=true and requested width/height without marking surface lost (VK-03).
+			r.swapDirty = true
+			return err
+		}
 		if r.swap.surfaceLost {
 			r.surfaceLost = true
 			r.swapDirty = true

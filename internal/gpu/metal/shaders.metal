@@ -31,6 +31,11 @@ constant uint CLIP_FLAG_UNIFORM   = 1u << 2;
 constant uint CLIP_FLAG_AXIS_RECT = 1u << 3;
 
 constant uint SCENE_FLAG_HAS_AXIS_CLIP = 1u << 0;
+constant uint SCENE_FLAG_DIRTY_EMPTY   = 1u << 1;
+
+constant uint CULL_DOMAIN_VIEWPORT_DIRTY = 0u;
+constant uint CULL_DOMAIN_TARGET_ROI     = 1u;
+constant uint CULL_DOMAIN_NONE           = 2u;
 
 constant uint MASK_ALPHA          = 1u;
 constant uint MASK_LUMINANCE      = 2u;
@@ -110,8 +115,10 @@ struct FrameUniforms {
     uint  backdropCount, sceneFlags;
 };
 
-struct SpanDescGPU      { uint firstItem, itemCount, chunkStart, chunkCount; };
-struct SpanChunkGPU     { uint firstItem, itemCount, spanIdx, pad; };
+struct SpanDescGPU      { uint firstItem, itemCount, chunkStart, chunkCount; float4 cullRect; };
+struct SpanChunkGPU     { uint firstItem, itemCount, spanIdx, cullDomain; };
+static_assert(sizeof(SpanDescGPU) == 32, "SpanDescGPU 32B");
+static_assert(sizeof(SpanChunkGPU) == 16, "SpanChunkGPU 16B");
 struct IndirectDrawArgs { uint vertexCount, instanceCount, vertexStart, baseInstance; };
 struct TexMeta          { uint texIdx, uvTexIdx, flags, pad; float4 roiRect; };
 struct TexTable         { array<texture2d<half>, 64> maskPages; array<texture2d<half>, 64> shapePages; array<texture2d<half>, 64> colorPages; array<texture2d<half>, 48> boundTexs; };
@@ -559,8 +566,11 @@ static inline half4 sample_tex_item(TexMeta meta, float2 uv, bool nearest, const
 
 // ---- Compute Kernels: Cull, ROI Blur ----
 
-static inline bool cull_project_hit(CullBounds b, int clipIdx, const device TransformGPU* xforms,
-                                    const device ClipNode* clips, const device float4* dirtyRects, constant FrameUniforms& uni) {
+static inline bool cull_project_hit(CullBounds b, int clipIdx, uint cullDomain, float4 cullRect,
+                                    const device TransformGPU* xforms, const device ClipNode* clips,
+                                    const device float4* dirtyRects, constant FrameUniforms& uni) {
+    if (cullDomain == CULL_DOMAIN_VIEWPORT_DIRTY && (uni.sceneFlags & SCENE_FLAG_DIRTY_EMPTY) != 0u) return false;
+    if (cullDomain == CULL_DOMAIN_TARGET_ROI && (cullRect.z <= 0.0f || cullRect.w <= 0.0f)) return false;
     if (b.lx1 <= b.lx0 || b.ly1 <= b.ly0) return false;
     const device TransformGPU& xf = xforms[b.xfFlags & 0xFFFFu];
     if (xf.frontFacing == 0u) return false;
@@ -605,6 +615,10 @@ static inline bool cull_project_hit(CullBounds b, int clipIdx, const device Tran
             sx0 = min(sx0, p.x); sy0 = min(sy0, p.y); sx1 = max(sx1, p.x); sy1 = max(sy1, p.y);
         }
     }
+    if (cullDomain == CULL_DOMAIN_NONE) return true;
+    if (cullDomain == CULL_DOMAIN_TARGET_ROI) {
+        return sx1 > cullRect.x && sx0 < cullRect.x + cullRect.z && sy1 > cullRect.y && sy0 < cullRect.y + cullRect.w;
+    }
     if (sx1 <= 0.0f || sx0 >= uni.vpW || sy1 <= 0.0f || sy0 >= uni.vpH) return false;
     if (uni.dirtyRectCount == 0u) return true;
     for (uint d = 0u; d < uni.dirtyRectCount; d++) {
@@ -636,19 +650,23 @@ kernel void cs_cull(const device CullBounds* bounds [[buffer(0)]], const device 
                     const device float4* dirtyRects [[buffer(2)]], device uint* counts [[buffer(3)]],
                     const device Item* items [[buffer(4)]], const device SpanChunkGPU* chunks [[buffer(5)]],
                     constant FrameUniforms& uni [[buffer(6)]], const device ClipNode* clips [[buffer(7)]],
-                    const device ParamEntry* params [[buffer(8)]],
+                    const device ParamEntry* params [[buffer(8)]], const device SpanDescGPU* spans [[buffer(9)]],
                     uint tgid [[threadgroup_position_in_grid]], uint lid [[thread_position_in_threadgroup]],
                     uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]],
                     uint numSG [[simdgroups_per_threadgroup]]) {
     threadgroup uint sgAll[8], sgOpq[8];
     if (tgid >= uni.chunkCount) return;
     SpanChunkGPU ck = chunks[tgid];
+    float4 cullRect = float4(0.0f);
+    if (ck.cullDomain == CULL_DOMAIN_TARGET_ROI && ck.spanIdx < uni.spanCount) {
+        cullRect = spans[ck.spanIdx].cullRect;
+    }
     uint gAll = 0u, gOpq = 0u;
     if (lid < ck.itemCount) {
         uint i = ck.firstItem + lid;
         CullBounds b = bounds[i];
         int clipIdx = ((uni.sceneFlags & SCENE_FLAG_HAS_AXIS_CLIP) != 0u) ? items[i].clipIdx : -1;
-        if (cull_project_hit(b, clipIdx, xforms, clips, dirtyRects, uni)) {
+        if (cull_project_hit(b, clipIdx, ck.cullDomain, cullRect, xforms, clips, dirtyRects, uni)) {
             gAll = max(b.glyphCount, 1u);
             if (is_earlyz_opaque(i, b.xfFlags, items, clips, xforms, params, uni)) gOpq = 1u;
         }
@@ -693,17 +711,21 @@ kernel void cs_cull_scatter(const device CullBounds* bounds [[buffer(0)]], const
                             device uint* visAllIds [[buffer(4)]], device uint* visOpqIds [[buffer(5)]],
                             const device Item* items [[buffer(6)]], const device SpanChunkGPU* chunks [[buffer(7)]],
                             constant FrameUniforms& uni [[buffer(8)]], const device ClipNode* clips [[buffer(9)]],
-                            const device ParamEntry* params [[buffer(10)]],
+                            const device ParamEntry* params [[buffer(10)]], const device SpanDescGPU* spans [[buffer(11)]],
                             uint tgid [[threadgroup_position_in_grid]], uint lid [[thread_position_in_threadgroup]],
                             uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
     threadgroup uint sgAllBase[8], sgOpqBase[8];
     if (tgid >= uni.chunkCount) return;
     SpanChunkGPU ck = chunks[tgid];
+    float4 cullRect = float4(0.0f);
+    if (ck.cullDomain == CULL_DOMAIN_TARGET_ROI && ck.spanIdx < uni.spanCount) {
+        cullRect = spans[ck.spanIdx].cullRect;
+    }
     uint gAll = 0u, gOpq = 0u, idx = ck.firstItem + lid;
     if (lid < ck.itemCount) {
         CullBounds b = bounds[idx];
         int clipIdx = ((uni.sceneFlags & SCENE_FLAG_HAS_AXIS_CLIP) != 0u) ? items[idx].clipIdx : -1;
-        if (cull_project_hit(b, clipIdx, xforms, clips, dirtyRects, uni)) {
+        if (cull_project_hit(b, clipIdx, ck.cullDomain, cullRect, xforms, clips, dirtyRects, uni)) {
             gAll = max(b.glyphCount, 1u);
             if (is_earlyz_opaque(idx, b.xfFlags, items, clips, xforms, params, uni)) gOpq = 1u;
         }

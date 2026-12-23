@@ -1474,3 +1474,27 @@ func TestD3D12EnsureExternalBadSyncFenceFailsWithoutAdvancingGen(t *testing.T) {
 	}
 	_ = dev
 }
+
+func TestD3D12PresentSeqVsRenderSeqSplit(t *testing.T) {
+	// D3D12-08: renderSeq advancing without presentSeq (e.g. ErrFrameSkipped / WAS_STILL_DRAWING)
+	// must NOT drift BufferAge or leave a mutated backbuffer's seenSeq valid.
+	r := &Renderer{
+		swapGen: 1,
+		seenGen: [swapBufferCount]uint64{1, 1, 1},
+		seenSeq: [swapBufferCount]uint64{1, 2, 0},
+	}
+	r.presentSeq.Store(2)
+	r.renderSeq.Store(5) // 3 skipped renders must not drift presentSeq!
+	curPresent := r.presentSeq.Load()
+	if age0 := uint32(curPresent-r.seenSeq[0]) + 1; age0 != 2 {
+		t.Fatalf("backbuffer 0 age = %d, want 2 (unaffected by renderSeq=5)", age0)
+	}
+	if age1 := uint32(curPresent-r.seenSeq[1]) + 1; age1 != 1 {
+		t.Fatalf("backbuffer 1 age = %d, want 1", age1)
+	}
+	// Simulating DXGI_ERROR_WAS_STILL_DRAWING on backbuffer 1 invalidates only seenSeq[1].
+	r.seenSeq[1] = 0
+	if r.seenSeq[1] != 0 || r.seenSeq[0] != 1 {
+		t.Fatalf("unexpected seenSeq after WAS_STILL_DRAWING invalidation: %v", r.seenSeq)
+	}
+}

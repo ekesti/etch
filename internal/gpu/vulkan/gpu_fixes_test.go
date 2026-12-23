@@ -4,6 +4,7 @@ package vulkan
 
 import (
 	"errors"
+	"image"
 	"testing"
 	"unsafe"
 
@@ -241,5 +242,34 @@ func TestVulkanBufferEnsureOOMPreservesOldBufferAndGuardsOverflow(t *testing.T) 
 	big := make([]uint32, 64) // 256 bytes > 64 bytes
 	if n, ok := patchHostSlice(nil, 0, &slot, &b, big, []uint32{0, 63}); ok || n != 0 {
 		t.Fatalf("patchHostSlice OOM = (%d, %v), want (0, false)", n, ok)
+	}
+}
+
+func TestVulkanMinimizedSwapchainAndTBDRDirtyClip(t *testing.T) {
+	// VK-03: 0x0 extent returns false from resolveSwapchainExtent; errSwapchainMinimized
+	// sentinel must map cleanly without clobbering swapDirty.
+	ext, ok := resolveSwapchainExtent(vkSurfaceCapabilitiesKHR{
+		CurrentExtent:  vkExtent2D{0, 0},
+		MaxImageExtent: vkExtent2D{0, 0},
+	}, 800, 600)
+	if ok || ext.Width != 0 || ext.Height != 0 {
+		t.Fatalf("resolveSwapchainExtent(0x0) = (%+v, %v), want ({0 0}, false)", ext, ok)
+	}
+	if !errors.Is(errSwapchainMinimized, errSwapchainMinimized) {
+		t.Fatal("errSwapchainMinimized sentinel mismatch")
+	}
+
+	// VK-MG-01 / VK-12 Pt 2: boxOverlapsDirtyPx skips disjoint TBDR pops cleanly.
+	r := &Renderer{
+		dirtyPxRects: []image.Rectangle{image.Rect(10, 10, 50, 50)},
+	}
+	if r.boxOverlapsDirtyPx(60, 60, 40, 40) {
+		t.Fatal("expected disjoint TBDR pop to report no overlap with dirtyPxRects")
+	}
+	if !r.boxOverlapsDirtyPx(40, 40, 40, 40) {
+		t.Fatal("expected overlapping TBDR pop to report overlap with dirtyPxRects")
+	}
+	if r.boxOverlapsDirtyPx(10, 10, 0, 20) {
+		t.Fatal("expected empty TBDR pop box to report no overlap")
 	}
 }

@@ -43,6 +43,12 @@ func (r *Renderer) executePlan(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Re
 	items := sc.Items
 	for i := range plan.Passes {
 		pass := plan.Passes[i]
+		if r.dirtyEmpty {
+			if pass.Kind == gpu.RDGPassExport && pass.LayerOpIdx >= 0 && int(pass.LayerOpIdx) < len(sc.LayerOps) && sc.LayerOps[pass.LayerOpIdx].ExportOnly {
+				r.execExport(sc, items, plan, pass, res, scale, stats)
+			}
+			continue
+		}
 		if pass.DstTargetIdx >= 0 && gpu.IsDescendantOfHitCache(plan.Targets, r.cacheTargetHit, pass.DstTargetIdx) {
 			continue
 		}

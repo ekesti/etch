@@ -77,12 +77,14 @@ type Renderer struct {
 	perGroupRTs                                                                                                                                                map[int32]*transientTex
 	cacheRTs                                                                                                                                                   map[uint64]*cachedMetalRT
 	cacheTargetHit                                                                                                                                             []bool
+	targetSkipped                                                                                                                                              []bool
 	exportRTs                                                                                                                                                  map[uint16]*exportRT
 	pendingExportIDs                                                                                                                                           []uint16
 	boundTexs                                                                                                                                                  [maxBoundTextures]id
 	texMetasHost                                                                                                                                               [64]texMetaGPU
 	lastUni                                                                                                                                                    frameUniformsGPU
 	spansHost                                                                                                                                                  []spanDescGPU
+	spanCullSpecs                                                                                                                                              []scene.SpanCullSpec
 	dirtyHost                                                                                                                                                  [][4]float32
 	activeDirtyBuf                                                                                                                                             []geom.RectF
 	dirtyPxRects                                                                                                                                               []image.Rectangle

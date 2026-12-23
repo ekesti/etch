@@ -24,6 +24,11 @@ const uint FLAG_FILTER_NEAREST = 1u << 14;
 const uint FLAG_EXTERNAL_TEX   = 1u << 15;
 
 const uint SCENE_FLAG_HAS_AXIS_CLIP = 1u << 0;
+const uint SCENE_FLAG_DIRTY_EMPTY   = 1u << 1;
+
+const uint CULL_DOMAIN_VIEWPORT_DIRTY = 0u;
+const uint CULL_DOMAIN_TARGET_ROI     = 1u;
+const uint CULL_DOMAIN_NONE           = 2u;
 
 const uint CLIP_FLAG_SQUIRCLE  = 1u << 0;
 const uint CLIP_FLAG_BEVEL     = 1u << 1;
@@ -111,8 +116,8 @@ struct FrameUniforms {
     uint  backdropCount, sceneFlags;
 };
 
-struct SpanDescGPU      { uint firstItem, itemCount, chunkStart, chunkCount; };
-struct SpanChunkGPU     { uint firstItem, itemCount, spanIdx, pad; };
+struct SpanDescGPU      { uint firstItem, itemCount, chunkStart, chunkCount; vec4 cullRect; };
+struct SpanChunkGPU     { uint firstItem, itemCount, spanIdx, cullDomain; };
 struct IndirectDrawArgs { uint vertexCount, instanceCount, firstVertex, firstInstance; };
 struct TexMeta          { uint texIdx, uvTexIdx, flags, vTexIdx; vec4 roiRect; };
 

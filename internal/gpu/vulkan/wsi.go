@@ -3,11 +3,14 @@
 package vulkan
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
 	"unsafe"
 )
+
+var errSwapchainMinimized = errors.New("vulkan: swapchain minimized")
 
 type (
 	retiredSwapchain struct {
@@ -273,8 +276,9 @@ func (s *vkSwapchainState) initOrRebuild(d *Device, width, height uint32, opaque
 	}
 	ext, ok := resolveSwapchainExtent(caps, width, height)
 	if !ok {
-		// Minimized / 0x0 surface: skip recreation without retiring/zeroing the existing swapchain.
-		return nil
+		// Minimized / 0x0 surface: keep existing swapchain untouched and signal caller
+		// to return gpu.ErrFrameSkipped without clearing swapDirty or clobbering size (VK-03).
+		return errSwapchainMinimized
 	}
 	chosen, pm := s.chosenFormat, selectPresentMode(s.supportedModes, s.fallbackMode, os.Getenv("ETCH_UNCAPPED") == "1", paced)
 	minImg := max(caps.MinImageCount, maxInFlight)

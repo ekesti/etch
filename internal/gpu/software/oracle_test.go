@@ -1156,3 +1156,60 @@ func TestOraclePartialDamagePixelParity(t *testing.T) {
 		t.Fatalf("first render after Resize must be FullDamage=true, got %+v", stResize)
 	}
 }
+
+func TestSoftwareCapsPartialDamageAndExportOnlyOnDirtyEmpty(t *testing.T) {
+	// SW-07 + GFX-16: Caps reports PartialDamage=true and DirtyEmpty preserves mainFB while running ExportOnly.
+	const W, H = 64, 64
+	r := NewRenderer(W, H, 1)
+	if !r.Caps().PartialDamage {
+		t.Fatal("SW-07: expected software.Renderer.Caps().PartialDamage == true")
+	}
+
+	makeScene := func(bg [4]float32, expCol [4]float32, dirty []geom.RectF) *scene.GPUScene {
+		sc := &scene.GPUScene{
+			Scale: 1, LayoutWidth: W, LayoutHeight: H, ClearColor: [4]float32{0, 0, 0, 1},
+			Transforms: []scene.TransformGPU{scene.TransformGPUFrom2D(scene.IdentityTransform(), 1, false)},
+			Items: []scene.Item{
+				{Geom: [4]float32{0, 0, W, H}, Color0: bg, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone},
+				{Geom: [4]float32{200, 200, 16, 16}, Color0: expCol, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone},
+			},
+			Spans: []scene.SpanDesc{
+				{FirstItem: 0, ItemCount: 1, LayerOpIdx: -1},
+				{FirstItem: 1, ItemCount: 1, LayerOpIdx: 0},
+			},
+			LayerOps: []scene.LayerOp{
+				{Kind: scene.LayerOpExport, SpanIdx: 1, SpanCount: 1, ExportID: 5, ExportOnly: true, Bounds: geom.RectF{X: 200, Y: 200, W: 16, H: 16}},
+			},
+			DirtyRects: dirty,
+		}
+		for _, it := range sc.Items {
+			sc.Bounds = append(sc.Bounds, scene.CullBounds{
+				LX0: it.Geom[0], LY0: it.Geom[1], LX1: it.Geom[0] + it.Geom[2], LY1: it.Geom[1] + it.Geom[3],
+				XFFlags: it.XFFlags, GlyphCount: 1,
+			})
+		}
+		return sc
+	}
+
+	if _, err := r.Render(makeScene([4]float32{0, 0, 1, 1}, [4]float32{1, 0, 0, 1}, nil), nil, gpu.Resources{}); err != nil {
+		t.Fatal(err)
+	}
+	// Frame 2: offscreen dirty rect -> DirtyEmpty. MainFB stays blue; ExportOnly updates to green!
+	st, err := r.Render(makeScene([4]float32{1, 1, 1, 1}, [4]float32{0, 1, 0, 1}, []geom.RectF{{X: 500, Y: 500, W: 10, H: 10}}), nil, gpu.Resources{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.FullDamage || st.DamageRects != 0 {
+		t.Fatalf("DirtyEmpty stats = %+v, want FullDamage=false DamageRects=0", st)
+	}
+	if got := rgbaAt(r.Pixels(), W, 32, 32); got != [4]uint8{0, 0, 255, 255} {
+		t.Fatalf("DirtyEmpty overwrote mainFB at (32,32): got %v want [0 0 255 255]", got)
+	}
+	expBuf := make([]byte, 16*16*4)
+	if _, ew, eh, ok := r.ReadbackExportPass(5, expBuf); !ok || ew != 16 || eh != 16 {
+		t.Fatalf("ReadbackExportPass(5) failed: ok=%v %dx%d", ok, ew, eh)
+	}
+	if got := rgbaAt(expBuf, 16, 8, 8); got != [4]uint8{0, 255, 0, 255} {
+		t.Fatalf("ExportOnly did not update on DirtyEmpty: got %v want [0 255 0 255]", got)
+	}
+}

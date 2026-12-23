@@ -74,11 +74,12 @@ type frameUniformsGPU struct {
 type spanDescGPU struct {
 	_                                       structs.HostLayout
 	FirstItem, ItemCount, ChunkStart, Count uint32
+	CullRect                                [4]float32
 }
 
 type spanChunkGPU struct {
-	_                                  structs.HostLayout
-	FirstItem, ItemCount, SpanIdx, Pad uint32
+	_                                         structs.HostLayout
+	FirstItem, ItemCount, SpanIdx, CullDomain uint32
 }
 
 type texMetaGPU struct {

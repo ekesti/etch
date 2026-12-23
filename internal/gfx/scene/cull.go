@@ -10,6 +10,27 @@ const (
 	CullGPU
 )
 
+// CullDomain controls which spatial region a span's items are culled against.
+type CullDomain uint8
+
+const (
+	// CullViewportDirty culls items against the main viewport and active dirty rects.
+	CullViewportDirty CullDomain = iota
+	// CullTargetROI culls items strictly against SpanCullSpec.Rect (ignoring main
+	// viewport and main-FB dirty rects). Used for ExportOnly subtrees and cache-miss
+	// static cached layers (and their nested descendants).
+	CullTargetROI
+	// CullNone disables spatial viewport/dirty culling for the span while retaining
+	// empty-bounds, front-facing, axis-clip, and transparent-color culling.
+	CullNone
+)
+
+// SpanCullSpec overrides the spatial cull domain and target ROI for one span.
+type SpanCullSpec struct {
+	Domain CullDomain
+	Rect   geom.RectF
+}
+
 // CullThresholds calibrates the CPU vs GPU culling crossover.
 type CullThresholds struct {
 	PartialCPUMax, FullCPUMax, PanGPUMinItems int
@@ -62,27 +83,54 @@ type CPUDrawListBuilder struct{}
 // Build populates dst with per-span Pass A opaque indices, Pass B draw indices, and PSO buckets.
 // Once dst slices have sufficient capacity, Build performs zero heap allocations.
 func (b *CPUDrawListBuilder) Build(sc *GPUScene, dirtyRects []geom.RectF, viewport geom.RectF, dst *CPUDrawList) {
+	b.BuildWithDomains(sc, dirtyRects, false, viewport, nil, dst)
+}
+
+// BuildWithDomains populates dst with per-span visibility culling, honoring per-span
+// CullDomain/CullRect overrides (e.g. CullTargetROI for ExportOnly and cache-miss
+// cached layers) and dirtyEmpty (culling all CullViewportDirty spans to 0 items while
+// leaving CullTargetROI and CullNone spans intact). Zero allocations when dst is warm.
+func (b *CPUDrawListBuilder) BuildWithDomains(sc *GPUScene, dirtyRects []geom.RectF, dirtyEmpty bool, viewport geom.RectF, spanCull []SpanCullSpec, dst *CPUDrawList) {
 	if dst == nil {
 		return
 	}
 	dst.Reset()
-	if sc == nil || viewport.W <= 0 || viewport.H <= 0 || len(sc.Items) == 0 || len(sc.Bounds) == 0 {
+	if sc == nil || len(sc.Items) == 0 || len(sc.Bounds) == 0 {
+		return
+	}
+	if len(spanCull) == 0 && (viewport.W <= 0 || viewport.H <= 0) {
 		return
 	}
 	nItems := uint32(min(len(sc.Items), len(sc.Bounds)))
 	if len(sc.Spans) == 0 {
-		b.cullSpan(sc, 0, nItems, dirtyRects, viewport, dst)
+		var spec SpanCullSpec
+		if len(spanCull) > 0 {
+			spec = spanCull[0]
+		}
+		b.cullSpan(sc, 0, nItems, dirtyRects, dirtyEmpty, viewport, spec, dst)
 	} else {
 		for i := range sc.Spans {
 			sp := sc.Spans[i]
-			b.cullSpan(sc, min(sp.FirstItem, nItems), min(sp.FirstItem+sp.ItemCount, nItems), dirtyRects, viewport, dst)
+			var spec SpanCullSpec
+			if i < len(spanCull) {
+				spec = spanCull[i]
+			}
+			b.cullSpan(sc, min(sp.FirstItem, nItems), min(sp.FirstItem+sp.ItemCount, nItems), dirtyRects, dirtyEmpty, viewport, spec, dst)
 		}
 	}
 }
 
-func (b *CPUDrawListBuilder) cullSpan(sc *GPUScene, start, end uint32, dirtyRects []geom.RectF, viewport geom.RectF, dst *CPUDrawList) {
+func (b *CPUDrawListBuilder) cullSpan(sc *GPUScene, start, end uint32, dirtyRects []geom.RectF, dirtyEmpty bool, viewport geom.RectF, spec SpanCullSpec, dst *CPUDrawList) {
 	opqStart, drawStart, bucketStart := uint32(len(dst.OpaqueIndices)), uint32(len(dst.DrawIndices)), uint32(len(dst.Buckets))
 	var sb geom.RectF
+	skipAll := (spec.Domain == CullViewportDirty && (dirtyEmpty || viewport.W <= 0 || viewport.H <= 0)) ||
+		(spec.Domain == CullTargetROI && (spec.Rect.W <= 0 || spec.Rect.H <= 0))
+	if skipAll {
+		dst.Spans = append(dst.Spans, SpanDrawRange{
+			OpaqueStart: opqStart, DrawStart: drawStart, BucketStart: bucketStart,
+		})
+		return
+	}
 	for i := start; i < end; i++ {
 		cb := sc.Bounds[i]
 		if cb.LX1 <= cb.LX0 || cb.LY1 <= cb.LY0 {
@@ -112,18 +160,26 @@ func (b *CPUDrawListBuilder) cullSpan(sc *GPUScene, start, end uint32, dirtyRect
 				sr = geom.RectF{X: cx0, Y: cy0, W: cx1 - cx0, H: cy1 - cy0}
 			}
 		}
-		if !rectIntersects(sr, viewport) {
-			continue
-		}
-		hit := len(dirtyRects) == 0
-		for d := range dirtyRects {
-			if rectIntersects(sr, dirtyRects[d]) {
-				hit = true
-				break
+		switch spec.Domain {
+		case CullNone:
+		case CullTargetROI:
+			if !rectIntersects(sr, spec.Rect) {
+				continue
 			}
-		}
-		if !hit {
-			continue
+		default:
+			if !rectIntersects(sr, viewport) {
+				continue
+			}
+			hit := len(dirtyRects) == 0
+			for d := range dirtyRects {
+				if rectIntersects(sr, dirtyRects[d]) {
+					hit = true
+					break
+				}
+			}
+			if !hit {
+				continue
+			}
 		}
 		if sb.W == 0 {
 			sb = sr

@@ -317,6 +317,61 @@ func TestCullAndGlyphRunZeroAllocs(t *testing.T) {
 	}
 }
 
+func TestCPUDrawListBuilderCullDomainsAndDirtyEmpty(t *testing.T) {
+	var sc GPUScene
+	sc.Transforms = []TransformGPU{TransformGPUFrom2D(IdentityTransform(), 1, false)}
+	addRect := func(x0, y0, x1, y1 float32) {
+		sc.Items = append(sc.Items, Item{
+			Geom:    [4]float32{x0, y0, x1 - x0, y1 - y0},
+			Kind:    PackItemKind(KindRect, 0, 0),
+			ClipIdx: ClipNone,
+			XFFlags: PackXFFlags(0, FlagOpaqueRect),
+		})
+		sc.Bounds = append(sc.Bounds, CullBounds{
+			LX0: x0, LY0: y0, LX1: x1, LY1: y1,
+			XFFlags: PackXFFlags(0, FlagOpaqueRect), GlyphCount: 1, PSOBucket: BucketUnified,
+		})
+	}
+	// Span 0 (CullViewportDirty): inside main VP [0..100], outside dirty [200..220]
+	addRect(10, 10, 40, 40) // 0
+	// Span 1 (CullTargetROI): partially off-viewport [-40..20] AND outside main dirty!
+	addRect(-35, 10, -5, 40)  // 1: inside target ROI [-40..60], outside main VP!
+	addRect(500, 500, 520, 520) // 2: outside target ROI -> culled
+	// Span 2 (CullNone): off-viewport [-500..-480], survives CullNone
+	addRect(-500, -500, -480, -480) // 3
+
+	sc.Spans = []SpanDesc{
+		{FirstItem: 0, ItemCount: 1},
+		{FirstItem: 1, ItemCount: 2},
+		{FirstItem: 3, ItemCount: 1},
+	}
+	specs := []SpanCullSpec{
+		{Domain: CullViewportDirty},
+		{Domain: CullTargetROI, Rect: geom.RectF{X: -40, Y: 0, W: 100, H: 60}},
+		{Domain: CullNone},
+	}
+	vp := geom.RectF{X: 0, Y: 0, W: 100, H: 100}
+	var b CPUDrawListBuilder
+	var dl CPUDrawList
+
+	// DirtyEmpty culls Span 0 completely while preserving Span 1 (CullTargetROI) and Span 2 (CullNone).
+	b.BuildWithDomains(&sc, nil, true, vp, specs, &dl)
+	if len(dl.Spans) != 3 || dl.Spans[0].DrawCount != 0 || dl.Spans[1].DrawCount != 1 || dl.Spans[2].DrawCount != 1 {
+		t.Fatalf("dirtyEmpty spans = %+v, want counts [0, 1, 1]", dl.Spans)
+	}
+	if len(dl.DrawIndices) != 2 || dl.DrawIndices[0] != 1 || dl.DrawIndices[1] != 3 {
+		t.Fatalf("dirtyEmpty DrawIndices = %v, want [1 3]", dl.DrawIndices)
+	}
+
+	// Warm BuildWithDomains allocates 0 times.
+	allocs := testing.AllocsPerRun(50, func() {
+		b.BuildWithDomains(&sc, nil, true, vp, specs, &dl)
+	})
+	if allocs != 0 {
+		t.Fatalf("warm BuildWithDomains allocs = %v, want 0", allocs)
+	}
+}
+
 func BenchmarkCPUDrawListBuilder(b *testing.B) {
 	const total = 100_000
 	var sc GPUScene

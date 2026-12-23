@@ -111,14 +111,13 @@ type Renderer struct {
 	cl, cl4, cl7                                                      uintptr
 	fence, sharedFence                                                uintptr
 	sharedFenceHandle                                                 uintptr
-	fenceSeq, exportFenceSeq, frameSeq, lastSubmittedFence, renderGen atomic.Uint64
-	destroyed                                                         atomic.Bool
-	destroyOnce                                                       sync.Once
-	pendingExportSigVal                                               uint64
-	offscreenSignalVal                                                uint64
-	pendingBackBufIdx                                                 int
-	pendingFrameSeq                                                   uint64
-	pendingPartialDirty                                               bool
+	fenceSeq, exportFenceSeq, renderSeq, presentSeq, lastSubmittedFence, renderGen atomic.Uint64
+	destroyed                                                                      atomic.Bool
+	destroyOnce                                                                    sync.Once
+	pendingExportSigVal                                                            uint64
+	offscreenSignalVal                                                             uint64
+	pendingBackBufIdx                                                              int
+	pendingPartialDirty                                                            bool
 	slots                                                             [maxInFlight]frameSlot
 	curSlot                                                           int
 	pixelFmt                                                          uint32
@@ -152,6 +151,7 @@ type Renderer struct {
 	presentDirtyRects                                                 []d3d12Rect
 	waitFences                                                        []waitFenceRec
 	spansHost                                                         []spanDescGPU
+	spanCullSpecs                                                     []scene.SpanCullSpec
 	chunksHost                                                        []spanChunkGPU
 	dirtyHost                                                         [][4]float32
 	lastCPUEncodeUS                                                   float64
@@ -757,7 +757,7 @@ func (r *Renderer) BufferAge() uint32 {
 	if int(idx) >= len(r.seenSeq) {
 		return 0
 	}
-	curSeq := r.frameSeq.Load()
+	curSeq := r.presentSeq.Load()
 	if r.seenGen[idx] == r.swapGen && r.seenSeq[idx] != 0 && r.seenSeq[idx] <= curSeq {
 		age := uint32(curSeq-r.seenSeq[idx]) + 1
 		if age <= maxTrackedSwapBufs {
@@ -918,7 +918,7 @@ func (r *Renderer) SetResidency(tier gpu.ResidencyTier) {
 		r.retireTexPool(&r.blurPool)
 		r.retireTexPool(&r.perGroupPool)
 		if r.store != nil {
-			curFrame := r.frameSeq.Load()
+			curFrame := r.renderSeq.Load()
 			ageLimit := [2]uint64{60, 15}[bool2Int(tier == gpu.ResidencyHidden)]
 			for idKey, img := range r.store.images {
 				if img.tex.res != 0 && (tier == gpu.ResidencyLowMemory || (curFrame >= img.lastUsed && curFrame-img.lastUsed >= ageLimit)) {
@@ -1170,6 +1170,11 @@ func (r *Renderer) Present() error {
 		if failed(hr) {
 			presentErr = r.mapPresentErr(hr)
 			if uint32(hr) == dxgiErrWasStillDrawing {
+				// ExecuteCommandLists already mutated this backbuffer in VRAM; invalidate
+				// only this slot's seenSeq without advancing presentSeq or clearing needFullFrame (D3D12-08).
+				if r.pendingBackBufIdx >= 0 && r.pendingBackBufIdx < swapBufferCount {
+					r.seenSeq[r.pendingBackBufIdx] = 0
+				}
 				r.waitMu.Lock()
 				if haveToken {
 					r.waitTokenHeld = true
@@ -1181,10 +1186,11 @@ func (r *Renderer) Present() error {
 				r.needFullFrame = true
 			}
 		} else {
+			pSeq := r.presentSeq.Add(1)
 			r.swapPresentedAfterCreate = true
 			if r.pendingBackBufIdx >= 0 && r.pendingBackBufIdx < swapBufferCount {
 				r.seenGen[r.pendingBackBufIdx] = r.swapGen
-				r.seenSeq[r.pendingBackBufIdx] = r.pendingFrameSeq
+				r.seenSeq[r.pendingBackBufIdx] = pSeq
 			}
 			r.needFullFrame = false
 			// Pre-arm persistent waiter immediately after Present so the next Ready() hits waitTokenHeld without blocking.

@@ -108,8 +108,8 @@ func TestSceneABISizesAndOffsets(t *testing.T) {
 	if maxTrackedAtlasPages < 16 || atlasTexTableSlots != 3*maxTrackedAtlasPages || maxTexTableSlots != atlasTexTableSlots+maxBoundTextures {
 		t.Fatalf("unexpected atlas table capacity: pages=%d atlasSlots=%d total=%d", maxTrackedAtlasPages, atlasTexTableSlots, maxTexTableSlots)
 	}
-	if got := unsafe.Sizeof(spanDescGPU{}); got != 16 {
-		t.Fatalf("sizeof(spanDescGPU) = %d, want 16", got)
+	if got := unsafe.Sizeof(spanDescGPU{}); got != 32 {
+		t.Fatalf("sizeof(spanDescGPU) = %d, want 32", got)
 	}
 	if got := unsafe.Sizeof(spanChunkGPU{}); got != 16 {
 		t.Fatalf("sizeof(spanChunkGPU) = %d, want 16", got)
@@ -211,6 +211,8 @@ func TestEmbeddedHLSLCompleteness(t *testing.T) {
 		"cs_cull",
 		"cs_cull_spans",
 		"cs_cull_scatter",
+		"CULL_DOMAIN_TARGET_ROI",
+		"SCENE_FLAG_DIRTY_EMPTY",
 		"cs_roi_blur",
 		"eval_prog_frac",
 		"progStartFrac",

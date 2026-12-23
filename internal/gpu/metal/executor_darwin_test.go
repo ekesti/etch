@@ -1358,3 +1358,278 @@ func TestMetalIncrementalPoolUploadsAndNoFalseBrushReupload(t *testing.T) {
 		t.Fatalf("sameSnap failed to detect Items growth: got %v", p)
 	}
 }
+
+func TestMetalPartialDirtyCachedAndScratchNoWipeOrDoubleBlend(t *testing.T) {
+	// METAL-04 Sub-bugs 1 & 2: partial dirty with cached layers must neither wipe the
+	// preserved framebuffer nor double-blend disjoint translucent cached layers.
+	const W, H = 128, 128
+	r, err := NewOffscreenRenderer(W, H, 1)
+	if err != nil {
+		t.Fatalf("NewOffscreenRenderer: %v", err)
+	}
+	defer r.Destroy()
+
+	for _, cull := range []scene.CullMode{scene.CullCPU, scene.CullGPU} {
+		r.needFullFrame = true
+		sc := testScene(W, H, 1)
+		sc.ClearColor = [4]float32{0, 0, 0, 1}
+		// Span 0 (cached layer A on left [8..48], 50% red premul): disjoint from frame-2 dirty rect!
+		// Span 1 (cached layer B on right [72..112], blue): overlaps frame-2 dirty rect!
+		// Span 2 (background green rect at [8..48, 72..112]): outside dirty rect, must NOT be wiped!
+		sc.Items = []scene.Item{
+			{Geom: [4]float32{8, 8, 40, 40}, Color0: [4]float32{0.5, 0, 0, 0.5}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone},
+			{Geom: [4]float32{72, 8, 40, 40}, Color0: [4]float32{0, 0, 1, 1}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone},
+			{Geom: [4]float32{8, 72, 40, 40}, Color0: [4]float32{0, 1, 0, 1}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone},
+		}
+		sc.Spans = []scene.SpanDesc{
+			{FirstItem: 0, ItemCount: 1, LayerOpIdx: 0},
+			{FirstItem: 1, ItemCount: 1, LayerOpIdx: 2},
+			{FirstItem: 2, ItemCount: 1, LayerOpIdx: -1},
+		}
+		sc.LayerOps = []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 1, Blend: scene.BlendNormal, CacheKey: 101, CacheGen: 1, Bounds: geom.RectF{X: 8, Y: 8, W: 40, H: 40}},
+			{Kind: scene.LayerOpPop, SpanIdx: 1},
+			{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 1, Blend: scene.BlendNormal, CacheKey: 102, CacheGen: 1, Bounds: geom.RectF{X: 72, Y: 8, W: 40, H: 40}},
+			{Kind: scene.LayerOpPop, SpanIdx: 2},
+		}
+		addTestBounds(sc)
+
+		// Frame 1: full frame populates baseline and bakes both cached layers.
+		if _, err := r.Render(sc, compileTestPlan(r, sc, cull, false), gpu.Resources{}); err != nil {
+			t.Fatalf("cull=%v frame 1: %v", cull, err)
+		}
+		_ = r.Present()
+
+		// Frame 2..4: partial dirty strictly over cached layer B [72..112, 8..48].
+		// Layer B opens mainRE first as RDGPassScratchGroup; must NOT wipe green rect (20, 90)
+		// and must NOT double-blend disjoint 50% red layer A (20, 20).
+		sc.Items[1].Color0 = [4]float32{1, 1, 0, 1}
+		sc.LayerOps[2].CacheGen = 2
+		sc.DirtyRects = []geom.RectF{{X: 72, Y: 8, W: 40, H: 40}}
+		for frame := 0; frame < 3; frame++ {
+			if _, err := r.Render(sc, compileTestPlan(r, sc, cull, false), gpu.Resources{}); err != nil {
+				t.Fatalf("cull=%v partial frame %d: %v", cull, frame, err)
+			}
+			_ = r.Present()
+		}
+		buf := make([]byte, W*H*4)
+		r.Readback(buf)
+		// Disjoint 50% red cached layer A must stay ~128 (NOT darkened to ~192/224 by double-blending!).
+		if pA := pxAt(buf, W, 24, 24); absDiffU8(pA[0], 128) > 3 || pA[1] != 0 || pA[2] != 0 || pA[3] != 255 {
+			t.Fatalf("cull=%v disjoint cached layer A double-blended/corrupted at (24,24): got %v want ~[128 0 0 255]", cull, pA)
+		}
+		// Unrelated preserved green rect at (24, 90) must NOT be wiped to clear color.
+		if pG := pxAt(buf, W, 24, 90); pG[1] < 245 || pG[0] > 5 || pG[2] > 5 {
+			t.Fatalf("cull=%v preserved mainFB wiped at (24,90): got %v want ~[0 255 0 255]", cull, pG)
+		}
+		// Dirty cached layer B at (90, 24) must update to yellow.
+		if pB := pxAt(buf, W, 90, 24); pB[0] < 245 || pB[1] < 245 || pB[2] > 5 {
+			t.Fatalf("cull=%v dirty cached layer B not updated at (90,24): got %v want ~[255 255 0 255]", cull, pB)
+		}
+	}
+}
+
+func TestMetalExportOnlyOnDirtyEmptyAndOffViewportCachedLayerGPUCull(t *testing.T) {
+	// METAL-04 Sub-bugs 3 & 4 + MT-05: ExportOnly on DirtyEmpty & partially off-viewport
+	// cached layer under >=1000 items (CullGPU) and CullCPU.
+	const W, H = 128, 128
+	r, err := NewOffscreenRenderer(W, H, 1)
+	if err != nil {
+		t.Fatalf("NewOffscreenRenderer: %v", err)
+	}
+	defer r.Destroy()
+
+	for _, cull := range []scene.CullMode{scene.CullCPU, scene.CullGPU} {
+		r.needFullFrame = true
+		sc := testScene(W, H, 1)
+		sc.ClearColor = [4]float32{0, 0, 0, 1}
+		// Add >=1000 filler rects in span 0 (mainFB) to exercise full CullGPU pipeline.
+		sc.Items = append(sc.Items, scene.Item{
+			Geom: [4]float32{0, 0, 128, 128}, Color0: [4]float32{0, 0, 1, 1},
+			Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone,
+		})
+		for i := 0; i < 1024; i++ {
+			x := float32((i % 32) * 2)
+			y := float32((i / 32) * 2)
+			sc.Items = append(sc.Items, scene.Item{
+				Geom: [4]float32{x, y, 1, 1}, Color0: [4]float32{0, 0, 1, 1},
+				Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone,
+			})
+		}
+		// Span 1: partially off-viewport cached layer [-32..64, 16..64], solid green.
+		cachedItemIdx := uint32(len(sc.Items))
+		sc.Items = append(sc.Items, scene.Item{
+			Geom: [4]float32{-32, 16, 96, 48}, Color0: [4]float32{0, 1, 0, 1},
+			Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone,
+		})
+		// Span 2: ExportOnly red rect [200..232, 200..232] (completely outside main viewport!).
+		expItemIdx := uint32(len(sc.Items))
+		sc.Items = append(sc.Items, scene.Item{
+			Geom: [4]float32{200, 200, 32, 32}, Color0: [4]float32{1, 0, 0, 1},
+			Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone,
+		})
+		sc.Spans = []scene.SpanDesc{
+			{FirstItem: 0, ItemCount: cachedItemIdx, LayerOpIdx: -1},
+			{FirstItem: cachedItemIdx, ItemCount: 1, LayerOpIdx: 0},
+			{FirstItem: expItemIdx, ItemCount: 1, LayerOpIdx: 2},
+		}
+		sc.LayerOps = []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 1, Blend: scene.BlendNormal, CacheKey: 777, CacheGen: 1, Bounds: geom.RectF{X: -32, Y: 16, W: 96, H: 48}},
+			{Kind: scene.LayerOpPop, SpanIdx: 2},
+			{Kind: scene.LayerOpExport, SpanIdx: 2, SpanCount: 1, ExportID: 9, ExportOnly: true, Bounds: geom.RectF{X: 200, Y: 200, W: 32, H: 32}},
+		}
+		addTestBounds(sc)
+
+		// Frame 1: full render bakes partially off-viewport cached layer [-32..64] AND ExportOnly [200..232].
+		if _, err := r.Render(sc, compileTestPlan(r, sc, cull, false), gpu.Resources{}); err != nil {
+			t.Fatalf("cull=%v frame 1: %v", cull, err)
+		}
+		_ = r.Present()
+
+		// Frame 2: DirtyEmpty (offscreen dirty rect [500, 500, 20, 20]), mutate ExportOnly to magenta.
+		// MainFB must stay untouched (blue at (100,100), green at (16,32)), while ExportOnly MUST update to magenta!
+		sc.Items[expItemIdx].Color0 = [4]float32{1, 0, 1, 1}
+		sc.Items[0].Color0 = [4]float32{1, 1, 1, 1} // would turn mainFB white if DirtyEmpty wrongly fell back to DirtyFull!
+		sc.DirtyRects = []geom.RectF{{X: 500, Y: 500, W: 20, H: 20}}
+		if _, err := r.Render(sc, compileTestPlan(r, sc, cull, false), gpu.Resources{}); err != nil {
+			t.Fatalf("cull=%v DirtyEmpty frame 2: %v", cull, err)
+		}
+		_ = r.Present()
+
+		mainBuf := make([]byte, W*H*4)
+		r.Readback(mainBuf)
+		if p := pxAt(mainBuf, W, 100, 100); p[2] < 245 || p[0] > 5 || p[1] > 5 {
+			t.Fatalf("cull=%v DirtyEmpty overwrote preserved mainFB at (100,100): got %v want ~[0 0 255 255]", cull, p)
+		}
+		expBuf := make([]byte, 32*32*4)
+		if _, ew, eh, ok := r.ReadbackExportPass(9, expBuf); !ok || ew != 32 || eh != 32 {
+			t.Fatalf("cull=%v ReadbackExportPass(9) failed: ok=%v %dx%d", cull, ok, ew, eh)
+		}
+		if pE := pxAt(expBuf, 32, 16, 16); pE[0] < 245 || pE[2] < 245 || pE[1] > 5 {
+			t.Fatalf("cull=%v ExportOnly on DirtyEmpty culled blank/stale at (16,16): got %v want ~[255 0 255 255]", cull, pE)
+		}
+
+		// Frame 3: scroll cached layer right by +40 so its previously off-viewport [-32..0) strip
+		// now sits at [+8..+40) in mainFB via a CACHE HIT (same CacheKey=777, CacheGen=1)!
+		sc.Items[0].Color0 = [4]float32{0, 0, 1, 1}
+		sc.LayerOps[0].Bounds = geom.RectF{X: 8, Y: 16, W: 96, H: 48}
+		sc.DirtyRects = nil
+		r.needFullFrame = true
+		st3, err := r.Render(sc, compileTestPlan(r, sc, cull, false), gpu.Resources{})
+		if err != nil {
+			t.Fatalf("cull=%v scrolled cache-hit frame 3: %v", cull, err)
+		}
+		_ = r.Present()
+		if st3.CachedLayerHits != 1 {
+			t.Fatalf("cull=%v expected CachedLayerHits=1 on scrolled cached layer, got %d", cull, st3.CachedLayerHits)
+		}
+		r.Readback(mainBuf)
+		// Pixel (16, 32) came from the [-32..0) off-viewport strip baked on Frame 1!
+		if pS := pxAt(mainBuf, W, 16, 32); pS[1] < 245 || pS[0] > 5 || pS[2] > 5 {
+			t.Fatalf("cull=%v off-viewport strip of cached layer was truncated during bake: got %v want ~[0 255 0 255]", cull, pS)
+		}
+	}
+}
+
+func TestMetalPartialDirtyDisjointCacheMissNestedChildNoHalfBake(t *testing.T) {
+	// Regression test for partial-dirty cache poisoning: a cache-miss static cached layer T0
+	// disjoint from activeDirty containing a nested child opacity+blur layer T1 BEFORE a direct
+	// span S1 of T0 must skip T1, T1's blur, T1->T0 composite, and S1 completely — never
+	// allocating a half-baked r.cacheRTs[T0] entry missing S1.
+	const W, H = 128, 64
+	for _, cull := range []scene.CullMode{scene.CullCPU, scene.CullGPU} {
+		r, err := NewOffscreenRenderer(W, H, 1)
+		if err != nil {
+			t.Fatalf("cull=%v NewOffscreenRenderer: %v", cull, err)
+		}
+		defer r.Destroy()
+
+		sc := testScene(W, H, 1)
+		sc.ClearColor = [4]float32{0, 0, 1, 1}
+		sc.Items = []scene.Item{
+			// Span 0 (mainFB): left-side indicator [0..32, 0..64]
+			{Geom: [4]float32{0, 0, 32, 64}, Color0: [4]float32{0, 0, 1, 1}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone},
+			// Span 1 (child T1 inside T0): left half of T0 [64..96, 0..64], solid red inside 50% opacity + blur child
+			{Geom: [4]float32{64, 0, 32, 64}, Color0: [4]float32{1, 0, 0, 1}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone},
+			// Span 2 (direct span S1 of T0): right half of T0 [96..128, 0..64], solid green
+			{Geom: [4]float32{96, 0, 32, 64}, Color0: [4]float32{0, 1, 0, 1}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone},
+		}
+		sc.Spans = []scene.SpanDesc{
+			{FirstItem: 0, ItemCount: 1, LayerOpIdx: -1},
+			{FirstItem: 1, ItemCount: 1, LayerOpIdx: 1},
+			{FirstItem: 2, ItemCount: 1, LayerOpIdx: 0},
+		}
+		sc.LayerOps = []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 1, Blend: scene.BlendNormal, CacheKey: 888, CacheGen: 1, Bounds: geom.RectF{X: 64, Y: 0, W: 64, H: 64}},
+			{Kind: scene.LayerOpPush, SpanIdx: 1, Opacity: 0.5, Blend: scene.BlendNormal, BlurRadius: 2, Bounds: geom.RectF{X: 64, Y: 0, W: 32, H: 64}},
+			{Kind: scene.LayerOpPop, SpanIdx: 2},
+			{Kind: scene.LayerOpPop, SpanIdx: 3},
+		}
+		addTestBounds(sc)
+
+		// Frame 1: establish mainFB baseline, then evict T0 from cacheRTs via Hidden->Active
+		// (simulating LRU/residency eviction while offscreenTex stays preserved for partialDirty).
+		if _, err := r.Render(sc, compileTestPlan(r, sc, cull, false), gpu.Resources{}); err != nil {
+			t.Fatalf("cull=%v frame 1: %v", cull, err)
+		}
+		_ = r.Present()
+		r.SetResidency(gpu.ResidencyHidden)
+		r.SetResidency(gpu.ResidencyActive)
+		if r.cacheRTs[888] != nil {
+			t.Fatalf("cull=%v expected cacheRTs[888] evicted under ResidencyHidden", cull)
+		}
+
+		// Frame 2: partialDirty on [0..32, 0..64] strictly disjoint from T0 [64..128, 0..64].
+		// Must NOT allocate/poison cacheRTs[888] and must skip the nested blur pass!
+		sc.Items[0].Color0 = [4]float32{1, 1, 0, 1}
+		sc.DirtyRects = []geom.RectF{{X: 0, Y: 0, W: 32, H: 64}}
+		st2, err := r.Render(sc, compileTestPlan(r, sc, cull, false), gpu.Resources{})
+		if err != nil {
+			t.Fatalf("cull=%v frame 2 partialDirty: %v", cull, err)
+		}
+		_ = r.Present()
+		if r.cacheRTs[888] != nil {
+			t.Fatalf("cull=%v disjoint partialDirty frame half-baked cacheRTs[888]!", cull)
+		}
+		if st2.BlurPasses != 0 {
+			t.Fatalf("cull=%v disjoint partialDirty executed %d blur passes inside skipped cached layer, want 0", cull, st2.BlurPasses)
+		}
+
+		// Frame 3: partialDirty touching T0 [64..128, 0..64] -> full bake of T0 (T1 + S1).
+		sc.DirtyRects = []geom.RectF{{X: 64, Y: 0, W: 64, H: 64}}
+		st3, err := r.Render(sc, compileTestPlan(r, sc, cull, false), gpu.Resources{})
+		if err != nil {
+			t.Fatalf("cull=%v frame 3 bake: %v", cull, err)
+		}
+		_ = r.Present()
+		if st3.CachedLayerHits != 0 || st3.CachedLayerMisses != 1 {
+			t.Fatalf("cull=%v frame 3 expected clean cache miss (hits=%d misses=%d)", cull, st3.CachedLayerHits, st3.CachedLayerMisses)
+		}
+
+		// Frame 4: full render hits cached T0 — BOTH child T1 (50% red over blue) AND direct span S1 (solid green) must be present!
+		sc.DirtyRects = nil
+		r.needFullFrame = true
+		st4, err := r.Render(sc, compileTestPlan(r, sc, cull, false), gpu.Resources{})
+		if err != nil {
+			t.Fatalf("cull=%v frame 4 cache hit: %v", cull, err)
+		}
+		_ = r.Present()
+		if st4.CachedLayerHits != 1 {
+			t.Fatalf("cull=%v frame 4 expected CachedLayerHits=1, got %d", cull, st4.CachedLayerHits)
+		}
+
+		buf := make([]byte, W*H*4)
+		if _, _, _, ok := r.Readback(buf); !ok {
+			t.Fatalf("cull=%v Readback frame 4 failed", cull)
+		}
+		// Direct span S1 at (112, 32) MUST be solid green (not missing from a half-baked cache)!
+		if pS1 := pxAt(buf, W, 112, 32); pS1[1] < 245 || pS1[0] > 5 || pS1[2] > 5 {
+			t.Fatalf("cull=%v cached layer direct span S1 missing (half-baked cache!): got %v want ~[0 255 0 255]", cull, pS1)
+		}
+		// Nested child T1 at (80, 32) MUST be ~50% red over blue (~128, 0, 128, 255).
+		if pT1 := pxAt(buf, W, 80, 32); pT1[0] < 100 || pT1[0] > 155 || pT1[2] < 100 || pT1[2] > 155 || pT1[1] > 10 {
+			t.Fatalf("cull=%v cached layer nested child T1 corrupted: got %v want ~[128 0 128 255]", cull, pT1)
+		}
+	}
+}
+

@@ -126,6 +126,7 @@ type Renderer struct {
 	lastClearColor [4]float32
 	hasRendered    bool
 	partialDirty   bool
+	dirtyEmpty     bool
 	frameSeq       uint64
 
 	buf, customBack []byte
@@ -165,7 +166,7 @@ func NewRenderer(width, height int, scale float32) *Renderer {
 // Caps returns the software Reference Oracle's capabilities.
 func (r *Renderer) Caps() gpu.Caps {
 	return gpu.Caps{
-		Backend: gpu.BackendSoftware, UnifiedMemory: true,
+		Backend: gpu.BackendSoftware, UnifiedMemory: true, PartialDamage: true,
 		BackdropBlur: true, ExternalTexture: true, ExternalYCbCr: true,
 		SubtreeExport: true, CustomShaders: true, SupportsComputeROIBlur: true,
 		MaxMemorylessDepth: gpu.DefaultMaxMemorylessDepth, IMRScratchBudgetBytes: gpu.DefaultIMRScratchBudgetBytes,
@@ -294,15 +295,15 @@ func exportTargetDesc(rt *renderTarget) (gpu.ExternalTextureDesc, bool) {
 	}, true
 }
 
-func (r *Renderer) buildActiveDirty(sc *scene.GPUScene, scale float32, clearCol [4]float32) bool {
+func (r *Renderer) buildActiveDirty(sc *scene.GPUScene, scale float32, clearCol [4]float32) gpu.DirtyStatus {
 	if !r.hasRendered || sc == nil || sc.FullPoolDirty || len(sc.DirtyRects) == 0 || scale != r.lastScale || clearCol != r.lastClearColor {
 		r.activeDirtyBuf = r.activeDirtyBuf[:0]
 		r.dirtyPxRects = r.dirtyPxRects[:0]
-		return false
+		return gpu.DirtyFull
 	}
-	var ok bool
-	r.activeDirtyBuf, r.dirtyPxRects, ok = gpu.ResolveActiveDirtyRects(sc, float32(r.width)/scale, float32(r.height)/scale, scale, r.width, r.height, r.activeDirtyBuf, r.dirtyPxRects)
-	return ok
+	var status gpu.DirtyStatus
+	r.activeDirtyBuf, r.dirtyPxRects, status = gpu.ResolveActiveDirtyRects(sc, float32(r.width)/scale, float32(r.height)/scale, scale, r.width, r.height, r.activeDirtyBuf, r.dirtyPxRects)
+	return status
 }
 
 func (r *Renderer) intersectsDirty(tgt *renderTarget, bounds image.Rectangle) bool {
@@ -383,15 +384,20 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	if sc != nil {
 		clearCol = sc.ClearColor
 	}
-	r.partialDirty = r.buildActiveDirty(sc, scale, clearCol)
-	if r.partialDirty {
-		r.mainTarget.clearRects(clearCol, true, r.dirtyPxRects)
-	} else {
+	dirtyStatus := r.buildActiveDirty(sc, scale, clearCol)
+	r.partialDirty = dirtyStatus != gpu.DirtyFull
+	r.dirtyEmpty = dirtyStatus == gpu.DirtyEmpty
+	switch dirtyStatus {
+	case gpu.DirtyFull:
 		r.mainTarget.clear(clearCol, true)
+	case gpu.DirtyPartial:
+		r.mainTarget.clearRects(clearCol, true, r.dirtyPxRects)
+	case gpu.DirtyEmpty:
+		// Preserved main target has zero damaged pixels; only ExportOnly passes run.
 	}
 	if sc == nil {
 		r.hasRendered, r.lastScale, r.lastClearColor = true, scale, clearCol
-		r.partialDirty = false
+		r.partialDirty, r.dirtyEmpty = false, false
 		r.advanceResources(res)
 		stats.FullDamage, stats.DamageRects = true, 1
 		stats.EncodeNS = time.Since(t0).Nanoseconds()
@@ -404,12 +410,15 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	r.executePlan(sc, plan, res, scale, &stats)
 	r.advanceResources(res)
 	r.hasRendered, r.lastScale, r.lastClearColor = true, scale, clearCol
-	if r.partialDirty {
+	switch dirtyStatus {
+	case gpu.DirtyPartial:
 		stats.FullDamage, stats.DamageRects = false, uint32(len(r.dirtyPxRects))
-	} else {
+	case gpu.DirtyEmpty:
+		stats.FullDamage, stats.DamageRects = false, 0
+	default:
 		stats.FullDamage, stats.DamageRects = true, 1
 	}
-	r.partialDirty = false
+	r.partialDirty, r.dirtyEmpty = false, false
 	stats.EncodeNS = time.Since(t0).Nanoseconds()
 	return stats, nil
 }

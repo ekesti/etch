@@ -95,6 +95,7 @@ type RDGPass struct {
 	Kind                                                                 RDGPassKind
 	Blend                                                                scene.BlendMode
 	Mask                                                                 scene.MaskMode
+	CullDomain                                                           scene.CullDomain
 	SampleNearest, UseScissoredPerGroup, UseLocalRead, EmitExportBarrier bool
 	EffectPad                                                            uint16
 	SpanStart, SpanCount                                                 uint32
@@ -102,7 +103,96 @@ type RDGPass struct {
 	BlurRadius                                                           float32
 	ProgDir                                                              [2]float32
 	ProgStartFrac                                                        float32
-	CopyROI, LayerBounds, AtlasSlotRect, MaskSlotRect                    geom.RectF
+	CopyROI, LayerBounds, AtlasSlotRect, MaskSlotRect, CullRect          geom.RectF
+}
+
+// BuildSpanCullSpecs fills dst with one scene.SpanCullSpec per GPUScene span from plan.
+// Spans inside a cache-hit target subtree receive an empty CullTargetROI so CPU and GPU
+// culling skip them cleanly; ExportOnly and cache-miss cached subtrees receive CullTargetROI
+// with their target ROI so off-viewport and off-dirty items survive culling.
+// Reuses dst in place for zero steady-state allocations.
+func BuildSpanCullSpecs(plan *RDGPlan, numSpans int, cacheHits []bool, dst []scene.SpanCullSpec) []scene.SpanCullSpec {
+	if numSpans <= 0 {
+		return dst[:0]
+	}
+	if cap(dst) < numSpans {
+		dst = make([]scene.SpanCullSpec, numSpans)
+	} else {
+		dst = dst[:numSpans]
+		clear(dst)
+	}
+	if plan == nil {
+		return dst
+	}
+	for i := range plan.Passes {
+		p := &plan.Passes[i]
+		if p.SpanCount == 0 || (p.Kind != RDGPassMainRender && p.Kind != RDGPassExport) {
+			continue
+		}
+		if p.DstTargetIdx >= 0 && IsDescendantOfHitCache(plan.Targets, cacheHits, p.DstTargetIdx) {
+			end := min(int(p.SpanStart+p.SpanCount), numSpans)
+			for s := int(p.SpanStart); s < end; s++ {
+				dst[s] = scene.SpanCullSpec{Domain: scene.CullTargetROI}
+			}
+			continue
+		}
+		if p.CullDomain == scene.CullViewportDirty {
+			continue
+		}
+		spec := scene.SpanCullSpec{Domain: p.CullDomain, Rect: p.CullRect}
+		end := min(int(p.SpanStart+p.SpanCount), numSpans)
+		for s := int(p.SpanStart); s < end; s++ {
+			dst[s] = spec
+		}
+	}
+	return dst
+}
+
+func rectOverlapsAny(rc geom.RectF, rects []geom.RectF) bool {
+	if rc.W <= 0 || rc.H <= 0 {
+		return false
+	}
+	for _, d := range rects {
+		if rc.X < d.X+d.W && rc.X+rc.W > d.X && rc.Y < d.Y+d.H && rc.Y+rc.H > d.Y {
+			return true
+		}
+	}
+	return false
+}
+
+// MarkPartialDirtySkippedTargets marks offscreen targets in dst that are
+// disjoint from activeDirty (and propagates skipped status to all descendants
+// in ascending target order) before pass execution so nested child layers and
+// blurs never half-bake a skipped parent or static cached layer.
+// Existing true entries in dst (e.g. zero-alpha/zero-size pre-skips) are
+// preserved and propagated to descendants.
+func MarkPartialDirtySkippedTargets(plan *RDGPlan, activeDirty []geom.RectF, dst []bool) {
+	if plan == nil || len(activeDirty) == 0 {
+		return
+	}
+	n := min(len(plan.Targets), len(dst))
+	for t := range n {
+		td := &plan.Targets[t]
+		if td.Memoryless || td.ExportID != 0 {
+			continue
+		}
+		if dst[t] {
+			continue
+		}
+		if td.ParentTargetIdx >= 0 && int(td.ParentTargetIdx) < n {
+			if dst[td.ParentTargetIdx] {
+				dst[t] = true
+			}
+			continue
+		}
+		roi := td.ROI
+		if (roi.W <= 0 || roi.H <= 0) && td.Storage != RDGStorageScratchAtlas {
+			roi = td.TempSlotRect
+		}
+		if !rectOverlapsAny(roi, activeDirty) {
+			dst[t] = true
+		}
+	}
 }
 
 // RDGPlan holds the compiled hardware-lowered target descriptors and pass sequence.
@@ -122,12 +212,12 @@ func (p *RDGPlan) Reset() {
 }
 
 type rdgLayerFrame struct {
-	opIdx, tgtIdx, maskTgtIdx    int32
-	op                           scene.LayerOp
-	maskMode                     scene.MaskMode
-	spanStart                    uint32
-	memless, useLocal, scissored bool
-	roi, slotRect, maskRect      geom.RectF
+	opIdx, tgtIdx, maskTgtIdx                     int32
+	op                                            scene.LayerOp
+	maskMode                                      scene.MaskMode
+	spanStart                                     uint32
+	memless, useLocal, scissored, inCachedSubtree bool
+	roi, slotRect, maskRect                       geom.RectF
 }
 
 // RDGCompiler lowers a GPUScene into a backend-adapted RDGPlan with 0 allocs warm.
@@ -243,14 +333,18 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 		}
 		if targetSpan := min(op.SpanIdx, numSpans); targetSpan > curSpan {
 			curTgt, curOpIdx, curLocal, curScissored, curROI := int32(-1), int32(-1), false, false, geom.RectF{}
+			cullDomain, cullRect := scene.CullViewportDirty, geom.RectF{}
 			if n := len(c.stack); n > 0 {
 				top := &c.stack[n-1]
 				curTgt, curOpIdx, curLocal, curScissored, curROI = top.tgtIdx, top.opIdx, top.useLocal, top.scissored, top.roi
+				if top.inCachedSubtree {
+					cullDomain, cullRect = scene.CullTargetROI, top.roi
+				}
 			}
 			if curTgt >= 0 && int(curTgt) < len(dst.Targets) {
 				dst.Targets[curTgt].HasDraws = true
 			}
-			dst.Passes = append(dst.Passes, RDGPass{Kind: RDGPassMainRender, SpanStart: curSpan, SpanCount: targetSpan - curSpan, LayerOpIdx: curOpIdx, TargetIdx: curTgt, SecondaryTargetIdx: -1, DstTargetIdx: curTgt, UseScissoredPerGroup: curScissored, UseLocalRead: curLocal, CopyROI: curROI})
+			dst.Passes = append(dst.Passes, RDGPass{Kind: RDGPassMainRender, CullDomain: cullDomain, SpanStart: curSpan, SpanCount: targetSpan - curSpan, LayerOpIdx: curOpIdx, TargetIdx: curTgt, SecondaryTargetIdx: -1, DstTargetIdx: curTgt, UseScissoredPerGroup: curScissored, UseLocalRead: curLocal, CopyROI: curROI, CullRect: cullRect})
 			curSpan = targetSpan
 		}
 		pairedEffect := op.Kind == scene.LayerOpEffect && op.Flags&scene.LayerOpFlagStandalone == 0 && c.opPaired[opIdx]
@@ -319,7 +413,7 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 					roi, w, h = clampAndPixels(padRectIf(!memless, op.Bounds, pad), vp, scale)
 				}
 			}
-			frame := rdgLayerFrame{opIdx: int32(opIdx), op: op, tgtIdx: int32(len(dst.Targets)), maskTgtIdx: -1, spanStart: curSpan, memless: memless, useLocal: memless && allowLocalRead, roi: roi, slotRect: roi}
+			frame := rdgLayerFrame{opIdx: int32(opIdx), op: op, tgtIdx: int32(len(dst.Targets)), maskTgtIdx: -1, spanStart: curSpan, memless: memless, useLocal: memless && allowLocalRead, inCachedSubtree: cacheKey != 0 || hasCachedAncestor, roi: roi, slotRect: roi}
 			storage := RDGStorageTBDRMemoryless
 			if cacheKey != 0 {
 				frame.scissored = true
@@ -483,19 +577,22 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 			if isExport {
 				tgt.Storage, tgt.Format, tgt.ExportID, tgt.Persistent, tgt.Exportable = RDGStorageExport, RDGFormatBGRA8Unorm, op.ExportID, true, true
 				pass.Kind, pass.EffectPad, pass.BlurRadius, pass.ProgDir, pass.ProgStartFrac, pass.EmitExportBarrier = RDGPassExport, 0, 0, [2]float32{}, 0, true
-				if op.ExportOnly && op.SpanIdx < numSpans {
-					spCnt := op.SpanCount
-					if spCnt == 0 {
-						spCnt = 1
+				if op.ExportOnly {
+					pass.CullDomain, pass.CullRect = scene.CullTargetROI, roi
+					if op.SpanIdx < numSpans {
+						spCnt := op.SpanCount
+						if spCnt == 0 {
+							spCnt = 1
+						}
+						if op.SpanIdx+spCnt > numSpans {
+							spCnt = numSpans - op.SpanIdx
+						}
+						if opIdx+1 < len(sc.LayerOps) && sc.LayerOps[opIdx+1].SpanIdx > op.SpanIdx && op.SpanIdx+spCnt > sc.LayerOps[opIdx+1].SpanIdx {
+							spCnt = sc.LayerOps[opIdx+1].SpanIdx - op.SpanIdx
+						}
+						pass.SpanStart, pass.SpanCount = op.SpanIdx, spCnt
+						curSpan = max(curSpan, op.SpanIdx+spCnt)
 					}
-					if op.SpanIdx+spCnt > numSpans {
-						spCnt = numSpans - op.SpanIdx
-					}
-					if opIdx+1 < len(sc.LayerOps) && sc.LayerOps[opIdx+1].SpanIdx > op.SpanIdx && op.SpanIdx+spCnt > sc.LayerOps[opIdx+1].SpanIdx {
-						spCnt = sc.LayerOps[opIdx+1].SpanIdx - op.SpanIdx
-					}
-					pass.SpanStart, pass.SpanCount = op.SpanIdx, spCnt
-					curSpan = max(curSpan, op.SpanIdx+spCnt)
 				}
 				tgt.HasDraws = !op.ExportOnly || pass.SpanCount > 0
 			}
