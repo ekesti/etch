@@ -382,3 +382,49 @@ func TestOverlayDiffAndSurfaceReuseHelpers(t *testing.T) {
 		t.Fatal("SyncOverlays(nil) on empty overlay host returned false, want true")
 	}
 }
+
+func TestSurfaceIdleTimerHost(t *testing.T) {
+	w := &window{}
+	s := &surface{w: w}
+	var host driver.IdleTimerHost = s
+
+	var fired int
+	host.ScheduleIdleTimer(50*time.Millisecond, func() {
+		fired++
+		// Re-arming inside the callback must not be wiped by post-callback cleanup.
+		host.ScheduleIdleTimer(100*time.Millisecond, func() {
+			fired += 10
+		})
+	})
+	if s.idleTimerFn == nil {
+		t.Fatal("expected idleTimerFn set after ScheduleIdleTimer")
+	}
+
+	s.message(0, wmTimer, timerIdleResidency, 0)
+	if fired != 1 {
+		t.Fatalf("first timer tick fired = %d, want 1", fired)
+	}
+	if s.idleTimerFn == nil {
+		t.Fatal("re-armed idleTimerFn was unexpectedly cleared")
+	}
+
+	s.message(0, wmTimer, timerIdleResidency, 0)
+	if fired != 11 {
+		t.Fatalf("second re-armed timer tick fired = %d, want 11", fired)
+	}
+
+	// CancelIdleTimer prevents subsequent tick from running callback.
+	host.ScheduleIdleTimer(25*time.Millisecond, func() { fired += 100 })
+	host.CancelIdleTimer()
+	s.message(0, wmTimer, timerIdleResidency, 0)
+	if fired != 11 {
+		t.Fatalf("canceled timer still ran callback: fired=%d", fired)
+	}
+
+	// Closed window ignores ScheduleIdleTimer.
+	w.closed = true
+	host.ScheduleIdleTimer(25*time.Millisecond, func() { fired += 1000 })
+	if s.idleTimerFn != nil {
+		t.Fatal("closed window unexpectedly armed idleTimerFn")
+	}
+}

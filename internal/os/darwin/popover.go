@@ -192,8 +192,18 @@ func (w *window) tellPopoverOcclusion() {
 	if w.surface == nil {
 		return
 	}
-	if kind, ok := occlusionChange(&w.popoverShown, w.surface.visible()); ok {
+	w.tellPopoverOcclusionFor(w.surface.visible())
+}
+
+func (w *window) tellPopoverOcclusionFor(visible bool) {
+	if w.surface == nil {
+		return
+	}
+	if kind, ok := occlusionChange(&w.popoverShown, visible); ok {
 		w.surface.send(driver.SurfaceEvent{Kind: kind})
+		if kind == driver.SurfaceShown && (w.surface.due || w.surface.deferred) {
+			w.surface.RequestFrame(driver.FrameImmediate)
+		}
 	}
 }
 

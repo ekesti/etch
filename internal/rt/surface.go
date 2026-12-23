@@ -74,14 +74,16 @@ type Surface struct {
 	blurSavedFocusVisible                               bool
 	hasBlurSavedFocus                                   bool
 	wakeFn                                              atomic.Pointer[func()]
-	wakeDrawableFn, postWakeFn, postFrameNowFn          func()
+	wakeDrawableFn, readyWakeFn, postWakeFn, postFrameNowFn func()
 	onDetachHook, onAttachHook, onChangedHook           func()
 	defFn                                               func(text string, x, y float64, family string, size float64, weight int, italic bool) bool
 	onEnvHook                                           func(input.Env, input.EnvMask)
 	onEventHook                                         func(input.SurfaceEvent) input.EventOutcome
 	onFitHook                                           func() bool
 	wakePosted, wakeDiscrete, frameNowPosted            atomic.Bool
+	inReadyCall, syncReadyWake                          atomic.Bool
 	wakeSeq, renderedWakeSeq, resourceEpoch             atomic.Uint64
+	residencyFiredGen                                   atomic.Uint64
 	inStepFrame, residencyPosted, internalDragActive    atomic.Bool
 	accessActive, hasConn, motionActive, resourceDirty  atomic.Bool
 	width, height, scale                                float32
@@ -147,6 +149,13 @@ func NewSurface(r gpu.Renderer, w, h, scale float32) *Surface {
 			return
 		}
 		conn.Surface.FrameNow()
+	}
+	s.readyWakeFn = func() {
+		if s.inReadyCall.Load() {
+			s.syncReadyWake.Store(true)
+			return
+		}
+		s.wakeDrawableFn()
 	}
 	s.postWakeFn = func() {
 		s.wakePosted.Store(false)
@@ -785,24 +794,22 @@ func (s *Surface) Resize(w, h, scale float32) {
 	if scaleChanged {
 		s.dirty.Invalidate()
 	}
+	s.rendererMu.Lock()
 	if s.renderer != nil {
-		s.rendererMu.Lock()
-		if s.renderer != nil {
-			if rErr := s.renderer.Resize(physPixels(w, scale), physPixels(h, scale), scale); rErr != nil {
-				if errors.Is(rErr, ErrDeviceLost) {
-					s.DeviceLostCount++
-					if !s.recreateHostRendererLocked(false) {
-						log.Printf("etch: renderer device lost during resize and could not be recreated (%v)", rErr)
-					}
-				} else {
-					log.Printf("etch: renderer resize failed (%v)", rErr)
+		if rErr := s.renderer.Resize(physPixels(w, scale), physPixels(h, scale), scale); rErr != nil {
+			if errors.Is(rErr, ErrDeviceLost) {
+				s.DeviceLostCount++
+				if !s.recreateHostRendererLocked(false) {
+					log.Printf("etch: renderer device lost during resize and could not be recreated (%v)", rErr)
 				}
-				s.dirty.MarkFull()
-				s.workScene.FullPoolDirty = true
+			} else {
+				log.Printf("etch: renderer resize failed (%v)", rErr)
 			}
+			s.dirty.MarkFull()
+			s.workScene.FullPoolDirty = true
 		}
-		s.rendererMu.Unlock()
 	}
+	s.rendererMu.Unlock()
 	s.dirtyRender = true
 	if !s.inStepFrame.Load() && !s.inLiveResize() {
 		s.wakeWithUrgency(true)
@@ -863,7 +870,7 @@ func (s *Surface) HandleEvent(ev input.SurfaceEvent, now time.Duration) input.Ev
 		evStart = time.Now()
 	}
 	switch ev.Kind {
-	case input.SurfaceFocus, input.SurfaceBlur, input.SurfaceHidden, input.SurfaceShown, input.SurfaceLowMemory:
+	case input.SurfaceFocus, input.SurfaceBlur, input.SurfaceHidden, input.SurfaceShown, input.SurfaceLowMemory, driver.SurfaceMemoryNormal:
 	default:
 		s.markResidencyActive(now)
 	}
@@ -955,6 +962,8 @@ func (s *Surface) HandleEvent(ev input.SurfaceEvent, now time.Duration) input.Ev
 		s.setResidencyHidden(false, now)
 	case input.SurfaceLowMemory:
 		s.setResidencyLowMemory(true, now)
+	case driver.SurfaceMemoryNormal:
+		s.setResidencyLowMemory(false, now)
 	case input.AccessibilityOn, input.AccessibilityOff:
 		on := ev.Kind == input.AccessibilityOn
 		s.accessActive.Store(on)
@@ -1002,14 +1011,14 @@ func (s *Surface) HandleEvent(ev input.SurfaceEvent, now time.Duration) input.Ev
 			if chX := ChannelID(res.ScrollChX); chX.Valid() && (ev.DX != 0 || ph != input.ScrollPhaseNone || mom != input.ScrollPhaseNone) {
 				s.bank.ApplyWheelEvent(chX, float32(ev.DX), ev.Precise, ph, mom, now)
 			}
-			s.noteScrollFrame(now, ev.ScrollPhase)
+			s.noteScrollFrameWithMomentum(now, ev.ScrollPhase, ev.Momentum)
 			if wantInput {
 				s.recordProbeInput(ev, evStart, input.OutcomeHandled, res.ScrollTarget, false, false, false, false)
 			}
 			return input.OutcomeHandled
 		}
 		if res.NeedsL2 {
-			s.noteScrollFrame(now, ev.ScrollPhase)
+			s.noteScrollFrameWithMomentum(now, ev.ScrollPhase, ev.Momentum)
 			s.pushEvent(Event{Kind: EventKindScroll, NodeID: res.ScrollTarget, NodeGen: res.ScrollGen, Input: ev, RouterRes: res})
 			if wantInput {
 				s.recordProbeInput(ev, evStart, input.OutcomeHandled, res.ScrollTarget, false, false, false, true)
@@ -1088,16 +1097,25 @@ func (s *Surface) syncMotionHint(animating bool) {
 	s.pacerMu.Lock()
 	s.pacer.SetMotionActive(animating)
 	s.pacerMu.Unlock()
+	s.rendererMu.Lock()
 	if s.renderer != nil && s.lastMotionHint != animating {
 		s.lastMotionHint = animating
 		if mh, ok := s.renderer.(gpu.MotionHint); ok {
 			mh.SetMotionActive(animating)
 		}
 	}
+	s.rendererMu.Unlock()
 }
 func (s *Surface) noteScrollFrame(now time.Duration, phase input.ScrollPhase) {
+	s.noteScrollFrameWithMomentum(now, phase, false)
+}
+func (s *Surface) noteScrollFrameWithMomentum(now time.Duration, phase input.ScrollPhase, momentum bool) {
+	gestureActive := phase == input.ScrollPhaseMayBegin ||
+		phase == input.ScrollPhaseBegan ||
+		phase == input.ScrollPhaseChanged ||
+		(momentum && phase != input.ScrollPhaseEnded && phase != input.ScrollPhaseCancelled)
 	s.pacerMu.Lock()
-	s.pacer.NoteScrollGesture(now, phase != input.ScrollPhaseEnded && phase != input.ScrollPhaseCancelled)
+	s.pacer.NoteScrollGesture(now, gestureActive)
 	if now > s.lastPacerNow {
 		s.lastPacerNow = now
 	}
@@ -1145,13 +1163,22 @@ func (s *Surface) requestFrame(urgency input.FrameUrgency, triggerWakeFn bool) {
 	}
 }
 func (s *Surface) ReadyForPacedFrame() bool {
-	if s == nil || s.renderer == nil || !s.hasConn.Load() || (!s.dirtyRender && !s.forceRender && !s.resourceDirty.Load() && !s.motionActive.Load() && !s.bank.HasPendingChanges()) {
+	if s == nil || !s.hasConn.Load() || (!s.dirtyRender && !s.forceRender && !s.resourceDirty.Load() && !s.motionActive.Load() && !s.bank.HasPendingChanges()) {
 		return true
 	}
+	ready := true
+	s.rendererMu.Lock()
 	if fw, ok := s.renderer.(gpu.FrameWaiter); ok {
-		return fw.Ready(s.wakeDrawableFn)
+		s.syncReadyWake.Store(false)
+		s.inReadyCall.Store(true)
+		ready = fw.Ready(s.readyWakeFn)
+		s.inReadyCall.Store(false)
 	}
-	return true
+	s.rendererMu.Unlock()
+	if s.syncReadyWake.Swap(false) {
+		s.wakeDrawableFn()
+	}
+	return ready
 }
 
 // StepFrame executes one L1 frame tick, skipping all GPU work when completely idle.
@@ -1204,7 +1231,8 @@ func (s *Surface) StepFrame(dt, now time.Duration) (rendered bool, err error) {
 	if now > s.lastPacerNow {
 		s.lastPacerNow = now
 	}
-	scrollActive := s.pacer.ScrollGestureActive(now)
+	scrollRem := s.pacer.ScrollGestureRemaining(now)
+	scrollActive := scrollRem > 0
 	s.pacerMu.Unlock()
 	l2FollowUp := s.nextFrameFollowUp
 	s.nextFrameFollowUp = false
@@ -1268,8 +1296,8 @@ func (s *Surface) StepFrame(dt, now time.Duration) (rendered bool, err error) {
 			s.stopSparseWakeTimer()
 			s.requestFrame(input.FramePaced, l2FollowUp || s.bank.HasPendingChanges() || s.bank.HasImmediateMotion())
 		} else {
-			if sparseWake {
-				s.armSparseWakeTimer(nextWake)
+			if wakeDelay := s.effectiveSparseWakeDelay(sparseWake, nextWake, scrollRem); wakeDelay > 0 {
+				s.armSparseWakeTimerWall(wakeDelay)
 			} else {
 				s.stopSparseWakeTimer()
 			}
@@ -1296,13 +1324,16 @@ func (s *Surface) StepFrame(dt, now time.Duration) (rendered bool, err error) {
 				u = input.FramePaced
 			}
 			s.requestFrame(u, l2FollowUp || s.dirtyRender || resDirty || s.bank.HasPendingChanges() || retry || s.bank.HasImmediateMotion())
-		} else if sparseWake {
-			s.armSparseWakeTimer(nextWake)
+		} else if wakeDelay := s.effectiveSparseWakeDelay(sparseWake, nextWake, scrollRem); wakeDelay > 0 {
+			s.armSparseWakeTimerWall(wakeDelay)
 		} else {
 			s.stopSparseWakeTimer()
 		}
 	}
-	if s.renderer != nil && s.curMeta != nil {
+	s.rendererMu.Lock()
+	hasRenderer := s.renderer != nil
+	s.rendererMu.Unlock()
+	if hasRenderer && s.curMeta != nil {
 		if s.hasConn.Load() && !s.firstPresented && !s.layoutMatchesSurface() {
 			s.dirtyRender = true
 			s.dirtyAccum = true
@@ -1317,7 +1348,10 @@ func (s *Surface) StepFrame(dt, now time.Duration) (rendered bool, err error) {
 			skipped := errors.Is(err, gpu.ErrFrameSkipped)
 			if !skipped {
 				log.Printf("etch: frame render failed (%v)", err)
-				if !s.firstPresented && s.renderer != nil && s.renderer.Caps().Backend != gpu.BackendSoftware {
+				s.rendererMu.Lock()
+				canSWFallback := !s.firstPresented && s.renderer != nil && s.renderer.Caps().Backend != gpu.BackendSoftware
+				s.rendererMu.Unlock()
+				if canSWFallback {
 					if c := s.connPtr.Load(); c != nil && c.Surface != nil {
 						if rh, ok := any(c.Surface).(driver.RenderHost); ok {
 							log.Printf("etch: falling back to software host renderer after first-frame GPU error")
@@ -1368,7 +1402,7 @@ frameRendered:
 	}
 	s.syncPlatformAndViewports(now, motionHint)
 	s.flushSettledEvents()
-	s.markResidencyActive(now)
+	s.recoverResidencyOnVisibleRender(now)
 	if probeOn {
 		accessDur = time.Since(accessStart)
 		s.recordProbeStepFrame(now, frameStart, animDur, compileDur, renderDur, presentDur, accessDur, hadCommits, bankChanged, mutated, damage)
@@ -1450,6 +1484,12 @@ func (s *Surface) MarkFrameSkipped() {
 func (s *Surface) MotionActive() bool { return s != nil && s.motionActive.Load() }
 
 func (s *Surface) renderCurrentTimed(measure bool) (compileDur, renderDur, presentDur time.Duration, err error) {
+	res := s.ResolvedResources()
+	s.rendererMu.Lock()
+	if s.renderer == nil {
+		s.rendererMu.Unlock()
+		return 0, 0, 0, nil
+	}
 	age := s.renderer.BufferAge()
 	s.lastBufferAge = age
 	if age > 0 {
@@ -1463,26 +1503,21 @@ func (s *Surface) renderCurrentTimed(measure bool) (compileDur, renderDur, prese
 		s.dev.mu.Unlock()
 	}
 	s.workScene.DirtyRects = append(s.workScene.DirtyRects[:0], rects...)
-	cull := SelectSceneCullMode(s.renderer.Caps(), &s.workScene, areaFrac, s.motionActive.Load())
+	caps := s.renderer.Caps()
+	cull := SelectSceneCullMode(caps, &s.workScene, areaFrac, s.motionActive.Load())
 	vp := geom.RectF{W: float64(s.width), H: float64(s.height)}
 	var t0 time.Time
 	if measure {
 		t0 = time.Now()
 	}
-	s.rdg.Compile(&s.workScene, s.renderer.Caps(), cull, vp, &s.plan)
+	s.rdg.Compile(&s.workScene, caps, cull, vp, &s.plan)
 	if measure {
 		compileDur = time.Since(t0)
 		t0 = time.Now()
 	}
 
-	res := s.ResolvedResources()
 	if devR, ok := s.renderer.(interface{ SetDevItemToNode([]uint64) }); ok && s.curMeta != nil {
 		devR.SetDevItemToNode(s.curMeta.DevItemToNode)
-	}
-	s.rendererMu.Lock()
-	if s.renderer == nil {
-		s.rendererMu.Unlock()
-		return compileDur, renderDur, presentDur, nil
 	}
 	recoverDeviceLost := func(forceSoftware bool) (gpu.FrameStats, error) {
 		s.DeviceLostCount++
@@ -1754,6 +1789,29 @@ func (s *Surface) stopSparseWakeTimer() {
 	s.sparseWakeMu.Unlock()
 }
 
+func (s *Surface) effectiveSparseWakeDelay(sparseWake bool, nextWake, scrollRem time.Duration) time.Duration {
+	var delay time.Duration
+	if sparseWake && nextWake > 0 {
+		d := nextWake
+		if s.motionScale > 0 && s.motionScale != 1 {
+			d = time.Duration(float64(d) / s.motionScale)
+			if d < time.Millisecond {
+				d = time.Millisecond
+			}
+		}
+		delay = d
+	}
+	if scrollRem > 0 {
+		// Scroll gesture grace expiry is unscaled wall-clock pacer time; never scale by
+		// motionScale or suppress when motionPaused so motionActive cannot stick true.
+		scrollDelay := scrollRem + time.Millisecond
+		if delay == 0 || scrollDelay < delay {
+			delay = scrollDelay
+		}
+	}
+	return delay
+}
+
 func (s *Surface) armSparseWakeTimer(delay time.Duration) {
 	if s == nil || delay <= 0 || !s.hasConn.Load() {
 		s.stopSparseWakeTimer()
@@ -1764,6 +1822,14 @@ func (s *Surface) armSparseWakeTimer(delay time.Duration) {
 		if delay < time.Millisecond {
 			delay = time.Millisecond
 		}
+	}
+	s.armSparseWakeTimerWall(delay)
+}
+
+func (s *Surface) armSparseWakeTimerWall(delay time.Duration) {
+	if s == nil || delay <= 0 || !s.hasConn.Load() {
+		s.stopSparseWakeTimer()
+		return
 	}
 	s.sparseWakeMu.Lock()
 	s.sparseWakeGen++
@@ -1822,7 +1888,9 @@ func (s *Surface) applyResidencyTier(r gpu.Renderer, tier gpu.ResidencyTier, all
 	}
 	s.residencyMu.Unlock()
 	if apply {
-		r.SetResidency(tier)
+		if r != nil {
+			r.SetResidency(tier)
+		}
 		if allowHost {
 			if conn := s.connPtr.Load(); conn != nil && conn.Surface != nil {
 				if rh, ok := conn.Surface.(driver.RenderHost); ok {
@@ -1841,7 +1909,7 @@ func (s *Surface) updateResidency(now time.Duration, forceReset bool, eval func(
 	}
 	tier, nextCheck, _ := eval(&s.residency)
 	timerOp := s.armResidencyTimerLocked(now, nextCheck, forceReset)
-	r, needApply := s.residencyRenderer, s.residencyRenderer != nil && tier != s.appliedResidency
+	r, needApply := s.residencyRenderer, tier != s.appliedResidency && (s.residencyRenderer != nil || s.hasConn.Load())
 	s.residencyMu.Unlock()
 	timerOp.run(s)
 	if needApply {
@@ -1850,6 +1918,14 @@ func (s *Surface) updateResidency(now time.Duration, forceReset bool, eval func(
 }
 func (s *Surface) markResidencyActive(now time.Duration) {
 	s.updateResidency(now, false, func(r *pacing.Residency) (gpu.ResidencyTier, time.Duration, bool) { return r.MarkActive(now) })
+}
+func (s *Surface) recoverResidencyOnVisibleRender(now time.Duration) {
+	s.updateResidency(now, false, func(r *pacing.Residency) (gpu.ResidencyTier, time.Duration, bool) {
+		if r.LowMemory() && !r.Hidden() {
+			_, _, _ = r.SetLowMemory(false, now)
+		}
+		return r.MarkActive(now)
+	})
 }
 func (s *Surface) setResidencyFocused(focused bool, now time.Duration) {
 	s.updateResidency(now, true, func(r *pacing.Residency) (gpu.ResidencyTier, time.Duration, bool) { return r.SetFocused(focused, now) })
@@ -1863,7 +1939,19 @@ func (s *Surface) setResidencyLowMemory(low bool, now time.Duration) {
 func (s *Surface) applyResidency(now time.Duration) {
 	s.updateResidency(now, false, func(r *pacing.Residency) (gpu.ResidencyTier, time.Duration, bool) { return r.Eval(now) })
 }
+func storeAtomicMaxUint64(dst *atomic.Uint64, v uint64) {
+	for {
+		cur := dst.Load()
+		if v <= cur {
+			return
+		}
+		if dst.CompareAndSwap(cur, v) {
+			return
+		}
+	}
+}
 func (s *Surface) onResidencyTimer(gen uint64) {
+	storeAtomicMaxUint64(&s.residencyFiredGen, gen)
 	if conn := s.connPtr.Load(); conn != nil && conn.Post != nil {
 		if s.residencyPosted.CompareAndSwap(false, true) {
 			conn.Post(func() { s.residencyPosted.Store(false); s.evalResidencyWall(0, false, true) })
@@ -1879,11 +1967,32 @@ func (s *Surface) evalResidencyWall(gen uint64, checkGen, allowHost bool) {
 		s.residencyMu.Unlock()
 		return
 	}
-	s.residencyArmed, s.residencyTimer, s.residencyHostTimer = false, nil, nil
 	now := s.residencyAnchorNow + time.Since(s.residencyAnchorWall)
+	if !checkGen && now < s.residencyDeadline {
+		if s.residencyFiredGen.Load() < s.residencyGen {
+			// Newer future timer is still armed and has not fired yet; preserve it.
+			s.residencyMu.Unlock()
+			return
+		}
+		// Latest timer fired slightly early due to timer jitter; re-arm for remaining delay.
+		rem := s.residencyDeadline - now
+		timerOp := s.armResidencyTimerLocked(now, rem, true)
+		s.residencyMu.Unlock()
+		timerOp.run(s)
+		return
+	}
+	if s.residencyTimer != nil {
+		s.residencyTimer.Stop()
+		s.residencyTimer = nil
+	}
+	prevHost := s.residencyHostTimer
+	s.residencyArmed, s.residencyHostTimer = false, nil
 	tier, nextCheck, _ := s.residency.Eval(now)
 	timerOp := s.armResidencyTimerLocked(now, nextCheck, true)
-	r, needApply := s.residencyRenderer, s.residencyRenderer != nil && tier != s.appliedResidency
+	if timerOp.cancelHost == nil && prevHost != nil && prevHost != timerOp.schedHost {
+		timerOp.cancelHost = prevHost
+	}
+	r, needApply := s.residencyRenderer, tier != s.appliedResidency && (s.residencyRenderer != nil || (allowHost && s.hasConn.Load()))
 	s.residencyMu.Unlock()
 	timerOp.run(s)
 	if needApply {

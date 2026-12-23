@@ -267,14 +267,24 @@ func (s *surface) RequestFrame(urgency driver.FrameUrgency) {
 }
 
 func (s *surface) requestFrameDisplayLink(urgency driver.FrameUrgency, visible bool) {
+	if !visible && s.drawn {
+		// Window is occluded and has already presented its initial frame: record pending
+		// work without waking CADisplayLink or ramping ProMotion to 120Hz. Occlusion
+		// restore (SurfaceShown) flushes s.due. Never gate on ResidencyLowMemory (MT-02).
+		s.due = true
+		if s.linkRunning {
+			s.pauseLink(s.link)
+		}
+		return
+	}
 	cold := !s.inFrame && time.Since(s.lastFrame) > 2*s.refresh()
 	switch {
-	case s.linkRunning && !s.due && !s.deferred && urgency == driver.FrameImmediate && (visible || !s.drawn):
+	case s.linkRunning && !s.due && !s.deferred && urgency == driver.FrameImmediate:
 		s.drawSoon()
 	case s.linkRunning:
 		s.due = true
 		s.idleTicks = 0
-	case (urgency == driver.FrameImmediate || cold) && (visible || !s.drawn):
+	case urgency == driver.FrameImmediate || cold:
 		// Isolated wakes draw in the current run-loop pass without unpausing CADisplayLink,
 		// preventing 120Hz mouseMoved coalescing and unnecessary idle coast wakeups.
 		s.drawSoon()
@@ -611,6 +621,12 @@ func (s *surface) handleUpdateLayer() {
 }
 
 func (s *surface) handleDisplayLinkTick(link id) {
+	if s.drawn && s.w != nil && s.w.win != 0 && !s.visible() {
+		// Window became occluded while CADisplayLink was running: pause without
+		// rendering invisible frames, preserving s.due/s.deferred for SurfaceShown.
+		s.pauseLink(link)
+		return
+	}
 	if !s.due && !s.deferred {
 		coast := int(displayLinkIdleCoastTicks)
 		if s.customFPS > 0 {

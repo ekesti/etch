@@ -148,6 +148,7 @@ const (
 	TouchCancel           = input.TouchCancel
 	DragRegionAt          = input.DragRegionAt
 	PointerLookUp         = input.PointerLookUp
+	SurfaceMemoryNormal   SurfaceEventKind = input.PointerLookUp + 1
 
 	OutcomeIgnored   = input.OutcomeIgnored
 	OutcomeHandled   = input.OutcomeHandled

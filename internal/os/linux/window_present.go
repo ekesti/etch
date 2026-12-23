@@ -211,7 +211,53 @@ func (w *window) canDeliverFrame() bool {
 	return !w.closed && w.configured && w.visible
 }
 
-var _ driver.PresentNotifier = (*window)(nil)
+var (
+	_ driver.PresentNotifier = (*window)(nil)
+	_ driver.IdleTimerHost   = (*window)(nil)
+)
+
+// ScheduleIdleTimer schedules fn once on the Wayland epoll main loop via timerfd.
+func (w *window) ScheduleIdleTimer(delay time.Duration, fn func()) {
+	if w == nil || w.closed || fn == nil || w.b == nil || w.b.loop == nil {
+		w.CancelIdleTimer()
+		return
+	}
+	if delay <= 0 {
+		delay = time.Millisecond
+	}
+	if w.idleTimer == nil {
+		tmr, err := w.b.loop.AddTimer(w.onIdleTimerTick)
+		if err != nil {
+			w.idleTimerFn = nil
+			return
+		}
+		w.idleTimer = tmr
+	}
+	w.idleTimerFn = fn
+	w.idleTimer.ArmOnce(delay)
+}
+
+// CancelIdleTimer disarms any pending idle residency timer on w.
+func (w *window) CancelIdleTimer() {
+	if w == nil {
+		return
+	}
+	w.idleTimerFn = nil
+	if w.idleTimer != nil {
+		w.idleTimer.Disarm()
+	}
+}
+
+func (w *window) onIdleTimerTick() {
+	if w == nil || w.closed {
+		return
+	}
+	fn := w.idleTimerFn
+	w.idleTimerFn = nil
+	if fn != nil {
+		fn()
+	}
+}
 
 func (w *window) scheduleImmediateFrame(paced bool) {
 	if !w.frameImmediate {

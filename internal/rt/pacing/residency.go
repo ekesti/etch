@@ -72,6 +72,12 @@ func NewResidency(cfg ResidencyConfig) Residency {
 // Tier returns the current residency tier.
 func (r *Residency) Tier() gpu.ResidencyTier { return r.tier }
 
+// Hidden reports whether the surface is currently marked hidden/occluded.
+func (r *Residency) Hidden() bool { return r.hidden }
+
+// LowMemory reports whether OS low-memory pressure is currently active.
+func (r *Residency) LowMemory() bool { return r.lowMemory }
+
 // MarkActive records frame or input activity at monotonic time now.
 // Low-memory pressure remains active until SetLowMemory(false, now) is called.
 func (r *Residency) MarkActive(now time.Duration) (tier gpu.ResidencyTier, nextCheck time.Duration, changed bool) {

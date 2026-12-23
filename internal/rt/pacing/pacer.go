@@ -114,11 +114,17 @@ func (p *Pacer) NoteScrollGesture(now time.Duration, active bool) {
 // ScrollGestureActive reports whether monotonic time now is within an active
 // precise-scroll gesture window, clearing expired windows automatically.
 func (p *Pacer) ScrollGestureActive(now time.Duration) bool {
+	return p.ScrollGestureRemaining(now) > 0
+}
+
+// ScrollGestureRemaining reports the remaining wall-clock duration until the
+// active scroll gesture grace window expires (0 if inactive or expired).
+func (p *Pacer) ScrollGestureRemaining(now time.Duration) time.Duration {
 	if p.scrollGestureUntil > 0 && now < p.scrollGestureUntil {
-		return true
+		return p.scrollGestureUntil - now
 	}
 	p.scrollGestureUntil = 0
-	return false
+	return 0
 }
 
 // SampleTime returns a monotonic animation/input evaluation timestamp for ev,

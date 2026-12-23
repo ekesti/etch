@@ -705,3 +705,124 @@ func TestSurfaceLiveResizeHookGravityAndBackground(t *testing.T) {
 		t.Fatal("effectiveBg() after transparent SetBackground = ok, want false")
 	}
 }
+
+func TestSC05Darwin10OccludedDisplayLinkSuppressionAndMT02(t *testing.T) {
+	h := &frameHandler{}
+	ph := &testPostHandler{}
+	b := &Backend{h: ph, bySurface: map[id]*surface{}}
+	s := &surface{w: &window{b: b, h: h}}
+	b.bySurface[0] = s
+
+	// 1. Before FirstFrame (!s.drawn), occluded RequestFrame still draws first frame via drawSoon.
+	s.lastFrame = time.Now()
+	s.requestFrameDisplayLink(driver.FrameImmediate, false)
+	if !s.soon || s.linkRunning {
+		t.Fatalf("pre-first-frame occluded request: soon=%v linkRunning=%v, want true/false", s.soon, s.linkRunning)
+	}
+	ph.drain()
+
+	// 2. After FirstFrame (s.drawn == true), occluded FramePaced and FrameImmediate MUST NOT
+	//    start CADisplayLink or queue drawSoon; they only record s.due = true and pause if running.
+	s.FirstFrame()
+	s.due = false
+	s.soon = false
+	s.lastFrame = time.Now()
+	s.requestFrameDisplayLink(driver.FramePaced, false)
+	if !s.due || s.linkRunning || s.soon {
+		t.Fatalf("occluded drawn FramePaced: due=%v linkRunning=%v soon=%v, want true/false/false", s.due, s.linkRunning, s.soon)
+	}
+
+	s.linkRunning = true
+	s.requestFrameDisplayLink(driver.FrameImmediate, false)
+	if !s.due || s.linkRunning || s.soon {
+		t.Fatalf("occluded drawn FrameImmediate while running: due=%v linkRunning=%v soon=%v, want true/false/false", s.due, s.linkRunning, s.soon)
+	}
+
+	// 3. MT-02: Visible window under ResidencyLowMemory or ResidencyHidden MUST STILL render normally!
+	s.due = false
+	s.soon = false
+	s.SetResidency(driver.ResidencyLowMemory)
+	s.lastFrame = time.Now()
+	s.requestFrameDisplayLink(driver.FramePaced, true)
+	if !s.linkRunning || !s.due {
+		t.Fatalf("MT-02 regression: visible ResidencyLowMemory blocked CADisplayLink: linkRunning=%v due=%v", s.linkRunning, s.due)
+	}
+	s.linkRunning = false
+	s.due = false
+	s.SetResidency(driver.ResidencyHidden)
+	s.requestFrameDisplayLink(driver.FrameImmediate, true)
+	if !s.soon {
+		t.Fatal("MT-02 regression: visible ResidencyHidden blocked FrameImmediate")
+	}
+}
+
+func TestSC05Darwin13PopoverSurfaceShownWakesDueOrDeferred(t *testing.T) {
+	var kinds []driver.SurfaceEventKind
+	h := eventFuncHandler{fn: func(ev driver.SurfaceEvent) driver.EventOutcome {
+		kinds = append(kinds, ev.Kind)
+		return driver.OutcomeHandled
+	}}
+	ph := &testPostHandler{}
+	b := &Backend{h: ph, bySurface: map[id]*surface{}}
+	w := &window{b: b, h: h}
+	s := &surface{w: w, due: true}
+	w.surface = s
+	b.bySurface[0] = s
+
+	// Showing popover with s.due == true sends SurfaceShown AND wakes FrameImmediate (drawSoon).
+	w.tellPopoverOcclusionFor(true)
+	if len(kinds) != 1 || kinds[0] != driver.SurfaceShown {
+		t.Fatalf("expected SurfaceShown, got %v", kinds)
+	}
+	if !s.soon {
+		t.Fatal("expected SurfaceShown with due=true to schedule immediate frame")
+	}
+
+	// Hide then show again with deferred=true wakes immediate frame as well.
+	s.due = false
+	s.soon = false
+	ph.drain()
+	w.tellPopoverOcclusionFor(false)
+	s.deferred = true
+	w.tellPopoverOcclusionFor(true)
+	if !s.soon {
+		t.Fatal("expected SurfaceShown with deferred=true to schedule immediate frame")
+	}
+
+	// Hide then show with !due && !deferred does NOT schedule spurious frame.
+	s.deferred = false
+	s.soon = false
+	ph.drain()
+	w.tellPopoverOcclusionFor(false)
+	w.tellPopoverOcclusionFor(true)
+	if s.soon {
+		t.Fatal("expected SurfaceShown with !due && !deferred not to schedule spurious frame")
+	}
+}
+
+func TestSC05DarwinMemoryPressureNormalBroadcast(t *testing.T) {
+	var got []driver.SurfaceEventKind
+	b := &Backend{
+		bySurface: map[id]*surface{
+			1: {w: &window{h: eventFuncHandler{fn: func(ev driver.SurfaceEvent) driver.EventOutcome {
+				got = append(got, ev.Kind)
+				return driver.OutcomeHandled
+			}}}},
+			2: {w: &window{closed: true, h: eventFuncHandler{fn: func(ev driver.SurfaceEvent) driver.EventOutcome {
+				got = append(got, ev.Kind)
+				return driver.OutcomeHandled
+			}}}},
+		},
+	}
+
+	b.handleMemoryPressure(dispatchMemoryPressureNormal)
+	if len(got) != 1 || got[0] != driver.SurfaceMemoryNormal {
+		t.Fatalf("handleMemoryPressure(NORMAL) delivered %v, want [SurfaceMemoryNormal]", got)
+	}
+
+	got = nil
+	b.handleMemoryPressure(dispatchMemoryPressureWarn)
+	if len(got) != 1 || got[0] != driver.SurfaceLowMemory {
+		t.Fatalf("handleMemoryPressure(WARN) delivered %v, want [SurfaceLowMemory]", got)
+	}
+}

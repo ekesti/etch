@@ -386,6 +386,11 @@ func TestMemoryWarningFanOutAndWindowHostEnv(t *testing.T) {
 	w.Update(nil) // nil fn guard must not panic or post
 	fs := fw.FakeSurface()
 
+	// Non-content surface window still receives direct ResidencyLowMemory from MemoryWarning.
+	wRaw, fwRaw := testWindow(t, WindowOptions{Hidden: true, Content: Content{attach: (&hostTestContent{}).AttachContent}})
+	wRaw.content = false
+	fsRaw := fwRaw.FakeSurface()
+
 	onMain(func() {
 		ct.conn.EnvChanged = func(env content.Env, mask content.EnvMask) {
 			gotEnv = env
@@ -409,8 +414,11 @@ func TestMemoryWarningFanOutAndWindowHostEnv(t *testing.T) {
 	if lowMemCount != 1 {
 		t.Fatalf("SurfaceLowMemory fan-out count = %d, want 1", lowMemCount)
 	}
-	if fs.Residency() != driver.ResidencyLowMemory {
-		t.Fatalf("FakeSurface Residency after MemoryWarning = %v, want ResidencyLowMemory", fs.Residency())
+	if fs.Residency() != driver.ResidencyActive {
+		t.Fatalf("content FakeSurface Residency after MemoryWarning = %v, want ResidencyActive (no direct bypass)", fs.Residency())
+	}
+	if fsRaw.Residency() != driver.ResidencyLowMemory {
+		t.Fatalf("non-content FakeSurface Residency after MemoryWarning = %v, want ResidencyLowMemory", fsRaw.Residency())
 	}
 
 	// Conn.MarkDirty(DirtyParam) preserves narrow scope; Window.Invalidate marks DirtyTree.

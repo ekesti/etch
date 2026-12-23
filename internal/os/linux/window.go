@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"ekesti.dev/wlx"
+	wlloop "ekesti.dev/wlx/loop"
 	"ekesti.dev/wlx/proto/core"
 	"ekesti.dev/wlx/proto/wlr"
 	"ekesti.dev/wlx/proto/wp"
@@ -118,6 +119,8 @@ type window struct {
 	hasLastIMESurr   bool
 	dropFormats      []transfer.Format
 	popupParent      *window
+	idleTimer        *wlloop.Timer
+	idleTimerFn      func()
 	hasGrab          bool
 	grabSerial       uint32
 
@@ -363,6 +366,14 @@ func (w *window) close(notifyHandler bool) {
 	w.shmState.reset()
 
 	w.detachBackendRefs()
+	w.idleTimerFn = nil
+	if w.idleTimer != nil {
+		w.idleTimer.Disarm()
+		if w.b != nil && w.b.loop != nil {
+			w.b.loop.RemoveTimer(w.idleTimer)
+		}
+		w.idleTimer = nil
+	}
 	w.framePacedWake = false
 	w.armedThisPresent = false
 	w.pendingVulkanPresent = false

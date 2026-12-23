@@ -189,20 +189,22 @@ func (b *Backend) Init(h driver.AppHandler, opts driver.AppOptions) error {
 }
 
 const (
+	dispatchMemoryPressureNormal   uintptr = 0x1
 	dispatchMemoryPressureWarn     uintptr = 0x2
 	dispatchMemoryPressureCritical uintptr = 0x4
 )
 
 var (
-	memPressureBindOnce     sync.Once
-	memPressureAvailable    bool
-	memDispatchQueueCreate  func(label *byte, attr uintptr) uintptr
-	memDispatchSourceCreate func(sourceType, handle, mask, queue uintptr) uintptr
-	memDispatchSetHandler   func(source, handler uintptr)
-	memDispatchResume       func(obj uintptr)
-	memDispatchSourceCancel func(source uintptr)
-	memDispatchRelease      func(obj uintptr)
-	memPressureSourceType   uintptr
+	memPressureBindOnce      sync.Once
+	memPressureAvailable     bool
+	memDispatchQueueCreate   func(label *byte, attr uintptr) uintptr
+	memDispatchSourceCreate  func(sourceType, handle, mask, queue uintptr) uintptr
+	memDispatchSourceGetData func(source uintptr) uintptr
+	memDispatchSetHandler    func(source, handler uintptr)
+	memDispatchResume        func(obj uintptr)
+	memDispatchSourceCancel  func(source uintptr)
+	memDispatchRelease       func(obj uintptr)
+	memPressureSourceType    uintptr
 )
 
 func bindMemoryPressureAPI() bool {
@@ -214,6 +216,7 @@ func bindMemoryPressureAPI() bool {
 		for _, sym := range []string{
 			"dispatch_queue_create",
 			"dispatch_source_create",
+			"dispatch_source_get_data",
 			"dispatch_source_set_event_handler",
 			"dispatch_resume",
 			"dispatch_source_cancel",
@@ -225,6 +228,7 @@ func bindMemoryPressureAPI() bool {
 		}
 		purego.RegisterLibFunc(&memDispatchQueueCreate, purego.RTLD_DEFAULT, "dispatch_queue_create")
 		purego.RegisterLibFunc(&memDispatchSourceCreate, purego.RTLD_DEFAULT, "dispatch_source_create")
+		purego.RegisterLibFunc(&memDispatchSourceGetData, purego.RTLD_DEFAULT, "dispatch_source_get_data")
 		purego.RegisterLibFunc(&memDispatchSetHandler, purego.RTLD_DEFAULT, "dispatch_source_set_event_handler")
 		purego.RegisterLibFunc(&memDispatchResume, purego.RTLD_DEFAULT, "dispatch_resume")
 		purego.RegisterLibFunc(&memDispatchSourceCancel, purego.RTLD_DEFAULT, "dispatch_source_cancel")
@@ -249,14 +253,19 @@ func (b *Backend) startMemoryPressureMonitor() {
 	if q == 0 {
 		return
 	}
-	src := memDispatchSourceCreate(memPressureSourceType, 0, dispatchMemoryPressureWarn|dispatchMemoryPressureCritical, q)
+	mask := dispatchMemoryPressureNormal | dispatchMemoryPressureWarn | dispatchMemoryPressureCritical
+	src := memDispatchSourceCreate(memPressureSourceType, 0, mask, q)
 	if src == 0 {
 		memDispatchRelease(q)
 		return
 	}
 	blk := newBlock(func(_ objc.Block) {
+		var flags uintptr
+		if memDispatchSourceGetData != nil {
+			flags = memDispatchSourceGetData(src)
+		}
 		b.post(func() {
-			b.broadcastLowMemory()
+			b.handleMemoryPressure(flags)
 		})
 	})
 	memDispatchSetHandler(src, uintptr(blk))
@@ -282,6 +291,19 @@ func (b *Backend) stopMemoryPressureMonitor() {
 	}
 }
 
+func (b *Backend) handleMemoryPressure(flags uintptr) {
+	if b == nil {
+		return
+	}
+	if flags&(dispatchMemoryPressureWarn|dispatchMemoryPressureCritical) != 0 || flags == 0 {
+		b.broadcastLowMemory()
+		return
+	}
+	if flags&dispatchMemoryPressureNormal != 0 {
+		b.broadcastMemoryNormal()
+	}
+}
+
 func (b *Backend) broadcastLowMemory() {
 	if b == nil {
 		return
@@ -290,9 +312,22 @@ func (b *Backend) broadcastLowMemory() {
 		b.h.MemoryWarning()
 		return
 	}
+	now := driver.MonotonicNow()
 	for _, s := range b.bySurface {
 		if s != nil {
-			s.send(driver.SurfaceEvent{Kind: driver.SurfaceLowMemory})
+			s.send(driver.SurfaceEvent{Kind: driver.SurfaceLowMemory, Timestamp: now})
+		}
+	}
+}
+
+func (b *Backend) broadcastMemoryNormal() {
+	if b == nil {
+		return
+	}
+	now := driver.MonotonicNow()
+	for _, s := range b.bySurface {
+		if s != nil {
+			s.send(driver.SurfaceEvent{Kind: driver.SurfaceMemoryNormal, Timestamp: now})
 		}
 	}
 }

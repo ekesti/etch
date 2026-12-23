@@ -330,6 +330,7 @@ func (s *Surface) devExplainPixel(x, y float32) (ctl.ExplainPixelResult, bool) {
 	}
 	sampled := false
 	// Sample pixel if backend supports CPU readback.
+	s.rendererMu.Lock()
 	if _, ok := s.renderer.(gpu.ReadbackRenderer); ok && s.width > 0 && s.height > 0 {
 		sc := max(s.scale, 1)
 		pw, ph := physPixels(s.width, sc), physPixels(s.height, sc)
@@ -346,6 +347,7 @@ func (s *Surface) devExplainPixel(x, y float32) (ctl.ExplainPixelResult, bool) {
 			}
 		}
 	}
+	s.rendererMu.Unlock()
 	// Build GPUScene primitive stack at (x, y) back-to-front.
 	itemToNode := s.workSceneDevNodes()
 	for i, it := range s.workScene.Items {

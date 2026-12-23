@@ -32,7 +32,10 @@ func (s *Surface) Renderer() gpu.Renderer {
 	if s == nil {
 		return nil
 	}
-	return s.renderer
+	s.rendererMu.Lock()
+	r := s.renderer
+	s.rendererMu.Unlock()
+	return r
 }
 
 func (s *Surface) ensureDev() *surfaceDevState {
@@ -178,10 +181,15 @@ func (s *Surface) runOnSurfaceCtl(fn func() (any, error)) (any, error) {
 }
 
 func (s *Surface) backendName() string {
-	if s.renderer == nil {
+	s.rendererMu.Lock()
+	r := s.renderer
+	if r == nil {
+		s.rendererMu.Unlock()
 		return "none"
 	}
-	switch s.renderer.Caps().Backend {
+	backend := r.Caps().Backend
+	s.rendererMu.Unlock()
+	switch backend {
 	case gpu.BackendMetal:
 		return "metal"
 	case gpu.BackendVulkan:

@@ -275,7 +275,11 @@ type surface struct {
 	scrollLastY   float64
 	scrollButtons uint8
 	scrollMods    driver.Modifiers
+
+	idleTimerFn func()
 }
+
+var _ driver.IdleTimerHost = (*surface)(nil)
 
 func registerSurfaceClass() {
 	if surfaceClassRegistered {
@@ -529,8 +533,9 @@ func (s *surface) unpainted() bool {
 // to be idle meanwhile: drawing a frame never lets it fire.
 const (
 	dwmwaCloak     = 13 // DWMWA_CLOAK
-	timerUncloak   = 3  // the surface's timer that shows a window still cloaked
-	timerScrollEnd = 7  // ends a precision touchpad scroll gesture after idle
+	timerUncloak       = 3 // the surface's timer that shows a window still cloaked
+	timerScrollEnd     = 7 // ends a precision touchpad scroll gesture after idle
+	timerIdleResidency = 9 // one-shot surface idle residency timer on the Win32 loop
 	scrollEndDelay = 120 * time.Millisecond
 )
 
@@ -1246,6 +1251,17 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		s.uncloak()
 		return 0, true
 	}
+	if m == wmTimer && wp == timerIdleResidency {
+		if hwnd != 0 {
+			procKillTimer.Call(hwnd, timerIdleResidency)
+		}
+		fn := s.idleTimerFn
+		s.idleTimerFn = nil
+		if fn != nil {
+			fn()
+		}
+		return 0, true
+	}
 	if m == wmTimer && wp == timerScrollEnd {
 		if hwnd != 0 {
 			procKillTimer.Call(hwnd, timerScrollEnd)
@@ -1726,6 +1742,7 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 	case wmGetObject:
 		return s.getObject(wp, lp)
 	case wmDestroy:
+		s.CancelIdleTimer()
 		s.cancelScroll(hwnd)
 		s.CancelDataDrag()
 		s.destroyAccess()
@@ -1754,6 +1771,37 @@ func (s *surface) nextPreciseScrollPhase(hwnd uintptr, ev driver.SurfaceEvent) d
 		procSetTimer.Call(hwnd, timerScrollEnd, uintptr(scrollEndDelay/time.Millisecond), 0)
 	}
 	return phase
+}
+
+// ScheduleIdleTimer schedules fn once on the surface's Win32 message loop via SetTimer.
+func (s *surface) ScheduleIdleTimer(delay time.Duration, fn func()) {
+	if s == nil || s.w == nil || s.w.closed || fn == nil {
+		s.CancelIdleTimer()
+		return
+	}
+	s.idleTimerFn = fn
+	if s.hwnd == 0 {
+		return
+	}
+	ms := delay / time.Millisecond
+	if ms < 1 {
+		ms = 1
+	}
+	if ms > 0x7FFFFFFF {
+		ms = 0x7FFFFFFF
+	}
+	procSetTimer.Call(s.hwnd, timerIdleResidency, uintptr(ms), 0)
+}
+
+// CancelIdleTimer cancels any pending Win32 idle residency timer on s.
+func (s *surface) CancelIdleTimer() {
+	if s == nil {
+		return
+	}
+	s.idleTimerFn = nil
+	if s.hwnd != 0 {
+		procKillTimer.Call(s.hwnd, timerIdleResidency)
+	}
 }
 
 func (s *surface) cancelScroll(hwnd uintptr) {

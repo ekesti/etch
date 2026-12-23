@@ -760,11 +760,12 @@ func (appHandler) MemoryWarning() {
 			if w.native == nil {
 				continue
 			}
-			if s := w.native.Surface(); s != nil {
-				s.SetResidency(driver.ResidencyLowMemory)
-			}
 			if w.content {
 				(&windowHandler{w}).dispatchSurfaceEvent(ev)
+				continue
+			}
+			if s := w.native.Surface(); s != nil {
+				s.SetResidency(driver.ResidencyLowMemory)
 			}
 		}
 	})
