@@ -245,21 +245,17 @@ static inline half eval_box_shadow_item(float2 px, Item it, uint flags, float px
     bool isBevel = (flags & FLAG_BEVEL) != 0u;
     bool hasR4 = (flags & FLAG_RADII4_PACKED) != 0u;
     float2 b = isInset ? max(hs - spread, 0.0f) : max(hs + spread, 0.0f);
-    float rr = isInset ? max(rad - spread, 0.0f) : max(rad + spread * 0.5f, 0.0f);
-    float4 sRadii = float4(rr);
-    if (hasR4) {
-        float4 r4 = unpack_radii4(it.extra0, flags);
-        sRadii = isInset ? max(r4 - spread, 0.0f) : max(r4 + spread * 0.5f, 0.0f);
-    }
+    float4 baseR4 = hasR4 ? unpack_radii4(it.extra0, flags) : float4(rad);
+    float4 sRadii = isInset ? max(baseR4 - spread, 0.0f) : max(baseR4 + spread * 0.5f, 0.0f);
     if (isInset) {
-        float dBox = (hasR4 || isSquircle || isBevel) ? eval_rect_sdf(p, hs, it.extra0, flags) : sd_rounded_box(p, hs, rad);
+        float dBox = (hasR4 || isSquircle || isBevel) ? sd_rounded_box4_ext(p, hs, baseR4, isSquircle, isBevel) : sd_rounded_box(p, hs, rad);
         half covOut = saturate(half(0.5f - dBox * pxPerDIP));
         if (covOut <= half(0.0h)) return half(0.0h);
         float dIn = max(hs.x, hs.y);
         if (b.x > 0.0f && b.y > 0.0f) {
             dIn = (hasR4 || isSquircle || isBevel)
                 ? sd_rounded_box4_ext(p, b, sRadii, isSquircle, isBevel)
-                : sd_rounded_box(p, b, rr);
+                : sd_rounded_box(p, b, sRadii.x);
         }
         return covOut * half(1.0f - eval_shadow_gauss(dIn, blur, pxPerDIP));
     }
@@ -979,6 +975,63 @@ vertex VSOut vs_unified(uint vid [[vertex_id]], uint iid [[instance_id]],
     return { float4(dip_to_ndc_xy(w.xy, w.z, uni), zB, w.z), raw | (axisClipped ? 0x80000000u : 0u) };
 }
 
+struct BackdropEval { half4 tainted; half cov; };
+
+static inline BackdropEval eval_backdrop_item(uint rawId, float2 fragPosPx,
+                                              const device Item* items, const device TransformGPU* xforms,
+                                              const device ClipNode* clips, const device ParamEntry* params,
+                                              const device TexMeta* texMetas, constant FrameUniforms& uni,
+                                              constant TexTable& texs) {
+    uint itemIdx = rawId & 0xFFFFFu;
+    Item it = items[itemIdx];
+    float2 screenDIP = (fragPosPx / max(uni.scale, 1e-4f) - float2(uni.dstOffX, uni.dstOffY)) + float2(uni.originX, uni.originY);
+    half clipCov = ((rawId & 0x80000000u) == 0u && it.clipIdx >= 0) ? eval_clip_chain(screenDIP, it.clipIdx, uni.scale, clips, xforms) : half(1.0h);
+    if (clipCov <= half(0.001h)) return { half4(0.0h), half(0.0h) };
+
+    const device TransformGPU& xf = xforms[it.xfFlags & 0xFFFFu];
+    float2 px = xform_inv(xf, screenDIP);
+    float pxPerDIP = uni.scale / max(xf.invScaleMax, 1e-4f);
+    uint flags = it.xfFlags >> 16u, paramID = (it.kind >> 8u) & 0xFFFFu;
+    float4 baseColF = ((flags & FLAG_PARAM_COLOR) != 0u && paramID != 0u) ? params[paramID].color : it.color0;
+    float2 hs = it.geom.zw * 0.5f, p = (px - it.geom.xy) - hs;
+    half cov = saturate(half(0.5f - eval_rect_sdf(p, hs, it.extra0, flags) * pxPerDIP));
+    if (it.param.y != 0.0f || it.param.z != 0.0f) {
+        float2 uv = saturate((px - it.geom.xy) / max(it.geom.zw, float2(1e-4f)));
+        float progFrac = eval_prog_frac(uv, it.param.yz, it.param.w);
+        cov *= half(smoothstep(0.0f, 0.25f, progFrac));
+    }
+    cov *= clipCov;
+    if (cov <= half(0.0h)) return { half4(0.0h), half(0.0h) };
+
+    uint aux = (it.kind >> 24u) & 0xFFu;
+    uint slot = (aux > 0u && aux < 8u) ? aux : ((paramID > 0u && paramID < 8u) ? paramID : 0u);
+    if (slot == 0u && uni.backdropCount > 0u) {
+        float3 w0 = xform_fwd(xf, it.geom.xy);
+        float3 w1 = xform_fwd(xf, it.geom.xy + float2(it.geom.z, 0.0f));
+        float3 w2 = xform_fwd(xf, it.geom.xy + float2(0.0f, it.geom.w));
+        float3 w3 = xform_fwd(xf, it.geom.xy + it.geom.zw);
+        float2 p0 = w0.xy / max(w0.z, 1e-4f), p1 = w1.xy / max(w1.z, 1e-4f);
+        float2 p2 = w2.xy / max(w2.z, 1e-4f), p3 = w3.xy / max(w3.z, 1e-4f);
+        float2 mn = min(min(p0, p1), min(p2, p3));
+        float2 mx = max(max(p0, p1), max(p2, p3));
+        for (int bi = int(min(uni.backdropCount, 7u)); bi >= 1; bi--) {
+            float4 r = texMetas[bi].roiRect;
+            if (r.x < mx.x && r.x + r.z > mn.x && r.y < mx.y && r.y + r.w > mn.y) { slot = uint(bi); break; }
+        }
+        if (slot == 0u) slot = min(uni.backdropCount, 7u);
+    }
+    if (slot == 0u) return { half4(0.0h), half(0.0h) };
+    TexMeta tm = texMetas[slot];
+    texture2d<half> bt = texs.boundTexs[min(tm.texIdx, 47u)];
+    float2 texSz = max(float2(bt.get_width(), bt.get_height()), float2(1.0f));
+    float2 validPx = (tm.uvTexIdx > 0u && tm.pad > 0u) ? float2(float(tm.uvTexIdx), float(tm.pad)) : texSz;
+    float2 norm = saturate((screenDIP - tm.roiRect.xy) / max(tm.roiRect.zw, float2(1e-4f)));
+    float2 buv = clamp(norm * validPx, float2(0.5f), max(validPx - 0.5f, float2(0.5f))) / texSz;
+    half4 bg = bt.sample(((flags & FLAG_FILTER_NEAREST) != 0u) ? kNearSampler : kLinSampler, buv);
+    half4 tainted = bg * half(1.0h - half(baseColF.a)) + half4(baseColF);
+    return { tainted, cov };
+}
+
 static inline half4 eval_unified_item(uint rawId, float2 fragPosPx,
                                       const device Item* items, const device TransformGPU* xforms,
                                       const device ClipNode* clips, const device ParamEntry* params,
@@ -1061,35 +1114,8 @@ static inline half4 eval_unified_item(uint rawId, float2 fragPosPx,
         uint slot = ((flags & FLAG_EXTERNAL_TEX) != 0u) ? uint(packedSlot >> 8u) : uint(packedSlot & 0xFFu);
         if (slot > 0u) col = sample_tex_item(texMetas[min(slot, 63u)], uv, (flags & FLAG_FILTER_NEAREST) != 0u, texs) * half4(baseColF) * cov;
     } else if (kind == KIND_BACKDROP) {
-        float2 hs = it.geom.zw * 0.5f, p = (px - it.geom.xy) - hs;
-        half cov = saturate(half(0.5f - eval_rect_sdf(p, hs, it.extra0, flags) * pxPerDIP));
-        if (it.param.y != 0.0f || it.param.z != 0.0f) {
-            float2 uv = saturate((px - it.geom.xy) / max(it.geom.zw, float2(1e-4f)));
-            float progFrac = eval_prog_frac(uv, it.param.yz, it.param.w);
-            cov *= half(smoothstep(0.0f, 0.25f, progFrac));
-        }
-        uint aux = (it.kind >> 24u) & 0xFFu;
-        uint slot = (aux > 0u && aux < 8u) ? aux : ((paramID > 0u && paramID < 8u) ? paramID : 0u);
-        if (slot == 0u && uni.backdropCount > 0u) {
-            float2 w0 = xform_fwd(xf, it.geom.xy).xy;
-            float2 w1 = xform_fwd(xf, it.geom.xy + it.geom.zw).xy;
-            float2 mn = min(w0, w1), mx = max(w0, w1);
-            for (int bi = int(min(uni.backdropCount, 7u)); bi >= 1; bi--) {
-                float4 r = texMetas[bi].roiRect;
-                if (r.x < mx.x && r.x + r.z > mn.x && r.y < mx.y && r.y + r.w > mn.y) { slot = uint(bi); break; }
-            }
-            if (slot == 0u) slot = min(uni.backdropCount, 7u);
-        }
-        if (slot > 0u) {
-            TexMeta tm = texMetas[slot];
-            texture2d<half> bt = texs.boundTexs[min(tm.texIdx, 47u)];
-            float2 texSz = max(float2(bt.get_width(), bt.get_height()), float2(1.0f));
-            float2 validPx = (tm.uvTexIdx > 0u && tm.pad > 0u) ? float2(float(tm.uvTexIdx), float(tm.pad)) : texSz;
-            float2 norm = saturate((screenDIP - tm.roiRect.xy) / max(tm.roiRect.zw, float2(1e-4f)));
-            float2 buv = clamp(norm * validPx, float2(0.5f), max(validPx - 0.5f, float2(0.5f))) / texSz;
-            half4 bg = bt.sample(((flags & FLAG_FILTER_NEAREST) != 0u) ? kNearSampler : kLinSampler, buv);
-            col = (bg * half(1.0h - half(baseColF.a)) + half4(baseColF)) * cov;
-        }
+        BackdropEval be = eval_backdrop_item(rawId, fragPosPx, items, xforms, clips, params, texMetas, uni, texs);
+        return be.tainted * be.cov;
     } else if (kind == KIND_BEZIER) {
         float d = sd_quad_bezier(px, it.geom.xy, it.geom.zw, it.param.xy);
         col = half4(baseColF) * saturate(half(0.5f - (d - max(it.param.z, 0.0f)) * pxPerDIP));
@@ -1132,10 +1158,43 @@ fragment TBDRColorOut fs_earlyz_tbdr(OpaqueVSOut in [[stage_in]]) { return { in.
     const device ushort* texSlotMap [[buffer(12)]], const device TexMeta* texMetas [[buffer(13)]], \
     constant FrameUniforms& uni [[buffer(14)]], constant TexTable& texs [[buffer(16)]]
 #define EVAL_U eval_unified_item(in.rawId, in.pos.xy, items, xforms, clips, params, glyphInsts, glyphMetrics, curveShapes, curveSegs, curveBands, curveIndices, brushes, gradStops, texSlotMap, texMetas, uni, texs)
+#define EVAL_B eval_backdrop_item(in.rawId, in.pos.xy, items, xforms, clips, params, texMetas, uni, texs)
 
 fragment TBDR2Out     fs_unified_tbdr2(UNIFIED_ARGS) { half4 v = EVAL_U; return { v, v }; }
 fragment TBDR3Out     fs_unified_tbdr3(UNIFIED_ARGS) { half4 v = EVAL_U; return { v, v, v }; }
 fragment TBDRColorOut fs_unified_tbdr(UNIFIED_ARGS)  { half4 v = EVAL_U; return { v, v, v, v, v }; }
+
+struct DualSrcOut { half4 c0 [[color(0), index(0)]]; half4 c1 [[color(0), index(1)]]; };
+
+fragment half4 fs_backdrop_fbf(UNIFIED_ARGS, half4 dst [[color(0)]]) {
+    BackdropEval b = EVAL_B;
+    if (b.cov <= half(0.0h)) discard_fragment();
+    return mix(dst, b.tainted, b.cov);
+}
+
+fragment DualSrcOut fs_backdrop_dualsrc(UNIFIED_ARGS) {
+    BackdropEval b = EVAL_B;
+    if (b.cov <= half(0.0h)) discard_fragment();
+    return { b.tainted * b.cov, half4(half3(0.0h), b.cov) };
+}
+
+fragment TBDR2Out fs_backdrop_tbdr2(UNIFIED_ARGS, half4 c0 [[color(0)]], half4 c1 [[color(1)]]) {
+    BackdropEval b = EVAL_B;
+    if (b.cov <= half(0.0h)) discard_fragment();
+    return { mix(c0, b.tainted, b.cov), mix(c1, b.tainted, b.cov) };
+}
+
+fragment TBDR3Out fs_backdrop_tbdr3(UNIFIED_ARGS, half4 c0 [[color(0)]], half4 c1 [[color(1)]], half4 c2 [[color(2)]]) {
+    BackdropEval b = EVAL_B;
+    if (b.cov <= half(0.0h)) discard_fragment();
+    return { mix(c0, b.tainted, b.cov), mix(c1, b.tainted, b.cov), mix(c2, b.tainted, b.cov) };
+}
+
+fragment TBDRColorOut fs_backdrop_tbdr(UNIFIED_ARGS, half4 c0 [[color(0)]], half4 c1 [[color(1)]], half4 c2 [[color(2)]], half4 c3 [[color(3)]], half4 c4 [[color(4)]]) {
+    BackdropEval b = EVAL_B;
+    if (b.cov <= half(0.0h)) discard_fragment();
+    return { mix(c0, b.tainted, b.cov), mix(c1, b.tainted, b.cov), mix(c2, b.tainted, b.cov), mix(c3, b.tainted, b.cov), mix(c4, b.tainted, b.cov) };
+}
 
 // ---- 21 W3C BlendModes + ColorFilter + MaskLayer + LayerPush/Pop + Clear ----
 

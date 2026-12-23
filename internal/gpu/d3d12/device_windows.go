@@ -31,7 +31,7 @@ type customPSOKey struct {
 }
 
 type corePSOSet struct {
-	earlyZ, unified, unifiedNoDepth, clear, layerNormal, layerScratch, blitBGRA8, blitFmt, blitLinearFmt uintptr
+	earlyZ, unified, unifiedNoDepth, backdrop, backdropNoDepth, clear, layerNormal, layerScratch, blitBGRA8, blitFmt, blitLinearFmt uintptr
 }
 
 // Device owns the shared ID3D12Device, direct ID3D12CommandQueue, IDXGIFactory4,
@@ -349,11 +349,11 @@ func (d *Device) initRootSigAndShaders() error {
 		return hrErr("CreateCommandSignature", hr)
 	}
 
-	specs := [15]struct{ name, prof string }{
+	specs := [16]struct{ name, prof string }{
 		{"cs_cull", "cs_5_1"}, {"cs_cull_spans", "cs_5_1"},
 		{"cs_cull_scatter", "cs_5_1"}, {"cs_roi_blur", "cs_5_1"},
 		{"vs_earlyz", "vs_5_1"}, {"ps_earlyz", "ps_5_1"},
-		{"vs_unified", "vs_5_1"}, {"ps_unified", "ps_5_1"},
+		{"vs_unified", "vs_5_1"}, {"ps_unified", "ps_5_1"}, {"ps_backdrop", "ps_5_1"},
 		{"vs_layer", "vs_5_1"}, {"ps_layer_scratch", "ps_5_1"}, {"ps_blit", "ps_5_1"}, {"ps_blit_linear", "ps_5_1"},
 		{"vs_clear", "vs_5_1"}, {"ps_clear", "ps_5_1"},
 		{"vs_custom", "vs_5_1"},
@@ -407,7 +407,7 @@ func (d *Device) createComputePSO(cs []byte) (uintptr, error) {
 	return pso, nil
 }
 
-func (d *Device) buildGraphicsPSO(vs, ps []byte, colorFmt uint32, blendMode gpu.MaterialBlendMode, blendEnable, depthEnable, depthWrite bool) (uintptr, error) {
+func (d *Device) buildGraphicsPSO(vs, ps []byte, colorFmt uint32, blendMode gpu.MaterialBlendMode, blendEnable, dualSrc, depthEnable, depthWrite bool) (uintptr, error) {
 	if len(vs) == 0 || len(ps) == 0 {
 		return 0, fmt.Errorf("d3d12: empty shader bytecode")
 	}
@@ -419,7 +419,9 @@ func (d *Device) buildGraphicsPSO(vs, ps []byte, colorFmt uint32, blendMode gpu.
 		rtBlend.BlendEnable = 1
 		rtBlend.SrcBlend, rtBlend.SrcBlendAlpha = d3d12BlendOne, d3d12BlendOne
 		rtBlend.BlendOp, rtBlend.BlendOpAlpha = d3d12BlendOpAdd, d3d12BlendOpAdd
-		if blendMode == gpu.MaterialBlendAdd {
+		if dualSrc {
+			rtBlend.DestBlend, rtBlend.DestBlendAlpha = d3d12BlendInvSrc1Alpha, d3d12BlendInvSrc1Alpha
+		} else if blendMode == gpu.MaterialBlendAdd {
 			rtBlend.DestBlend, rtBlend.DestBlendAlpha = d3d12BlendOne, d3d12BlendOne
 		} else {
 			rtBlend.DestBlend, rtBlend.DestBlendAlpha = d3d12BlendInvSrcAlpha, d3d12BlendInvSrcAlpha
@@ -461,25 +463,27 @@ func (d *Device) ensurePSOSet(colorFmt uint32) (*corePSOSet, error) {
 		return s, nil
 	}
 	s := &corePSOSet{}
-	specs := [9]struct {
-		dst                            *uintptr
-		vs, ps                         string
-		fmt                            uint32
-		blend, depthEnable, depthWrite bool
+	specs := [11]struct {
+		dst                                     *uintptr
+		vs, ps                                  string
+		fmt                                     uint32
+		blend, dualSrc, depthEnable, depthWrite bool
 	}{
-		{&s.earlyZ, "vs_earlyz", "ps_earlyz", colorFmt, false, true, true},
-		{&s.unified, "vs_unified", "ps_unified", colorFmt, true, true, false},
-		{&s.unifiedNoDepth, "vs_unified", "ps_unified", colorFmt, true, false, false},
-		{&s.clear, "vs_clear", "ps_clear", colorFmt, false, false, false},
-		{&s.layerNormal, "vs_layer", "ps_layer_scratch", colorFmt, true, false, false},
-		{&s.layerScratch, "vs_layer", "ps_layer_scratch", colorFmt, false, false, false},
-		{&s.blitBGRA8, "vs_layer", "ps_blit", dxgiFormatB8G8R8A8Unorm, false, false, false},
-		{&s.blitFmt, "vs_layer", "ps_blit", colorFmt, false, false, false},
-		{&s.blitLinearFmt, "vs_layer", "ps_blit_linear", colorFmt, false, false, false},
+		{&s.earlyZ, "vs_earlyz", "ps_earlyz", colorFmt, false, false, true, true},
+		{&s.unified, "vs_unified", "ps_unified", colorFmt, true, false, true, false},
+		{&s.unifiedNoDepth, "vs_unified", "ps_unified", colorFmt, true, false, false, false},
+		{&s.backdrop, "vs_unified", "ps_backdrop", colorFmt, true, true, true, false},
+		{&s.backdropNoDepth, "vs_unified", "ps_backdrop", colorFmt, true, true, false, false},
+		{&s.clear, "vs_clear", "ps_clear", colorFmt, false, false, false, false},
+		{&s.layerNormal, "vs_layer", "ps_layer_scratch", colorFmt, true, false, false, false},
+		{&s.layerScratch, "vs_layer", "ps_layer_scratch", colorFmt, false, false, false, false},
+		{&s.blitBGRA8, "vs_layer", "ps_blit", dxgiFormatB8G8R8A8Unorm, false, false, false, false},
+		{&s.blitFmt, "vs_layer", "ps_blit", colorFmt, false, false, false, false},
+		{&s.blitLinearFmt, "vs_layer", "ps_blit_linear", colorFmt, false, false, false, false},
 	}
 	var err error
 	for _, sp := range specs {
-		if *sp.dst, err = d.buildGraphicsPSO(d.dxil[sp.vs], d.dxil[sp.ps], sp.fmt, gpu.MaterialBlendPremul, sp.blend, sp.depthEnable, sp.depthWrite); err != nil {
+		if *sp.dst, err = d.buildGraphicsPSO(d.dxil[sp.vs], d.dxil[sp.ps], sp.fmt, gpu.MaterialBlendPremul, sp.blend, sp.dualSrc, sp.depthEnable, sp.depthWrite); err != nil {
 			releasePSOSet(s)
 			return nil, err
 		}
@@ -492,7 +496,7 @@ func releasePSOSet(s *corePSOSet) {
 	if s == nil {
 		return
 	}
-	for _, p := range [9]uintptr{s.earlyZ, s.unified, s.unifiedNoDepth, s.clear, s.layerNormal, s.layerScratch, s.blitBGRA8, s.blitFmt, s.blitLinearFmt} {
+	for _, p := range [11]uintptr{s.earlyZ, s.unified, s.unifiedNoDepth, s.backdrop, s.backdropNoDepth, s.clear, s.layerNormal, s.layerScratch, s.blitBGRA8, s.blitFmt, s.blitLinearFmt} {
 		releaseCOM(p)
 	}
 }
@@ -526,11 +530,15 @@ func isDXBCBytecode(b []byte) bool {
 }
 
 func (d *Device) trackMaterialRegistry(reg *gpu.MaterialRegistry) {
-	if d == nil || reg == nil || d.closed.Load() {
+	if d == nil || reg == nil {
 		return
 	}
 	regID := reg.RegistryID()
 	d.customPSOMu.Lock()
+	if d.closed.Load() {
+		d.customPSOMu.Unlock()
+		return
+	}
 	if wp, ok := d.matRegs[regID]; ok && wp.Value() == reg {
 		d.customPSOMu.Unlock()
 		return
@@ -538,6 +546,9 @@ func (d *Device) trackMaterialRegistry(reg *gpu.MaterialRegistry) {
 	d.matRegs[regID] = weak.Make(reg)
 	d.customPSOMu.Unlock()
 	reg.RegisterCloseHook(uintptr(unsafe.Pointer(d)), d.evictRegistryCustomPSOs)
+	if d.closed.Load() {
+		reg.UnregisterCloseHook(uintptr(unsafe.Pointer(d)))
+	}
 }
 
 func (d *Device) evictRegistryCustomPSOs(regID uint64) {
@@ -545,38 +556,36 @@ func (d *Device) evictRegistryCustomPSOs(regID uint64) {
 		return
 	}
 	d.customPSOMu.Lock()
+	defer d.customPSOMu.Unlock()
+	if d.closed.Load() {
+		return
+	}
 	delete(d.matRegs, regID)
-	var retired []uintptr
 	for k, old := range d.customPSOs {
 		if k.regID == regID {
-			retired = append(retired, old)
 			delete(d.customPSOs, k)
+			d.psoRetirer.Retire(old, releaseCOM)
 		}
-	}
-	d.customPSOMu.Unlock()
-	for _, old := range retired {
-		d.psoRetirer.Retire(old, releaseCOM)
 	}
 }
 
 // sweepEvictedCustomPSOs retires cached custom PSOs belonging strictly to reg
 // whose material slots were deleted or advanced to a new generation (D3D12-12).
 func (d *Device) sweepEvictedCustomPSOs(reg *gpu.MaterialRegistry) {
-	if d == nil || d.closed.Load() || reg == nil {
+	if d == nil || reg == nil {
 		return
 	}
 	regID := reg.RegistryID()
 	d.customPSOMu.Lock()
-	var retired []uintptr
+	defer d.customPSOMu.Unlock()
+	if d.closed.Load() {
+		return
+	}
 	for k, old := range d.customPSOs {
 		if k.regID == regID && !reg.Has(k.matID, k.matGen) {
-			retired = append(retired, old)
 			delete(d.customPSOs, k)
+			d.psoRetirer.Retire(old, releaseCOM)
 		}
-	}
-	d.customPSOMu.Unlock()
-	for _, old := range retired {
-		d.psoRetirer.Retire(old, releaseCOM)
 	}
 }
 
@@ -586,6 +595,10 @@ func (d *Device) customPipeline(entry gpu.MaterialEntry, colorFmt uint32, useDep
 	}
 	key := customPSOKey{entry.RegistryID, entry.ID, entry.Gen, colorFmt, entry.Desc.BlendMode, useDepth}
 	d.customPSOMu.Lock()
+	if d.closed.Load() {
+		d.customPSOMu.Unlock()
+		return 0, fmt.Errorf("d3d12: device closed")
+	}
 	if p := d.customPSOs[key]; p != 0 {
 		d.customPSOMu.Unlock()
 		return p, nil
@@ -630,7 +643,10 @@ func (d *Device) customPipeline(entry gpu.MaterialEntry, colorFmt uint32, useDep
 	if d.closed.Load() {
 		return 0, fmt.Errorf("d3d12: device closed")
 	}
-	pso, err := d.buildGraphicsPSO(vsCustom, psBC, colorFmt, entry.Desc.BlendMode, entry.Desc.BlendMode != gpu.MaterialBlendOpaque, useDepth, false)
+	// MaterialBlendOpaque emits premultiplied (rgb*cov, cov) from _etch_custom_fs
+	// so enabling standard Premul blending preserves opaque replacement at cov==1
+	// while smoothly anti-aliasing rounded/clipped edges (SW-05 #4).
+	pso, err := d.buildGraphicsPSO(vsCustom, psBC, colorFmt, entry.Desc.BlendMode, true, false, useDepth, false)
 	if err != nil {
 		return 0, err
 	}

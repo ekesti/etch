@@ -16,6 +16,7 @@ type renderTarget struct {
 	width, height, stride int
 	originX, originY      int
 	roi                   geom.RectF
+	lastUsed              uint64
 	active                bool
 }
 
@@ -117,6 +118,13 @@ type cachedLayerRT struct {
 	lastUsed         uint64
 }
 
+type progBlurLUT struct {
+	weights  []float32
+	offsets  []int
+	rads     []int
+	lastUsed uint64
+}
+
 // Renderer is the deterministic CPU Reference Oracle implementing gpu.Renderer,
 // gpu.ReadbackRenderer, gpu.OffscreenTargetExporter, and gpu.ExportPassReader.
 type Renderer struct {
@@ -129,21 +137,27 @@ type Renderer struct {
 	dirtyEmpty     bool
 	frameSeq       uint64
 
-	buf, customBack []byte
-	depthBuf        []float32
-	mainTarget      renderTarget
-	targets         []renderTarget
-	cacheTargetHit  []bool
-	layerStack      []int32
-	roiTargets      []int32
-	exportRTs       map[uint16]*renderTarget
-	cacheRTs        map[uint64]*cachedLayerRT
-	activeDirtyBuf  []geom.RectF
-	dirtyPxRects    []image.Rectangle
-	blurTmp         []float32
-	blurKernel      []float32
-	compiler        gpu.RDGCompiler
-	fallbackPlan    gpu.RDGPlan
+	buf, customBack    []byte
+	depthBuf           []float32
+	mainTarget         renderTarget
+	targets            []renderTarget
+	cacheTargetHit     []bool
+	layerStack         []int32
+	roiTargets         []int32
+	exportRTs          map[uint16]*renderTarget
+	cacheRTs           map[uint64]*cachedLayerRT
+	activeDirtyBuf     []geom.RectF
+	dirtyPxRects       []image.Rectangle
+	blurTmp            []float32
+	blurKernel         []float32
+	blurLUT            progBlurLUT
+	blurTmpLastUsed    uint64
+	blurKernelLastUsed uint64
+	customBackLastUsed uint64
+	customSamplers     [gpu.MaxCustomTextures]texSampler
+	customSampleFns    [gpu.MaxCustomTextures]func(u, v float32) [4]float32
+	compiler           gpu.RDGCompiler
+	fallbackPlan       gpu.RDGPlan
 }
 
 var (
@@ -159,8 +173,21 @@ func NewRenderer(width, height int, scale float32) *Renderer {
 		exportRTs: make(map[uint16]*renderTarget, 4),
 		cacheRTs:  make(map[uint64]*cachedLayerRT, 8),
 	}
+	r.initCustomSampleFns()
 	_ = r.Resize(width, height, scale)
 	return r
+}
+
+func (r *Renderer) initCustomSampleFns() {
+	if r.customSampleFns[0] != nil {
+		return
+	}
+	for i := range r.customSampleFns {
+		idx := i
+		r.customSampleFns[i] = func(u, v float32) [4]float32 {
+			return r.customSamplers[idx].sampleNormalized(u, v)
+		}
+	}
 }
 
 // Caps returns the software Reference Oracle's capabilities.
@@ -230,7 +257,44 @@ func (r *Renderer) Present() error { return nil }
 func (r *Renderer) SetResidency(tier gpu.ResidencyTier) {
 	if tier == gpu.ResidencyHidden || tier == gpu.ResidencyLowMemory {
 		r.blurTmp, r.blurKernel, r.customBack, r.targets, r.cacheTargetHit, r.activeDirtyBuf, r.dirtyPxRects = nil, nil, nil, nil, nil, nil, nil
+		r.blurLUT = progBlurLUT{}
+		r.customSamplers = [gpu.MaxCustomTextures]texSampler{}
 		clear(r.cacheRTs)
+	}
+}
+
+func (r *Renderer) trimIdleScratch() {
+	const maxIdleFrames = 120
+	if r.frameSeq <= maxIdleFrames || r.frameSeq&31 != 0 {
+		return
+	}
+	if r.blurTmp != nil && r.frameSeq > r.blurTmpLastUsed && r.frameSeq-r.blurTmpLastUsed >= maxIdleFrames {
+		r.blurTmp = nil
+	}
+	if r.blurKernel != nil && r.frameSeq > r.blurKernelLastUsed && r.frameSeq-r.blurKernelLastUsed >= maxIdleFrames {
+		r.blurKernel = nil
+	}
+	if r.customBack != nil && r.frameSeq > r.customBackLastUsed && r.frameSeq-r.customBackLastUsed >= maxIdleFrames {
+		r.customBack = nil
+	}
+	if r.blurLUT.weights != nil && r.frameSeq > r.blurLUT.lastUsed && r.frameSeq-r.blurLUT.lastUsed >= maxIdleFrames {
+		r.blurLUT = progBlurLUT{}
+	}
+	if cap(r.targets) > 0 {
+		full := r.targets[:cap(r.targets)]
+		anyRetained := false
+		for i := range full {
+			if full[i].buf != nil || full[i].depth != nil {
+				if r.frameSeq > full[i].lastUsed && r.frameSeq-full[i].lastUsed >= maxIdleFrames {
+					full[i].buf, full[i].depth = nil, nil
+				} else {
+					anyRetained = true
+				}
+			}
+		}
+		if !anyRetained && len(r.targets) == 0 {
+			r.targets = nil
+		}
 	}
 }
 
@@ -353,9 +417,9 @@ func (r *Renderer) rasterizeItemPixels(
 				if !ok {
 					continue
 				}
-				if fn(px, py, row[(px-ox)*4:], lx, ly, clipCov) {
-					tgt.depth[tgt.depthIndex(px, py)] = zB
-				}
+				// SW-01: Pass B only depth-tests against Pass A (zA < zB) and never writes depth,
+				// matching all GPU backends so overlapping glyphs in a KindGlyphRun are never discarded.
+				_ = fn(px, py, row[(px-ox)*4:], lx, ly, clipCov)
 			}
 		}
 	})
@@ -408,6 +472,7 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 		plan = &r.fallbackPlan
 	}
 	r.executePlan(sc, plan, res, scale, &stats)
+	r.trimIdleScratch()
 	r.advanceResources(res)
 	r.hasRendered, r.lastScale, r.lastClearColor = true, scale, clearCol
 	switch dirtyStatus {

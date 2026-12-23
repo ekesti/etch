@@ -914,3 +914,80 @@ fragment float4 _etch_custom_fs(_CustomIn in [[stage_in]], texture2d<float> t0 [
 		t.Fatalf("custom2 blurred pixel (88,66) = %v, want green", p)
 	}
 }
+
+// Verifies METAL-09: CoreGraphics sRGB CGColorSpace singleton loads cleanly for CAMetalLayer.colorspace.
+func TestMetalSRGBColorSpaceSingleton(t *testing.T) {
+	cs1 := cgSRGBColorSpace()
+	if cs1 == 0 {
+		t.Fatal("cgSRGBColorSpace() returned 0; expected valid kCGColorSpaceSRGB CGColorSpaceRef")
+	}
+	if cs2 := cgSRGBColorSpace(); cs2 != cs1 {
+		t.Fatalf("cgSRGBColorSpace() not cached: %#x != %#x", cs2, cs1)
+	}
+	setLayerColorSpaceSRGB(0)
+}
+
+// Verifies concurrent MaterialRegistry.Close() vs Device.Close() teardown has zero
+// races or leaked/dangling PSO releases under -race.
+func TestMetalConcurrentMaterialCloseAndDeviceClose(t *testing.T) {
+	const solidMSL = `#include <metal_stdlib>
+using namespace metal;
+struct _CustomIn { float2 uv [[user(loc0)]]; };
+fragment float4 _etch_custom_fs(_CustomIn in [[stage_in]]) { return float4(0.2, 0.7, 0.4, 1.0); }`
+
+	for iter := range 6 {
+		dev, err := NewDevice()
+		if err != nil {
+			t.Fatalf("iter %d NewDevice: %v", iter, err)
+		}
+		r, err := newOffscreenMode(dev, 32, 32, 1, false)
+		if err != nil {
+			dev.Close()
+			t.Fatalf("iter %d newOffscreenMode: %v", iter, err)
+		}
+		mats := gpu.NewMaterialRegistry()
+		h, ok := mats.Register(gpu.MaterialDesc{Name: "race_mat", EntryPoint: "_etch_custom_fs", MSLSource: solidMSL})
+		if !ok {
+			r.Destroy()
+			dev.Close()
+			t.Fatal("Register failed")
+		}
+		sc := testScene(32, 32, 1)
+		sc.SceneFlags = scene.SceneFlagHasCustom
+		sc.Items = []scene.Item{{
+			Geom: [4]float32{2, 2, 16, 16}, Color0: [4]float32{1, 1, 1, 1},
+			Kind: scene.PackItemKind(scene.KindCustom, 0, 0), ClipIdx: scene.ClipNone,
+		}}
+		addTestBounds(sc)
+		sc.Bounds[0].PSOBucket = scene.PackCustomRef(gpu.MaterialID(h), 0)
+		if _, err := r.Render(sc, compileTestPlan(r, sc, scene.CullCPU, false), gpu.Resources{Materials: mats}); err != nil {
+			r.Destroy()
+			mats.Close()
+			dev.Close()
+			t.Fatalf("iter %d Render: %v", iter, err)
+		}
+		if err := r.Present(); err != nil {
+			r.Destroy()
+			mats.Close()
+			dev.Close()
+			t.Fatalf("iter %d Present: %v", iter, err)
+		}
+		r.Destroy()
+
+		start := make(chan struct{})
+		done := make(chan struct{}, 2)
+		go func() {
+			<-start
+			mats.Close()
+			done <- struct{}{}
+		}()
+		go func() {
+			<-start
+			dev.Close()
+			done <- struct{}{}
+		}()
+		close(start)
+		<-done
+		<-done
+	}
+}

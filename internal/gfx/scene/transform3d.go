@@ -15,7 +15,7 @@ type TransformGPU struct {
 	_             structs.HostLayout
 	H             [3][4]float32 // 48 B: planar z=0 mapping (H[2] encodes perspective w row)
 	InvH          [3][4]float32 // 48 B: inverse planar homography (zeroed when singular)
-	IsPersp       uint32        //  4 B: non-zero when H[2][0] != 0 || H[2][1] != 0
+	IsPersp       uint32        //  4 B: non-zero when H[2][0] != 0 || H[2][1] != 0 || |H[2][2] - 1| > 1e-6
 	IsAxisAligned uint32        //  4 B: non-zero for pure scale/translate 2D transforms
 	InvScaleMax   float32       //  4 B: inverse max local-to-DIP scale for AA / Early-Break
 	FrontFacing   uint32        //  4 B: 1 when visible (always 1 for 2D; for 3D, det > 0 or !backfaceCull)
@@ -96,7 +96,7 @@ func TransformGPUFromMat4(m [16]float32, scale float32, backfaceCull bool) Trans
 			{h10, h11, 0, h12},
 			{h20, h21, 0, h22},
 		},
-		IsPersp:       boolU32(h20 != 0 || h21 != 0),
+		IsPersp:       boolU32(isPersp),
 		IsAxisAligned: boolU32(aa),
 		InvScaleMax:   invScale,
 		FrontFacing:   boolU32(front),

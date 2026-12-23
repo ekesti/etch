@@ -28,6 +28,7 @@ func (r *Renderer) fillGaussianKernel(sigma float32) int {
 	} else {
 		r.blurKernel = r.blurKernel[:kLen]
 	}
+	r.blurKernelLastUsed = r.frameSeq
 	r.blurKernel[rad] = 1.0
 	sum := float32(1.0)
 	invTwoSig2 := 1.0 / (2.0 * sigma * sigma)
@@ -56,6 +57,7 @@ func (r *Renderer) gaussianBlurRGBA8(buf []byte, w, h, stride int, blurPx float3
 	} else {
 		r.blurTmp = r.blurTmp[:tmpLen]
 	}
+	r.blurTmpLastUsed = r.frameSeq
 	tmp := r.blurTmp
 	for y := range h {
 		sRow, tRow := buf[y*stride:y*stride+w*4], tmp[y*w*4:(y+1)*w*4]
@@ -101,22 +103,87 @@ func (r *Renderer) progressiveGaussianBlurRGBA8(buf []byte, w, h, stride int, bl
 	} else {
 		r.blurTmp = r.blurTmp[:tmpLen]
 	}
+	r.blurTmpLastUsed = r.frameSeq
 	tmp := r.blurTmp
+
+	// SW-06: quantized Gaussian kernel LUT (<= 128 buckets, Δσ <= 0.05px for small blurs)
+	// eliminates per-pixel math.Exp thrashing while preserving < 1/255 oracle accuracy.
+	const minSigma = float32(0.25)
+	const maxBuckets = 128
+	spanSigma := max(maxSigma-minSigma, 0)
+	numBuckets := 1
+	if spanSigma > 1e-4 {
+		numBuckets = min(max(int(math.Ceil(float64(spanSigma)/0.05))+1, 2), maxBuckets)
+	}
+	stepSigma := float32(0)
+	invStep := float32(0)
+	if numBuckets > 1 {
+		stepSigma = spanSigma / float32(numBuckets-1)
+		invStep = 1.0 / stepSigma
+	}
+	lut := &r.blurLUT
+	lut.lastUsed = r.frameSeq
+	if cap(lut.offsets) < numBuckets {
+		lut.offsets = make([]int, numBuckets)
+		lut.rads = make([]int, numBuckets)
+	} else {
+		lut.offsets = lut.offsets[:numBuckets]
+		lut.rads = lut.rads[:numBuckets]
+		clear(lut.rads)
+	}
+	lut.weights = lut.weights[:0]
+
+	kernelFor := func(sigma float32) ([]float32, int) {
+		bi := 0
+		if numBuckets > 1 {
+			bi = min(max(int(math.Round(float64((sigma-minSigma)*invStep))), 0), numBuckets-1)
+		}
+		if rad := lut.rads[bi]; rad > 0 {
+			off := lut.offsets[bi]
+			return lut.weights[off : off+rad*2+1], rad
+		}
+		qSigma := minSigma + float32(bi)*stepSigma
+		rad := max(int(math.Ceil(float64(3.0*qSigma))), 1)
+		kLen := rad*2 + 1
+		off := len(lut.weights)
+		if cap(lut.weights) < off+kLen {
+			nw := make([]float32, off+kLen, max(cap(lut.weights)*2, off+kLen+64))
+			copy(nw, lut.weights)
+			lut.weights = nw
+		} else {
+			lut.weights = lut.weights[:off+kLen]
+		}
+		kw := lut.weights[off : off+kLen]
+		kw[rad] = 1.0
+		sum := float32(1.0)
+		invTwoSig2 := 1.0 / (2.0 * qSigma * qSigma)
+		for k := 1; k <= rad; k++ {
+			wgt := float32(math.Exp(-float64(float32(k*k) * invTwoSig2)))
+			kw[rad-k], kw[rad+k] = wgt, wgt
+			sum += 2.0 * wgt
+		}
+		invSum := 1.0 / sum
+		for i := range kw {
+			kw[i] *= invSum
+		}
+		lut.offsets[bi] = off
+		lut.rads[bi] = rad
+		return kw, rad
+	}
+
 	roiX, roiY := float32(copyROI.X), float32(copyROI.Y)
 	stepX, stepY := float32(copyROI.W)/float32(w), float32(copyROI.H)/float32(h)
 	lbX, lbY := float32(layerBounds.X), float32(layerBounds.Y)
 	invLBW, invLBH := 1.0/max(float32(layerBounds.W), 1e-4), 1.0/max(float32(layerBounds.H), 1e-4)
 	dx, dy := progDir[0], progDir[1]
 
-	lastSigma := float32(-1)
-	rad := 0
 	for y := range h {
 		sRow, tRow := buf[y*stride:y*stride+w*4], tmp[y*w*4:(y+1)*w*4]
 		uvy := clamp01((roiY + (float32(y)+0.5)*stepY - lbY) * invLBH)
 		for x := range w {
 			uvx := clamp01((roiX + (float32(x)+0.5)*stepX - lbX) * invLBW)
 			sigma := maxSigma * evalProgressiveFrac(uvx, uvy, dx, dy, progStart)
-			if sigma < 0.25 {
+			if sigma < minSigma {
 				so := x * 4
 				tRow[so+0] = float32(sRow[so+0]) * inv255
 				tRow[so+1] = float32(sRow[so+1]) * inv255
@@ -124,13 +191,10 @@ func (r *Renderer) progressiveGaussianBlurRGBA8(buf []byte, w, h, stride int, bl
 				tRow[so+3] = float32(sRow[so+3]) * inv255
 				continue
 			}
-			if abs32(sigma-lastSigma) > 1e-4 {
-				rad = r.fillGaussianKernel(sigma)
-				lastSigma = sigma
-			}
+			kw, rad := kernelFor(sigma)
 			var ar, ag, ab, aa float32
 			for k := -rad; k <= rad; k++ {
-				sx, wk := min(max(x+k, 0), w-1)*4, r.blurKernel[k+rad]
+				sx, wk := min(max(x+k, 0), w-1)*4, kw[k+rad]
 				ar += float32(sRow[sx+0]) * inv255 * wk
 				ag += float32(sRow[sx+1]) * inv255 * wk
 				ab += float32(sRow[sx+2]) * inv255 * wk
@@ -139,24 +203,50 @@ func (r *Renderer) progressiveGaussianBlurRGBA8(buf []byte, w, h, stride int, bl
 			tRow[x*4+0], tRow[x*4+1], tRow[x*4+2], tRow[x*4+3] = ar, ag, ab, aa
 		}
 	}
+	// Column-major pass 2 when gradient is purely horizontal (dx != 0, dy == 0) so
+	// sigma and kernel lookup execute once per column instead of per pixel.
+	if dx != 0 && dy == 0 {
+		for x := range w {
+			uvx := clamp01((roiX + (float32(x)+0.5)*stepX - lbX) * invLBW)
+			sigma := maxSigma * evalProgressiveFrac(uvx, 0.5, dx, 0, progStart)
+			if sigma < minSigma {
+				for y := range h {
+					to, do := (y*w+x)*4, y*stride+x*4
+					buf[do+0], buf[do+1], buf[do+2], buf[do+3] = toUint8(tmp[to+0]), toUint8(tmp[to+1]), toUint8(tmp[to+2]), toUint8(tmp[to+3])
+				}
+				continue
+			}
+			kw, rad := kernelFor(sigma)
+			for y := range h {
+				var ar, ag, ab, aa float32
+				for k := -rad; k <= rad; k++ {
+					to, wk := (min(max(y+k, 0), h-1)*w+x)*4, kw[k+rad]
+					ar += tmp[to+0] * wk
+					ag += tmp[to+1] * wk
+					ab += tmp[to+2] * wk
+					aa += tmp[to+3] * wk
+				}
+				do := y*stride + x*4
+				buf[do+0], buf[do+1], buf[do+2], buf[do+3] = toUint8(ar), toUint8(ag), toUint8(ab), toUint8(aa)
+			}
+		}
+		return
+	}
 	for y := range h {
 		dRow := buf[y*stride : y*stride+w*4]
 		uvy := clamp01((roiY + (float32(y)+0.5)*stepY - lbY) * invLBH)
 		for x := range w {
 			uvx := clamp01((roiX + (float32(x)+0.5)*stepX - lbX) * invLBW)
 			sigma := maxSigma * evalProgressiveFrac(uvx, uvy, dx, dy, progStart)
-			if sigma < 0.25 {
+			if sigma < minSigma {
 				to := (y*w + x) * 4
 				dRow[x*4+0], dRow[x*4+1], dRow[x*4+2], dRow[x*4+3] = toUint8(tmp[to+0]), toUint8(tmp[to+1]), toUint8(tmp[to+2]), toUint8(tmp[to+3])
 				continue
 			}
-			if abs32(sigma-lastSigma) > 1e-4 {
-				rad = r.fillGaussianKernel(sigma)
-				lastSigma = sigma
-			}
+			kw, rad := kernelFor(sigma)
 			var ar, ag, ab, aa float32
 			for k := -rad; k <= rad; k++ {
-				to, wk := (min(max(y+k, 0), h-1)*w+x)*4, r.blurKernel[k+rad]
+				to, wk := (min(max(y+k, 0), h-1)*w+x)*4, kw[k+rad]
 				ar += tmp[to+0] * wk
 				ag += tmp[to+1] * wk
 				ab += tmp[to+2] * wk
@@ -260,6 +350,7 @@ func (r *Renderer) drawBackdrop(sc *scene.GPUScene, tgt *renderTarget, it scene.
 		} else {
 			r.customBack = r.customBack[:need]
 		}
+		r.customBackLastUsed = r.frameSeq
 		copyTargetRectClampedRGBA(r.customBack, srcStride, tgt, bounds.Min.X, bounds.Min.Y, srcW, srcH)
 		roi = geom.RectF{X: float64(bounds.Min.X) / float64(scale), Y: float64(bounds.Min.Y) / float64(scale), W: float64(srcW) / float64(scale), H: float64(srcH) / float64(scale)}
 		if blurPx := max(it.Param[0]*scale, 0); blurPx > 0 {

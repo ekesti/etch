@@ -1590,4 +1590,22 @@ func TestD3D12CustomPSOSweepScopedToRegistryAndAtomicResidency(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+
+	// D3D12-18 / MT-10: verify DXGI_ALPHA_MODE_IGNORE == 3, D3D12_BLEND_INV_SRC1_ALPHA == 19,
+	// and HWND swapchains stay DXGI_ALPHA_MODE_UNSPECIFIED (0) while composed uses PREMULTIPLIED (1).
+	if dxgiAlphaModeUnspecified != 0 || dxgiAlphaModePremultiplied != 1 || dxgiAlphaModeStraight != 2 || dxgiAlphaModeIgnore != 3 {
+		t.Fatalf("unexpected DXGI_ALPHA_MODE constants: unspec=%d premul=%d straight=%d ignore=%d",
+			dxgiAlphaModeUnspecified, dxgiAlphaModePremultiplied, dxgiAlphaModeStraight, dxgiAlphaModeIgnore)
+	}
+	if d3d12BlendInvSrc1Alpha != 19 {
+		t.Fatalf("d3d12BlendInvSrc1Alpha = %d, want 19", d3d12BlendInvSrc1Alpha)
+	}
+	hwndDesc := buildSwapChainDesc1(800, 600, dxgiFormatB8G8R8A8Unorm, 0, false, true)
+	if hwndDesc.AlphaMode != dxgiAlphaModeUnspecified {
+		t.Fatalf("HWND swapchain AlphaMode = %d, want DXGI_ALPHA_MODE_UNSPECIFIED (0)", hwndDesc.AlphaMode)
+	}
+	compDesc := buildSwapChainDesc1(800, 600, dxgiFormatB8G8R8A8Unorm, 0, true, true)
+	if compDesc.AlphaMode != dxgiAlphaModePremultiplied {
+		t.Fatalf("DComp swapchain AlphaMode = %d, want DXGI_ALPHA_MODE_PREMULTIPLIED (1)", compDesc.AlphaMode)
+	}
 }

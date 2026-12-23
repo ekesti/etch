@@ -104,3 +104,31 @@ func TestTransformGPUFrom2DReflectionAndBackfaceCull(t *testing.T) {
 		t.Fatalf("3D backface-culled 180deg RotateY FrontFacing = %d, want 0", gpuBack.FrontFacing)
 	}
 }
+
+// Verifies GFX-03: TransformGPUFromMat4 sets IsPersp=1 when h22 != 1 (even with h20==h21==0),
+// so shaders and CPU unprojection divide by InvH[2].w instead of dropping the 1/h22 scale.
+func TestTransformGPUFromMat4UniformWScaleSetsIsPersp(t *testing.T) {
+	t.Parallel()
+	m := IdentityMat4()
+	m[12] = 40 // tx in homogeneous space -> 20 DIP after /w
+	m[13] = 20 // ty in homogeneous space -> 10 DIP after /w
+	m[15] = 2  // h22 == 2 != 1, h20 == h21 == 0
+
+	g := TransformGPUFromMat4(m, 1, false)
+	if g.IsPersp != 1 {
+		t.Fatalf("h22=2: IsPersp = %d, want 1", g.IsPersp)
+	}
+	if g.IsAxisAligned != 0 {
+		t.Fatalf("h22=2: IsAxisAligned = %d, want 0", g.IsAxisAligned)
+	}
+	for _, pt := range [][2]float32{{0, 0}, {12, 34}, {100, 60}} {
+		wx, wy, w, ok := ProjectPointH(g, pt[0], pt[1])
+		if !ok || math.Abs(float64(w-2)) > 1e-5 {
+			t.Fatalf("ProjectPointH(%v): w=%v ok=%v, want w=2 ok=true", pt, w, ok)
+		}
+		lx, ly, okU := UnprojectPoint(g, wx, wy)
+		if !okU || math.Abs(float64(lx-pt[0])) > 1e-4 || math.Abs(float64(ly-pt[1])) > 1e-4 {
+			t.Fatalf("UnprojectPoint round-trip for %v via (%v,%v) got (%v,%v,ok=%v)", pt, wx, wy, lx, ly, okU)
+		}
+	}
+}

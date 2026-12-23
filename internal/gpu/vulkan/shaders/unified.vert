@@ -29,7 +29,8 @@ vec4 item_bbox(Item it, uint subIdx, TransformGPU xf, float padLocal) {
         return vec4(gPos.x - padLocal, gPos.y - padLocal, it.geom.z + 2.0 * padLocal, it.geom.w + 2.0 * padLocal);
     } else if (kind == KIND_SHADOW) {
         bool isInset = (flags & FLAG_INSET_SHADOW) != 0u;
-        float pad = isInset ? padLocal : (max(it.param.y, 0.0) + 3.0 * max(it.param.x, 0.5) + 2.0 + padLocal);
+        float sigma = max(max(it.param.x, 0.0) * 0.5, padLocal * (1.0 / 3.0));
+        float pad = isInset ? padLocal : (max(it.param.y, 0.0) + 3.0 * sigma + 1.0 + padLocal);
         return vec4(it.geom.x - pad, it.geom.y - pad, it.geom.z + 2.0 * pad, it.geom.w + 2.0 * pad);
     } else if (kind == KIND_BEZIER) {
         vec2 p0 = it.geom.xy, p1 = it.geom.zw, p2 = it.param.xy;

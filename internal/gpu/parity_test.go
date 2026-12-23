@@ -1071,4 +1071,188 @@ func TestRendererFeaturesThreeWayParity(t *testing.T) {
 		}
 		_ = extH
 	})
+
+	// 6. SC-03 / SW-03 / METAL-11 / MT-12: 3-way transparent-background KIND_BACKDROP true lerp parity.
+	t.Run("ThreeWayBackdropLerpTransparentParity", func(t *testing.T) {
+		if err := mtlR.Resize(W, H, 1); err != nil {
+			t.Fatalf("metal Resize: %v", err)
+		}
+		if err := vkR.Resize(W, H, 1); err != nil {
+			t.Fatalf("vulkan Resize: %v", err)
+		}
+		sc := &scene.GPUScene{
+			LayoutWidth: W, LayoutHeight: H, Scale: 1,
+			ClearColor: [4]float32{0, 0, 0, 0},
+			Transforms: []scene.TransformGPU{scene.TransformGPUFrom2D(scene.IdentityTransform(), 1, false)},
+			Items: []scene.Item{
+				// Semi-transparent 50% blue background (premultiplied: 0, 0, 0.5, 0.5).
+				{Geom: [4]float32{0, 0, W, H}, Color0: [4]float32{0, 0, 0.5, 0.5}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone},
+				// Rounded untinted KindBackdrop over semi-transparent background:
+				// true lerp yields alpha ~128 (NOT premul double-composite ~191!).
+				{Geom: [4]float32{32, 32, 64, 64}, Color0: [4]float32{0, 0, 0, 0}, Param: [4]float32{4, 0, 0, 0}, Extra0: 12, Kind: scene.PackItemKind(scene.KindBackdrop, 0, 0), ClipIdx: scene.ClipNone},
+				// Rounded tinted KindBackdrop (25% red tint premul) over semi-transparent background.
+				{Geom: [4]float32{104, 32, 64, 64}, Color0: [4]float32{0.25, 0, 0, 0.25}, Param: [4]float32{4, 0, 0, 0}, Extra0: 12, Kind: scene.PackItemKind(scene.KindBackdrop, 0, 0), ClipIdx: scene.ClipNone},
+			},
+			LayerOps: []scene.LayerOp{
+				{Kind: scene.LayerOpBackdrop, SpanIdx: 1, BlurRadius: 4, EffectPad: 8, Bounds: geom.RectF{X: 24, Y: 24, W: 152, H: 80}},
+			},
+			Spans: []scene.SpanDesc{
+				{FirstItem: 0, ItemCount: 1, LayerOpIdx: -1},
+				{FirstItem: 1, ItemCount: 2, LayerOpIdx: -1},
+			},
+		}
+		bufM, bufV, bufS := renderThreeWay(t, "backdrop_lerp_trans", mtlR, vkR, swR, sc, res, scene.CullCPU, W, H)
+		// Verify center of untinted backdrop is ~128 alpha (no double-composite inflation to ~191) across all 3.
+		for name, buf := range map[string][]byte{"metal": bufM, "vulkan": bufV, "software": bufS} {
+			off := (64*W + 64) * 4
+			if buf[off+3] < 120 || buf[off+3] > 136 || buf[off+2] < 120 || buf[off+2] > 136 {
+				t.Fatalf("%s untinted transparent backdrop center = %v, want ~(0,0,128,128) (no alpha inflation)", name, buf[off:off+4])
+			}
+		}
+		// Full-frame parity including rounded AA corners and tinted backdrop.
+		assertThreeWayBoxDiff(t, "backdrop_lerp_full", bufM, bufV, bufS, W, 24, 24, 176, 104, 4)
+	})
+
+	// 7. SC-03 / D3D12-15 / VK-13 / SW-05 #1: Squircle & bevel inset/outer KindShadow without FlagRadii4Packed.
+	t.Run("ThreeWayShadowSquircleBevelInsetParity", func(t *testing.T) {
+		sc := &scene.GPUScene{
+			LayoutWidth: W, LayoutHeight: H, Scale: 1,
+			ClearColor: [4]float32{0.95, 0.95, 0.95, 1},
+			Transforms: []scene.TransformGPU{scene.TransformGPUFrom2D(scene.IdentityTransform(), 1, false)},
+			Items: []scene.Item{
+				// Outer squircle shadow with uniform radius in Param[2]=16, Extra0=0 (no FlagRadii4Packed).
+				{Geom: [4]float32{20, 20, 64, 64}, Color0: [4]float32{0.1, 0.1, 0.3, 0.8}, Param: [4]float32{6, 2, 16, 0}, Kind: scene.PackItemKind(scene.KindShadow, 0, 0), ClipIdx: scene.ClipNone, XFFlags: scene.PackXFFlags(0, scene.FlagSquircle)},
+				// Inset squircle shadow with uniform radius in Param[2]=18, Extra0=0 (no FlagRadii4Packed).
+				{Geom: [4]float32{104, 20, 68, 68}, Color0: [4]float32{0.6, 0.1, 0.1, 0.85}, Param: [4]float32{8, 4, 18, 0}, Kind: scene.PackItemKind(scene.KindShadow, 0, 0), ClipIdx: scene.ClipNone, XFFlags: scene.PackXFFlags(0, scene.FlagInsetShadow|scene.FlagSquircle)},
+				// Inset bevel shadow with uniform radius in Param[2]=18, Extra0=0.
+				{Geom: [4]float32{20, 108, 68, 68}, Color0: [4]float32{0.1, 0.5, 0.1, 0.85}, Param: [4]float32{6, 4, 18, 0}, Kind: scene.PackItemKind(scene.KindShadow, 0, 0), ClipIdx: scene.ClipNone, XFFlags: scene.PackXFFlags(0, scene.FlagInsetShadow|scene.FlagBevel)},
+				// Outer bevel shadow with uniform radius in Param[2]=16, Extra0=0.
+				{Geom: [4]float32{108, 108, 64, 64}, Color0: [4]float32{0.3, 0.1, 0.5, 0.8}, Param: [4]float32{6, 2, 16, 0}, Kind: scene.PackItemKind(scene.KindShadow, 0, 0), ClipIdx: scene.ClipNone, XFFlags: scene.PackXFFlags(0, scene.FlagBevel)},
+			},
+			Spans: []scene.SpanDesc{{FirstItem: 0, ItemCount: 4, LayerOpIdx: -1}},
+		}
+		bufM, bufV, bufS := renderThreeWay(t, "shadow_sq_bv_inset", mtlR, vkR, swR, sc, res, scene.CullCPU, W, H)
+		// Top-left corner of inset squircle shadow (105, 21) is outside radius-18 corner -> must remain background white!
+		for name, buf := range map[string][]byte{"metal": bufM, "vulkan": bufV, "software": bufS} {
+			off := (21*W + 105) * 4
+			if buf[off] < 235 || buf[off+1] < 235 || buf[off+2] < 235 {
+				t.Fatalf("%s inset squircle corner (105,21) = %v, want unclipped white background ~(242,242,242,255)", name, buf[off:off+4])
+			}
+		}
+		assertThreeWayBoxDiff(t, "shadow_sq_bv_inset_all", bufM, bufV, bufS, W, 0, 0, W, H, 3)
+	})
+
+	// 8. SC-03 / SW-05 #4: MaterialBlendOpaque rounded AA edge parity across Metal, Vulkan, Software.
+	t.Run("ThreeWayMaterialBlendOpaqueRoundedAAParity", func(t *testing.T) {
+		opaqueMatH, ok := matReg.Register(gpu.MaterialDesc{
+			Name:       "parity_opaque_rounded",
+			EntryPoint: "_etch_custom_fs",
+			BlendMode:  gpu.MaterialBlendOpaque,
+			MSLSource:  parityTransientMSL,
+			SPIRV:      parityTransientSPIRV,
+			SoftwareFrag: func(in gpu.CustomFragInput) [4]float32 {
+				return [4]float32{in.UV[0] * in.Color[0], in.UV[1] * in.Color[1], 0.5 * in.Color[2], in.Color[3]}
+			},
+		})
+		if !ok {
+			t.Fatal("Register parity_opaque_rounded failed")
+		}
+		defer matReg.DeleteHandle(opaqueMatH)
+
+		sc := &scene.GPUScene{
+			LayoutWidth: W, LayoutHeight: H, Scale: 1,
+			SceneFlags: scene.SceneFlagHasCustom,
+			ClearColor: [4]float32{1, 0, 0, 1},
+			Transforms: []scene.TransformGPU{scene.TransformGPUFrom2D(scene.IdentityTransform(), 1, false)},
+			Items: []scene.Item{
+				{Geom: [4]float32{0, 0, W, H}, Color0: [4]float32{1, 0, 0, 1}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone, XFFlags: scene.PackXFFlags(0, scene.FlagOpaqueRect)},
+				{Geom: [4]float32{32, 32, 96, 96}, Color0: [4]float32{0, 1, 0, 1}, Extra0: 18, Kind: scene.PackItemKind(scene.KindCustom, 0, 0), ClipIdx: scene.ClipNone},
+			},
+			Spans: []scene.SpanDesc{{FirstItem: 0, ItemCount: 2, LayerOpIdx: -1}},
+		}
+		fillTestBounds(sc)
+		sc.Bounds[1].PSOBucket = scene.PackCustomRef(gpu.MaterialID(opaqueMatH), 0)
+		bufM, bufV, bufS := renderThreeWay(t, "opaque_custom_aa", mtlR, vkR, swR, sc, res, scene.CullCPU, W, H)
+		// Every pixel on the opaque red canvas (including rounded custom AA corners) MUST keep alpha == 255 (no dark transparent fringe!).
+		for name, buf := range map[string][]byte{"metal": bufM, "vulkan": bufV, "software": bufS} {
+			for y := 30; y < 130; y++ {
+				for x := 30; x < 130; x++ {
+					if a := buf[(y*W+x)*4+3]; a < 253 {
+						t.Fatalf("%s MaterialBlendOpaque AA pixel (%d,%d) alpha=%d, want ~255 (dark fringe bug)", name, x, y, a)
+					}
+				}
+			}
+		}
+		assertThreeWayBoxDiff(t, "opaque_custom_aa_full", bufM, bufV, bufS, W, 28, 28, 132, 132, 3)
+	})
+
+	// 9. SC-03 / MT-07: Right/bottom overhanging custom BackdropBlur > 0 on a bucketed
+	// cache RT whose padding [validW..w, validH..h) contains stale vivid magenta from a
+	// prior larger frame. Must edge-clamp strictly to validW x validH with zero padding
+	// bleed and 3-way parity across Metal, Vulkan, and Software.
+	t.Run("ThreeWayCustomBackdropBlurOverhangBucketedRT", func(t *testing.T) {
+		// Frame 1: populate cache key 0xC0DE with a 110x110 bright magenta layer so the
+		// allocated bucketed texture (>=110x110) has vivid magenta in [70..110, 70..110).
+		sc1 := &scene.GPUScene{
+			LayoutWidth: W, LayoutHeight: H, Scale: 1,
+			ClearColor: [4]float32{0.05, 0.05, 0.08, 1},
+			Transforms: []scene.TransformGPU{scene.TransformGPUFrom2D(scene.IdentityTransform(), 1, false)},
+			Items: []scene.Item{
+				{Geom: [4]float32{0, 0, W, H}, Color0: [4]float32{0.05, 0.05, 0.08, 1}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone, XFFlags: scene.PackXFFlags(0, scene.FlagOpaqueRect)},
+				{Geom: [4]float32{10, 10, 110, 110}, Color0: [4]float32{1.0, 0.0, 1.0, 1}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone, XFFlags: scene.PackXFFlags(0, scene.FlagOpaqueRect)},
+			},
+			LayerOps: []scene.LayerOp{
+				{Kind: scene.LayerOpPush, SpanIdx: 1, Blend: scene.BlendNormal, Opacity: 1, Bounds: geom.RectF{X: 10, Y: 10, W: 110, H: 110}, CacheKey: 0xC0DE, CacheGen: 1},
+				{Kind: scene.LayerOpPop, SpanIdx: 2, Blend: scene.BlendNormal, Opacity: 1, Bounds: geom.RectF{X: 10, Y: 10, W: 110, H: 110}},
+			},
+			Spans: []scene.SpanDesc{
+				{FirstItem: 0, ItemCount: 1, LayerOpIdx: -1},
+				{FirstItem: 1, ItemCount: 1, LayerOpIdx: 0, Bounds: geom.RectF{X: 10, Y: 10, W: 110, H: 110}},
+				{FirstItem: 2, ItemCount: 0, LayerOpIdx: 1},
+			},
+		}
+		_, _, _ = renderThreeWay(t, "overhang_prime", mtlR, vkR, swR, sc1, res, scene.CullCPU, W, H)
+
+		// Frame 2: shrink the same cache key 0xC0DE (CacheGen=2) to 70x70 pure green and
+		// draw a custom item with BackdropBlur=8 overhanging right/bottom by 18px into the
+		// stale magenta padding region [70..88, 70..88).
+		sc2 := &scene.GPUScene{
+			LayoutWidth: W, LayoutHeight: H, Scale: 1,
+			SceneFlags: scene.SceneFlagHasCustom,
+			ClearColor: [4]float32{0.05, 0.05, 0.08, 1},
+			Transforms: []scene.TransformGPU{scene.TransformGPUFrom2D(scene.IdentityTransform(), 1, false)},
+			CustomBindings: []scene.CustomTexBinding{
+				{},
+				{MatID: gpu.MaterialID(bdMatH), Flags: scene.CustomBindBackdrop, BackdropBlur: 8},
+			},
+			Items: []scene.Item{
+				{Geom: [4]float32{0, 0, W, H}, Color0: [4]float32{0.05, 0.05, 0.08, 1}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone, XFFlags: scene.PackXFFlags(0, scene.FlagOpaqueRect)},
+				{Geom: [4]float32{10, 10, 70, 70}, Color0: [4]float32{0.0, 0.9, 0.0, 1}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone, XFFlags: scene.PackXFFlags(0, scene.FlagOpaqueRect)},
+				{Geom: [4]float32{50, 50, 48, 48}, Color0: [4]float32{1, 1, 1, 1}, Kind: scene.PackItemKind(scene.KindCustom, 0, 0), ClipIdx: scene.ClipNone},
+			},
+			LayerOps: []scene.LayerOp{
+				{Kind: scene.LayerOpPush, SpanIdx: 1, Blend: scene.BlendNormal, Opacity: 1, Bounds: geom.RectF{X: 10, Y: 10, W: 70, H: 70}, CacheKey: 0xC0DE, CacheGen: 2},
+				{Kind: scene.LayerOpPop, SpanIdx: 2, Blend: scene.BlendNormal, Opacity: 1, Bounds: geom.RectF{X: 10, Y: 10, W: 70, H: 70}},
+			},
+			Spans: []scene.SpanDesc{
+				{FirstItem: 0, ItemCount: 1, LayerOpIdx: -1},
+				{FirstItem: 1, ItemCount: 2, LayerOpIdx: 0, Bounds: geom.RectF{X: 10, Y: 10, W: 70, H: 70}},
+				{FirstItem: 3, ItemCount: 0, LayerOpIdx: 1},
+			},
+		}
+		fillTestBounds(sc2)
+		sc2.Bounds[2].PSOBucket = scene.PackCustomRef(gpu.MaterialID(bdMatH), 1)
+		bufM, bufV, bufS := renderThreeWay(t, "overhang_bucketed_blur", mtlR, vkR, swR, sc2, res, scene.CullCPU, W, H)
+
+		// Near the right/bottom edge of the 70x70 layer (74, 74): backdrop is pure green
+		// (0, 0.9, 0), so backdrop_tint returns (0.15, 0.95, 0, 1) -> ~(38, 242, 0, 255).
+		// Any leak from stale magenta padding (1, 0, 1) would spike R > 60 and B > 30!
+		for name, buf := range map[string][]byte{"metal": bufM, "vulkan": bufV, "software": bufS} {
+			off := (74*W + 74) * 4
+			if buf[off] > 55 || buf[off+1] < 220 || buf[off+2] > 12 {
+				t.Fatalf("%s overhanging bucketed blur pixel (74,74) = %v, want ~(38,242,0,255) with zero magenta padding bleed", name, buf[off:off+4])
+			}
+		}
+		assertThreeWayBoxDiff(t, "overhang_bucketed_blur_roi", bufM, bufV, bufS, W, 10, 10, 80, 80, 4)
+	})
 }

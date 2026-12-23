@@ -23,12 +23,12 @@ import (
 type (
 	DeviceOptions struct{ Validation bool }
 	tbdrTierPSOs  struct {
-		ready                      bool
-		earlyZ, unified, push, pop [5]vkPipeline
+		ready                                bool
+		earlyZ, unified, backdrop, push, pop [5]vkPipeline
 	}
 	corePSOs struct {
-		earlyZ, unified, unifiedNoDepth, layerNormal, layerNormalDepth, layerBlend vkPipeline
-		tbdr                                                                       [3]tbdrTierPSOs
+		earlyZ, unified, unifiedNoDepth, backdrop, backdropNoDepth, layerNormal, layerNormalDepth, layerBlend vkPipeline
+		tbdr                                                                                                  [3]tbdrTierPSOs
 	}
 	//c0:callback target=vkDebugMessengerCallback
 	vkDebugMessengerCB func(severity, msgType vkFlags, cbData *vkDebugUtilsMessengerCallbackDataEXT, userData uintptr) uint32
@@ -50,7 +50,7 @@ type (
 		hasIncrementalPresent, hasSurfaceMaint1, hasSwapchainMaint1          bool
 		cacheLoaded                                                          bool
 		hasBindless, hasDescriptorIndexing, hasDynSampledIdx, hasStorageExtFmts          bool
-		hasDrawIndirectFirstInstance, hasSubgroupComputeArith                            bool
+		hasDrawIndirectFirstInstance, hasSubgroupComputeArith, hasDualSrcBlend           bool
 		hasExtMemoryFD, hasDMABuf, hasDRMModifiers, hasExtSemFD, hasQueueFamilyForeign   bool
 		hasSync2, hasTimeline, hasDemote, hasMaint4, hasReBAR, unifiedMemory bool
 		hasLazilyAllocated, hasLocalRead                                     bool
@@ -58,8 +58,8 @@ type (
 		validationOn                                                         bool
 		validationErrs                                                       atomic.Uint64
 		samplerLinear, samplerNearest                                        vkSampler
-		dslScene, dslSceneTex, dslCustomTex, dslLayer, dslLayerTBDR, dslBlur vkDescriptorSetLayout
-		plScene, plCustom, plLayer, plLayerTBDR, plBlur                      vkPipelineLayout
+		dslScene, dslSceneTex, dslCustomTex, dslLayer, dslLayerTBDR, dslTBDRInputs, dslBlur vkDescriptorSetLayout
+		plScene, plSceneTBDR, plCustom, plLayer, plLayerTBDR, plBlur                        vkPipelineLayout
 		pipelineCache                                                        vkPipelineCache
 		psoCull, psoCullSpans, psoCullScatter, psoROIBlur                    vkPipeline
 		psoSets                                                              map[uint32]*corePSOs
@@ -398,6 +398,7 @@ func (d *Device) pickPhysicalDevice() error {
 		if score := [5]int{10, 80, 100, 40, 10}[min(int(props.DeviceType), 4)]; score > bestScore {
 			bestScore, d.pd, d.pdProps, d.qFamily, d.queueFamilies = score, pd, props, gfxIdx, qfs
 			d.hasDrawIndirectFirstInstance = f2.Features.B[2] != 0
+			d.hasDualSrcBlend = f2.Features.DualSrcBlend != 0
 			d.hasDynSampledIdx, d.hasStorageExtFmts = f2.Features.B[26] != 0, f2.Features.B[21] != 0
 			d.hasDescriptorIndexing = vk12.B[9] != 0
 			d.hasSync2, d.hasDemote, d.hasMaint4, d.hasTimeline = vk13.B[9] != 0, vk13.B[5] != 0, vk13.B[14] != 0, vk12.B[37] != 0
@@ -470,6 +471,7 @@ func (d *Device) createLogicalDevice() error {
 	// B[29] (runtimeDescriptorArray) is unused (u_tex[96] is fixed-size) and never enabled.
 	vk12.B[9], vk12.B[14], vk12.B[21], vk12.B[27], vk12.B[37] = boolU32(d.hasDescriptorIndexing), vkTrue, bl, bl, boolU32(d.hasTimeline)
 	var coreFeats vkPhysicalDeviceFeatures
+	coreFeats.DualSrcBlend = boolU32(d.hasDualSrcBlend)
 	coreFeats.B[2], coreFeats.B[21], coreFeats.B[26] = boolU32(d.hasDrawIndirectFirstInstance), boolU32(d.hasStorageExtFmts), boolU32(d.hasDynSampledIdx)
 	dci := vkDeviceCreateInfo{vkStructureTypeDeviceCreateInfo, uint64(uintptr(unsafe.Pointer(&vk12))), u64(0, uint32(len(qcis))), uint64(uintptr(unsafe.Pointer(&qcis[0]))), 0, 0, uint64(len(extPtrs)), 0, uint64(uintptr(unsafe.Pointer(&coreFeats)))}
 	if len(extPtrs) > 0 {
@@ -551,7 +553,7 @@ func (d *Device) initPipelineResources() error {
 	if d.hasBindless {
 		texFlags[0], texDSLFlags = vkDescriptorBindingPartiallyBoundBit|vkDescriptorBindingUpdateAfterBindBit, vkDescriptorSetLayoutCreateUpdateAfterBindPoolBit
 	}
-	for _, s := range [6]struct {
+	for _, s := range [7]struct {
 		dst *vkDescriptorSetLayout
 		b   []vkDescriptorSetLayoutBinding
 		fl  vkFlags
@@ -575,6 +577,11 @@ func (d *Device) initPipelineResources() error {
 			{5, vkDescriptorTypeSampledImage, 1, fsSt, 0}, {6, vkDescriptorTypeSampledImage, 1, fsSt, 0},
 			{7, vkDescriptorTypeSampler, 1, fsSt, uintptr(unsafe.Pointer(&d.samplerLinear))},
 		}, 0, nil},
+		{&d.dslTBDRInputs, []vkDescriptorSetLayoutBinding{
+			{0, vkDescriptorTypeInputAttachment, 1, fsSt, 0}, {1, vkDescriptorTypeInputAttachment, 1, fsSt, 0},
+			{2, vkDescriptorTypeInputAttachment, 1, fsSt, 0}, {3, vkDescriptorTypeInputAttachment, 1, fsSt, 0},
+			{4, vkDescriptorTypeInputAttachment, 1, fsSt, 0},
+		}, 0, nil},
 		{&d.dslBlur, []vkDescriptorSetLayoutBinding{{0, vkDescriptorTypeSampledImage, 1, csSt, 0}, {1, vkDescriptorTypeStorageImage, 1, csSt, 0}, {2, vkDescriptorTypeSampler, 1, csSt, uintptr(unsafe.Pointer(&d.samplerLinear))}}, 0, nil},
 	} {
 		ci := vkDescriptorSetLayoutCreateInfo{vkStructureTypeDescriptorSetLayoutCreateInfo, 0, u64(s.fl, uint32(len(s.b))), uint64(uintptr(unsafe.Pointer(&s.b[0])))}
@@ -592,12 +599,12 @@ func (d *Device) initPipelineResources() error {
 			return err
 		}
 	}
-	for _, p := range [5]struct {
+	for _, p := range [6]struct {
 		dst  *vkPipelineLayout
 		dsls []vkDescriptorSetLayout
 		st   vkFlags
 		sz   uint32
-	}{{&d.plScene, []vkDescriptorSetLayout{d.dslScene, d.dslSceneTex}, allSt, 64}, {&d.plCustom, []vkDescriptorSetLayout{d.dslScene, d.dslCustomTex}, allSt, 64}, {&d.plLayer, []vkDescriptorSetLayout{d.dslLayer}, allVF, 112}, {&d.plLayerTBDR, []vkDescriptorSetLayout{d.dslLayerTBDR}, allVF, 112}, {&d.plBlur, []vkDescriptorSetLayout{d.dslBlur}, csSt, uint32(unsafe.Sizeof(blurParamsGPU{}))}} {
+	}{{&d.plScene, []vkDescriptorSetLayout{d.dslScene, d.dslSceneTex}, allSt, 64}, {&d.plSceneTBDR, []vkDescriptorSetLayout{d.dslScene, d.dslSceneTex, d.dslTBDRInputs}, allSt, 64}, {&d.plCustom, []vkDescriptorSetLayout{d.dslScene, d.dslCustomTex}, allSt, 64}, {&d.plLayer, []vkDescriptorSetLayout{d.dslLayer}, allVF, 112}, {&d.plLayerTBDR, []vkDescriptorSetLayout{d.dslLayerTBDR}, allVF, 112}, {&d.plBlur, []vkDescriptorSetLayout{d.dslBlur}, csSt, uint32(unsafe.Sizeof(blurParamsGPU{}))}} {
 		pc := vkPushConstantRange{StageFlags: p.st, Size: p.sz}
 		ci := vkPipelineLayoutCreateInfo{vkStructureTypePipelineLayoutCreateInfo, 0, u64(0, uint32(len(p.dsls))), uint64(uintptr(unsafe.Pointer(&p.dsls[0]))), 1, uint64(uintptr(unsafe.Pointer(&pc)))}
 		err := d.vkErr("vkCreatePipelineLayout", vkCall4(d.dp.createPipelineLayout, d.dev, uintptr(unsafe.Pointer(&ci)), 0, uintptr(unsafe.Pointer(p.dst))))
@@ -689,12 +696,12 @@ func (d *Device) loadShaderModule(name string) (vkShaderModule, error) {
 }
 
 var tbdrTierSpec = [3]struct {
-	extraAtts, numAtts int
-	popSPV             string
+	extraAtts, numAtts  int
+	popSPV, backdropSPV string
 }{
-	{1, 2, "layer_tbdr2.frag.spv"},
-	{2, 3, "layer_tbdr3.frag.spv"},
-	{4, 5, "layer_tbdr5.frag.spv"},
+	{1, 2, "layer_tbdr2.frag.spv", "backdrop_tbdr2.frag.spv"},
+	{2, 3, "layer_tbdr3.frag.spv", "backdrop_tbdr3.frag.spv"},
+	{4, 5, "layer_tbdr5.frag.spv", "backdrop_tbdr5.frag.spv"},
 }
 
 func (d *Device) buildGraphicsPSOFromModules(vs, fs vkShaderModule, vsEpName, fsEpName string, pl vkPipelineLayout, colorFmt, depthFmt uint32, blend, addBlend, depthTest, depthWrite bool, label string) (vkPipeline, error) {
@@ -702,6 +709,11 @@ func (d *Device) buildGraphicsPSOFromModules(vs, fs vkShaderModule, vsEpName, fs
 }
 
 func (d *Device) buildGraphicsPSOEx(vs, fs vkShaderModule, vsEpName, fsEpName string, pl vkPipelineLayout, colorFmt, depthFmt uint32, blend, addBlend, depthTest, depthWrite bool, numAtts, activeSlot int, label string) (vkPipeline, error) {
+	dstF := [2]uint32{vkBlendFactorOneMinusSrcAlpha, vkBlendFactorOne}[bool2Int(addBlend)]
+	return d.buildGraphicsPSODstBlend(vs, fs, vsEpName, fsEpName, pl, colorFmt, depthFmt, blend, dstF, depthTest, depthWrite, numAtts, activeSlot, label)
+}
+
+func (d *Device) buildGraphicsPSODstBlend(vs, fs vkShaderModule, vsEpName, fsEpName string, pl vkPipelineLayout, colorFmt, depthFmt uint32, blend bool, dstBlendFactor uint32, depthTest, depthWrite bool, numAtts, activeSlot int, label string) (vkPipeline, error) {
 	vsEp, fsEp := cstr(vsEpName), cstr(fsEpName)
 	stages := [2]vkPipelineShaderStageCreateInfo{{SType: vkStructureTypePipelineShaderStageCreateInfo, Stage: vkShaderStageVertexBit, Module: vs, PName: &vsEp[0]}, {SType: vkStructureTypePipelineShaderStageCreateInfo, Stage: vkShaderStageFragmentBit, Module: fs, PName: &fsEp[0]}}
 	vi := vkPipelineVertexInputStateCreateInfo{vkStructureTypePipelineVertexInputStateCreateInfo}
@@ -716,8 +728,7 @@ func (d *Device) buildGraphicsPSOEx(vs, fs vkShaderModule, vsEpName, fsEpName st
 	var colorFmts [5]uint32
 	baseAtt := vkPipelineColorBlendAttachmentState{ColorWriteMask: vkColorComponentAll}
 	if blend {
-		dstF := [2]uint32{vkBlendFactorOneMinusSrcAlpha, vkBlendFactorOne}[bool2Int(addBlend)]
-		baseAtt = vkPipelineColorBlendAttachmentState{vkTrue, vkBlendFactorOne, dstF, vkBlendOpAdd, vkBlendFactorOne, dstF, vkBlendOpAdd, vkColorComponentAll}
+		baseAtt = vkPipelineColorBlendAttachmentState{vkTrue, vkBlendFactorOne, dstBlendFactor, vkBlendOpAdd, vkBlendFactorOne, dstBlendFactor, vkBlendOpAdd, vkColorComponentAll}
 	}
 	for i := range numAtts {
 		colorFmts[i] = colorFmt
@@ -767,10 +778,10 @@ func (d *Device) buildGraphicsPSOEx(vs, fs vkShaderModule, vsEpName, fsEpName st
 
 func (s *corePSOs) destroy(d *Device) {
 	if s != nil {
-		d.destroyHandles(d.dp.destroyPipeline, s.earlyZ, s.unified, s.unifiedNoDepth, s.layerNormal, s.layerNormalDepth, s.layerBlend)
+		d.destroyHandles(d.dp.destroyPipeline, s.earlyZ, s.unified, s.unifiedNoDepth, s.backdrop, s.backdropNoDepth, s.layerNormal, s.layerNormalDepth, s.layerBlend)
 		for t := range s.tbdr {
 			for i := range 5 {
-				d.destroyHandles(d.dp.destroyPipeline, s.tbdr[t].earlyZ[i], s.tbdr[t].unified[i], s.tbdr[t].push[i], s.tbdr[t].pop[i])
+				d.destroyHandles(d.dp.destroyPipeline, s.tbdr[t].earlyZ[i], s.tbdr[t].unified[i], s.tbdr[t].backdrop[i], s.tbdr[t].push[i], s.tbdr[t].pop[i])
 			}
 		}
 	}
@@ -815,10 +826,14 @@ func (d *Device) ensureTBDRTier(s *corePSOs, colorFmt uint32, tier int) (*tbdrTi
 	if err != nil {
 		return nil, err
 	}
+	bdpFS, err := d.loadShaderModule(spec.backdropSPV)
+	if err != nil {
+		return nil, err
+	}
 	var tmp tbdrTierPSOs
 	cleanupTmp := func() {
 		for i := range 5 {
-			d.destroyHandles(d.dp.destroyPipeline, tmp.earlyZ[i], tmp.unified[i], tmp.push[i], tmp.pop[i])
+			d.destroyHandles(d.dp.destroyPipeline, tmp.earlyZ[i], tmp.unified[i], tmp.backdrop[i], tmp.push[i], tmp.pop[i])
 		}
 	}
 	for slot := range spec.numAtts {
@@ -827,6 +842,10 @@ func (d *Device) ensureTBDRTier(s *corePSOs, colorFmt uint32, tier int) (*tbdrTi
 			return nil, err
 		}
 		if tmp.unified[slot], err = d.buildGraphicsPSOEx(uniVS, uniFS, "main", "main", d.plScene, colorFmt, vkFormatD32Sfloat, true, false, true, false, spec.numAtts, slot, "tbdr_unified"); err != nil {
+			cleanupTmp()
+			return nil, err
+		}
+		if tmp.backdrop[slot], err = d.buildGraphicsPSOEx(uniVS, bdpFS, "main", "main", d.plSceneTBDR, colorFmt, vkFormatD32Sfloat, false, false, true, false, spec.numAtts, slot, "tbdr_backdrop"); err != nil {
 			cleanupTmp()
 			return nil, err
 		}
@@ -938,10 +957,34 @@ func (d *Device) ensurePSOSet(colorFmt uint32) (*corePSOs, error) {
 		d.psoMu.Unlock()
 		return nil, err
 	}
+	var backdrop, backdropNoDepth vkPipeline
+	if d.hasDualSrcBlend {
+		vsUni, berr := d.loadShaderModule("unified.vert.spv")
+		var fsBdp vkShaderModule
+		if berr == nil {
+			fsBdp, berr = d.loadShaderModule("backdrop.frag.spv")
+		}
+		if berr == nil {
+			backdrop, berr = d.buildGraphicsPSODstBlend(vsUni, fsBdp, "main", "main", d.plScene, colorFmt, vkFormatD32Sfloat, true, vkBlendFactorOneMinusSrc1Alpha, true, false, 1, 0, "backdrop")
+		}
+		if berr == nil {
+			backdropNoDepth, berr = d.buildGraphicsPSODstBlend(vsUni, fsBdp, "main", "main", d.plScene, colorFmt, 0, true, vkBlendFactorOneMinusSrc1Alpha, false, false, 1, 0, "backdropNoDepth")
+		}
+		if berr != nil {
+			d.destroyHandles(d.dp.destroyPipeline, backdrop, backdropNoDepth)
+			for _, p := range outs {
+				d.destroyHandles(d.dp.destroyPipeline, p)
+			}
+			d.psoMu.Unlock()
+			return nil, berr
+		}
+	}
 	s := &corePSOs{
 		earlyZ:           outs[0],
 		unified:          outs[1],
 		unifiedNoDepth:   outs[2],
+		backdrop:         backdrop,
+		backdropNoDepth:  backdropNoDepth,
 		layerNormal:      outs[3],
 		layerNormalDepth: outs[4],
 		layerBlend:       outs[5],
@@ -961,8 +1004,11 @@ func (d *Device) ensurePSOSet(colorFmt uint32) (*corePSOs, error) {
 }
 
 func (d *Device) destroyHandles(fn uintptr, handles ...uint64) {
+	if d == nil || d.dev == 0 || fn == 0 {
+		return
+	}
 	for _, h := range handles {
-		if h != 0 && fn != 0 {
+		if h != 0 {
 			vkCall3NoPtr(fn, d.dev, uintptr(h), 0)
 		}
 	}
@@ -1026,8 +1072,8 @@ func (d *Device) closeInternal(detach bool) {
 	d.shaderMu.Unlock()
 	cachePath, cacheData := d.snapshotPipelineCache()
 	d.destroyHandles(d.dp.destroyPipelineCache, d.pipelineCache)
-	d.destroyHandles(d.dp.destroyPipelineLayout, d.plScene, d.plCustom, d.plLayer, d.plLayerTBDR, d.plBlur)
-	d.destroyHandles(d.dp.destroyDescriptorSetLayout, d.dslScene, d.dslSceneTex, d.dslCustomTex, d.dslLayer, d.dslLayerTBDR, d.dslBlur)
+	d.destroyHandles(d.dp.destroyPipelineLayout, d.plScene, d.plSceneTBDR, d.plCustom, d.plLayer, d.plLayerTBDR, d.plBlur)
+	d.destroyHandles(d.dp.destroyDescriptorSetLayout, d.dslScene, d.dslSceneTex, d.dslCustomTex, d.dslLayer, d.dslLayerTBDR, d.dslTBDRInputs, d.dslBlur)
 	d.destroyHandles(d.dp.destroySampler, d.samplerLinear, d.samplerNearest)
 	d.imgPool.close(d)
 	if d.dev != 0 && d.dp.destroyDevice != 0 {

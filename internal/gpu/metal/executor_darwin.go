@@ -321,7 +321,14 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	}
 	r.spanCullSpecs = gpu.BuildSpanCullSpecs(plan, len(sc.Spans), r.cacheTargetHit, r.spanCullSpecs)
 	r.uploadScenePools(sc, activeDirty, slot, seq, &stats)
-	useCPU, nItems, nSpans, dirtyCount := plan.CullMode == scene.CullCPU || r.hasCustomItems, uint32(len(sc.Items)), uint32(len(sc.Spans)), uint32(len(activeDirty))
+	hasBackdropBlur := false
+	for i := range plan.Passes {
+		if plan.Passes[i].Kind == gpu.RDGPassComputeROIBlur && isBackdropBlurPass(sc, plan, i) {
+			hasBackdropBlur = true
+			break
+		}
+	}
+	useCPU, nItems, nSpans, dirtyCount := plan.CullMode == scene.CullCPU || r.hasCustomItems || hasBackdropBlur, uint32(len(sc.Items)), uint32(len(sc.Spans)), uint32(len(activeDirty))
 	r.prepareSpansAndCull(sc, activeDirty, dirtyEmpty, useCPU, slot, nItems, nSpans, vpW, vpH, &stats)
 	r.waitBlit = r.store.endBlitWithFence(r.blitFence)
 	r.resSet.commit()
@@ -456,7 +463,7 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 				continue
 			}
 			re := r.ensureMainRE(cmd, targetTex, slot, tbdrAtts, clearPSO, dLoad, sc, dirtyPx, vpW, vpH, partialDirty, &stats)
-			var ezPSO, uniPSO id
+			var ezPSO, uniPSO, backdropPSO id
 			attIdx := 0
 			if tbdrTier >= 0 {
 				ds := 0
@@ -465,17 +472,26 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 				}
 				attIdx = ds
 				ezPSO, uniPSO = r.dev.tbdrPSO(psos, tbdrTier, tbdrPSOEarlyZ, ds), r.dev.tbdrPSO(psos, tbdrTier, tbdrPSOUnified, ds)
+				if hasBackdropBlur {
+					backdropPSO = r.dev.tbdrPSO(psos, tbdrTier, tbdrPSOBackdrop, ds)
+				}
 			} else if tinyNoDepth {
 				ezPSO, uniPSO = 0, psos.unifiedNoDepth
+				if hasBackdropBlur {
+					backdropPSO = r.dev.corePSO(psos, corePSOBackdropNoDepth)
+				}
 			} else {
 				ezPSO, uniPSO = r.dev.corePSO(psos, corePSOEarlyZ1), r.dev.corePSO(psos, corePSOUnified1)
+				if hasBackdropBlur {
+					backdropPSO = r.dev.corePSO(psos, corePSOBackdrop1)
+				}
 			}
 			numAtts := 1
 			if tbdrTier >= 0 {
 				numAtts = tbdrSpec[tbdrTier].numAtts
 			}
 			r.binds.uni = frameUniformsGPU{ItemCount: nItems, SpanCount: nSpans, VPW: vpW, VPH: vpH, Scale: scale, DirtyRectCount: dirtyCount, TargetW: float32(r.width) / scale, TargetH: float32(r.height) / scale, BackdropCount: r.backdropCount, SceneFlags: sceneFlags}
-			r.encodeSpanRange(cmd, activePassCtx{targetTex: targetTex, w: r.width, h: r.height, validW: r.width, validH: r.height, tbdrAtts: tbdrAtts, pixelFmt: r.pixelFmt, dLoad: dLoad, isMain: true}, re, sc, useCPU, p, slot, psos, uniPSO, ezPSO, numAtts, attIdx, dirtyPx, &stats, res)
+			r.encodeSpanRange(cmd, activePassCtx{targetTex: targetTex, w: r.width, h: r.height, validW: r.width, validH: r.height, tbdrAtts: tbdrAtts, pixelFmt: r.pixelFmt, dLoad: dLoad, isMain: true}, re, sc, useCPU, p, slot, psos, uniPSO, ezPSO, backdropPSO, numAtts, attIdx, dirtyPx, &stats, res)
 		}
 	}
 	if !r.mainOpened && !dirtyEmpty {
@@ -737,7 +753,11 @@ func (r *Renderer) renderScratchBatch(cmd id, plan *gpu.RDGPlan, start int, sc *
 		r.bindAllMainResources(sre, slot)
 		r.uniBound = false
 		r.binds.uni = frameUniformsGPU{ItemCount: uint32(len(sc.Items)), SpanCount: uint32(len(sc.Spans)), VPW: vpW, VPH: vpH, Scale: scale, OriginX: float32(ps.CopyROI.X), OriginY: float32(ps.CopyROI.Y), TargetW: float32(pt.w) / scale, TargetH: float32(pt.h) / scale, BackdropCount: r.backdropCount}
-		sre = r.encodeSpanRange(cmd, activePassCtx{targetTex: pTex, w: pt.w, h: pt.h, validW: pt.validW, validH: pt.validH, pixelFmt: r.pixelFmt}, sre, sc, useCPU, ps, slot, psos, uniPSO, 0, 1, 0, nil, stats, res)
+		var backdropPSO id
+		if r.backdropCount > 0 {
+			backdropPSO = r.dev.corePSO(psos, corePSOBackdropNoDepth)
+		}
+		sre = r.encodeSpanRange(cmd, activePassCtx{targetTex: pTex, w: pt.w, h: pt.h, validW: pt.validW, validH: pt.validH, pixelFmt: r.pixelFmt}, sre, sc, useCPU, ps, slot, psos, uniPSO, 0, backdropPSO, 1, 0, nil, stats, res)
 		msg2(sre, selUpdateFenceAfterStages, uintptr(r.fence), uintptr(mtlRenderStageFragment))
 		r.waitRenderFence = true
 		msg0(sre, selEndEncoding)
@@ -777,7 +797,11 @@ func (r *Renderer) renderScratchBatch(cmd id, plan *gpu.RDGPlan, start int, sc *
 			}
 		}
 		r.binds.uni = frameUniformsGPU{ItemCount: uint32(len(sc.Items)), SpanCount: uint32(len(sc.Spans)), VPW: vpW, VPH: vpH, Scale: scale, OriginX: float32(p.CopyROI.X), OriginY: float32(p.CopyROI.Y), TargetW: float32(r.scratchTex.w) / scale, TargetH: float32(r.scratchTex.h) / scale, DstOffX: float32(sr.X) / scale, DstOffY: float32(sr.Y) / scale, BackdropCount: r.backdropCount}
-		sre = r.encodeSpanRange(cmd, passCtx, sre, sc, useCPU, p, slot, psos, uniPSO, 0, 1, 0, scSlice, stats, res)
+		var backdropPSO id
+		if r.backdropCount > 0 {
+			backdropPSO = r.dev.corePSO(psos, corePSOBackdropNoDepth)
+		}
+		sre = r.encodeSpanRange(cmd, passCtx, sre, sc, useCPU, p, slot, psos, uniPSO, 0, backdropPSO, 1, 0, scSlice, stats, res)
 	}
 	msg2(sre, selUpdateFenceAfterStages, uintptr(r.fence), uintptr(mtlRenderStageFragment))
 	r.waitRenderFence = true
@@ -828,7 +852,11 @@ func (r *Renderer) encodeExportPass(cmd, targetTex id, tbdrAtts int, clearPSO id
 			r.binds.uni = frameUniformsGPU{ItemCount: uint32(len(sc.Items)), SpanCount: uint32(len(sc.Spans)), VPW: vpW, VPH: vpH, Scale: scale, OriginX: float32(p.CopyROI.X), OriginY: float32(p.CopyROI.Y), TargetW: float32(ert.w) / scale, TargetH: float32(ert.h) / scale, BackdropCount: r.backdropCount}
 			r.uniBound = false
 			passCtx := activePassCtx{targetTex: ert.tex, w: ert.w, h: ert.h, validW: ert.w, validH: ert.h, pixelFmt: mtlPixelFormatBGRA8Unorm, isMain: false}
-			sre = r.encodeSpanRange(cmd, passCtx, sre, sc, useCPU, p, slot, bgraPSOs, bgraPSOs.unifiedNoDepth, 0, 1, 0, nil, stats, res)
+			var backdropPSO id
+			if r.backdropCount > 0 {
+				backdropPSO = r.dev.corePSO(bgraPSOs, corePSOBackdropNoDepth)
+			}
+			sre = r.encodeSpanRange(cmd, passCtx, sre, sc, useCPU, p, slot, bgraPSOs, bgraPSOs.unifiedNoDepth, 0, backdropPSO, 1, 0, nil, stats, res)
 		}
 		msg0(sre, selEndEncoding)
 		r.pendingExportIDs = append(r.pendingExportIDs, td.ExportID)
@@ -1691,7 +1719,7 @@ func drawSpanPass(enc, indBuf id, useCPU bool, cnt, base uint32, indOff int, sta
 	}
 	stats.Draws++
 }
-func (r *Renderer) encodeSpanRange(cmd id, passCtx activePassCtx, enc id, sc *scene.GPUScene, useCPU bool, p *gpu.RDGPass, slot *frameSlot, psos *corePSOs, uniPSO, ezPSO id, numAtts, activeAtt int, scissorRects []image.Rectangle, stats *gpu.FrameStats, res gpu.Resources) id {
+func (r *Renderer) encodeSpanRange(cmd id, passCtx activePassCtx, enc id, sc *scene.GPUScene, useCPU bool, p *gpu.RDGPass, slot *frameSlot, psos *corePSOs, uniPSO, ezPSO, backdropPSO id, numAtts, activeAtt int, scissorRects []image.Rectangle, stats *gpu.FrameStats, res gpu.Resources) id {
 	if !r.uniBound || r.lastUni != r.binds.uni {
 		r.bindSpanUniforms(enc)
 		r.uniBound, r.lastUni = true, r.binds.uni
@@ -1700,6 +1728,8 @@ func (r *Renderer) encodeSpanRange(cmd id, passCtx activePassCtx, enc id, sc *sc
 	if endSpan == startSpan && len(sc.Spans) == 0 && len(sc.Items) > 0 {
 		endSpan = 1
 	}
+	splitCustom := r.hasCustomItems && res.Materials != nil
+	splitBackdrop := r.backdropCount > 0 && backdropPSO != 0
 	curEnc := enc
 	drawOne := func(activeRc *image.Rectangle) {
 		dsPassB := r.dev.dssDisabled
@@ -1725,11 +1755,12 @@ func (r *Renderer) encodeSpanRange(cmd id, passCtx activePassCtx, enc id, sc *sc
 				}
 				cnt, base = r.drawList.Spans[s].DrawCount, r.drawList.Spans[s].DrawStart
 			}
-			if !useCPU || !r.hasCustomItems || res.Materials == nil {
+			if !useCPU || (!splitCustom && !splitBackdrop) {
 				drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), useCPU, cnt, base, (s*2)*16, stats)
 				continue
 			}
-			// Split Pass B around KindCustom draws to preserve exact painter's Z-order.
+			// Split Pass B around KindCustom and KindBackdrop items to preserve exact painter's Z-order
+			// while giving KindBackdrop true lerp (FBF / dual-source) matching Software (SW-03).
 			end := min(int(base+cnt), len(r.drawList.DrawIndices))
 			batchStart := int(base)
 			for idx := int(base); idx < end; idx++ {
@@ -1737,17 +1768,37 @@ func (r *Renderer) encodeSpanRange(cmd id, passCtx activePassCtx, enc id, sc *sc
 				if int(itemIdx) >= len(sc.Items) {
 					continue
 				}
-				if kind, _, _ := scene.UnpackItemKind(sc.Items[itemIdx].Kind); kind != scene.KindCustom {
-					continue
+				kind, _, _ := scene.UnpackItemKind(sc.Items[itemIdx].Kind)
+				if kind == scene.KindCustom && splitCustom {
+					if idx > batchStart {
+						drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), true, uint32(idx-batchStart), uint32(batchStart), 0, stats)
+					}
+					curEnc = r.drawCustomItem(cmd, passCtx, curEnc, sc, uint32(idx), itemIdx, slot, psos, numAtts, activeAtt, ezPSO != 0, activeRc, stats, res)
+					r.bindAllMainResources(curEnc, slot)
+					r.bindSpanUniforms(curEnc)
+					setSpanState(curEnc, liveBuf(&slot.visAllIds, r.zeroBuf.buf), dsPassB, uniPSO)
+					batchStart = idx + 1
+				} else if kind == scene.KindBackdrop && splitBackdrop {
+					if idx > batchStart {
+						drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), true, uint32(idx-batchStart), uint32(batchStart), 0, stats)
+					}
+					runEnd := idx + 1
+					for runEnd < end {
+						nxtIdx := r.drawList.DrawIndices[runEnd] & 0xFFFFF
+						if int(nxtIdx) >= len(sc.Items) {
+							break
+						}
+						if nk, _, _ := scene.UnpackItemKind(sc.Items[nxtIdx].Kind); nk != scene.KindBackdrop {
+							break
+						}
+						runEnd++
+					}
+					msg1(curEnc, selSetRenderPipelineState, uintptr(backdropPSO))
+					drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), true, uint32(runEnd-idx), uint32(idx), 0, stats)
+					msg1(curEnc, selSetRenderPipelineState, uintptr(uniPSO))
+					idx = runEnd - 1
+					batchStart = runEnd
 				}
-				if idx > batchStart {
-					drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), true, uint32(idx-batchStart), uint32(batchStart), 0, stats)
-				}
-				curEnc = r.drawCustomItem(cmd, passCtx, curEnc, sc, uint32(idx), itemIdx, slot, psos, numAtts, activeAtt, ezPSO != 0, activeRc, stats, res)
-				r.bindAllMainResources(curEnc, slot)
-				r.bindSpanUniforms(curEnc)
-				setSpanState(curEnc, liveBuf(&slot.visAllIds, r.zeroBuf.buf), dsPassB, uniPSO)
-				batchStart = idx + 1
 			}
 			if end > batchStart {
 				drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), true, uint32(end-batchStart), uint32(batchStart), 0, stats)
@@ -1864,7 +1915,7 @@ func (r *Renderer) captureCustomBackdrop(cmd id, passCtx activePassCtx, enc id, 
 			}
 			cbSlot := r.allocCustomBackSlot(bw, bh, passCtx.pixelFmt, mtlTextureUsageRenderTarget|mtlTextureUsageShaderRead)
 			backTex = cbSlot.tex
-			if psos != nil {
+			if psos != nil && backTex != 0 {
 				if linPSO := r.dev.corePSO(psos, corePSOBlitLinearFmt); linPSO != 0 {
 					rr := tm.ROIRect
 					vw, vh := float32(tm.UVTexIdx), float32(tm.Pad)
@@ -1901,7 +1952,28 @@ func (r *Renderer) captureCustomBackdrop(cmd id, passCtx activePassCtx, enc id, 
 		dstW, dstH, numPasses, sigmaScaleXY := computeROIBlurPlan(int32(bw), int32(bh), radPx, [2]float32{})
 		cbSlot := r.allocCustomBackSlot(int(dstW), int(dstH), mtlPixelFormatRGBA8Unorm, mtlTextureUsageShaderRead|mtlTextureUsageShaderWrite)
 		backTex = cbSlot.tex
-		if blurPSO, berr := r.dev.ensureROIBlurPSO(); berr == nil && blurPSO != 0 && backTex != 0 {
+		srcValidW, srcValidH := passCtx.validW, passCtx.validH
+		if srcValidW <= 0 || srcValidH <= 0 {
+			srcValidW, srcValidH = passCtx.w, passCtx.h
+		}
+		blurSrc, blurOx, blurOy := srcTex, int32(bx), int32(by)
+		stageOK := true
+		if backTex != 0 && (bx < 0 || by < 0 || bx+bw > srcValidW || by+bh > srcValidH) {
+			// Overhanging or bucketed-RT boundary: edge-clamp-blit the exact bw x bh ROI into dstCopyTex
+			// so cs_roi_blur_fused never reads uninitialized bucket padding beyond srcValidW x srcValidH
+			// while preserving exact [0,1] frag.uv alignment (MT-07).
+			stageOK = false
+			if psos != nil {
+				if blitPSO := r.dev.corePSO(psos, corePSOBlitFmt); blitPSO != 0 {
+					if stageTex, _ := r.ensureTransientTex(&r.dstCopyTex, bw, bh, passCtx.pixelFmt, mtlTextureUsageRenderTarget|mtlTextureUsageShaderRead); stageTex != 0 {
+						r.dstCopyTex.frameSeq = r.curFrameSeq
+						r.blitTextureCopyValid(cmd, srcTex, stageTex, bx, by, bw, bh, srcValidW, srcValidH, blitPSO, stats)
+						blurSrc, blurOx, blurOy, stageOK = stageTex, 0, 0, true
+					}
+				}
+			}
+		}
+		if blurPSO, berr := r.dev.ensureROIBlurPSO(); stageOK && berr == nil && blurPSO != 0 && backTex != 0 {
 			ce := msg0(cmd, selComputeCommandEncoder)
 			if r.waitRenderFence {
 				msg1(ce, selWaitForFence, uintptr(r.fence))
@@ -1912,9 +1984,12 @@ func (r *Renderer) captureCustomBackdrop(cmd id, passCtx activePassCtx, enc id, 
 				r.waitCompute = false
 			}
 			msg1(ce, selSetComputePipelineState, uintptr(blurPSO))
-			r.dispatchBlur(ce, srcTex, backTex, int32(bx), int32(by), int32(bw), int32(bh), dstW, dstH, radPx, sigmaScaleXY, [4]float32{}, [4]float32{}, [2]float32{}, 0)
+			r.dispatchBlur(ce, blurSrc, backTex, blurOx, blurOy, int32(bw), int32(bh), dstW, dstH, radPx, sigmaScaleXY, [4]float32{}, [4]float32{}, [2]float32{}, 0)
 			for pass := 1; pass < numPasses; pass += 2 {
 				pingTex, _ := r.ensureTransientTex(&r.blurPingTex, int(dstW), int(dstH), mtlPixelFormatRGBA8Unorm, mtlTextureUsageShaderRead|mtlTextureUsageShaderWrite)
+				if pingTex == 0 {
+					break
+				}
 				r.blurPingTex.frameSeq = r.curFrameSeq
 				r.dispatchBlur(ce, backTex, pingTex, 0, 0, dstW, dstH, dstW, dstH, radPx, sigmaScaleXY, [4]float32{}, [4]float32{}, [2]float32{}, 0)
 				r.dispatchBlur(ce, pingTex, backTex, 0, 0, dstW, dstH, dstW, dstH, radPx, sigmaScaleXY, [4]float32{}, [4]float32{}, [2]float32{}, 0)
@@ -1988,7 +2063,7 @@ func (r *Renderer) drawCustomItem(cmd id, passCtx activePassCtx, enc id, sc *sce
 	return enc
 }
 func (r *Renderer) ensureTransientTex(t *transientTex, minW, minH int, pf, usage uint64) (id, bool) {
-	if t.tex != 0 && t.w >= minW && t.h >= minH && t.fmt == pf {
+	if t.tex != 0 && t.w >= minW && t.h >= minH && t.fmt == pf && (t.usage&usage) == usage {
 		t.validW, t.validH = minW, minH
 		return t.tex, false
 	}
@@ -1996,6 +2071,6 @@ func (r *Renderer) ensureTransientTex(t *transientTex, minW, minH int, pf, usage
 	tex := createTexture2DWithSwizzle(r.dev.mtlDev, pf, minW, minH, mtlStorageModePrivate, usage, 0)
 	r.resSet.add(tex)
 	r.resSet.commit()
-	*t = transientTex{tex: tex, rid: texRID(tex), w: minW, h: minH, validW: minW, validH: minH, fmt: pf}
+	*t = transientTex{tex: tex, rid: texRID(tex), w: minW, h: minH, validW: minW, validH: minH, fmt: pf, usage: usage}
 	return tex, true
 }

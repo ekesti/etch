@@ -19,7 +19,7 @@ import (
 	"ekesti.dev/etch/internal/os/driver"
 )
 
-const initLayerDSPerSlot, initTBDRDSPerSlot, initBlurDSPerSlot, initCustomDSPerSlot, initTexDSPerSlot = 64, 32, 16, 32, 8
+const initLayerDSPerSlot, initTBDRDSPerSlot, initTBDRInputDSPerSlot, initBlurDSPerSlot, initCustomDSPerSlot, initTexDSPerSlot = 64, 32, 16, 16, 32, 8
 
 type (
 	cachedVkRT struct {
@@ -45,6 +45,7 @@ type (
 		pools                  []vkDescriptorPool
 		layer                  dsBank
 		tbdrLayer              dsBank
+		tbdrInput              dsBank
 		blur                   dsBank
 		custom                 dsBank
 		tex                    dsBank
@@ -69,7 +70,7 @@ type (
 		gop            groupOpUniformsGPU
 		bp             blurParamsGPU
 		uni            frameUniformsGPU
-		sets           [2]vkDescriptorSet
+		sets           [3]vkDescriptorSet
 		wSet           vkWriteDescriptorSet
 		cbInfo         vkCommandBufferSubmitInfo
 		sub            vkSubmitInfo2
@@ -392,10 +393,10 @@ func (r *Renderer) initSlotDescriptors(slotIdx int) error {
 		{vkDescriptorTypeSampledImage, maxTexSlots*initTexDSPerSlot + 3*initLayerDSPerSlot + 2*initTBDRDSPerSlot + initBlurDSPerSlot + 4*initCustomDSPerSlot},
 		{vkDescriptorTypeStorageImage, initBlurDSPerSlot},
 		{vkDescriptorTypeSampler, 2*initTexDSPerSlot + initLayerDSPerSlot + initTBDRDSPerSlot + initBlurDSPerSlot + 2*initCustomDSPerSlot},
-		{vkDescriptorTypeInputAttachment, 5 * initTBDRDSPerSlot},
+		{vkDescriptorTypeInputAttachment, 5 * (initTBDRDSPerSlot + initTBDRInputDSPerSlot)},
 	}
 	pf := uint32(bool2Int(d.hasBindless)) * vkDescriptorPoolCreateUpdateAfterBindBit
-	dpci := vkDescriptorPoolCreateInfo{vkStructureTypeDescriptorPoolCreateInfo, 0, u64(pf, 1+initTexDSPerSlot+initLayerDSPerSlot+initTBDRDSPerSlot+initBlurDSPerSlot+initCustomDSPerSlot), 5, uint64(uintptr(unsafe.Pointer(&sizes[0])))}
+	dpci := vkDescriptorPoolCreateInfo{vkStructureTypeDescriptorPoolCreateInfo, 0, u64(pf, 1+initTexDSPerSlot+initLayerDSPerSlot+initTBDRDSPerSlot+initTBDRInputDSPerSlot+initBlurDSPerSlot+initCustomDSPerSlot), 5, uint64(uintptr(unsafe.Pointer(&sizes[0])))}
 	var pool vkDescriptorPool
 	err := d.vkErr("vkCreateDescriptorPool", vkCall4(d.dp.createDescriptorPool, d.dev, uintptr(unsafe.Pointer(&dpci)), 0, uintptr(unsafe.Pointer(&pool))))
 	runtime.KeepAlive(&sizes)
@@ -408,13 +409,14 @@ func (r *Renderer) initSlotDescriptors(slotIdx int) error {
 	ds.tex.sets = make([]vkDescriptorSet, initTexDSPerSlot)
 	ds.layer.sets = make([]vkDescriptorSet, initLayerDSPerSlot)
 	ds.tbdrLayer.sets = make([]vkDescriptorSet, initTBDRDSPerSlot)
+	ds.tbdrInput.sets = make([]vkDescriptorSet, initTBDRInputDSPerSlot)
 	ds.blur.sets = make([]vkDescriptorSet, initBlurDSPerSlot)
 	ds.custom.sets = make([]vkDescriptorSet, initCustomDSPerSlot)
 	var layouts [initLayerDSPerSlot]vkDescriptorSetLayout
-	for _, g := range [6]struct {
+	for _, g := range [7]struct {
 		dsl vkDescriptorSetLayout
 		dst []vkDescriptorSet
-	}{{d.dslScene, sceneOut[:]}, {d.dslSceneTex, ds.tex.sets}, {d.dslLayer, ds.layer.sets}, {d.dslLayerTBDR, ds.tbdrLayer.sets}, {d.dslBlur, ds.blur.sets}, {d.dslCustomTex, ds.custom.sets}} {
+	}{{d.dslScene, sceneOut[:]}, {d.dslSceneTex, ds.tex.sets}, {d.dslLayer, ds.layer.sets}, {d.dslLayerTBDR, ds.tbdrLayer.sets}, {d.dslTBDRInputs, ds.tbdrInput.sets}, {d.dslBlur, ds.blur.sets}, {d.dslCustomTex, ds.custom.sets}} {
 		for i := range g.dst {
 			layouts[i] = g.dsl
 		}
@@ -578,7 +580,10 @@ func (r *Renderer) rebuildSwapchain(w, h uint32) error {
 	}
 	opaque, paced := true, true
 	if r.host != nil {
-		opaque, paced = !r.host.ShowsMaterial(), r.host.Caps()&driver.CapDisplayLink != 0
+		// Honor Native().Composed so transparent windows and flyouts on Wayland/X11
+		// request premultiplied/inherit compositeAlpha instead of OPAQUE (VK-10).
+		opaque = !r.host.ShowsMaterial() && !r.host.Native().Composed
+		paced = r.host.Caps()&driver.CapDisplayLink != 0
 	}
 	err := r.swap.initOrRebuild(r.dev, w, h, opaque, paced, r.timelineVal.Load())
 	if err != nil && r.swap.surfaceLost && !recreated {
@@ -750,7 +755,7 @@ func (r *Renderer) ResetSession() {
 	}
 	r.abortFrame()
 	r.waitAllInFlight()
-	if (r.isOffscreen && r.offscreenExported) || r.passExported {
+	if (r.isOffscreen && r.offscreenExported) || r.passExported || (runtime.GOOS == "darwin" && r.timelineVal.Load() > 0) {
 		r.dev.waitIdle()
 	}
 	r.detachTexTimeline()
@@ -825,7 +830,7 @@ func (r *Renderer) Destroy() {
 			r.acquirer.stop()
 		}
 		r.waitAllInFlight()
-		if (r.isOffscreen && r.offscreenExported) || r.passExported || len(r.acqSems) > 0 {
+		if (r.isOffscreen && r.offscreenExported) || r.passExported || len(r.acqSems) > 0 || (runtime.GOOS == "darwin" && r.timelineVal.Load() > 0) {
 			r.dev.waitIdle()
 		}
 		r.detachTexTimeline()

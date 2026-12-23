@@ -36,7 +36,7 @@ float erf_approx(float x) {
 }
 
 float eval_shadow_gauss(float dist, float blur, float pxPerDIP) {
-    float sigma = max(blur * 0.5, 0.5 / pxPerDIP);
+    float sigma = max(blur * 0.5, 0.5 / max(pxPerDIP, 1e-4));
     return 0.5 * (1.0 - erf_approx(dist / (sigma * 1.41421356237)));
 }
 
@@ -365,17 +365,19 @@ void main() {
         bool isInset = (flags & FLAG_INSET_SHADOW) != 0u;
         float blur = max(it.param.x, 0.0), spread = it.param.y, rad = max(it.param.z, 0.0);
         vec2 b = isInset ? max(hs - spread, vec2(0.0)) : max(hs + spread, vec2(0.0));
-        vec4 r4 = unpack_radii4(it.extra0, flags);
-        bool extR = (flags & (FLAG_RADII4_PACKED | FLAG_SQUIRCLE | FLAG_BEVEL)) != 0u;
-        vec4 sr = extR ? (isInset ? max(r4 - spread, 0.0) : max(r4 + spread * 0.5, 0.0))
-                       : vec4(isInset ? max(rad - spread, 0.0) : max(rad + spread * 0.5, 0.0));
+        bool hasR4 = (flags & FLAG_RADII4_PACKED) != 0u;
         bool sq = (flags & FLAG_SQUIRCLE) != 0u, bv = (flags & FLAG_BEVEL) != 0u;
+        bool extR = hasR4 || sq || bv;
+        vec4 baseR4 = hasR4 ? unpack_radii4(it.extra0, flags) : vec4(rad);
+        vec4 sr = isInset ? max(baseR4 - spread, 0.0) : max(baseR4 + spread * 0.5, 0.0);
         float cov = 0.0;
         if (isInset) {
-            float dBox = extR ? sd_rounded_box4_ext(p, hs, r4, sq, bv) : sd_rounded_box(p, hs, rad);
+            float dBox = extR ? sd_rounded_box4_ext(p, hs, baseR4, sq, bv) : sd_rounded_box(p, hs, rad);
             float covOut = clamp(0.5 - dBox * pxPerDIP, 0.0, 1.0);
-            float dIn = (b.x > 0.0 && b.y > 0.0) ? (extR ? sd_rounded_box4_ext(p, b, sr, sq, bv) : sd_rounded_box(p, b, sr.x)) : max(hs.x, hs.y);
-            cov = covOut * (1.0 - eval_shadow_gauss(dIn, blur, pxPerDIP));
+            if (covOut > 0.0) {
+                float dIn = (b.x > 0.0 && b.y > 0.0) ? (extR ? sd_rounded_box4_ext(p, b, sr, sq, bv) : sd_rounded_box(p, b, sr.x)) : max(hs.x, hs.y);
+                cov = covOut * (1.0 - eval_shadow_gauss(dIn, blur, pxPerDIP));
+            }
         } else if (b.x > 0.0 && b.y > 0.0) {
             float d = extR ? sd_rounded_box4_ext(p, b, sr, sq, bv) : sd_rounded_box(p, b, sr.x);
             cov = eval_shadow_gauss(d, blur, pxPerDIP);
@@ -433,9 +435,14 @@ void main() {
         uint aux = (it.kind >> 24u) & 0xFFu;
         uint slot = (aux > 0u && aux < 8u) ? aux : ((paramID > 0u && paramID < 8u) ? paramID : 0u);
         if (slot == 0u && u.backdropCount > 0u) {
-            vec2 w0 = xform_fwd(xf, it.geom.xy).xy;
-            vec2 w1 = xform_fwd(xf, it.geom.xy + it.geom.zw).xy;
-            vec2 mn = min(w0, w1), mx = max(w0, w1);
+            vec3 w0 = xform_fwd(xf, it.geom.xy);
+            vec3 w1 = xform_fwd(xf, it.geom.xy + vec2(it.geom.z, 0.0));
+            vec3 w2 = xform_fwd(xf, it.geom.xy + vec2(0.0, it.geom.w));
+            vec3 w3 = xform_fwd(xf, it.geom.xy + it.geom.zw);
+            vec2 p0 = w0.xy / max(w0.z, 1e-4), p1 = w1.xy / max(w1.z, 1e-4);
+            vec2 p2 = w2.xy / max(w2.z, 1e-4), p3 = w3.xy / max(w3.z, 1e-4);
+            vec2 mn = min(min(p0, p1), min(p2, p3));
+            vec2 mx = max(max(p0, p1), max(p2, p3));
             for (int bi = int(min(u.backdropCount, 7u)); bi >= 1; bi--) {
                 vec4 r = texMetas[bi].roiRect;
                 if (r.x < mx.x && r.x + r.z > mn.x && r.y < mx.y && r.y + r.w > mn.y) { slot = uint(bi); break; }

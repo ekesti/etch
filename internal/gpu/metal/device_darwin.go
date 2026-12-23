@@ -23,7 +23,7 @@ type (
 	corePSOKind uint8
 	tbdrPSOKind uint8
 	tbdrTier    struct {
-		pso [5][5]atomic.Uintptr
+		pso [tbdrPSOCount][5]atomic.Uintptr
 	}
 	corePSOs struct {
 		colorFmt                     uint64
@@ -73,6 +73,8 @@ const (
 	corePSOScratchPopNoDepth
 	corePSOScratchPopNoFBF
 	corePSOScratchPopNoFBFNoDepth
+	corePSOBackdrop1
+	corePSOBackdropNoDepth
 	corePSOCount
 )
 
@@ -146,7 +148,7 @@ func (d *Device) prewarmPSOs(colorFmt uint64) {
 	}
 	for tier := range tbdrSpec {
 		numAtts := tbdrSpec[tier].numAtts
-		for _, kind := range [5]tbdrPSOKind{tbdrPSOUnified, tbdrPSOEarlyZ, tbdrPSOPush, tbdrPSOPop, tbdrPSOScratchPop} {
+		for _, kind := range [tbdrPSOCount]tbdrPSOKind{tbdrPSOUnified, tbdrPSOEarlyZ, tbdrPSOPush, tbdrPSOPop, tbdrPSOScratchPop, tbdrPSOBackdrop} {
 			for att := range numAtts {
 				if d.prewarmStop.Load() || d.closed.Load() {
 					return
@@ -300,15 +302,18 @@ func (d *Device) buildPSO(vs, fs id, colorFmt uint64, numAtts, activeAtt int, bl
 	}
 	return 0, fmt.Errorf("metal: PSO (%s): %s", label, nsErrorMessage(errObj))
 }
-func (d *Device) namedPSO(vsName, fsName string, colorFmt uint64, numAtts, activeAtt int, blend, useDepth bool) (id, error) {
+func (d *Device) namedPSODst(vsName, fsName string, colorFmt uint64, numAtts, activeAtt int, blend bool, dstFactor uint64, useDepth bool) (id, error) {
 	vs, err := d.funcByName(vsName)
 	if err == nil {
 		var fs id
 		if fs, err = d.funcByName(fsName); err == nil {
-			return d.buildPSO(vs, fs, colorFmt, numAtts, activeAtt, blend, mtlBlendFactorOneMinusSourceAlpha, useDepth, vsName+"/"+fsName)
+			return d.buildPSO(vs, fs, colorFmt, numAtts, activeAtt, blend, dstFactor, useDepth, vsName+"/"+fsName)
 		}
 	}
 	return 0, err
+}
+func (d *Device) namedPSO(vsName, fsName string, colorFmt uint64, numAtts, activeAtt int, blend, useDepth bool) (id, error) {
+	return d.namedPSODst(vsName, fsName, colorFmt, numAtts, activeAtt, blend, mtlBlendFactorOneMinusSourceAlpha, useDepth)
 }
 
 const (
@@ -317,6 +322,8 @@ const (
 	tbdrPSOPush
 	tbdrPSOPop
 	tbdrPSOScratchPop
+	tbdrPSOBackdrop
+	tbdrPSOCount
 )
 
 var tbdrSpec = [3]struct {
@@ -376,6 +383,7 @@ func (d *Device) corePSO(s *corePSOs, kind corePSOKind) id {
 	var vs, fs string
 	pf := s.colorFmt
 	var blend, depth bool
+	dstF := mtlBlendFactorOneMinusSourceAlpha
 	switch kind {
 	case corePSOEarlyZ1:
 		vs, fs, depth = "vs_earlyz", "fs_earlyz", true
@@ -399,10 +407,17 @@ func (d *Device) corePSO(s *corePSOs, kind corePSOKind) id {
 		vs, fs, depth = "vs_layer_op", "fs_layer_pop_scratch_nofbf", true
 	case corePSOScratchPopNoFBFNoDepth:
 		vs, fs = "vs_layer_op", "fs_layer_pop_scratch_nofbf"
+	case corePSOBackdrop1, corePSOBackdropNoDepth:
+		vs, depth = "vs_unified", kind == corePSOBackdrop1
+		if d.supportsFramebufferFetch {
+			fs = "fs_backdrop_fbf"
+		} else {
+			fs, blend, dstF = "fs_backdrop_dualsrc", true, mtlBlendFactorOneMinusSource1Alpha
+		}
 	default:
 		return 0
 	}
-	p, err := d.namedPSO(vs, fs, pf, 1, 0, blend, depth)
+	p, err := d.namedPSODst(vs, fs, pf, 1, 0, blend, dstF, depth)
 	if err != nil {
 		return 0
 	}
@@ -442,6 +457,8 @@ func (d *Device) tbdrPSO(s *corePSOs, tier int, kind tbdrPSOKind, activeAtt int)
 		vs, fs = "vs_layer_op", "fs_layer_pop"+sp.opSfx
 	case tbdrPSOScratchPop:
 		vs, fs = "vs_layer_op", "fs_layer_pop_scratch"+sp.ezSfx
+	case tbdrPSOBackdrop:
+		vs, fs = "vs_unified", "fs_backdrop"+sp.ezSfx
 	}
 	p, err := d.namedPSO(vs, fs, s.colorFmt, sp.numAtts, activeAtt, blend, true)
 	if err != nil {
@@ -463,7 +480,7 @@ func releasePSOSet(s *corePSOs) {
 		}
 	}
 	for t := range s.tiers {
-		for k := range 5 {
+		for k := range tbdrPSOCount {
 			for i := range 5 {
 				if p := id(s.tiers[t].pso[k][i].Swap(0)); p != 0 {
 					releaseObj(p)
@@ -493,6 +510,7 @@ func (d *Device) Close() {
 		}
 	}
 	clear(d.matRegs)
+	d.psoRetirer.Drain(true, releaseCustomPSO)
 	for _, e := range d.customPSOs {
 		e.release()
 	}
@@ -501,7 +519,6 @@ func (d *Device) Close() {
 	for _, reg := range regs {
 		reg.UnregisterCloseHook(uintptr(unsafe.Pointer(d)))
 	}
-	d.psoRetirer.Drain(true, releaseCustomPSO)
 	d.psoMu.Lock()
 	for _, s := range d.psoSets {
 		releasePSOSet(s)
@@ -533,11 +550,15 @@ func releaseCustomPSO(e customPSOEntry) {
 	}
 }
 func (d *Device) trackMaterialRegistry(reg *gpu.MaterialRegistry) {
-	if d == nil || reg == nil || d.closed.Load() {
+	if d == nil || reg == nil {
 		return
 	}
 	regID := reg.RegistryID()
 	d.customPSOMu.Lock()
+	if d.closed.Load() {
+		d.customPSOMu.Unlock()
+		return
+	}
 	if wp, ok := d.matRegs[regID]; ok && wp.Value() == reg {
 		d.customPSOMu.Unlock()
 		return
@@ -545,24 +566,26 @@ func (d *Device) trackMaterialRegistry(reg *gpu.MaterialRegistry) {
 	d.matRegs[regID] = weak.Make(reg)
 	d.customPSOMu.Unlock()
 	reg.RegisterCloseHook(uintptr(unsafe.Pointer(d)), d.evictRegistryCustomPSOs)
+	if d.closed.Load() {
+		reg.UnregisterCloseHook(uintptr(unsafe.Pointer(d)))
+	}
 }
 
 func (d *Device) sweepEvictedCustomPSOs(reg *gpu.MaterialRegistry) {
-	if d == nil || reg == nil || d.closed.Load() {
+	if d == nil || reg == nil {
 		return
 	}
 	regID := reg.RegistryID()
 	d.customPSOMu.Lock()
-	var retired []customPSOEntry
+	defer d.customPSOMu.Unlock()
+	if d.closed.Load() {
+		return
+	}
 	for k, e := range d.customPSOs {
 		if k.regID == regID && !reg.Has(k.matID, k.matGen) {
-			retired = append(retired, e)
 			delete(d.customPSOs, k)
+			d.psoRetirer.Retire(e, releaseCustomPSO)
 		}
-	}
-	d.customPSOMu.Unlock()
-	for _, e := range retired {
-		d.psoRetirer.Retire(e, releaseCustomPSO)
 	}
 }
 
@@ -571,17 +594,16 @@ func (d *Device) evictRegistryCustomPSOs(regID uint64) {
 		return
 	}
 	d.customPSOMu.Lock()
+	defer d.customPSOMu.Unlock()
+	if d.closed.Load() {
+		return
+	}
 	delete(d.matRegs, regID)
-	var retired []customPSOEntry
 	for k, e := range d.customPSOs {
 		if k.regID == regID {
-			retired = append(retired, e)
 			delete(d.customPSOs, k)
+			d.psoRetirer.Retire(e, releaseCustomPSO)
 		}
-	}
-	d.customPSOMu.Unlock()
-	for _, e := range retired {
-		d.psoRetirer.Retire(e, releaseCustomPSO)
 	}
 }
 
@@ -595,6 +617,9 @@ func (d *Device) customPipeline(entry gpu.MaterialEntry, colorFmt uint64, numAtt
 	key := customPSOKey{entry.RegistryID, entry.ID, entry.Gen, colorFmt, entry.Desc.BlendMode, numAtts, activeAtt, useDepth}
 	d.customPSOMu.Lock()
 	defer d.customPSOMu.Unlock()
+	if d.closed.Load() {
+		return 0, fmt.Errorf("metal: device closed")
+	}
 	d.psoRetirer.Drain(false, releaseCustomPSO)
 	if cached, ok := d.customPSOs[key]; ok && cached.pso != 0 {
 		return cached.pso, nil
@@ -646,7 +671,10 @@ func (d *Device) customPipeline(entry gpu.MaterialEntry, colorFmt uint64, numAtt
 	if entry.Desc.BlendMode == gpu.MaterialBlendAdd {
 		dstF = mtlBlendFactorOne
 	}
-	pso, err := d.buildPSO(vs, fn, colorFmt, numAtts, activeAtt, entry.Desc.BlendMode != gpu.MaterialBlendOpaque, dstF, useDepth, entry.Desc.Name)
+	// MaterialBlendOpaque emits premultiplied (rgb*cov, cov) from _etch_custom_fs
+	// so enabling standard Premul blending preserves exact opaque replacement at cov==1
+	// while smoothly anti-aliasing rounded/clipped edges (SW-05 #4).
+	pso, err := d.buildPSO(vs, fn, colorFmt, numAtts, activeAtt, true, dstF, useDepth, entry.Desc.Name)
 	if err != nil {
 		releaseObj(fn)
 		releaseObj(lib)

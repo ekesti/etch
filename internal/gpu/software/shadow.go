@@ -30,28 +30,30 @@ func (r *Renderer) drawShadow(sc *scene.GPUScene, tgt *renderTarget, it scene.It
 	cx, cy := it.Geom[0]+hsX, it.Geom[1]+hsY
 	isSquircle, isBevel, hasR4 := flags&scene.FlagSquircle != 0, flags&scene.FlagBevel != 0, flags&scene.FlagRadii4Packed != 0
 
-	bX, bY, rr := max(hsX+spread, 0), max(hsY+spread, 0), max(rad+spread*0.5, 0)
+	bX, bY := max(hsX+spread, 0), max(hsY+spread, 0)
 	if isInset {
-		bX, bY, rr = max(hsX-spread, 0), max(hsY-spread, 0), max(rad-spread, 0)
+		bX, bY = max(hsX-spread, 0), max(hsY-spread, 0)
 	}
-	sRadii := [4]float32{rr, rr, rr, rr}
+	baseR4 := [4]float32{rad, rad, rad, rad}
 	if hasR4 {
-		r4 := unpackItemRadii4(it, flags)
-		for i := range 4 {
-			if isInset {
-				sRadii[i] = max(r4[i]-spread, 0)
-			} else {
-				sRadii[i] = max(r4[i]+spread*0.5, 0)
-			}
+		baseR4 = unpackItemRadii4(it, flags)
+	}
+	var sRadii [4]float32
+	for i := range 4 {
+		if isInset {
+			sRadii[i] = max(baseR4[i]-spread, 0)
+		} else {
+			sRadii[i] = max(baseR4[i]+spread*0.5, 0)
 		}
 	}
+	extR := hasR4 || isSquircle || isBevel
 
 	r.rasterizeItemPixels(sc, tgt, xf, it.ClipIdx, zB, scale, bounds, func(_, _ int, dst []byte, lx, ly, clipCov float32) bool {
 		var cov float32
 		if isInset {
 			dBox := sdRoundedBoxUniform(lx-cx, ly-cy, hsX, hsY, rad)
-			if hasR4 || isSquircle || isBevel {
-				dBox = evalItemBoxSDF(it, flags, lx, ly)
+			if extR {
+				dBox = sdBoxExt(lx-cx, ly-cy, hsX, hsY, baseR4, isSquircle, isBevel)
 			}
 			covOut := clamp01(0.5 - dBox*pxScale)
 			if covOut <= 0 {
@@ -59,16 +61,16 @@ func (r *Renderer) drawShadow(sc *scene.GPUScene, tgt *renderTarget, it scene.It
 			}
 			dIn := max(hsX, hsY)
 			if bX > 0 && bY > 0 {
-				if hasR4 || isSquircle || isBevel {
+				if extR {
 					dIn = sdBoxExt(lx-cx, ly-cy, bX, bY, sRadii, isSquircle, isBevel)
 				} else {
-					dIn = sdRoundedBoxUniform(lx-cx, ly-cy, bX, bY, rr)
+					dIn = sdRoundedBoxUniform(lx-cx, ly-cy, bX, bY, sRadii[0])
 				}
 			}
 			cov = covOut * (1.0 - evalShadowGauss(dIn, blur, pxScale))
 		} else if bX > 0 && bY > 0 {
-			d := sdRoundedBoxUniform(lx-cx, ly-cy, bX, bY, rr)
-			if hasR4 || isSquircle || isBevel {
+			d := sdRoundedBoxUniform(lx-cx, ly-cy, bX, bY, sRadii[0])
+			if extR {
 				d = sdBoxExt(lx-cx, ly-cy, bX, bY, sRadii, isSquircle, isBevel)
 			}
 			cov = evalShadowGauss(d, blur, pxScale)

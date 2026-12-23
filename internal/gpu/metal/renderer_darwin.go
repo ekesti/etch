@@ -137,6 +137,7 @@ func NewRenderer(dev *Device, host driver.RenderHost) (*Renderer, error) {
 	for _, kv := range [7][2]uintptr{{uintptr(selSetDevice), uintptr(dev.mtlDev)}, {uintptr(selSetPixelFormat), uintptr(mtlPixelFormatBGRA8Unorm)}, {uintptr(selSetMaximumDrawableCount), 3}, {uintptr(selSetDisplaySyncEnabled), sync}, {uintptr(selSetFramebufferOnly), 1}, {uintptr(selSetAllowsNextDrawableTimeout), 1}, {uintptr(selSetPresentsWithTransaction), 1}} {
 		msg1(layer, sel(kv[0]), kv[1])
 	}
+	setLayerColorSpaceSRGB(layer)
 	setLayerDrawableSizeAtomic(layer, float64(physW), float64(physH))
 	r := newRendererBase(dev, false, false, mtlPixelFormatBGRA8Unorm, physW, physH, float32(scale))
 	msg0(layer, selRetain)

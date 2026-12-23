@@ -381,7 +381,7 @@ float erf_approx(float x) {
 }
 
 float eval_shadow_gauss(float dist, float blur, float pxPerDIP) {
-    float sigma = max(blur * 0.5, 0.5 / pxPerDIP);
+    float sigma = max(blur * 0.5, 0.5 / max(pxPerDIP, 1e-4));
     return 0.5 * (1.0 - erf_approx(dist / (sigma * 1.41421356237)));
 }
 
@@ -390,14 +390,15 @@ float eval_box_shadow_item(float2 px, Item it, uint flags, float pxPerDIP) {
     bool isInset = (flags & FLAG_INSET_SHADOW) != 0u;
     float blur = max(it.param.x, 0.0), spread = it.param.y, rad = max(it.param.z, 0.0);
     float2 b = isInset ? max(hs - spread, float2(0.0, 0.0)) : max(hs + spread, float2(0.0, 0.0));
-    float4 r4 = unpack_radii4(it.extra0, flags);
-    bool extR = (flags & (FLAG_RADII4_PACKED | FLAG_SQUIRCLE | FLAG_BEVEL)) != 0u;
-    float4 sr = extR ? (isInset ? max(r4 - spread, 0.0) : max(r4 + spread * 0.5, 0.0))
-                     : float4(isInset ? max(rad - spread, 0.0) : max(rad + spread * 0.5, 0.0), 0.0, 0.0, 0.0);
+    bool hasR4 = (flags & FLAG_RADII4_PACKED) != 0u;
     bool sq = (flags & FLAG_SQUIRCLE) != 0u, bv = (flags & FLAG_BEVEL) != 0u;
+    bool extR = hasR4 || sq || bv;
+    float4 baseR4 = hasR4 ? unpack_radii4(it.extra0, flags) : float4(rad, rad, rad, rad);
+    float4 sr = isInset ? max(baseR4 - spread, 0.0) : max(baseR4 + spread * 0.5, 0.0);
     if (isInset) {
-        float dBox = extR ? sd_rounded_box4_ext(p, hs, r4, sq, bv) : sd_rounded_box(p, hs, rad);
+        float dBox = extR ? sd_rounded_box4_ext(p, hs, baseR4, sq, bv) : sd_rounded_box(p, hs, rad);
         float covOut = saturate(0.5 - dBox * pxPerDIP);
+        if (covOut <= 0.0) return 0.0;
         float dIn = (b.x > 0.0 && b.y > 0.0) ? (extR ? sd_rounded_box4_ext(p, b, sr, sq, bv) : sd_rounded_box(p, b, sr.x)) : max(hs.x, hs.y);
         return covOut * (1.0 - eval_shadow_gauss(dIn, blur, pxPerDIP));
     }
@@ -1180,6 +1181,89 @@ VSOut vs_unified(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     return o;
 }
 
+struct BackdropEval {
+    float4 tainted;
+    float  cov;
+};
+
+struct BackdropOut {
+    float4 c0 : SV_Target0;
+    float4 c1 : SV_Target1;
+};
+
+BackdropEval eval_backdrop_item(VSOut inp) {
+    FrameUniforms uni = get_frame_uni();
+    BackdropEval outB;
+    outB.tainted = float4(0.0, 0.0, 0.0, 0.0);
+    outB.cov = 0.0;
+
+    uint itemIdx = inp.rawId & 0xFFFFFu;
+    Item it = g_items[itemIdx];
+    float2 screenDIP = (inp.pos.xy / max(uni.scale, 1e-4) - float2(uni.dstOffX, uni.dstOffY)) + float2(uni.originX, uni.originY);
+    TransformGPU xf = g_xforms[it.xfFlags & 0xFFFFu];
+    float clipCov = 1.0;
+    if ((inp.rawId & 0x80000000u) == 0u && it.clipIdx >= 0) {
+        clipCov = eval_clip_chain(screenDIP, it.clipIdx, uni.scale);
+        if (clipCov <= 0.001) return outB;
+    }
+    float2 px = xform_inv(xf, screenDIP);
+    float pxPerDIP = uni.scale / max(xf.invScaleMax, 1e-4);
+    uint flags = it.xfFlags >> 16u, paramID = (it.kind >> 8u) & 0xFFFFu, aux = (it.kind >> 24u) & 0xFFu;
+    float4 baseColF = ((flags & FLAG_PARAM_COLOR) != 0u && paramID != 0u) ? g_params[paramID].color : it.color0;
+    float2 hs = it.geom.zw * 0.5, p = (px - it.geom.xy) - hs;
+    float cov = saturate(0.5 - eval_rect_sdf(p, hs, it.extra0, flags) * pxPerDIP);
+    if (it.param.y != 0.0 || it.param.z != 0.0) {
+        float2 uv = saturate((px - it.geom.xy) / max(it.geom.zw, float2(1e-4, 1e-4)));
+        float2 d = it.param.yz;
+        float denom = max(abs(d.x) + abs(d.y), 1e-4);
+        float t = saturate(dot(uv - float2(0.5, 0.5), d) / denom + 0.5);
+        float sf = saturate(it.param.w);
+        float progFrac = saturate((t - sf) / max(1.0 - sf, 1e-4));
+        cov *= smoothstep(0.0, 0.25, progFrac);
+    }
+    cov *= clipCov;
+    if (cov <= 0.0) return outB;
+
+    uint slot = (aux > 0u && aux < 8u) ? aux : ((paramID > 0u && paramID < 8u) ? paramID : 0u);
+    if (slot == 0u && uni.backdropCount > 0u) {
+        float3 w0 = xform_fwd(xf, it.geom.xy), w1 = xform_fwd(xf, it.geom.xy + float2(it.geom.z, 0.0));
+        float3 w2 = xform_fwd(xf, it.geom.xy + float2(0.0, it.geom.w)), w3 = xform_fwd(xf, it.geom.xy + it.geom.zw);
+        float2 bMin = min(min(w0.xy / max(w0.z, 1e-4), w1.xy / max(w1.z, 1e-4)), min(w2.xy / max(w2.z, 1e-4), w3.xy / max(w3.z, 1e-4)));
+        float2 bMax = max(max(w0.xy / max(w0.z, 1e-4), w1.xy / max(w1.z, 1e-4)), max(w2.xy / max(w2.z, 1e-4), w3.xy / max(w3.z, 1e-4)));
+        uint maxB = min(uni.backdropCount, 7u);
+        for (uint bi = maxB; bi >= 1u; bi--) {
+            float4 r = g_texMetas[bi].roiRect;
+            if (bMax.x > r.x && bMin.x < r.x + r.z && bMax.y > r.y && bMin.y < r.y + r.w) { slot = bi; break; }
+        }
+        if (slot == 0u) slot = maxB;
+    }
+    if (slot == 0u) return outB;
+
+    TexMeta tm = g_texMetas[slot];
+    uint bSlot = BOUND_TEX_BASE + min(tm.texIdx, 47u);
+    uint bw, bh;
+    g_textures[NonUniformResourceIndex(bSlot)].GetDimensions(bw, bh);
+    float2 texSz = max(float2(float(bw), float(bh)), float2(1.0, 1.0));
+    float2 validPx = (tm.uvTexIdx > 0u && tm.vTexIdx > 0u) ? float2(float(tm.uvTexIdx), float(tm.vTexIdx)) : texSz;
+    float2 norm = saturate((screenDIP - tm.roiRect.xy) / max(tm.roiRect.zw, float2(1e-4, 1e-4)));
+    float2 buv = clamp(norm * validPx, float2(0.5, 0.5), max(validPx - float2(0.5, 0.5), float2(0.5, 0.5))) / texSz;
+    float4 bg = ((flags & FLAG_FILTER_NEAREST) != 0u)
+        ? g_textures[NonUniformResourceIndex(bSlot)].SampleLevel(kNearSampler, buv, 0.0)
+        : g_textures[NonUniformResourceIndex(bSlot)].SampleLevel(kLinSampler, buv, 0.0);
+    outB.tainted = bg * (1.0 - baseColF.a) + baseColF;
+    outB.cov = cov;
+    return outB;
+}
+
+BackdropOut ps_backdrop(VSOut inp) {
+    BackdropEval b = eval_backdrop_item(inp);
+    if (b.cov <= 0.0) discard;
+    BackdropOut o;
+    o.c0 = b.tainted * b.cov;
+    o.c1 = float4(0.0, 0.0, 0.0, b.cov);
+    return o;
+}
+
 float4 ps_unified(VSOut inp) : SV_Target {
     FrameUniforms uni = get_frame_uni();
 
@@ -1263,44 +1347,8 @@ float4 ps_unified(VSOut inp) : SV_Target {
         uint slot = ((flags & FLAG_EXTERNAL_TEX) != 0u) ? (packedSlot >> 8u) : (packedSlot & 0xFFu);
         if (slot > 0u) col = sample_tex_item(g_texMetas[min(slot, 63u)], uv, (flags & FLAG_FILTER_NEAREST) != 0u) * baseColF * cov;
     } else if (kind == KIND_BACKDROP) {
-        float2 hs = it.geom.zw * 0.5, p = (px - it.geom.xy) - hs;
-        float cov = saturate(0.5 - eval_rect_sdf(p, hs, it.extra0, flags) * pxPerDIP);
-        if (it.param.y != 0.0 || it.param.z != 0.0) {
-            float2 uv = saturate((px - it.geom.xy) / max(it.geom.zw, float2(1e-4, 1e-4)));
-            float2 d = it.param.yz;
-            float denom = max(abs(d.x) + abs(d.y), 1e-4);
-            float t = saturate(dot(uv - float2(0.5, 0.5), d) / denom + 0.5);
-            float sf = saturate(it.param.w);
-            float progFrac = saturate((t - sf) / max(1.0 - sf, 1e-4));
-            cov *= smoothstep(0.0, 0.25, progFrac);
-        }
-        uint slot = (aux > 0u && aux < 8u) ? aux : ((paramID > 0u && paramID < 8u) ? paramID : 0u);
-        if (slot == 0u && uni.backdropCount > 0u) {
-            float3 w0 = xform_fwd(xf, it.geom.xy), w1 = xform_fwd(xf, it.geom.xy + float2(it.geom.z, 0.0));
-            float3 w2 = xform_fwd(xf, it.geom.xy + float2(0.0, it.geom.w)), w3 = xform_fwd(xf, it.geom.xy + it.geom.zw);
-            float2 bMin = min(min(w0.xy / max(w0.z, 1e-4), w1.xy / max(w1.z, 1e-4)), min(w2.xy / max(w2.z, 1e-4), w3.xy / max(w3.z, 1e-4)));
-            float2 bMax = max(max(w0.xy / max(w0.z, 1e-4), w1.xy / max(w1.z, 1e-4)), max(w2.xy / max(w2.z, 1e-4), w3.xy / max(w3.z, 1e-4)));
-            uint maxB = min(uni.backdropCount, 7u);
-            for (uint bi = maxB; bi >= 1u; bi--) {
-                float4 r = g_texMetas[bi].roiRect;
-                if (bMax.x > r.x && bMin.x < r.x + r.z && bMax.y > r.y && bMin.y < r.y + r.w) { slot = bi; break; }
-            }
-            if (slot == 0u) slot = maxB;
-        }
-        if (slot > 0u) {
-            TexMeta tm = g_texMetas[slot];
-            uint bSlot = BOUND_TEX_BASE + min(tm.texIdx, 47u);
-            uint bw, bh;
-            g_textures[NonUniformResourceIndex(bSlot)].GetDimensions(bw, bh);
-            float2 texSz = max(float2(float(bw), float(bh)), float2(1.0, 1.0));
-            float2 validPx = (tm.uvTexIdx > 0u && tm.vTexIdx > 0u) ? float2(float(tm.uvTexIdx), float(tm.vTexIdx)) : texSz;
-            float2 norm = saturate((screenDIP - tm.roiRect.xy) / max(tm.roiRect.zw, float2(1e-4, 1e-4)));
-            float2 buv = clamp(norm * validPx, float2(0.5, 0.5), max(validPx - float2(0.5, 0.5), float2(0.5, 0.5))) / texSz;
-            float4 bg = ((flags & FLAG_FILTER_NEAREST) != 0u)
-                ? g_textures[NonUniformResourceIndex(bSlot)].SampleLevel(kNearSampler, buv, 0.0)
-                : g_textures[NonUniformResourceIndex(bSlot)].SampleLevel(kLinSampler, buv, 0.0);
-            col = (bg * (1.0 - baseColF.a) + baseColF) * cov;
-        }
+        BackdropEval be = eval_backdrop_item(inp);
+        return be.tainted * be.cov;
     } else if (kind == KIND_BEZIER) {
         float d = sd_quad_bezier(px, it.geom.xy, it.geom.zw, it.param.xy);
         col = baseColF * saturate(0.5 - (d - max(it.param.z, 0.0)) * pxPerDIP);

@@ -469,10 +469,11 @@ const (
 	d3d12TexAddrClamp            = 3
 	d3d12StaticBorderTransparent = 0
 
-	d3d12BlendZero        = 1
-	d3d12BlendOne         = 2
-	d3d12BlendInvSrcAlpha = 6
-	d3d12BlendOpAdd       = 1
+	d3d12BlendZero         = 1
+	d3d12BlendOne          = 2
+	d3d12BlendInvSrcAlpha  = 6
+	d3d12BlendInvSrc1Alpha = 19
+	d3d12BlendOpAdd        = 1
 	d3d12LogicOpNoop      = 4
 	d3d12ColorWriteAll    = 0xf
 
@@ -525,9 +526,10 @@ const (
 	dxgiSwapEffectFlipDiscard      = 4
 	dxgiScalingStretch             = 0
 	dxgiScalingNone                = 1
-	dxgiAlphaModeIgnore            = 0
-	dxgiAlphaModePremultiplied     = 1
 	dxgiAlphaModeUnspecified       = 0
+	dxgiAlphaModePremultiplied     = 1
+	dxgiAlphaModeStraight          = 2
+	dxgiAlphaModeIgnore            = 3
 	dxgiSwapChainFlagAllowTearing  = 0x800
 	dxgiSwapChainFlagWaitableObj   = 0x40
 	dxgiPresentDoNotWait           = 0x8

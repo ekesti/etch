@@ -24,11 +24,15 @@ type customPSOKey struct {
 func (d *Device) destroyPipeline(p vkPipeline) { d.destroyHandles(d.dp.destroyPipeline, p) }
 
 func (d *Device) trackMaterialRegistry(reg *gpu.MaterialRegistry) {
-	if d == nil || reg == nil || d.closed.Load() {
+	if d == nil || reg == nil {
 		return
 	}
 	regID := reg.RegistryID()
 	d.customPSOMu.Lock()
+	if d.closed.Load() {
+		d.customPSOMu.Unlock()
+		return
+	}
 	if wp, ok := d.matRegs[regID]; ok && wp.Value() == reg {
 		d.customPSOMu.Unlock()
 		return
@@ -36,24 +40,26 @@ func (d *Device) trackMaterialRegistry(reg *gpu.MaterialRegistry) {
 	d.matRegs[regID] = weak.Make(reg)
 	d.customPSOMu.Unlock()
 	reg.RegisterCloseHook(uintptr(unsafe.Pointer(d)), d.evictRegistryCustomPSOs)
+	if d.closed.Load() {
+		reg.UnregisterCloseHook(uintptr(unsafe.Pointer(d)))
+	}
 }
 
 func (d *Device) sweepEvictedCustomPSOs(reg *gpu.MaterialRegistry) {
-	if d == nil || reg == nil || d.closed.Load() {
+	if d == nil || reg == nil {
 		return
 	}
 	regID := reg.RegistryID()
 	d.customPSOMu.Lock()
-	var retired []vkPipeline
+	defer d.customPSOMu.Unlock()
+	if d.closed.Load() {
+		return
+	}
 	for k, p := range d.customPSOs {
 		if k.regID == regID && !reg.Has(k.matID, uint32(k.matGen)) {
-			retired = append(retired, p)
 			delete(d.customPSOs, k)
+			d.psoRetirer.Retire(p, d.destroyPipeline)
 		}
-	}
-	d.customPSOMu.Unlock()
-	for _, p := range retired {
-		d.psoRetirer.Retire(p, d.destroyPipeline)
 	}
 }
 
@@ -62,17 +68,16 @@ func (d *Device) evictRegistryCustomPSOs(regID uint64) {
 		return
 	}
 	d.customPSOMu.Lock()
+	defer d.customPSOMu.Unlock()
+	if d.closed.Load() {
+		return
+	}
 	delete(d.matRegs, regID)
-	var retired []vkPipeline
 	for k, p := range d.customPSOs {
 		if k.regID == regID {
-			retired = append(retired, p)
 			delete(d.customPSOs, k)
+			d.psoRetirer.Retire(p, d.destroyPipeline)
 		}
-	}
-	d.customPSOMu.Unlock()
-	for _, p := range retired {
-		d.psoRetirer.Retire(p, d.destroyPipeline)
 	}
 }
 
@@ -109,6 +114,9 @@ func (d *Device) customPipeline(entry gpu.MaterialEntry, colorFmt uint32, useDep
 	key := customPSOKey{entry.RegistryID, uint64(entry.Gen), entry.ID, colorFmt, entry.Desc.BlendMode, useDepth, uint8(max(numAtts, 1)), uint8(max(activeSlot, 0))}
 	d.customPSOMu.Lock()
 	defer d.customPSOMu.Unlock()
+	if d.closed.Load() {
+		return 0, fmt.Errorf("vulkan: device closed")
+	}
 	if p := d.customPSOs[key]; p != 0 {
 		return p, nil
 	}
@@ -142,8 +150,11 @@ func (d *Device) customPipeline(entry gpu.MaterialEntry, colorFmt uint32, useDep
 	if fsEp == "" || fsEp == "etch_main" {
 		fsEp = "_etch_custom_fs"
 	}
+	// MaterialBlendOpaque emits premultiplied (rgb*cov, cov) from _etch_custom_fs
+	// so enabling standard Premul blending preserves opaque replacement at cov==1
+	// while smoothly anti-aliasing rounded/clipped edges (SW-05 #4).
 	out, err := d.buildGraphicsPSOEx(d.vsCustomMod, fsMod, "main", fsEp, d.plCustom, colorFmt, uint32(bool2Int(useDepth))*vkFormatD32Sfloat,
-		entry.Desc.BlendMode != gpu.MaterialBlendOpaque, entry.Desc.BlendMode == gpu.MaterialBlendAdd, useDepth, false, max(numAtts, 1), max(activeSlot, 0), "custom:"+entry.Desc.Name)
+		true, entry.Desc.BlendMode == gpu.MaterialBlendAdd, useDepth, false, max(numAtts, 1), max(activeSlot, 0), "custom:"+entry.Desc.Name)
 	if err == nil {
 		d.customPSOs[key] = out
 	}

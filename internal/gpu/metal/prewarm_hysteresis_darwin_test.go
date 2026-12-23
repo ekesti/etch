@@ -43,7 +43,7 @@ func TestDevicePrewarmPopulatesAllPSOsAndClosesCleanly(t *testing.T) {
 		}
 	}
 	for tier := range tbdrSpec {
-		for kind := range 5 {
+		for kind := range tbdrPSOCount {
 			for att := range tbdrSpec[tier].numAtts {
 				if psos.tiers[tier].pso[kind][att].Load() == 0 {
 					t.Fatalf("expected tbdrPSO tier=%d kind=%d att=%d prewarmed", tier, kind, att)

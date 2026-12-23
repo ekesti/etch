@@ -377,10 +377,11 @@ func (r *Renderer) drawImage(sc *scene.GPUScene, tgt *renderTarget, it scene.Ite
 		return
 	}
 	hasSDF := it.Extra0 != 0 || flags&(scene.FlagRadii4Packed|scene.FlagSquircle|scene.FlagBevel) != 0
+	useSDF := hasSDF || !isIntPixelAligned(it.Geom, xf, scale)
 	pxScale, invW, invH := scale/max(xf.InvScaleMax, 1e-4), 1.0/max(it.Geom[2], 1e-6), 1.0/max(it.Geom[3], 1e-6)
 	r.rasterizeItemPixels(sc, tgt, xf, it.ClipIdx, zB, scale, bounds, func(_, _ int, dst []byte, lx, ly, clipCov float32) bool {
 		edgeCov := float32(1)
-		if hasSDF {
+		if useSDF {
 			edgeCov = clamp01(0.5 - evalItemBoxSDF(it, flags, lx, ly)*pxScale)
 		} else if lx < it.Geom[0] || lx >= it.Geom[0]+it.Geom[2] || ly < it.Geom[1] || ly >= it.Geom[1]+it.Geom[3] {
 			edgeCov = 0
@@ -396,4 +397,18 @@ func (r *Renderer) drawImage(sc *scene.GPUScene, tgt *renderTarget, it scene.Ite
 		}
 		return false
 	})
+}
+
+func isIntPixelAligned(g [4]float32, xf scene.TransformGPU, scale float32) bool {
+	if xf.IsAxisAligned == 0 || xf.IsPersp != 0 {
+		return false
+	}
+	x0 := (xf.H[0][0]*g[0] + xf.H[0][3]) * scale
+	y0 := (xf.H[1][1]*g[1] + xf.H[1][3]) * scale
+	x1 := (xf.H[0][0]*(g[0]+g[2]) + xf.H[0][3]) * scale
+	y1 := (xf.H[1][1]*(g[1]+g[3]) + xf.H[1][3]) * scale
+	nearInt := func(v float32) bool {
+		return abs32(v-float32(math.Round(float64(v)))) <= 1e-4
+	}
+	return nearInt(x0) && nearInt(y0) && nearInt(x1) && nearInt(y1)
 }

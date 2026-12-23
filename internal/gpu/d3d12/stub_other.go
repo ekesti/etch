@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows || (!amd64 && !arm64)
 
 package d3d12
 

@@ -11,7 +11,9 @@ import (
 
 func (r *Renderer) executePlan(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resources, scale float32, stats *gpu.FrameStats) {
 	if cap(r.targets) < len(plan.Targets) {
+		old := r.targets[:cap(r.targets)]
 		r.targets = make([]renderTarget, len(plan.Targets))
+		copy(r.targets, old)
 	}
 	r.targets = r.targets[:len(plan.Targets)]
 	for i := range r.targets {
@@ -66,6 +68,11 @@ func (r *Renderer) executePlan(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Re
 			stats.BlurPasses++
 		case gpu.RDGPassExport:
 			r.execExport(sc, items, plan, pass, res, scale, stats)
+		}
+	}
+	for i := range r.targets {
+		if r.targets[i].active {
+			r.targets[i].lastUsed = r.frameSeq
 		}
 	}
 	r.pruneIdleCacheRTs()
@@ -255,13 +262,18 @@ func (r *Renderer) execSpanPassA(sc *scene.GPUScene, items []scene.Item, tgt *re
 				continue
 			}
 			cn := sc.Clips[it.ClipIdx]
+			// SW-04 / MT-12: shrink fractional axis-rect clips strictly inward so Pass A
+			// never writes 100%-opaque color/depth into partially-covered edge pixels.
+			// Guard min >= max before image.Rect so sub-1px clips never invert.
+			minX := int(math.Ceil(float64(cn.Rect[0]*scale) - 1e-4))
+			minY := int(math.Ceil(float64(cn.Rect[1]*scale) - 1e-4))
+			maxX := int(math.Floor(float64((cn.Rect[0]+cn.Rect[2])*scale) + 1e-4))
+			maxY := int(math.Floor(float64((cn.Rect[1]+cn.Rect[3])*scale) + 1e-4))
+			if minX >= maxX || minY >= maxY {
+				continue
+			}
 			hasAxisClip = true
-			clipRect = image.Rect(
-				int(math.Floor(float64(cn.Rect[0]*scale))),
-				int(math.Floor(float64(cn.Rect[1]*scale))),
-				int(math.Ceil(float64((cn.Rect[0]+cn.Rect[2])*scale))),
-				int(math.Ceil(float64((cn.Rect[1]+cn.Rect[3])*scale))),
-			)
+			clipRect = image.Rect(minX, minY, maxX, maxY)
 		}
 		inset := float32(math.Ceil(float64(itemMaxRadius(it, flags)))) + invScaleClamped*xf.InvScaleMax
 		ix0, iy0, ix1, iy1 := it.Geom[0]+inset, it.Geom[1]+inset, it.Geom[0]+it.Geom[2]-inset, it.Geom[1]+it.Geom[3]-inset

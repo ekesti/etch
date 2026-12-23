@@ -130,7 +130,7 @@ func itemPixelBounds(it scene.Item, xf scene.TransformGPU, padLocal, scale float
 func (r *Renderer) drawRect(sc *scene.GPUScene, tgt *renderTarget, it scene.Item, xf scene.TransformGPU, flags scene.ItemFlags, paramID scene.ParamID, zB, scale float32) {
 	bounds := itemPixelBounds(it, xf, 1.5*xf.InvScaleMax, scale, tgt.rect())
 	fill, bw := resolveItemColor(it, flags, paramID, sc.Params), max(it.Param[0], 0)
-	if !r.intersectsDirty(tgt, bounds) || (fill[3] <= 0 && bw <= 0) {
+	if !r.intersectsDirty(tgt, bounds) || (fill[3] <= 0 && fill[0] <= 0 && fill[1] <= 0 && fill[2] <= 0 && bw <= 0) {
 		return
 	}
 	var border [4]float32

@@ -302,7 +302,9 @@ func buildSwapChainDesc1(w, h int, pf, flags uint32, composed, shaderInput bool)
 		usage |= dxgiUsageShaderInput
 	}
 	scaling := uint32(dxgiScalingNone)
-	alpha := uint32(dxgiAlphaModeIgnore)
+	// MT-10: CreateSwapChainForHwnd rejects DXGI_ALPHA_MODE_IGNORE (3) with E_INVALIDARG
+	// and requires DXGI_ALPHA_MODE_UNSPECIFIED (0); DirectComposition uses PREMULTIPLIED (1).
+	alpha := uint32(dxgiAlphaModeUnspecified)
 	if composed {
 		// DirectComposition requires DXGI_SCALING_STRETCH and premultiplied alpha.
 		scaling = dxgiScalingStretch

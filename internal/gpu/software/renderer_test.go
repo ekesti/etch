@@ -1,10 +1,12 @@
 package software
 
 import (
+	"math"
 	"sync/atomic"
 	"testing"
 
 	"ekesti.dev/etch/gfx/geom"
+	"ekesti.dev/etch/internal/gfx/atlas"
 	"ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/gfx/scene"
 )
@@ -360,5 +362,217 @@ func TestSoftwareEmptyCachedPorterDuffAndExportOnlyContract(t *testing.T) {
 	}
 	if px := rgbaAt(exp, 24, 12, 12); px != ([4]byte{0, 0, 0, 0}) {
 		t.Fatalf("empty ExportOnly export RT not cleared to transparent: got %v", px)
+	}
+}
+
+// Verifies SW-01: Pass B never writes depth so overlapping glyphs in a KindGlyphRun composite cleanly.
+func TestSoftwarePassBOverlappingGlyphsNotDiscarded(t *testing.T) {
+	t.Parallel()
+	const W, H = 48, 48
+	r := NewRenderer(W, H, 1)
+	defer r.Destroy()
+
+	maskAtlas := atlas.NewPaged(atlas.Options{BPP: 1, InitialSize: 32, MaxPageSize: 32, MaxPages: 1})
+	slot, ok := maskAtlas.Alloc(8, 8, 1)
+	if !ok {
+		t.Fatal("maskAtlas.Alloc failed")
+	}
+	gPix := make([]byte, 8*8)
+	for i := range gPix {
+		gPix[i] = 128 // 50% coverage so two overlapping glyphs composite to ~75% (~192)
+	}
+	maskAtlas.Put(slot, gPix, 8)
+
+	sc := makeTestScene(W, H, 1)
+	sc.ClearColor = [4]float32{0, 0, 0, 0}
+	sc.GlyphMetrics = []scene.GlyphMetric{{
+		U0: float32(slot.X) / 32, V0: float32(slot.Y) / 32,
+		DU: 8.0 / 32, DV: 8.0 / 32, W: 8, H: 8, Page: uint32(slot.Page),
+	}}
+	// Two overlapping glyphs in the same KindGlyphRun sharing identical zB:
+	// glyph 0 at x=8..16, glyph 1 at x=12..20 -> overlap at x=12..16!
+	sc.Glyphs = []scene.GlyphInst{
+		{DXQ4: 0, DYQ4: 0, MetricIdx: 0},
+		{DXQ4: 4 * 16, DYQ4: 0, MetricIdx: 0},
+	}
+	sc.Items = []scene.Item{{
+		Geom:    [4]float32{8, 8, 12, 8},
+		Color0:  [4]float32{1, 1, 1, 1},
+		Param:   [4]float32{0, 2, 1, 0},
+		Kind:    scene.PackItemKind(scene.KindGlyphRun, 0, 0),
+		ClipIdx: scene.ClipNone,
+	}}
+	sc.Spans = []scene.SpanDesc{{FirstItem: 0, ItemCount: 1, LayerOpIdx: -1, DepthBiasPassA: true}}
+
+	if _, err := r.Render(sc, nil, gpu.Resources{MaskAtlas: maskAtlas}); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	single := rgbaAt(r.Pixels(), W, 10, 12)
+	overlap := rgbaAt(r.Pixels(), W, 14, 12)
+	if single[3] < 115 || single[3] > 140 {
+		t.Fatalf("single glyph pixel = %v, want ~128 alpha", single)
+	}
+	if overlap[3] < 180 || overlap[3] > 205 {
+		t.Fatalf("overlapping glyph pixel = %v, want ~192 alpha (SW-01 Pass B depth discard regression)", overlap)
+	}
+}
+
+// Verifies SW-04 / MT-12: Pass A shrinks fractional axis-rect clips inward and skips sub-1px clips.
+func TestSoftwarePassAFractionalAndSubPixelAxisClip(t *testing.T) {
+	t.Parallel()
+	const W, H = 48, 48
+	r := NewRenderer(W, H, 1)
+	defer r.Destroy()
+
+	sc := makeTestScene(W, H, 1)
+	sc.ClearColor = [4]float32{0, 0, 0, 1}
+	sc.Clips = []scene.ClipNode{
+		// Clip 0: fractional axis-rect starting at x=10.7 (pixel 10 center is 10.5 < 10.7 -> must NOT be 100% red!).
+		{Rect: [4]float32{10.7, 10.7, 10.0, 10.0}, ParentIdx: scene.ClipNone, XFIdx: 0, Flags: uint32(scene.ClipFlagAxisRect)},
+		// Clip 1: sub-1px axis-rect [30.3..30.7] -> minX=31 > maxX=30, must NOT invert via image.Rect!
+		{Rect: [4]float32{30.3, 30.3, 0.4, 0.4}, ParentIdx: scene.ClipNone, XFIdx: 0, Flags: uint32(scene.ClipFlagAxisRect)},
+	}
+	sc.Items = []scene.Item{
+		// Background green rect behind clipped red rects.
+		{Geom: [4]float32{0, 0, W, H}, Color0: [4]float32{0, 1, 0, 1}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone},
+		// Opaque red rect under fractional clip 0.
+		{Geom: [4]float32{4, 4, 24, 24}, Color0: [4]float32{1, 0, 0, 1}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: 0, XFFlags: scene.PackXFFlags(0, scene.FlagOpaqueRect)},
+		// Opaque blue rect under sub-1px clip 1.
+		{Geom: [4]float32{24, 24, 16, 16}, Color0: [4]float32{0, 0, 1, 1}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: 1, XFFlags: scene.PackXFFlags(0, scene.FlagOpaqueRect)},
+	}
+	sc.Spans = []scene.SpanDesc{{FirstItem: 0, ItemCount: 3, LayerOpIdx: -1, DepthBiasPassA: true}}
+
+	if _, err := r.Render(sc, nil, gpu.Resources{}); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	// Pixel (10,12): center (10.5, 12.5) is 0.2px outside x=10.7 -> analytical cov = 0.3, NOT 1.0!
+	edgePx := rgbaAt(r.Pixels(), W, 10, 12)
+	if edgePx[0] > 100 || edgePx[1] < 150 {
+		t.Fatalf("fractional clip edge pixel (10,12) = %v, want blended green/red (~76,179,0,255), got Pass A opaque bleed", edgePx)
+	}
+	// Pixel (30,30) under sub-1px clip [30.3..30.7]: center (30.5,30.5) has SDF d=-0.2 -> analytical cov=0.7
+	// (~[0, 77, 178, 255]); an inverted Pass A image.Rect would overwrite it with 100% opaque [0, 0, 255, 255]!
+	subPx := rgbaAt(r.Pixels(), W, 30, 30)
+	if subPx[1] < 65 || subPx[1] > 90 || subPx[2] < 165 || subPx[2] > 190 {
+		t.Fatalf("sub-1px clip pixel (30,30) = %v, want analytical ~[0 77 178 255] (no inverted Pass A bleed)", subPx)
+	}
+}
+
+// Verifies SW-05 #2a (rotated unrounded image AA) and #3 (emissive alpha==0 rect).
+func TestSoftwareEmissiveRectAndRotatedImageAA(t *testing.T) {
+	t.Parallel()
+	const W, H = 64, 64
+	r := NewRenderer(W, H, 1)
+	defer r.Destroy()
+
+	imgs := gpu.NewImageCache(1 << 20)
+	imgPix := make([]byte, 16*16*4)
+	for i := 0; i < len(imgPix); i += 4 {
+		imgPix[i], imgPix[i+1], imgPix[i+2], imgPix[i+3] = 255, 255, 255, 255
+	}
+	imgs.Put(1, 16, 16, 64, gpu.FormatRGBA8Premul, imgPix)
+
+	c, s := float32(math.Cos(0.5)), float32(math.Sin(0.5))
+	sc := makeTestScene(W, H, 1)
+	sc.ClearColor = [4]float32{0, 0, 0, 1}
+	sc.Transforms = append(sc.Transforms, scene.TransformGPUFrom2D(scene.Transform2D{c, s, -s, c, 40, 32}, 1, false))
+	sc.Items = []scene.Item{
+		// Emissive premul rect: alpha==0, RGB=(0.5, 0.25, 0) must still blend additively!
+		{Geom: [4]float32{4, 4, 16, 16}, Color0: [4]float32{0.5, 0.25, 0, 0}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone},
+		// Rotated unrounded image: must have intermediate anti-aliased edge pixels.
+		{Geom: [4]float32{-12, -12, 24, 24}, Color0: [4]float32{1, 1, 1, 1}, Param: [4]float32{0, 0, 1, 1}, Kind: scene.PackItemKind(scene.KindImage, 1, 0), ClipIdx: scene.ClipNone, XFFlags: scene.PackXFFlags(1, 0)},
+	}
+	sc.Spans = []scene.SpanDesc{{FirstItem: 0, ItemCount: 2, LayerOpIdx: -1}}
+
+	if _, err := r.Render(sc, nil, gpu.Resources{Images: imgs}); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	em := rgbaAt(r.Pixels(), W, 10, 10)
+	if em[0] < 120 || em[1] < 58 || em[2] != 0 {
+		t.Fatalf("emissive alpha==0 rect pixel = %v, want ~(128,64,0,255)", em)
+	}
+	// Count anti-aliased intermediate edge pixels on rotated unrounded image.
+	aaPixels := 0
+	for y := 12; y < 52; y++ {
+		for x := 22; x < 60; x++ {
+			v := rgbaAt(r.Pixels(), W, x, y)[0]
+			if v > 10 && v < 245 {
+				aaPixels++
+			}
+		}
+	}
+	if aaPixels == 0 {
+		t.Fatal("rotated unrounded image produced zero anti-aliased edge pixels (SW-05 #2a)")
+	}
+}
+
+// Verifies SW-06: horizontal progressive blur LUT accuracy, zero-pin customSamplers, and idle scratch trim.
+func TestSoftwareProgressiveBlurLUTZeroPinAndIdleTrim(t *testing.T) {
+	t.Parallel()
+	const W, H = 96, 64
+	r := NewRenderer(W, H, 1)
+	defer r.Destroy()
+
+	// 1. Horizontal progressive blur (dx=1, dy=0) exercises LUT + column-major pass 2.
+	scBlur := buildStripedProgressiveBackdropScene(W, H, geom.RectF{X: 0, Y: 0, W: W, H: H}, 12, [2]float32{1, 0}, 0.2, true)
+	if _, err := r.Render(scBlur, nil, gpu.Resources{}); err != nil {
+		t.Fatalf("Render(progBlur): %v", err)
+	}
+	if len(r.blurLUT.rads) == 0 || len(r.blurLUT.rads) > 128 {
+		t.Fatalf("unexpected blurLUT bucket count: %d", len(r.blurLUT.rads))
+	}
+	// Left side (x=8, before startFrac=0.2) should stay sharp high contrast; right side (x=84) heavily blurred.
+	leftMin, leftMax := 255, 0
+	for x := 4; x < 16; x++ {
+		v := int(rgbaAt(r.Pixels(), W, x, H/2)[0])
+		leftMin, leftMax = min(leftMin, v), max(leftMax, v)
+	}
+	rightMin, rightMax := 255, 0
+	for x := 76; x < 92; x++ {
+		v := int(rgbaAt(r.Pixels(), W, x, H/2)[0])
+		rightMin, rightMax = min(rightMin, v), max(rightMax, v)
+	}
+	if leftMax-leftMin < 220 || rightMax-rightMin > 60 {
+		t.Fatalf("horizontal progressive blur contrast mismatch: left=%d right=%d", leftMax-leftMin, rightMax-rightMin)
+	}
+
+	// 2. drawCustom must clear r.customSamplers immediately after return (zero pinned CPUPixels).
+	texReg := gpu.NewTextureRegistry()
+	defer texReg.Close()
+	matReg := gpu.NewMaterialRegistry()
+	defer matReg.Close()
+	extPix := make([]byte, 4*4*4)
+	texH, _ := texReg.Register(gpu.ExternalTextureDesc{
+		Kind: gpu.ExternalHandleSoftwareBuffer, Width: 4, Height: 4, Format: gpu.TexFormatRGBA8Premul, CPUPixels: extPix, CPUStride: 16,
+	})
+	matH, _ := matReg.Register(gpu.MaterialDesc{
+		Name: "probe_pin", SoftwareFrag: func(in gpu.CustomFragInput) [4]float32 { return in.SampleTex0(in.UV[0], in.UV[1]) },
+	})
+	scCust := makeTestScene(W, H, 1)
+	scCust.CustomBindings = []scene.CustomTexBinding{{}, {MatID: gpu.MaterialID(matH), Tex: [4]uint16{gpu.TextureID(texH)}}}
+	scCust.Items = []scene.Item{{Geom: [4]float32{0, 0, 16, 16}, Color0: [4]float32{1, 1, 1, 1}, Kind: scene.PackItemKind(scene.KindCustom, 0, 0), ClipIdx: scene.ClipNone}}
+	scCust.Bounds = []scene.CullBounds{{PSOBucket: scene.PackCustomRef(gpu.MaterialID(matH), 1)}}
+	scCust.Spans = []scene.SpanDesc{{FirstItem: 0, ItemCount: 1, LayerOpIdx: -1}}
+	if _, err := r.Render(scCust, nil, gpu.Resources{Textures: texReg, Materials: matReg}); err != nil {
+		t.Fatalf("Render(custom): %v", err)
+	}
+	for i := range r.customSamplers {
+		if r.customSamplers[i].desc.CPUPixels != nil || r.customSamplers[i].img.Pix != nil || r.customSamplers[i].ready {
+			t.Fatalf("customSamplers[%d] not cleared after drawCustom (pins external pixel slice)", i)
+		}
+	}
+
+	// 3. Idle scratch trimming after >120 plain frames releases blurTmp/blurLUT/targets without touching mainTarget.
+	scPlain := makeTestScene(W, H, 1)
+	for range 160 {
+		if _, err := r.Render(scPlain, nil, gpu.Resources{}); err != nil {
+			t.Fatalf("Render(plain): %v", err)
+		}
+	}
+	if r.blurTmp != nil || r.blurLUT.weights != nil || r.customBack != nil {
+		t.Fatalf("expected idle scratch buffers trimmed: blurTmp=%v blurLUT=%v customBack=%v", r.blurTmp != nil, r.blurLUT.weights != nil, r.customBack != nil)
+	}
+	if len(r.buf) == 0 || r.mainTarget.buf == nil {
+		t.Fatal("idle trim must never release mainTarget framebuffer")
 	}
 }

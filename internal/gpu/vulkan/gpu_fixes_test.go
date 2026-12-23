@@ -429,3 +429,177 @@ func TestVulkanTBDRMaxColorAttachmentsCap(t *testing.T) {
 		t.Fatalf("mc=1: got HasLazilyAllocated=%v MaxMemorylessDepth=%d, want false and 0", caps1.HasLazilyAllocated, caps1.MaxMemorylessDepth)
 	}
 }
+
+// Verifies VK-10: selectCompositeAlpha respects !opaque (Wayland transparent/flyout windows)
+// and always picks a supported bit.
+func TestVulkanSelectCompositeAlpha(t *testing.T) {
+	const (
+		op  = vkCompositeAlphaOpaqueBitKHR
+		pre = vkCompositeAlphaPreMultipliedBitKHR
+		inh = vkCompositeAlphaInheritBitKHR
+	)
+	if got := selectCompositeAlpha(op|pre|inh, true); got != op {
+		t.Fatalf("opaque with all bits = %d, want OPAQUE (%d)", got, op)
+	}
+	if got := selectCompositeAlpha(op|pre|inh, false); got != pre {
+		t.Fatalf("transparent with all bits = %d, want PRE_MULTIPLIED (%d)", got, pre)
+	}
+	// Crucial VK-10 case: !opaque when PRE_MULTIPLIED is absent but OPAQUE + INHERIT are present -> MUST pick INHERIT!
+	if got := selectCompositeAlpha(op|inh, false); got != inh {
+		t.Fatalf("transparent with OPAQUE|INHERIT = %d, want INHERIT (%d)", got, inh)
+	}
+	// Fallback when OPAQUE is unsupported even for opaque window -> pick lowest supported bit.
+	if got := selectCompositeAlpha(4, true); got != 4 {
+		t.Fatalf("only bit 4 supported = %d, want 4", got)
+	}
+}
+
+// Verifies concurrent MaterialRegistry.Close() vs Device.Close() teardown never calls
+// vkDestroyPipeline on a destroyed VkDevice and is race-free under -race.
+func TestVulkanConcurrentMaterialCloseAndDeviceClose(t *testing.T) {
+	for iter := range 4 {
+		dev, err := NewDevice()
+		if err != nil {
+			t.Skipf("Vulkan device unavailable: %v", err)
+		}
+		r, err := newRenderer(dev, nil, true, 32, 32, 1)
+		if err != nil {
+			dev.Close()
+			t.Fatalf("iter %d newRenderer: %v", iter, err)
+		}
+		mats := gpu.NewMaterialRegistry()
+		h, ok := mats.Register(gpu.MaterialDesc{Name: "vk_race_mat", EntryPoint: "_etch_custom_fs", SPIRV: testSolidSPIRV})
+		if !ok {
+			r.Destroy()
+			dev.Close()
+			t.Fatal("Register failed")
+		}
+		sc := &scene.GPUScene{
+			LayoutWidth: 32, LayoutHeight: 32, Scale: 1,
+			SceneFlags: scene.SceneFlagHasCustom,
+			Transforms: []scene.TransformGPU{scene.TransformGPUFrom2D(scene.IdentityTransform(), 1, false)},
+			Items: []scene.Item{{
+				Geom: [4]float32{2, 2, 16, 16}, Color0: [4]float32{1, 1, 1, 1},
+				Kind: scene.PackItemKind(scene.KindCustom, 0, 0), ClipIdx: scene.ClipNone,
+			}},
+			Bounds: []scene.CullBounds{{LX0: 2, LY0: 2, LX1: 18, LY1: 18, PSOBucket: scene.PackCustomRef(gpu.MaterialID(h), 0)}},
+			Spans:  []scene.SpanDesc{{FirstItem: 0, ItemCount: 1, LayerOpIdx: -1}},
+		}
+		var comp gpu.RDGCompiler
+		var plan gpu.RDGPlan
+		comp.Compile(sc, r.Caps(), scene.CullCPU, geom.RectF{W: 32, H: 32}, &plan)
+		if _, err := r.Render(sc, &plan, gpu.Resources{Materials: mats}); err != nil {
+			r.Destroy()
+			mats.Close()
+			dev.Close()
+			t.Fatalf("iter %d Render: %v", iter, err)
+		}
+		if err := r.Present(); err != nil {
+			r.Destroy()
+			mats.Close()
+			dev.Close()
+			t.Fatalf("iter %d Present: %v", iter, err)
+		}
+		r.Destroy()
+
+		start := make(chan struct{})
+		done := make(chan struct{}, 2)
+		go func() {
+			<-start
+			mats.Close()
+			done <- struct{}{}
+		}()
+		go func() {
+			<-start
+			dev.Close()
+			done <- struct{}{}
+		}()
+		close(start)
+		<-done
+		<-done
+	}
+}
+
+// Verifies Vulkan TBDR KIND_BACKDROP local-read shader modules, pipeline layout,
+// and (when local-read is supported on hardware) true lerp rendering without alpha inflation.
+func TestVulkanTBDRBackdropShaderAndPipeline(t *testing.T) {
+	dev, err := NewDevice()
+	if err != nil {
+		t.Skipf("Vulkan device unavailable: %v", err)
+	}
+	defer dev.Close()
+	if dev.dslTBDRInputs == 0 || dev.plSceneTBDR == 0 {
+		t.Fatalf("expected dslTBDRInputs and plSceneTBDR initialized, got dsl=%#x pl=%#x", dev.dslTBDRInputs, dev.plSceneTBDR)
+	}
+	for _, spec := range tbdrTierSpec {
+		mod, err := dev.loadShaderModule(spec.backdropSPV)
+		if err != nil || mod == 0 {
+			t.Fatalf("loadShaderModule(%q) failed: mod=%#x err=%v", spec.backdropSPV, mod, err)
+		}
+	}
+	if !dev.hasLazilyAllocated || !dev.hasLocalRead {
+		return
+	}
+	psos, err := dev.ensurePSOSet(vkFormatR8G8B8A8Unorm)
+	if err != nil {
+		t.Fatalf("ensurePSOSet: %v", err)
+	}
+	tier, err := dev.ensureTBDRTier(psos, vkFormatR8G8B8A8Unorm, 0)
+	if err != nil {
+		t.Fatalf("ensureTBDRTier(0): %v", err)
+	}
+	if tier.backdrop[0] == 0 || tier.backdrop[1] == 0 {
+		t.Fatalf("expected non-zero TBDR backdrop PSOs for slots 0 and 1, got %#x, %#x", tier.backdrop[0], tier.backdrop[1])
+	}
+	const W, H = 96, 96
+	r, err := newRenderer(dev, nil, true, W, H, 1)
+	if err != nil {
+		t.Fatalf("newRenderer: %v", err)
+	}
+	defer r.Destroy()
+	sc := &scene.GPUScene{
+		LayoutWidth: W, LayoutHeight: H, Scale: 1,
+		ClearColor: [4]float32{0, 0, 0, 0},
+		Transforms: []scene.TransformGPU{scene.TransformGPUFrom2D(scene.IdentityTransform(), 1, false)},
+		Items: []scene.Item{
+			// Semi-transparent blue background (alpha 0.5) inside a memoryless layer + main.
+			{Geom: [4]float32{0, 0, W, H}, Color0: [4]float32{0, 0, 0.5, 0.5}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone},
+			// Layer child rect (triggers TBDR tier 0 activation).
+			{Geom: [4]float32{4, 4, 16, 16}, Color0: [4]float32{0.2, 0.8, 0.2, 1}, Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone},
+			// Untinted KindBackdrop over semi-transparent blue: true lerp keeps alpha ~128 (NOT ~191).
+			{Geom: [4]float32{32, 32, 48, 48}, Color0: [4]float32{0, 0, 0, 0}, Param: [4]float32{4, 0, 0, 0}, Extra0: 8, Kind: scene.PackItemKind(scene.KindBackdrop, 0, 0), ClipIdx: scene.ClipNone},
+		},
+		LayerOps: []scene.LayerOp{
+			{Kind: scene.LayerOpPush, SpanIdx: 1, Blend: scene.BlendNormal, Opacity: 0.9, Bounds: geom.RectF{X: 4, Y: 4, W: 16, H: 16}},
+			{Kind: scene.LayerOpPop, SpanIdx: 2, Blend: scene.BlendNormal, Opacity: 0.9, Bounds: geom.RectF{X: 4, Y: 4, W: 16, H: 16}},
+			{Kind: scene.LayerOpBackdrop, SpanIdx: 3, BlurRadius: 4, EffectPad: 8, Bounds: geom.RectF{X: 24, Y: 24, W: 64, H: 64}},
+		},
+		Spans: []scene.SpanDesc{
+			{FirstItem: 0, ItemCount: 1, LayerOpIdx: -1},
+			{FirstItem: 1, ItemCount: 1, LayerOpIdx: 0, Bounds: geom.RectF{X: 4, Y: 4, W: 16, H: 16}},
+			{FirstItem: 2, ItemCount: 0, LayerOpIdx: 1},
+			{FirstItem: 2, ItemCount: 1, LayerOpIdx: -1},
+		},
+	}
+	sc.Bounds = make([]scene.CullBounds, len(sc.Items))
+	for i, it := range sc.Items {
+		sc.Bounds[i] = scene.CullBounds{LX0: it.Geom[0], LY0: it.Geom[1], LX1: it.Geom[0] + it.Geom[2], LY1: it.Geom[1] + it.Geom[3]}
+	}
+	var comp gpu.RDGCompiler
+	var plan gpu.RDGPlan
+	comp.Compile(sc, r.Caps(), scene.CullCPU, geom.RectF{W: W, H: H}, &plan)
+	if _, err := r.Render(sc, &plan, gpu.Resources{}); err != nil {
+		t.Fatalf("Render TBDR backdrop: %v", err)
+	}
+	if err := r.Present(); err != nil {
+		t.Fatalf("Present TBDR backdrop: %v", err)
+	}
+	buf := make([]byte, W*H*4)
+	if _, _, _, ok := r.Readback(buf); !ok {
+		t.Fatal("Readback failed")
+	}
+	off := (56*W + 56) * 4
+	if buf[off+3] < 120 || buf[off+3] > 136 || buf[off+2] < 120 || buf[off+2] > 136 {
+		t.Fatalf("TBDR untinted transparent backdrop center = %v, want ~(0,0,128,128)", buf[off:off+4])
+	}
+}

@@ -260,6 +260,34 @@ func resolveSwapchainExtent(caps vkSurfaceCapabilitiesKHR, width, height uint32)
 	return ext, ext.Width > 0 && ext.Height > 0
 }
 
+func selectCompositeAlpha(supported uint32, opaque bool) uint32 {
+	if !opaque {
+		if supported&vkCompositeAlphaPreMultipliedBitKHR != 0 {
+			return vkCompositeAlphaPreMultipliedBitKHR
+		}
+		if supported&vkCompositeAlphaInheritBitKHR != 0 {
+			return vkCompositeAlphaInheritBitKHR
+		}
+		if supported&vkCompositeAlphaOpaqueBitKHR != 0 {
+			return vkCompositeAlphaOpaqueBitKHR
+		}
+	} else {
+		if supported&vkCompositeAlphaOpaqueBitKHR != 0 {
+			return vkCompositeAlphaOpaqueBitKHR
+		}
+		if supported&vkCompositeAlphaPreMultipliedBitKHR != 0 {
+			return vkCompositeAlphaPreMultipliedBitKHR
+		}
+		if supported&vkCompositeAlphaInheritBitKHR != 0 {
+			return vkCompositeAlphaInheritBitKHR
+		}
+	}
+	if supported != 0 {
+		return supported & -supported
+	}
+	return vkCompositeAlphaOpaqueBitKHR
+}
+
 func (s *vkSwapchainState) initOrRebuild(d *Device, width, height uint32, opaque, paced bool, retireVal uint64) error {
 	if s.surface == 0 || !d.hasSwapchain || d.dp.createSwapchainKHR == 0 {
 		return fmt.Errorf("vulkan: swapchain unavailable")
@@ -292,12 +320,7 @@ func (s *vkSwapchainState) initOrRebuild(d *Device, width, height uint32, opaque
 		wantUsage |= vkImageUsageInputAttachmentBit
 	}
 	usage := uint32(vkImageUsageColorAttachmentBit) | (caps.SupportedUsageFlags & wantUsage)
-	compAlpha := uint32(vkCompositeAlphaOpaqueBitKHR)
-	if (!opaque || caps.SupportedCompositeAlpha&vkCompositeAlphaOpaqueBitKHR == 0) && caps.SupportedCompositeAlpha&vkCompositeAlphaPreMultipliedBitKHR != 0 {
-		compAlpha = vkCompositeAlphaPreMultipliedBitKHR
-	} else if caps.SupportedCompositeAlpha&vkCompositeAlphaOpaqueBitKHR == 0 && caps.SupportedCompositeAlpha&vkCompositeAlphaInheritBitKHR != 0 {
-		compAlpha = vkCompositeAlphaInheritBitKHR
-	}
+	compAlpha := selectCompositeAlpha(caps.SupportedCompositeAlpha, opaque)
 	s.reapPresentFences(d)
 	oldSC := s.swapchain
 	oldViews := append([]vkImageView(nil), s.views...)
