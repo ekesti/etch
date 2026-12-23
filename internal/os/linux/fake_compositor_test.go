@@ -148,8 +148,14 @@ type fakeCompositor struct {
 	selectionMIMEs  map[uint32][]string
 
 	// Per-surface / xdg / layer / region / fractional-scale state.
-	surfPendingBuf   map[uint32]uint32
-	surfXdg          map[uint32]*fakeXdgState
+	surfPendingBuf     map[uint32]uint32
+	surfCommittedBuf   map[uint32]uint32
+	surfPendingScale   map[uint32]int32
+	surfCommittedScale map[uint32]int32
+	surfHasVP          map[uint32]bool
+	vpToSurf           map[uint32]uint32
+	bufSizes           map[uint32][2]int32
+	surfXdg            map[uint32]*fakeXdgState
 	xdgByID          map[uint32]*fakeXdgState
 	toplevelToXdg    map[uint32]*fakeXdgState
 	popupToXdg       map[uint32]*fakeXdgState
@@ -916,10 +922,50 @@ func (fc *fakeCompositor) handleClientMsg(objID uint32, opcode uint16, payload [
 			delete(fc.regionRects, objID)
 		}
 
+	case core.ShmPoolInterface.Name:
+		if req.Name == "create_buffer" {
+			if fc.bufSizes == nil {
+				fc.bufSizes = map[uint32][2]int32{}
+			}
+			fc.bufSizes[args[0].(uint32)] = [2]int32{args[2].(int32), args[3].(int32)}
+		}
+
+	case core.BufferInterface.Name:
+		if req.Name == "destroy" {
+			delete(fc.bufSizes, objID)
+		}
+
+	case wp.ViewporterInterface.Name:
+		if req.Name == "get_viewport" {
+			if fc.vpToSurf == nil {
+				fc.vpToSurf = map[uint32]uint32{}
+			}
+			if fc.surfHasVP == nil {
+				fc.surfHasVP = map[uint32]bool{}
+			}
+			vpID := args[0].(uint32)
+			surfID := args[1].(uint32)
+			fc.vpToSurf[vpID] = surfID
+			fc.surfHasVP[surfID] = true
+		}
+
+	case wp.ViewportInterface.Name:
+		if req.Name == "destroy" {
+			if surfID := fc.vpToSurf[objID]; surfID != 0 {
+				delete(fc.surfHasVP, surfID)
+				delete(fc.vpToSurf, objID)
+			}
+		}
+
 	case core.SurfaceInterface.Name:
 		switch req.Name {
 		case "attach":
 			fc.surfPendingBuf[objID] = args[0].(uint32)
+		case "set_buffer_scale":
+			if fc.surfPendingScale == nil {
+				fc.surfPendingScale = map[uint32]int32{}
+			}
+			fc.surfPendingScale[objID] = args[0].(int32)
 		case "frame":
 			cbID := args[0].(uint32)
 			fc.pendingFrames[objID] = append(fc.pendingFrames[objID], cbID)
@@ -932,10 +978,45 @@ func (fc *fakeCompositor) handleClientMsg(objID uint32, opcode uint16, payload [
 				fc.surfInputNull[objID] = false
 				fc.surfInputRegions[objID] = append([]fakeRegionRect(nil), fc.regionRects[regID]...)
 			}
+		case "destroy":
+			delete(fc.surfPendingBuf, objID)
+			delete(fc.surfCommittedBuf, objID)
+			delete(fc.surfPendingScale, objID)
+			delete(fc.surfCommittedScale, objID)
+			delete(fc.surfHasVP, objID)
 		case "commit":
+			bufID, hasAttach := fc.surfPendingBuf[objID]
+			if hasAttach {
+				delete(fc.surfPendingBuf, objID)
+				if fc.surfCommittedBuf == nil {
+					fc.surfCommittedBuf = map[uint32]uint32{}
+				}
+				if bufID == 0 {
+					delete(fc.surfCommittedBuf, objID)
+				} else {
+					fc.surfCommittedBuf[objID] = bufID
+				}
+			}
+			if sc, hasScale := fc.surfPendingScale[objID]; hasScale {
+				delete(fc.surfPendingScale, objID)
+				if fc.surfCommittedScale == nil {
+					fc.surfCommittedScale = map[uint32]int32{}
+				}
+				fc.surfCommittedScale[objID] = sc
+			}
+			if !fc.surfHasVP[objID] {
+				if sc := fc.surfCommittedScale[objID]; sc > 1 {
+					if curBuf := fc.surfCommittedBuf[objID]; curBuf != 0 {
+						if sz, ok := fc.bufSizes[curBuf]; ok && (sz[0]%sc != 0 || sz[1]%sc != 0) {
+							fc.recordViolationLocked(objID, 2,
+								fmt.Sprintf("wl_surface#%d: buffer %d (%dx%d) not divisible by buffer_scale %d (invalid_size)", objID, curBuf, sz[0], sz[1], sc))
+						}
+					}
+				}
+			}
 			if xs := fc.surfXdg[objID]; xs != nil {
-				if bufID, hasAttach := fc.surfPendingBuf[objID]; hasAttach {
-					delete(fc.surfPendingBuf, objID)
+				unmappedNow := false
+				if hasAttach {
 					if bufID != 0 && !xs.acked {
 						fc.recordViolationLocked(xs.xdgSurfID, 3,
 							fmt.Sprintf("xdg_surface#%d: must ack the initial configure before attaching buffer %d", xs.xdgSurfID, bufID))
@@ -943,9 +1024,10 @@ func (fc *fakeCompositor) handleClientMsg(objID uint32, opcode uint16, payload [
 						// Wayland xdg-shell: committing a null buffer unmaps the surface and resets configure state.
 						xs.acked = false
 						xs.initialSent = false
+						unmappedNow = true
 					}
 				}
-				if fc.autoConfigure && !xs.initialSent {
+				if fc.autoConfigure && !xs.initialSent && !unmappedNow {
 					if xs.toplevelID != 0 {
 						xs.initialSent = true
 						_ = fc.sendEvent(xs.toplevelID, &wlxdg.ToplevelInterface, "configure", int32(0), int32(0), []uint32{wlxdg.ToplevelStateActivated})

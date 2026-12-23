@@ -249,7 +249,7 @@ func (w *window) reconcileTitleBarControls() {
 		if w.controls == nil {
 			return
 		}
-		if w.visible && w.configured && !w.surface.IsZero() {
+		if w.visible && w.canBareCommit() {
 			_ = w.surface.Commit()
 			w.b.flush()
 		}
@@ -313,7 +313,7 @@ func (ov *windowButtonsOverlay) reloadLayout() {
 	ov.reposition()
 	if ov.w.visible && !ov.w.fullscreen {
 		ov.render()
-		if ov.w.configured && !ov.w.surface.IsZero() {
+		if ov.w.canBareCommit() {
 			// wl_subsurface.set_position takes effect on the next parent commit.
 			_ = ov.w.surface.Commit()
 			ov.w.b.flush()
@@ -425,27 +425,43 @@ func (w *window) syncCSD() {
 	if w.closed || w.surface.IsZero() || w.xdgSurface.IsZero() || w.xdgToplevel.IsZero() {
 		return
 	}
+	csdChanged := false
 	if !w.wantsCSD() || !w.visible {
-		if w.csdBar != nil {
+		if w.csdBar != nil && w.csdBar.visible {
 			w.csdBar.setVisible(false)
+			csdChanged = true
 		}
-		_ = w.xdgSurface.SetWindowGeometry(0, 0, int32(max(w.width, 1)), int32(max(w.height, 1)))
-		return
-	}
-	if w.csdBar == nil {
-		lead, trail := resolveCSDButtons(w.b)
-		bar := &csdTitleBar{w: w, leading: lead, trailing: trail, height: csdTitleBarHeight}
-		if !bar.layer.initSubsurface(w.b, w.surface, bar) {
-			return
+	} else {
+		if w.csdBar == nil {
+			lead, trail := resolveCSDButtons(w.b)
+			bar := &csdTitleBar{w: w, leading: lead, trailing: trail, height: csdTitleBarHeight}
+			if !bar.layer.initSubsurface(w.b, w.surface, bar) {
+				return
+			}
+			w.csdBar = bar
+			csdChanged = true
 		}
-		w.csdBar = bar
+		bar := w.csdBar
+		newW := max(w.width, 1)
+		if !bar.visible || bar.width != newW {
+			csdChanged = true
+		}
+		bar.width = newW
+		bar.visible = true
+		bar.layer.setPosition(0, -bar.height)
+		bar.render()
 	}
-	bar := w.csdBar
-	bar.width = max(w.width, 1)
-	bar.visible = true
-	bar.layer.setPosition(0, -bar.height)
-	_ = w.xdgSurface.SetWindowGeometry(0, -int32(bar.height), int32(bar.width), int32(max(w.height, 1)+bar.height))
-	bar.render()
+	// Defer xdg_surface.set_window_geometry and any parent wl_surface.commit
+	// until the next buffer-attach commit whenever no buffer is mapped yet or
+	// a size/scale/opaque mismatch is pending (LINUX-01 / LINUX-13 Pt 4).
+	// When an already-mapped surface toggles CSD visibility/geometry without a
+	// pending resize or scale mismatch, apply geometry and commit the parent
+	// now so wl_subsurface.set_position and set_window_geometry take effect.
+	if w.bufferCommitted && w.canBareCommit() && (csdChanged || w.windowGeometryDirty()) {
+		w.applyWindowGeometry()
+		_ = w.surface.Commit()
+		w.b.flush()
+	}
 }
 
 func (bar *csdTitleBar) setVisible(visible bool) {

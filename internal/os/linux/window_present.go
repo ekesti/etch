@@ -191,6 +191,12 @@ func (w *window) FirstFrame() {
 	if w.visible && w.configured {
 		w.firstFrameDone = true
 		w.unmapped = false
+		if !w.bufferCommitted {
+			w.bufferCommitted = true
+			w.committedW = w.width
+			w.committedH = w.height
+			w.committedScale = w.scale
+		}
 	}
 }
 
@@ -239,13 +245,24 @@ func (w *window) RequestFrame(urgency driver.FrameUrgency) {
 	w.armFrameCallback()
 }
 
-// WillPresent arms a Wayland wl_surface.frame callback right before Vulkan's
-// vkQueuePresentKHR commits the surface so pacing attaches atomically to the
-// presented frame without an extra empty wl_surface.commit.
+// WillPresent flushes deferred buffer-coupled surface state (viewport/scale,
+// opaque region, window geometry) and arms a Wayland wl_surface.frame callback
+// right before Vulkan's vkQueuePresentKHR commits the surface so all state
+// updates attach atomically to the presented frame without an extra empty
+// wl_surface.commit.
 func (w *window) WillPresent() {
 	w.vulkanPresent = true
 	w.armedThisPresent = false
-	if w.closed || w.surface.IsZero() || !w.canDeliverFrame() || driver.PacingUncapped || !w.frameCallback.IsZero() {
+	w.pendingVulkanPresent = false
+	if w.closed || w.surface.IsZero() || !w.canDeliverFrame() {
+		return
+	}
+	w.flushSurfaceStateForPresent(0, 0)
+	w.pendingPresentW = w.width
+	w.pendingPresentH = w.height
+	w.pendingPresentS = w.scale
+	w.pendingVulkanPresent = true
+	if driver.PacingUncapped || !w.frameCallback.IsZero() {
 		return
 	}
 	cb, err := w.surface.Frame()
@@ -260,12 +277,31 @@ func (w *window) WillPresent() {
 	w.armedThisPresent = true
 }
 
-// DidPresent cancels a callback armed by WillPresent if the present failed.
+// DidPresent reconciles surface state after Vulkan's present attempt. On
+// failure it cancels any newly armed frame callback and invalidates applied
+// viewport/opaque/geometry caches so the next present re-emits them cleanly.
 func (w *window) DidPresent(committed bool) {
-	if !committed && w.armedThisPresent {
-		cancelCallback(&w.frameCallback)
+	if committed {
+		if w.pendingVulkanPresent {
+			w.bufferCommitted = true
+			w.firstFrameDone = true
+			w.unmapped = false
+			w.failedPresentPending = false
+			w.committedW = w.pendingPresentW
+			w.committedH = w.pendingPresentH
+			w.committedScale = w.pendingPresentS
+		}
+	} else {
+		if w.armedThisPresent {
+			cancelCallback(&w.frameCallback)
+		}
+		if w.pendingVulkanPresent {
+			w.failedPresentPending = true
+			w.invalidateAppliedSurfaceState()
+		}
 	}
 	w.armedThisPresent = false
+	w.pendingVulkanPresent = false
 }
 
 func (w *window) FrameNow() {
@@ -301,24 +337,12 @@ func (w *window) armFrameCallback() {
 	if !w.frameCallback.IsZero() {
 		return
 	}
-	// Vulkan-presented surfaces arm wl_surface.frame inside WillPresent() on the
-	// actual swapchain commit, so an idle wakeup renders immediately instead of
-	// waiting an extra refresh cycle on an empty commit.
-	if w.vulkanPresent {
-		w.scheduleImmediateFrame(true)
-		return
-	}
-	cb, err := w.surface.Frame()
-	if err != nil {
-		return
-	}
-	if w.frameHandler == nil {
-		w.frameHandler = w.onFrameCallbackEvent
-	}
-	w.frameCallback = cb
-	cb.SetHandler(w.frameHandler)
-	_ = w.surface.Commit()
-	w.b.flush()
+	// Both Vulkan (via WillPresent) and software SHM (via presentShm) arm
+	// wl_surface.frame atomically on the actual buffer-attach commit, so an
+	// idle wakeup schedules via frameTimer instead of issuing a bare
+	// wl_surface.commit (which would stall a refresh cycle or commit pending
+	// geometry/scale state against a stale buffer).
+	w.scheduleImmediateFrame(true)
 }
 
 func (w *window) deliverFrame(paced bool) {
@@ -404,7 +428,6 @@ func (w *window) PresentDamage(pix []byte, stride, width, height int, damage []i
 		w.shm = wlshm.NewRing(w.b.wl.Shm, shmRingSlots)
 		w.shm.SetOnRelease(w.flushPendingShm)
 	}
-	w.applyViewport()
 	err := w.presentShm(pix, stride, width, height, w.opaque, effDamage)
 	if errors.Is(err, wlshm.ErrBusy) {
 		w.pendingShm = w.pendingShm.store(pix, stride, width, height, w.opaque, effDamage, int32(w.width), int32(w.height), w.scale)
@@ -452,7 +475,6 @@ func (w *window) flushPendingShm() {
 		dmg = p.damage
 	}
 	w.clearPendingShm()
-	w.applyViewport()
 	if err := w.presentShm(p.pix, p.width*4, p.width, p.height, p.opaque, dmg); err == nil {
 		w.b.flush()
 	} else if errors.Is(err, wlshm.ErrBusy) {
@@ -516,6 +538,7 @@ func (w *window) presentShm(pix []byte, stride, width, height int, opaque bool, 
 		copyShmRects(dst, dstStride, pix, stride, rowBytes, width, copyRects[:nRects])
 	}
 
+	w.flushSurfaceStateForPresent(width, height)
 	_ = w.surface.Attach(buf.WL, 0, 0)
 	if w.surface.Version() >= 4 {
 		if len(damage) == 0 {
@@ -531,14 +554,37 @@ func (w *window) presentShm(pix []byte, stride, width, height int, opaque bool, 
 	} else {
 		_ = w.surface.Damage(0, 0, math.MaxInt32, math.MaxInt32)
 	}
+	armedFrame := false
+	if !driver.PacingUncapped && w.frameCallback.IsZero() {
+		if cb, cbErr := w.surface.Frame(); cbErr == nil {
+			if w.frameHandler == nil {
+				w.frameHandler = w.onFrameCallbackEvent
+			}
+			w.frameCallback = cb
+			cb.SetHandler(w.frameHandler)
+			armedFrame = true
+		}
+	}
 	w.shm.MarkCommitted(buf)
 	if err := w.surface.Commit(); err != nil {
 		w.shm.Cancel(buf)
 		w.shmState.reset()
+		if armedFrame {
+			cancelCallback(&w.frameCallback)
+		}
+		w.failedPresentPending = true
+		w.invalidateAppliedSurfaceState()
 		return err
 	}
 	w.unmapped = false
 	w.firstFrameDone = true
+	w.bufferCommitted = true
+	w.failedPresentPending = false
+	if !w.viewportDirty() {
+		w.committedW = w.width
+		w.committedH = w.height
+		w.committedScale = w.scale
+	}
 	w.shmState.setBufSeq(buf, curSeq)
 	return nil
 }

@@ -51,11 +51,123 @@ func (w *window) updateScale(s float64) {
 	w.scale = s
 	w.dropPendingShm()
 	w.shmState.reset()
-	w.applyViewport()
 	w.renderChrome()
 	if w.configured {
 		w.emitResize()
 	}
+}
+
+func (w *window) viewportDirty() bool {
+	if w.closed || w.surface.IsZero() {
+		return false
+	}
+	if w.viewport.IsZero() && w.surface.Version() < 3 {
+		return false
+	}
+	return !w.viewportApplied ||
+		w.appliedViewportW != int32(w.width) ||
+		w.appliedViewportH != int32(w.height) ||
+		w.appliedViewportScale != w.scale
+}
+
+func (w *window) opaqueDirty() bool {
+	if w.closed || w.surface.IsZero() {
+		return false
+	}
+	return !w.opaqueApplied ||
+		w.appliedOpaque != w.opaque ||
+		(w.opaque && (w.appliedOpaqueW != w.width || w.appliedOpaqueH != w.height))
+}
+
+func (w *window) desiredWindowGeometry() (x, y, width, height int32, ok bool) {
+	if w.closed || w.surface.IsZero() || w.xdgSurface.IsZero() || w.xdgToplevel.IsZero() {
+		return 0, 0, 0, 0, false
+	}
+	cw := int32(max(w.width, 1))
+	ch := int32(max(w.height, 1))
+	if w.wantsCSD() && w.visible && w.csdBar != nil && w.csdBar.visible {
+		bh := int32(w.csdBar.height)
+		return 0, -bh, cw, ch + bh, true
+	}
+	return 0, 0, cw, ch, true
+}
+
+func (w *window) windowGeometryDirty() bool {
+	x, y, gw, gh, ok := w.desiredWindowGeometry()
+	if !ok {
+		return false
+	}
+	return !w.geomApplied ||
+		w.appliedGeomX != x ||
+		w.appliedGeomY != y ||
+		w.appliedGeomW != gw ||
+		w.appliedGeomH != gh
+}
+
+func (w *window) applyWindowGeometry() {
+	x, y, gw, gh, ok := w.desiredWindowGeometry()
+	if !ok {
+		return
+	}
+	if w.geomApplied && w.appliedGeomX == x && w.appliedGeomY == y && w.appliedGeomW == gw && w.appliedGeomH == gh {
+		return
+	}
+	_ = w.xdgSurface.SetWindowGeometry(x, y, gw, gh)
+	w.geomApplied = true
+	w.appliedGeomX = x
+	w.appliedGeomY = y
+	w.appliedGeomW = gw
+	w.appliedGeomH = gh
+}
+
+func (w *window) invalidateAppliedSurfaceState() {
+	w.viewportApplied = false
+	w.opaqueApplied = false
+	w.geomApplied = false
+}
+
+// hasPendingGeometryOrScale reports whether a mapped surface has a pending
+// size or scale change waiting for a matching buffer-attach commit, or an
+// uncommitted failed present whose queued state must not be committed by an
+// unrelated bare wl_surface.commit.
+func (w *window) hasPendingGeometryOrScale() bool {
+	if w.failedPresentPending {
+		return true
+	}
+	if !w.bufferCommitted {
+		return false
+	}
+	if w.committedW != w.width || w.committedH != w.height || math.Abs(w.committedScale-w.scale) >= scaleEpsilon {
+		return true
+	}
+	return w.viewportDirty()
+}
+
+// canBareCommit reports whether issuing a bufferless wl_surface.commit is
+// protocol-safe right now: configured, outside unmapSync, and with no pending
+// geometry/scale/opaque mismatch awaiting a buffer-coupled commit.
+func (w *window) canBareCommit() bool {
+	return !w.closed && !w.surface.IsZero() && w.configured && w.unmapSync.IsZero() && !w.hasPendingGeometryOrScale()
+}
+
+// flushSurfaceStateForPresent emits deferred viewport/buffer_scale, opaque
+// region, and xdg window geometry right before an atomic buffer-attach commit.
+// When bufW/bufH are positive (software wl_shm present) and no wp_viewport is
+// bound, set_buffer_scale is emitted only if the buffer dimensions are evenly
+// divisible by the target integer scale so we never trigger wl_surface::invalid_size.
+func (w *window) flushSurfaceStateForPresent(bufW, bufH int) {
+	canApplyViewport := true
+	if bufW > 0 && bufH > 0 && w.viewport.IsZero() && w.surface.Version() >= 3 {
+		sc := int(max(int32(math.Round(w.scale)), 1))
+		if sc > 1 && (bufW%sc != 0 || bufH%sc != 0) {
+			canApplyViewport = false
+		}
+	}
+	if canApplyViewport {
+		w.applyViewport()
+	}
+	w.applyOpaqueRegion()
+	w.applyWindowGeometry()
 }
 
 func (w *window) applyViewport() {
@@ -223,8 +335,6 @@ func (w *window) handleLayerConfigure(serial, width, height uint32) {
 }
 
 func (w *window) finishConfigure(first, resized bool) {
-	w.applyViewport()
-	w.applyOpaqueRegion()
 	w.controls.reposition()
 	if w.visible && w.controls != nil {
 		w.controls.setVisible(!w.fullscreen)
@@ -251,11 +361,14 @@ func (w *window) SetBounds(r driver.Rect) {
 		_ = w.layerSurface.SetAnchor(layerAnchorTopLeft)
 		_ = w.layerSurface.SetMargin(int32(r.Y), 0, 0, int32(r.X))
 		w.layerX, w.layerY, w.hasLayerPos = r.X, r.Y, true
+		sizeChanging := r.Width > 0 && r.Height > 0 && (r.Width != w.width || r.Height != w.height)
 		if r.Width > 0 && r.Height > 0 {
 			_ = w.layerSurface.SetSize(uint32(r.Width), uint32(r.Height))
 		}
-		_ = w.surface.Commit()
-		w.b.flush()
+		if !sizeChanging && w.canBareCommit() {
+			_ = w.surface.Commit()
+			w.b.flush()
+		}
 	}
 	w.SetContentBounds(r)
 }
@@ -276,8 +389,6 @@ func (w *window) SetContentBounds(r driver.Rect) {
 	w.width = r.Width
 	w.height = r.Height
 	w.recordNormalSize()
-	w.applyViewport()
-	w.applyOpaqueRegion()
 	if !w.resizable && !w.xdgToplevel.IsZero() {
 		w.applySizeLimits(true)
 	}
@@ -317,7 +428,7 @@ func (w *window) applySizeLimits(commit bool) {
 	}
 	_ = w.xdgToplevel.SetMinSize(int32(minW), int32(minH))
 	_ = w.xdgToplevel.SetMaxSize(int32(maxW), int32(maxH))
-	if commit && w.configured && !w.surface.IsZero() {
+	if commit && w.canBareCommit() {
 		_ = w.surface.Commit()
 		w.b.flush()
 	}
@@ -340,7 +451,6 @@ func (w *window) SetOpaque(opaque bool) {
 		return
 	}
 	w.opaque = opaque
-	w.applyOpaqueRegion()
 }
 
 func (w *window) applyOpaqueRegion() {
@@ -403,6 +513,8 @@ func (w *window) applyInputRegion() {
 		}
 		wlsurf.SetInputRegion(w.b.wl.Compositor, w.surface, rects)
 	}
-	_ = w.surface.Commit()
-	w.b.flush()
+	if w.canBareCommit() {
+		_ = w.surface.Commit()
+		w.b.flush()
+	}
 }

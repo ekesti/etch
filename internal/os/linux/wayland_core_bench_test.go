@@ -32,6 +32,7 @@ type coreBenchTransport struct {
 	lastFrameCB uint32
 	holdBuffers bool // if true, never auto-release buffers (simulates ErrBusy)
 	wireOps     uint64
+	commits     uint64
 	flushes     uint64
 }
 
@@ -108,6 +109,7 @@ func (t *coreBenchTransport) Marshal(obj wlx.Object, opcode uint16, newIface *wl
 		case 3: // wl_surface.frame(callback)
 			t.lastFrameCB = created.ID()
 		case 6: // wl_surface.commit
+			t.commits++
 			if t.pendingBuf != 0 {
 				prev := t.activeBuf
 				t.activeBuf = t.pendingBuf
@@ -454,9 +456,16 @@ func (t *coreBenchFDTransport) DisplayFD() int { return t.fd }
 
 func BenchmarkRequestFramePacedCycle(b *testing.B) {
 	_, win, tr, _ := newCoreBenchWindow(b, 1280, 720)
+	// Warm up cached viewport/opaque/geometry state so steady-state pacing measures
+	// only wl_surface.frame + wl_callback.done + deliverFrame.
+	win.WillPresent()
+	win.DidPresent(true)
+	tr.fireFrameCallback()
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
+		win.WillPresent()
+		win.DidPresent(true)
 		win.RequestFrame(driver.FramePaced)
 		tr.fireFrameCallback()
 	}
@@ -808,24 +817,40 @@ func TestPresentNotifierWaylandPacingLifecycle(t *testing.T) {
 		}
 	}}
 
-	// 1. WillPresent arms wl_surface.frame without an extra wl_surface.commit;
-	//    DidPresent(false) cancels the newly armed callback.
-	opsBefore := tr.wireOps
+	// 1. WillPresent flushes deferred viewport/opaque/geometry state and arms
+	//    wl_surface.frame without an extra wl_surface.commit; DidPresent(false)
+	//    cancels the newly armed callback AND resets applied state so the next
+	//    present reconciles cleanly.
+	commitsBefore := tr.commits
 	win.WillPresent()
 	if !win.vulkanPresent || win.frameCallback.IsZero() {
 		t.Fatalf("WillPresent did not arm frame callback: vulkanPresent=%v cbZero=%v", win.vulkanPresent, win.frameCallback.IsZero())
 	}
-	if tr.wireOps-opsBefore != 1 {
-		t.Fatalf("WillPresent wireOps = %d, want 1 (wl_surface.frame only, no commit)", tr.wireOps-opsBefore)
+	if tr.commits != commitsBefore {
+		t.Fatalf("WillPresent emitted %d wl_surface.commit ops, want 0", tr.commits-commitsBefore)
+	}
+	if !win.viewportApplied || !win.opaqueApplied || !win.geomApplied {
+		t.Fatalf("WillPresent did not flush surface state: vp=%v opaque=%v geom=%v",
+			win.viewportApplied, win.opaqueApplied, win.geomApplied)
 	}
 	win.DidPresent(false)
 	if !win.frameCallback.IsZero() {
 		t.Fatal("DidPresent(false) did not cancel newly armed frame callback")
 	}
+	if win.viewportApplied || win.opaqueApplied || win.geomApplied || !win.failedPresentPending {
+		t.Fatalf("DidPresent(false) did not reset applied caches: vp=%v opaque=%v geom=%v failed=%v",
+			win.viewportApplied, win.opaqueApplied, win.geomApplied, win.failedPresentPending)
+	}
+	// Bare commits (such as SetInputRegion) must be suppressed while a failed present is pending.
+	commitsBefore = tr.commits
+	win.SetInputRegion([]driver.Rect{{X: 0, Y: 0, Width: 10, Height: 10}})
+	if tr.commits != commitsBefore {
+		t.Fatalf("SetInputRegion committed while failedPresentPending=true: delta=%d", tr.commits-commitsBefore)
+	}
 
 	// 2. Idle wakeup for a Vulkan-presented window uses frameTimer with Paced=true
 	//    instead of issuing an empty wl_surface.commit and waiting a full refresh.
-	opsBefore = tr.wireOps
+	opsBefore := tr.wireOps
 	win.RequestFrame(driver.FramePaced)
 	if !be.frameTimerArmed || tr.wireOps != opsBefore {
 		t.Fatalf("idle Vulkan wakeup: timerArmed=%v wireDelta=%d, want true, 0", be.frameTimerArmed, tr.wireOps-opsBefore)
@@ -835,10 +860,14 @@ func TestPresentNotifierWaylandPacingLifecycle(t *testing.T) {
 		t.Fatalf("idle Vulkan wakeup events = %+v, want 1 Paced=true SurfaceFrame", gotEvents)
 	}
 
-	// 3. Committed present keeps wl_surface.frame armed; RequestFrame while armed
-	//    emits zero wire ops and waits for compositor wl_callback.done.
+	// 3. Committed present keeps wl_surface.frame armed and reconciles applied state;
+	//    RequestFrame while armed emits zero wire ops and waits for compositor wl_callback.done.
 	win.WillPresent()
 	win.DidPresent(true)
+	if win.failedPresentPending || !win.viewportApplied || !win.opaqueApplied || !win.geomApplied {
+		t.Fatalf("DidPresent(true) state mismatch: failed=%v vp=%v opaque=%v geom=%v",
+			win.failedPresentPending, win.viewportApplied, win.opaqueApplied, win.geomApplied)
+	}
 	opsBefore = tr.wireOps
 	win.RequestFrame(driver.FramePaced)
 	if be.frameTimerArmed || tr.wireOps != opsBefore {
@@ -849,17 +878,50 @@ func TestPresentNotifierWaylandPacingLifecycle(t *testing.T) {
 		t.Fatalf("after wl_callback.done: events=%+v cbZero=%v", gotEvents, win.frameCallback.IsZero())
 	}
 
-	// 4. Falling back to software SHM clears vulkanPresent so RequestFrame(FramePaced)
-	//    returns to arming wl_surface.frame + commit directly.
+	// Steady-state WillPresent (no geometry/scale/opaque changes) emits only wl_surface.frame (1 wire op, 0 commits).
+	opsBefore = tr.wireOps
+	commitsBefore = tr.commits
+	win.WillPresent()
+	if tr.wireOps-opsBefore != 1 || tr.commits != commitsBefore {
+		t.Fatalf("steady-state WillPresent: wireDelta=%d commitDelta=%d, want 1, 0",
+			tr.wireOps-opsBefore, tr.commits-commitsBefore)
+	}
+	win.DidPresent(true)
+	tr.fireFrameCallback()
+
+	// 4. Falling back to software SHM clears vulkanPresent and mirrors Vulkan pacing:
+	//    presentShm arms wl_surface.frame atomically on commit, RequestFrame while armed
+	//    emits zero wire ops, and idle RequestFrame(FramePaced) wakes via frameTimer with
+	//    Paced=true and zero bare wl_surface.commit ops.
 	pix := make([]byte, 16*16*4)
 	win.PresentDamage(pix, 16*4, 16, 16, nil)
 	if win.vulkanPresent {
 		t.Fatal("PresentDamage did not clear vulkanPresent")
 	}
+	if win.frameCallback.IsZero() {
+		t.Fatal("PresentDamage did not arm wl_surface.frame atomically on commit")
+	}
 	opsBefore = tr.wireOps
 	win.RequestFrame(driver.FramePaced)
-	if win.frameCallback.IsZero() || tr.wireOps-opsBefore != 2 {
-		t.Fatalf("software RequestFrame(FramePaced): cbZero=%v wireDelta=%d, want false, 2 (frame+commit)", win.frameCallback.IsZero(), tr.wireOps-opsBefore)
+	if be.frameTimerArmed || tr.wireOps != opsBefore {
+		t.Fatalf("software RequestFrame while armed: timerArmed=%v wireDelta=%d, want false, 0",
+			be.frameTimerArmed, tr.wireOps-opsBefore)
+	}
+	tr.fireFrameCallback()
+	if len(gotEvents) != 3 || !gotEvents[2].Paced || !win.frameCallback.IsZero() {
+		t.Fatalf("software wl_callback.done: events=%+v cbZero=%v", gotEvents, win.frameCallback.IsZero())
+	}
+	// Idle software wakeup uses frameTimer with Paced=true and zero bare commits.
+	opsBefore = tr.wireOps
+	commitsBefore = tr.commits
+	win.RequestFrame(driver.FramePaced)
+	if !be.frameTimerArmed || tr.wireOps != opsBefore || tr.commits != commitsBefore {
+		t.Fatalf("idle software wakeup: timerArmed=%v wireDelta=%d commitDelta=%d, want true, 0, 0",
+			be.frameTimerArmed, tr.wireOps-opsBefore, tr.commits-commitsBefore)
+	}
+	be.onFrameTimerTick()
+	if len(gotEvents) != 4 || !gotEvents[3].Paced {
+		t.Fatalf("idle software wakeup events = %+v, want 4th Paced=true SurfaceFrame", gotEvents)
 	}
 }
 

@@ -346,6 +346,10 @@ func (w *window) teardownPopupRole() {
 	destroyProtocolObject(&w.xdgSurface)
 	w.configured = false
 	w.unmapped = true
+	w.bufferCommitted = false
+	w.failedPresentPending = false
+	w.pendingVulkanPresent = false
+	w.invalidateAppliedSurfaceState()
 	w.b.unmapSurface(w.surface)
 	w.armUnmapSync()
 }
@@ -488,7 +492,7 @@ func (w *window) show(activate bool) {
 	}
 	if !w.layerSurface.IsZero() {
 		w.applyLayerKeyboard(w.wantsLayerKeyboard(activate))
-		if !w.surface.IsZero() {
+		if w.canBareCommit() {
 			_ = w.surface.Commit()
 			w.b.flush()
 		}
@@ -545,8 +549,10 @@ func (w *window) completeRemap(activate, roundtrip bool) {
 			}
 		}
 	}
-	w.viewportApplied = false
-	w.opaqueApplied = false
+	w.invalidateAppliedSurfaceState()
+	w.bufferCommitted = false
+	w.failedPresentPending = false
+	w.pendingVulkanPresent = false
 	w.applyOpaqueRegion()
 	_ = w.surface.Commit()
 	if roundtrip && w.b.conn != nil {
@@ -575,12 +581,12 @@ func (w *window) Hide() {
 	w.pendingShow = false
 	w.dropPendingShm()
 	w.shmState.reset()
-	w.viewportApplied = false
-	w.opaqueApplied = false
+	w.invalidateAppliedSurfaceState()
 	w.frameImmediate = false
 	w.framePacedWake = false
 	w.frameDeferred = false
 	w.armedThisPresent = false
+	w.pendingVulkanPresent = false
 	cancelCallback(&w.frameCallback)
 
 	w.controls.setVisible(false)
@@ -599,17 +605,24 @@ func (w *window) Hide() {
 		w.configured = false
 		w.unmapped = true
 	}
-	// Detach buffer to unmap surface on Wayland; once a buffer has been mapped,
-	// both xdg-shell and wlr-layer-shell reset configured state on unmap and
-	// require a fresh commit + configure + ack_configure before remapping.
-	needSync := wasPopup || (hadRoleSurface && w.firstFrameDone)
+	// Detach buffer to unmap surface on Wayland; once a buffer has been mapped
+	// (or a failed Vulkan present left uncommitted state), both xdg-shell and
+	// wlr-layer-shell reset configured state on unmap and require a fresh
+	// commit + configure + ack_configure before remapping. If no buffer is
+	// currently committed on a toplevel/layer surface (including initial Show
+	// or post-remap Show before buffer attach), skip unmapSurface so we do not
+	// desync or wedge configured state against the compositor.
+	hadBuffer := w.bufferCommitted || w.failedPresentPending
+	w.bufferCommitted = false
+	w.failedPresentPending = false
+	needSync := wasPopup || (hadRoleSurface && hadBuffer)
 	if needSync {
 		w.configured = false
 		w.unmapped = true
-	}
-	w.b.unmapSurface(w.surface)
-	if needSync {
+		w.b.unmapSurface(w.surface)
 		w.armUnmapSync()
+	} else if !hadRoleSurface {
+		w.b.unmapSurface(w.surface)
 	}
 	w.send(driver.SurfaceEvent{Kind: driver.SurfaceHidden})
 }
@@ -710,8 +723,10 @@ func (w *window) Center() {
 	if !w.layerSurface.IsZero() && !w.closed {
 		_ = w.layerSurface.SetAnchor(0)
 		w.hasLayerPos = false
-		_ = w.surface.Commit()
-		w.b.flush()
+		if w.canBareCommit() {
+			_ = w.surface.Commit()
+			w.b.flush()
+		}
 	}
 }
 

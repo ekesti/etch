@@ -136,6 +136,20 @@ type window struct {
 	appliedOpaque        bool
 	appliedOpaqueW       int
 	appliedOpaqueH       int
+	geomApplied          bool
+	appliedGeomX         int32
+	appliedGeomY         int32
+	appliedGeomW         int32
+	appliedGeomH         int32
+	bufferCommitted      bool
+	committedW           int
+	committedH           int
+	committedScale       float64
+	pendingVulkanPresent bool
+	pendingPresentW      int
+	pendingPresentH      int
+	pendingPresentS      float64
+	failedPresentPending bool
 	refreshHz            float64
 	refreshPeriod        time.Duration
 	refreshValid         bool
@@ -350,6 +364,9 @@ func (w *window) close(notifyHandler bool) {
 	w.detachBackendRefs()
 	w.framePacedWake = false
 	w.armedThisPresent = false
+	w.pendingVulkanPresent = false
+	w.bufferCommitted = false
+	w.failedPresentPending = false
 	cancelCallback(&w.frameCallback)
 	cancelCallback(&w.unmapSync)
 

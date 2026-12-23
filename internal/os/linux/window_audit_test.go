@@ -637,9 +637,19 @@ func TestWindowAuditScalingWithoutViewportAndOldSurfaceVersion(t *testing.T) {
 		if _, _, sc := w.Size(); sc != 2.0 {
 			t.Fatalf("scale without viewport after 1.5 = %v, want integer 2.0", sc)
 		}
+		// LINUX-01: set_buffer_scale must be deferred until a matching buffer attaches.
+		if bsReqs := countReqs(fc, core.SurfaceInterface.Name, "set_buffer_scale", w.surface.ID()); len(bsReqs) != 0 {
+			t.Fatalf("set_buffer_scale emitted prematurely before buffer attach: %+v", bsReqs)
+		}
+
+		// Presenting a matching scale-2 buffer (204x160) emits set_buffer_scale(2) atomically.
+		w.Show()
+		pix := make([]byte, 204*160*4)
+		w.PresentPixels(pix, 204*4, 204, 160)
+		roundtripOrFail(t, b)
 		bsReqs := countReqs(fc, core.SurfaceInterface.Name, "set_buffer_scale", w.surface.ID())
 		if len(bsReqs) == 0 || bsReqs[len(bsReqs)-1].Args[0].(int32) != 2 {
-			t.Fatalf("expected wl_surface.set_buffer_scale(2), got %+v", bsReqs)
+			t.Fatalf("expected wl_surface.set_buffer_scale(2) with matching buffer attach, got %+v", bsReqs)
 		}
 
 		// Chrome layer without viewport must also clamp scale to integer so canvas pixels match buffer_scale.
@@ -1161,4 +1171,543 @@ func TestWindowAuditTitleBarControlsCreatedWhenPortalLayoutArrivesLate(t *testin
 	w.Close()
 	roundtripOrFail(t, b)
 	fc.assertNoViolations(t)
+}
+
+// --- LINUX-01 & LINUX-13 Pt 4: Atomic buffer-coupled commit gate & safe syncCSD ---
+
+func TestWindowAuditDeferredBufferScaleAndGeometryCommitGate(t *testing.T) {
+	t.Run("NoScaleCommitBeforeResizedBufferAttach", func(t *testing.T) {
+		fc := startFakeCompositor(t)
+		b := withFakeBackend(t, fc, nil)
+		// Force core set_buffer_scale path (no wp_viewporter), where committing
+		// set_buffer_scale(2) against an odd-sized 101x81 buffer triggers
+		// fatal wl_surface::invalid_size (error 2).
+		b.wl.Viewporter = wp.Viewporter{}
+
+		wIface, err := b.NewWindow(&driver.WindowOptions{
+			Title:     "OddScale",
+			Width:     101,
+			Height:    81,
+			Resizable: false,
+			Surface:   true,
+		}, &stateWindowHandler{shouldClose: true})
+		if err != nil {
+			t.Fatalf("NewWindow: %v", err)
+		}
+		w := wIface.(*window)
+		surfID := w.surface.ID()
+		w.Show()
+
+		// Map initial odd-sized buffer at scale 1.
+		pix1x := make([]byte, 101*81*4)
+		w.PresentPixels(pix1x, 101*4, 101, 81)
+		roundtripOrFail(t, b)
+		fc.assertNoViolations(t)
+
+		commitsBeforeScale := len(countReqs(fc, core.SurfaceInterface.Name, "commit", surfID))
+		scalesBefore := len(countReqs(fc, core.SurfaceInterface.Name, "set_buffer_scale", surfID))
+
+		// Transition to scale 2 while the 101x81 buffer is still attached on compositor.
+		w.updateScale(2.0)
+
+		// Exercise every operation that previously issued bare wl_surface.commit:
+		// none may emit set_buffer_scale(2) or commit wl_surface before a 202x162 buffer attaches.
+		w.RequestFrame(driver.FramePaced)
+		w.SetInputRegion([]driver.Rect{{X: 0, Y: 0, Width: 50, Height: 50}})
+		w.SetIgnoreMouseEvents(true)
+		w.SetIgnoreMouseEvents(false)
+		w.SetContentBounds(driver.Rect{Width: 101, Height: 81})
+		w.SetMinimumSize(driver.Size{Width: 100, Height: 80})
+		w.syncCSD()
+		roundtripOrFail(t, b)
+
+		if got := len(countReqs(fc, core.SurfaceInterface.Name, "set_buffer_scale", surfID)); got != scalesBefore {
+			t.Fatalf("set_buffer_scale emitted before resized buffer attach: before=%d after=%d", scalesBefore, got)
+		}
+		if got := len(countReqs(fc, core.SurfaceInterface.Name, "commit", surfID)); got != commitsBeforeScale {
+			t.Fatalf("bare wl_surface.commit emitted while scale change pending: before=%d after=%d", commitsBeforeScale, got)
+		}
+		fc.assertNoViolations(t)
+
+		// Even if a stale odd-sized 1x frame arrives before the 2x frame, we must
+		// NOT emit set_buffer_scale(2) against the odd buffer.
+		w.PresentPixels(pix1x, 101*4, 101, 81)
+		roundtripOrFail(t, b)
+		if got := len(countReqs(fc, core.SurfaceInterface.Name, "set_buffer_scale", surfID)); got != scalesBefore {
+			t.Fatalf("set_buffer_scale(2) emitted against odd 101x81 buffer: before=%d after=%d", scalesBefore, got)
+		}
+		fc.assertNoViolations(t)
+
+		// Presenting the matching 202x162 buffer emits set_buffer_scale(2) atomically
+		// immediately before attach + commit.
+		pix2x := make([]byte, 202*162*4)
+		w.PresentPixels(pix2x, 202*4, 202, 162)
+		roundtripOrFail(t, b)
+
+		fc.mu.Lock()
+		scaleIdx, attachIdx, commitIdx := -1, -1, -1
+		for i, r := range fc.reqs {
+			if r.Iface != core.SurfaceInterface.Name || r.ObjID != surfID {
+				continue
+			}
+			switch r.Name {
+			case "set_buffer_scale":
+				if r.Args[0].(int32) == 2 {
+					scaleIdx = i
+				}
+			case "attach":
+				if scaleIdx >= 0 && r.Args[0].(uint32) != 0 {
+					attachIdx = i
+				}
+			case "commit":
+				if attachIdx >= 0 && commitIdx < 0 {
+					commitIdx = i
+				}
+			}
+		}
+		fc.mu.Unlock()
+		if scaleIdx < 0 || attachIdx < 0 || commitIdx < 0 || !(scaleIdx < attachIdx && attachIdx < commitIdx) {
+			t.Fatalf("expected atomic set_buffer_scale(2) -> attach -> commit, got indices scale=%d attach=%d commit=%d",
+				scaleIdx, attachIdx, commitIdx)
+		}
+
+		w.Close()
+		roundtripOrFail(t, b)
+		fc.assertNoViolations(t)
+	})
+
+	t.Run("SyncCSDParentCommitSafeWithAndWithoutPendingResize", func(t *testing.T) {
+		fc := startFakeCompositor(t)
+		b := withFakeBackend(t, fc, nil)
+
+		wIface, err := b.NewWindow(&driver.WindowOptions{
+			Title:     "CSDRuntimeToggle",
+			Width:     400,
+			Height:    300,
+			Resizable: true,
+			Surface:   true,
+		}, &stateWindowHandler{shouldClose: true})
+		if err != nil {
+			t.Fatalf("NewWindow: %v", err)
+		}
+		w := wIface.(*window)
+		surfID := w.surface.ID()
+		xdgID := w.xdgSurface.ID()
+		w.Show()
+		pix := make([]byte, 400*300*4)
+		w.PresentPixels(pix, 400*4, 400, 300)
+		roundtripOrFail(t, b)
+
+		fc.mu.Lock()
+		xs := fc.surfXdg[surfID]
+		fc.mu.Unlock()
+
+		// 1. Runtime SSD -> CSD toggle with NO content resize (total height = 300 + csdTitleBarHeight):
+		//    syncCSD must apply window geometry and commit parent so subsurface position takes effect.
+		commitsBefore := len(countReqs(fc, core.SurfaceInterface.Name, "commit", surfID))
+		geomsBefore := len(countReqs(fc, wlxdg.SurfaceInterface.Name, "set_window_geometry", xdgID))
+		_ = fc.sendEvent(w.decoration.ID(), &wlxdg.ToplevelDecorationV1Interface, "configure", uint32(wlxdg.ToplevelDecorationV1ModeClientSide))
+		_ = fc.sendEvent(xs.toplevelID, &wlxdg.ToplevelInterface, "configure", int32(400), int32(300+csdTitleBarHeight), []uint32{wlxdg.ToplevelStateActivated})
+		_ = fc.sendEvent(xs.xdgSurfID, &wlxdg.SurfaceInterface, "configure", fc.nextSerial())
+		roundtripOrFail(t, b)
+		roundtripOrFail(t, b)
+
+		geomsAfter := countReqs(fc, wlxdg.SurfaceInterface.Name, "set_window_geometry", xdgID)
+		if len(geomsAfter) <= geomsBefore {
+			t.Fatalf("runtime CSD toggle without resize did not emit set_window_geometry: before=%d after=%d", geomsBefore, len(geomsAfter))
+		}
+		lastGeom := geomsAfter[len(geomsAfter)-1]
+		if lastGeom.Args[1].(int32) != -int32(csdTitleBarHeight) || lastGeom.Args[3].(int32) != int32(300+csdTitleBarHeight) {
+			t.Fatalf("CSD set_window_geometry = %+v, want y=%d h=%d", lastGeom.Args, -csdTitleBarHeight, 300+csdTitleBarHeight)
+		}
+		if got := len(countReqs(fc, core.SurfaceInterface.Name, "commit", surfID)); got <= commitsBefore {
+			t.Fatalf("runtime CSD toggle without resize did not commit parent surface: before=%d after=%d", commitsBefore, got)
+		}
+
+		// 2. Runtime CSD -> SSD toggle WITH a content resize (400x300 -> 500x350):
+		//    must NOT emit set_window_geometry or bare parent commit until resized buffer attaches.
+		commitsBefore = len(countReqs(fc, core.SurfaceInterface.Name, "commit", surfID))
+		geomsBefore = len(countReqs(fc, wlxdg.SurfaceInterface.Name, "set_window_geometry", xdgID))
+		_ = fc.sendEvent(w.decoration.ID(), &wlxdg.ToplevelDecorationV1Interface, "configure", uint32(wlxdg.ToplevelDecorationV1ModeServerSide))
+		_ = fc.sendEvent(xs.toplevelID, &wlxdg.ToplevelInterface, "configure", int32(500), int32(350), []uint32{wlxdg.ToplevelStateActivated})
+		_ = fc.sendEvent(xs.xdgSurfID, &wlxdg.SurfaceInterface, "configure", fc.nextSerial())
+		roundtripOrFail(t, b)
+		roundtripOrFail(t, b)
+
+		if got := len(countReqs(fc, wlxdg.SurfaceInterface.Name, "set_window_geometry", xdgID)); got != geomsBefore {
+			t.Fatalf("resized CSD toggle emitted set_window_geometry before buffer attach: before=%d after=%d", geomsBefore, got)
+		}
+		if got := len(countReqs(fc, core.SurfaceInterface.Name, "commit", surfID)); got != commitsBefore {
+			t.Fatalf("resized CSD toggle emitted bare parent commit before buffer attach: before=%d after=%d", commitsBefore, got)
+		}
+
+		// Presenting the resized 500x350 buffer commits geometry + buffer atomically.
+		pix2 := make([]byte, 500*350*4)
+		w.PresentPixels(pix2, 500*4, 500, 350)
+		roundtripOrFail(t, b)
+		geomsAfter = countReqs(fc, wlxdg.SurfaceInterface.Name, "set_window_geometry", xdgID)
+		if len(geomsAfter) <= geomsBefore {
+			t.Fatal("resized buffer attach did not emit deferred set_window_geometry")
+		}
+		lastGeom = geomsAfter[len(geomsAfter)-1]
+		if lastGeom.Args[1].(int32) != 0 || lastGeom.Args[2].(int32) != 500 || lastGeom.Args[3].(int32) != 350 {
+			t.Fatalf("post-resize set_window_geometry = %+v, want (0, 0, 500, 350)", lastGeom.Args)
+		}
+
+		w.Close()
+		roundtripOrFail(t, b)
+		fc.assertNoViolations(t)
+	})
+
+	t.Run("LayerSurfaceBareCommitsGuardedWhenUnconfiguredOrPendingScale", func(t *testing.T) {
+		fc := startFakeCompositor(t, func(fc *fakeCompositor) {
+			fc.autoConfigure = false
+		})
+		b := withFakeBackend(t, fc, nil)
+		b.wl.Viewporter = wp.Viewporter{}
+
+		pIface, err := b.NewWindow(&driver.WindowOptions{
+			Panel:   true,
+			Width:   101,
+			Height:  81,
+			Surface: true,
+		}, &stateWindowHandler{shouldClose: true})
+		if err != nil {
+			t.Fatalf("NewWindow panel: %v", err)
+		}
+		p := pIface.(*window)
+		surfID := p.surface.ID()
+		roundtripOrFail(t, b)
+
+		// Unconfigured layer surface: SetBounds/Center must not issue bare commits.
+		commitsUnconf := len(countReqs(fc, core.SurfaceInterface.Name, "commit", surfID))
+		p.SetBounds(driver.Rect{X: 10, Y: 20, Width: 101, Height: 81})
+		p.Center()
+		roundtripOrFail(t, b)
+		if got := len(countReqs(fc, core.SurfaceInterface.Name, "commit", surfID)); got != commitsUnconf {
+			t.Fatalf("unconfigured layer surface emitted bare commit: before=%d after=%d", commitsUnconf, got)
+		}
+
+		// Configure and present a 101x81 buffer at scale 1.
+		fc.mu.Lock()
+		lsID := fc.surfLayer[surfID]
+		fc.mu.Unlock()
+		_ = fc.sendEvent(lsID, &wlr.LayerSurfaceV1Interface, "configure", fc.nextSerial(), uint32(101), uint32(81))
+		roundtripOrFail(t, b)
+		p.Show()
+		pix1x := make([]byte, 101*81*4)
+		p.PresentPixels(pix1x, 101*4, 101, 81)
+		roundtripOrFail(t, b)
+
+		// Pure move without pending scale/size change commits cleanly.
+		commitsBeforeMove := len(countReqs(fc, core.SurfaceInterface.Name, "commit", surfID))
+		p.SetBounds(driver.Rect{X: 30, Y: 40, Width: 101, Height: 81})
+		roundtripOrFail(t, b)
+		if got := len(countReqs(fc, core.SurfaceInterface.Name, "commit", surfID)); got <= commitsBeforeMove {
+			t.Fatalf("layer surface pure move did not commit: before=%d after=%d", commitsBeforeMove, got)
+		}
+
+		// While scale 2 is pending, SetBounds/Center/Show must NOT bare-commit.
+		p.updateScale(2.0)
+		commitsPending := len(countReqs(fc, core.SurfaceInterface.Name, "commit", surfID))
+		p.SetBounds(driver.Rect{X: 50, Y: 60, Width: 101, Height: 81})
+		p.Center()
+		p.Show()
+		roundtripOrFail(t, b)
+		if got := len(countReqs(fc, core.SurfaceInterface.Name, "commit", surfID)); got != commitsPending {
+			t.Fatalf("layer surface emitted bare commit while scale change pending: before=%d after=%d", commitsPending, got)
+		}
+
+		// Resized 202x162 buffer commits scale + layer state cleanly.
+		pix2x := make([]byte, 202*162*4)
+		p.PresentPixels(pix2x, 202*4, 202, 162)
+		roundtripOrFail(t, b)
+
+		p.Close()
+		roundtripOrFail(t, b)
+		fc.assertNoViolations(t)
+	})
+
+	t.Run("SetOpaqueDefersRegionWithoutBlockingBareCommits", func(t *testing.T) {
+		fc := startFakeCompositor(t)
+		b := withFakeBackend(t, fc, nil)
+
+		wIface, err := b.NewWindow(&driver.WindowOptions{
+			Title:   "OpaqueBareCommit",
+			Width:   400,
+			Height:  300,
+			Surface: true,
+		}, &stateWindowHandler{shouldClose: true})
+		if err != nil {
+			t.Fatalf("NewWindow: %v", err)
+		}
+		w := wIface.(*window)
+		surfID := w.surface.ID()
+		w.Show()
+		pix := make([]byte, 400*300*4)
+		w.PresentPixels(pix, 400*4, 400, 300)
+		roundtripOrFail(t, b)
+
+		opaqueBefore := len(countReqs(fc, core.SurfaceInterface.Name, "set_opaque_region", surfID))
+		commitsBefore := len(countReqs(fc, core.SurfaceInterface.Name, "commit", surfID))
+
+		// SetOpaque defers set_opaque_region to the next buffer-attach commit,
+		// and must NOT block unrelated bare commits (like SetInputRegion) on an idle window.
+		w.SetOpaque(false)
+		w.SetInputRegion([]driver.Rect{{X: 4, Y: 4, Width: 100, Height: 80}})
+		roundtripOrFail(t, b)
+
+		if got := len(countReqs(fc, core.SurfaceInterface.Name, "set_opaque_region", surfID)); got != opaqueBefore {
+			t.Fatalf("SetOpaque emitted set_opaque_region before buffer attach: before=%d after=%d", opaqueBefore, got)
+		}
+		if got := len(countReqs(fc, core.SurfaceInterface.Name, "commit", surfID)); got <= commitsBefore {
+			t.Fatalf("SetOpaque stalled unrelated bare commit (SetInputRegion): before=%d after=%d", commitsBefore, got)
+		}
+
+		// Presenting the next buffer flushes the deferred set_opaque_region atomically.
+		w.PresentPixels(pix, 400*4, 400, 300)
+		roundtripOrFail(t, b)
+		if got := len(countReqs(fc, core.SurfaceInterface.Name, "set_opaque_region", surfID)); got <= opaqueBefore {
+			t.Fatalf("next buffer attach did not flush deferred set_opaque_region: before=%d after=%d", opaqueBefore, got)
+		}
+
+		w.Close()
+		roundtripOrFail(t, b)
+		fc.assertNoViolations(t)
+	})
+}
+
+// --- LINUX-13 Pt 3: Hide() before firstFrameDone must not desync xdg_surface configured state ---
+
+func TestWindowAuditHideBeforeFirstFrameDoesNotDesyncConfigure(t *testing.T) {
+	t.Run("ToplevelRapidShowHideShowBeforeFirstFrame", func(t *testing.T) {
+		fc := startFakeCompositor(t)
+		b := withFakeBackend(t, fc, nil)
+
+		wIface, err := b.NewWindow(&driver.WindowOptions{
+			Title:   "PreFirstFrameHide",
+			Width:   320,
+			Height:  240,
+			Surface: true,
+		}, &stateWindowHandler{shouldClose: true})
+		if err != nil {
+			t.Fatalf("NewWindow: %v", err)
+		}
+		w := wIface.(*window)
+		surfID := w.surface.ID()
+		roundtripOrFail(t, b)
+
+		if !w.configured || w.firstFrameDone {
+			t.Fatalf("initial state: configured=%v firstFrameDone=%v, want (true, false)", w.configured, w.firstFrameDone)
+		}
+
+		// Rapid Show -> Hide -> Show -> Hide -> Show BEFORE any buffer is ever attached.
+		w.Show()
+		w.Hide()
+		roundtripOrFail(t, b)
+		if !w.configured {
+			t.Fatal("Hide() before firstFrameDone unexpectedly cleared w.configured")
+		}
+		for _, r := range countReqs(fc, core.SurfaceInterface.Name, "attach", surfID) {
+			if r.Args[0].(uint32) == 0 {
+				t.Fatal("Hide() before firstFrameDone sent null-buffer attach(0), risking xdg_surface configure reset")
+			}
+		}
+
+		w.Show()
+		w.Hide()
+		roundtripOrFail(t, b)
+		w.Show()
+
+		// Presenting the first buffer must succeed with zero xdg_surface error 3 (unconfigured_buffer).
+		pix := make([]byte, 320*240*4)
+		w.PresentPixels(pix, 320*4, 320, 240)
+		roundtripOrFail(t, b)
+		if !w.firstFrameDone || !w.bufferCommitted {
+			t.Fatalf("after first PresentPixels: firstFrameDone=%v bufferCommitted=%v", w.firstFrameDone, w.bufferCommitted)
+		}
+		fc.assertNoViolations(t)
+
+		w.Close()
+		roundtripOrFail(t, b)
+		fc.assertNoViolations(t)
+	})
+
+	t.Run("FailedVulkanPresentBeforeFirstFrameStillUnmapsCleanly", func(t *testing.T) {
+		fc := startFakeCompositor(t)
+		b := withFakeBackend(t, fc, nil)
+
+		wIface, err := b.NewWindow(&driver.WindowOptions{
+			Title:   "FailedVkHide",
+			Width:   320,
+			Height:  240,
+			Surface: true,
+		}, &stateWindowHandler{shouldClose: true})
+		if err != nil {
+			t.Fatalf("NewWindow: %v", err)
+		}
+		w := wIface.(*window)
+		roundtripOrFail(t, b)
+
+		w.Show()
+		w.WillPresent()
+		w.DidPresent(false)
+		w.Hide()
+		roundtripOrFail(t, b)
+		if w.configured {
+			t.Fatal("Hide() after failed WillPresent did not reset w.configured")
+		}
+
+		w.Show()
+		roundtripOrFail(t, b)
+		roundtripOrFail(t, b)
+		if !w.configured {
+			t.Fatal("Show() after failed-present Hide() did not complete remap configure")
+		}
+		pix := make([]byte, 320*240*4)
+		w.PresentPixels(pix, 320*4, 320, 240)
+		roundtripOrFail(t, b)
+		if !w.bufferCommitted {
+			t.Fatal("PresentPixels after remap did not commit buffer")
+		}
+
+		w.Close()
+		roundtripOrFail(t, b)
+		fc.assertNoViolations(t)
+	})
+
+	t.Run("LayerSurfaceRapidShowHideShowBeforeFirstFrame", func(t *testing.T) {
+		fc := startFakeCompositor(t)
+		b := withFakeBackend(t, fc, nil)
+
+		pIface, err := b.NewWindow(&driver.WindowOptions{
+			Panel:   true,
+			Width:   320,
+			Height:  200,
+			Surface: true,
+		}, &stateWindowHandler{shouldClose: true})
+		if err != nil {
+			t.Fatalf("NewWindow panel: %v", err)
+		}
+		p := pIface.(*window)
+		surfID := p.surface.ID()
+		roundtripOrFail(t, b)
+
+		p.Show()
+		p.Hide()
+		roundtripOrFail(t, b)
+		if !p.configured {
+			t.Fatal("layer Hide() before firstFrameDone unexpectedly cleared p.configured")
+		}
+		for _, r := range countReqs(fc, core.SurfaceInterface.Name, "attach", surfID) {
+			if r.Args[0].(uint32) == 0 {
+				t.Fatal("layer Hide() before firstFrameDone sent null-buffer attach(0)")
+			}
+		}
+
+		p.Show()
+		pix := make([]byte, 320*200*4)
+		p.PresentPixels(pix, 320*4, 320, 200)
+		roundtripOrFail(t, b)
+		if !p.firstFrameDone || !p.bufferCommitted {
+			t.Fatalf("layer after first PresentPixels: firstFrameDone=%v bufferCommitted=%v", p.firstFrameDone, p.bufferCommitted)
+		}
+
+		p.Close()
+		roundtripOrFail(t, b)
+		fc.assertNoViolations(t)
+	})
+
+	t.Run("PostRemapHideBeforeBufferAttachDoesNotUnmapOrWedge", func(t *testing.T) {
+		fc := startFakeCompositor(t)
+		b := withFakeBackend(t, fc, nil)
+
+		wIface, err := b.NewWindow(&driver.WindowOptions{
+			Title:   "PostRemapHide",
+			Width:   320,
+			Height:  240,
+			Surface: true,
+		}, &stateWindowHandler{shouldClose: true})
+		if err != nil {
+			t.Fatalf("NewWindow: %v", err)
+		}
+		w := wIface.(*window)
+		surfID := w.surface.ID()
+		pix := make([]byte, 320*240*4)
+
+		// 1. Initial Show -> Present (firstFrameDone=true, bufferCommitted=true) -> Hide.
+		w.Show()
+		w.PresentPixels(pix, 320*4, 320, 240)
+		roundtripOrFail(t, b)
+		w.Hide()
+		roundtripOrFail(t, b)
+
+		// 2. Show completes remap configure (configured=true, bufferCommitted=false, firstFrameDone=true).
+		w.Show()
+		roundtripOrFail(t, b)
+		roundtripOrFail(t, b)
+		if !w.configured || w.bufferCommitted {
+			t.Fatalf("after remap Show: configured=%v bufferCommitted=%v, want (true, false)", w.configured, w.bufferCommitted)
+		}
+
+		// 3. Hide BEFORE attaching any new buffer must NOT emit attach(0) or clear w.configured.
+		nullAttachesBefore := 0
+		for _, r := range countReqs(fc, core.SurfaceInterface.Name, "attach", surfID) {
+			if r.Args[0].(uint32) == 0 {
+				nullAttachesBefore++
+			}
+		}
+		w.Hide()
+		roundtripOrFail(t, b)
+		if !w.configured {
+			t.Fatal("post-remap Hide() before buffer attach unexpectedly cleared w.configured")
+		}
+		nullAttachesAfter := 0
+		for _, r := range countReqs(fc, core.SurfaceInterface.Name, "attach", surfID) {
+			if r.Args[0].(uint32) == 0 {
+				nullAttachesAfter++
+			}
+		}
+		if nullAttachesAfter != nullAttachesBefore {
+			t.Fatalf("post-remap Hide() before buffer attach sent spurious attach(0): before=%d after=%d",
+				nullAttachesBefore, nullAttachesAfter)
+		}
+
+		// 4. Subsequent Show -> Present must succeed without wedging or error 3.
+		w.Show()
+		w.PresentPixels(pix, 320*4, 320, 240)
+		roundtripOrFail(t, b)
+		if !w.bufferCommitted {
+			t.Fatal("PresentPixels after post-remap Hide->Show did not commit buffer")
+		}
+
+		// 5. Hide -> Show (queued during unmapSync) -> Hide -> sync -> Show -> Present.
+		w.Hide()
+		if w.unmapSync.IsZero() {
+			t.Fatal("expected unmapSync armed after Hide() of mapped surface")
+		}
+		w.Show()
+		if !w.pendingShow {
+			t.Fatal("expected pendingShow=true during unmapSync")
+		}
+		w.Hide()
+		roundtripOrFail(t, b)
+		if w.configured || w.pendingShow {
+			t.Fatalf("after Hide during unmapSync: configured=%v pendingShow=%v, want (false, false)",
+				w.configured, w.pendingShow)
+		}
+		w.Show()
+		roundtripOrFail(t, b)
+		roundtripOrFail(t, b)
+		w.PresentPixels(pix, 320*4, 320, 240)
+		roundtripOrFail(t, b)
+		if !w.configured || !w.bufferCommitted {
+			t.Fatalf("after unmapSync cancel Show->Present: configured=%v bufferCommitted=%v",
+				w.configured, w.bufferCommitted)
+		}
+
+		w.Close()
+		roundtripOrFail(t, b)
+		fc.assertNoViolations(t)
+	})
 }
