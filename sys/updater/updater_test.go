@@ -1592,3 +1592,155 @@ func TestStateCorruptAndPersistError(t *testing.T) {
 		t.Fatal("expected checkAndRecordState to return error when saveStateLocked fails")
 	}
 }
+
+type customRoundTripper struct{ base http.RoundTripper }
+
+func (c *customRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	return c.base.RoundTrip(r)
+}
+
+func TestSYS06ConcurrentInstallSerializationAndCancel(t *testing.T) {
+	c := New(Options{CacheDir: t.TempDir()})
+	rel1, err := c.acquireInstall(context.Background())
+	if err != nil {
+		t.Fatalf("acquireInstall 1: %v", err)
+	}
+	// Second concurrent acquire with short timeout must respect ctx.Done().
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := c.acquireInstall(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded while install locked, got %v", err)
+	}
+
+	// Releasing first unblocks a waiting second acquire cleanly.
+	acquired := make(chan struct{})
+	go func() {
+		rel2, err := c.acquireInstall(context.Background())
+		if err == nil {
+			close(acquired)
+			rel2()
+		}
+	}()
+	rel1()
+	select {
+	case <-acquired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second acquireInstall did not unblock after release")
+	}
+}
+
+func TestSYS07MirrorFailoverCorruptPrefixAndCorruptTail(t *testing.T) {
+	prevWait := mirrorRetryWait
+	mirrorRetryWait = func(context.Context, time.Duration) bool { return true }
+	t.Cleanup(func() { mirrorRetryWait = prevWait })
+
+	payload := bytes.Repeat([]byte("GOODDATA"), 2048) // 16 KiB
+	sum := sha256.Sum256(payload)
+	hexSum := hex.EncodeToString(sum[:])
+
+	// Scenario A: M0 serves 8 KiB corrupt bytes and drops with EOF; M1 is healthy.
+	// Must fail over cleanly to M1 from offset 0 without ping-ponging back to M0.
+	{
+		cacheDir := t.TempDir()
+		c := New(Options{CacheDir: cacheDir})
+		dst := filepath.Join(t.TempDir(), "out-a")
+		corruptPrefix := bytes.Repeat([]byte("B"), 8192)
+		open := func(_ context.Context, u string, offset int64) (io.ReadCloser, bool, error) {
+			if u == "https://m0/a" {
+				return io.NopCloser(io.MultiReader(bytes.NewReader(corruptPrefix), errReader{io.ErrUnexpectedEOF})), false, nil
+			}
+			if offset > 0 {
+				return io.NopCloser(bytes.NewReader(payload[offset:])), true, nil
+			}
+			return io.NopCloser(bytes.NewReader(payload)), false, nil
+		}
+		if err := c.downloadMirrors(context.Background(), open, []string{"https://m0/a", "https://m1/a"}, int64(len(payload)), hexSum, "", nil, "linux-amd64", dst, nil); err != nil {
+			t.Fatalf("Scenario A (corrupt primary prefix + healthy backup) failed: %v", err)
+		}
+		got, err := os.ReadFile(dst)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("Scenario A payload mismatch: err=%v len=%d", err, len(got))
+		}
+	}
+
+	// Scenario B: M0 serves 8 KiB VALID prefix and drops once (healthy on clean retry); M1 serves corrupt data.
+	// Must NOT wrongly blame M0 on resumed checksum mismatch — must fail M1 clean and succeed on M0 clean!
+	{
+		cacheDir := t.TempDir()
+		c := New(Options{CacheDir: cacheDir})
+		dst := filepath.Join(t.TempDir(), "out-b")
+		var m0Calls atomic.Int32
+		corruptFull := bytes.Repeat([]byte("X"), len(payload))
+		open := func(_ context.Context, u string, offset int64) (io.ReadCloser, bool, error) {
+			if u == "https://m0/b" {
+				if m0Calls.Add(1) == 1 {
+					return io.NopCloser(io.MultiReader(bytes.NewReader(payload[:8192]), errReader{io.ErrUnexpectedEOF})), false, nil
+				}
+				return io.NopCloser(bytes.NewReader(payload)), false, nil
+			}
+			if offset > 0 {
+				return io.NopCloser(bytes.NewReader(corruptFull[offset:])), true, nil
+			}
+			return io.NopCloser(bytes.NewReader(corruptFull)), false, nil
+		}
+		if err := c.downloadMirrors(context.Background(), open, []string{"https://m0/b", "https://m1/b"}, int64(len(payload)), hexSum, "", nil, "linux-amd64", dst, nil); err != nil {
+			t.Fatalf("Scenario B (healthy primary prefix + corrupt backup) failed: %v", err)
+		}
+		got, err := os.ReadFile(dst)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("Scenario B payload mismatch: err=%v len=%d", err, len(got))
+		}
+	}
+}
+
+type errReader struct{ err error }
+
+func (e errReader) Read([]byte) (int, error) { return 0, e.err }
+
+func TestSYS08TakeLastInstallErrorNoSideEffectAndFallbackIsolation(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "never-created")
+	c := New(Options{CacheDir: base, Identifier: "com.example.app1"})
+	if err := c.TakeLastInstallError(); err != nil {
+		t.Fatalf("TakeLastInstallError: %v", err)
+	}
+	if _, err := os.Stat(base); !os.IsNotExist(err) {
+		t.Fatalf("TakeLastInstallError created directory %s unexpectedly", base)
+	}
+
+	c2 := New(Options{Identifier: "com.example.app2"})
+	if c.fallbackCacheDir() == c2.fallbackCacheDir() {
+		t.Fatalf("fallbackCacheDir collided across different app identifiers: %s", c.fallbackCacheDir())
+	}
+	fb := ensureSecureFallbackDir(filepath.Join(t.TempDir(), "fb"))
+	if runtime.GOOS != "windows" {
+		if info, err := os.Lstat(fb); err != nil || info.Mode().Perm() != 0o700 {
+			t.Fatalf("fallback dir perm = %v err=%v, want 0700", info.Mode().Perm(), err)
+		}
+	}
+}
+
+func TestSYS09NonStandardDefaultTransportNoPanic(t *testing.T) {
+	prev := http.DefaultTransport
+	http.DefaultTransport = &customRoundTripper{base: prev}
+	t.Cleanup(func() { http.DefaultTransport = prev })
+
+	c := New(Options{CacheDir: t.TempDir()})
+	hc := c.getHTTPClient()
+	tr, ok := hc.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		t.Fatalf("expected *http.Transport fallback, got %T", hc.Transport)
+	}
+	if tr.Proxy == nil || !tr.ForceAttemptHTTP2 || tr.ResponseHeaderTimeout != httpHeaderTimeout {
+		t.Fatalf("fallback transport missing defaults: proxy=%v h2=%v headerTimeout=%v", tr.Proxy != nil, tr.ForceAttemptHTTP2, tr.ResponseHeaderTimeout)
+	}
+}
+
+func TestSYS10WorkHasLivePIDChecksSwapperMarker(t *testing.T) {
+	work := t.TempDir()
+	// Simulate an exited app (.active has a dead PID) while .swapper has a live PID.
+	_ = os.WriteFile(filepath.Join(work, ".active"), []byte("999999999\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(work, ".swapper"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+	if !workHasLivePID(work) {
+		t.Fatal("workHasLivePID must return true when .swapper holds a live PID")
+	}
+}

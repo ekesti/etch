@@ -42,7 +42,23 @@ func (c *Client) getHTTPClient() *http.Client {
 			c.httpClient = &cloned
 			return
 		}
-		transport := http.DefaultTransport.(*http.Transport).Clone()
+		var transport *http.Transport
+		if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
+			transport = dt.Clone()
+		} else {
+			transport = &http.Transport{
+				Proxy: http.ProxyFromEnvironment,
+				DialContext: (&net.Dialer{
+					Timeout:   30 * time.Second,
+					KeepAlive: 30 * time.Second,
+				}).DialContext,
+				ForceAttemptHTTP2:     true,
+				MaxIdleConns:          100,
+				IdleConnTimeout:       90 * time.Second,
+				TLSHandshakeTimeout:   10 * time.Second,
+				ExpectContinueTimeout: 1 * time.Second,
+			}
+		}
 		transport.ResponseHeaderTimeout = httpHeaderTimeout
 		c.httpClient = &http.Client{
 			Transport:     transport,
@@ -177,7 +193,8 @@ type stalledBody struct {
 	body    io.ReadCloser
 	cancel  context.CancelFunc
 	d       time.Duration
-	last    atomic.Int64
+	start   time.Time
+	last    atomic.Int64 // monotonic elapsed nanoseconds since start
 	stalled atomic.Bool
 
 	mu    sync.Mutex
@@ -187,8 +204,8 @@ type stalledBody struct {
 
 func newStalledBody(body io.ReadCloser, cancel context.CancelFunc) *stalledBody {
 	d := httpStallTimeout
-	b := &stalledBody{body: body, cancel: cancel, d: d}
-	b.last.Store(time.Now().UnixNano())
+	b := &stalledBody{body: body, cancel: cancel, d: d, start: time.Now()}
+	b.last.Store(0)
 	b.mu.Lock()
 	b.timer = time.AfterFunc(max(d/4, 1), b.check)
 	b.mu.Unlock()
@@ -201,7 +218,7 @@ func (b *stalledBody) check() {
 	if b.done {
 		return
 	}
-	if time.Since(time.Unix(0, b.last.Load())) >= b.d {
+	if time.Since(b.start)-time.Duration(b.last.Load()) >= b.d {
 		b.stalled.Store(true)
 		b.cancel()
 		return
@@ -212,7 +229,7 @@ func (b *stalledBody) check() {
 func (b *stalledBody) Read(p []byte) (int, error) {
 	n, err := b.body.Read(p)
 	if n > 0 {
-		b.last.Store(time.Now().UnixNano())
+		b.last.Store(int64(time.Since(b.start)))
 	}
 	if err != nil && b.stalled.Load() {
 		return n, errors.New("the download stalled: the connection sent nothing")

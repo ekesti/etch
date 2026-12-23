@@ -1,11 +1,11 @@
 package updater
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -129,7 +129,8 @@ func TestSwapFilesRollback(t *testing.T) {
 	installed := map[string]string{"app.exe": "v1", "old.txt": "old", "resources/": "", "resources/icon.png": "icon", "z.dll": "v1", "data/": ""}
 	list := []string{"app.exe", "old.txt", "resources", "z.dll"}
 	target := swapTree(t, installed, list)
-	blocker := filepath.Join(target, ".z.dll.old-"+strconv.Itoa(os.Getpid()))
+	nextSeq := swapSeq.Load() + 1
+	blocker := filepath.Join(target, fmt.Sprintf(".z.dll.old-%d-%d", os.Getpid(), nextSeq))
 	if err := os.MkdirAll(filepath.Join(blocker, "x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +154,50 @@ func TestSwapFilesRollback(t *testing.T) {
 	}
 	if leftovers, _ := filepath.Glob(filepath.Join(target, ".*.old-*")); len(leftovers) > 0 {
 		t.Errorf("left behind: %q", leftovers)
+	}
+}
+
+func TestSYS06SwapFilesSecondUpdateInSameSessionWithLockedOld(t *testing.T) {
+	target := swapTree(t, map[string]string{"app.exe": "v1"}, []string{"app.exe"})
+
+	// First swap uses seq1; simulate Windows keeping the old backup locked on disk
+	// by leaving a leftover directory at the first backup name.
+	seq1 := swapSeq.Load() + 1
+	dir1 := swapTree(t, map[string]string{"app.exe": "v2"}, nil)
+	if err := swapFiles(dir1, target); err != nil {
+		t.Fatalf("first swapFiles: %v", err)
+	}
+	lockedOld := filepath.Join(target, fmt.Sprintf(".app.exe.old-%d-%d", os.Getpid(), seq1))
+	if err := os.MkdirAll(filepath.Join(lockedOld, "locked"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second swap in the same process must allocate a fresh sequence suffix and succeed!
+	dir2 := swapTree(t, map[string]string{"app.exe": "v3"}, nil)
+	if err := swapFiles(dir2, target); err != nil {
+		t.Fatalf("second swapFiles failed despite unique suffix: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(target, "app.exe"))
+	if err != nil || string(got) != "v3" {
+		t.Fatalf("app.exe = %q err=%v, want v3", string(got), err)
+	}
+	// Verify isUpdateLeftover recognizes both .old-<pid> and .old-<pid>-<seq> while protecting own PID.
+	own := os.Getpid()
+	other := own + 1
+	if isUpdateLeftover(fmt.Sprintf(".app.exe.old-%d", own), own) {
+		t.Fatal("isUpdateLeftover must not delete own PID legacy backup")
+	}
+	if isUpdateLeftover(fmt.Sprintf(".app.exe.old-%d-2", own), own) {
+		t.Fatal("isUpdateLeftover must not delete own PID sequenced backup")
+	}
+	if !isUpdateLeftover(fmt.Sprintf(".app.exe.old-%d", other), own) {
+		t.Fatal("isUpdateLeftover must match other PID legacy backup")
+	}
+	if !isUpdateLeftover(fmt.Sprintf(".app.exe.old-%d-42", other), own) {
+		t.Fatal("isUpdateLeftover must match other PID sequenced backup")
+	}
+	if isUpdateLeftover(".app.exe.old-abc-1", own) || isUpdateLeftover(".app.exe.old-1-bad", own) {
+		t.Fatal("isUpdateLeftover matched malformed suffix")
 	}
 }
 

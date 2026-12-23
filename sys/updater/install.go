@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"ekesti.dev/etch/internal/update"
@@ -270,7 +271,9 @@ func (c *Client) stageBundle(work, dir, target string) error {
 	}
 	errFile := c.lastInstallErrorPath()
 	if errFile != "" {
-		_ = os.MkdirAll(filepath.Dir(errFile), 0o755)
+		if err := os.MkdirAll(filepath.Dir(errFile), 0o755); err != nil {
+			errFile = filepath.Join(ensureSecureFallbackDir(c.fallbackCacheDir()), "last-install-error.txt")
+		}
 		_ = os.Remove(errFile)
 	}
 	bundle := filepath.Join(dir, entries[0].Name())
@@ -364,6 +367,13 @@ func (c *Client) spawnSwapper(p *stagedUpdate) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	// Record swapper PID and refresh work directory mtime so CleanLeftovers in
+	// a promptly reopened app never deletes an in-flight staged bundle mid-swap.
+	if cmd.Process != nil {
+		_ = os.WriteFile(filepath.Join(p.work, ".swapper"), []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0o600)
+	}
+	now := time.Now()
+	_ = os.Chtimes(p.work, now, now)
 	c.pendingMu.Lock()
 	c.lastSwapper = &execCmdHandle{cmd: cmd}
 	c.pendingMu.Unlock()
@@ -422,6 +432,8 @@ func setArgs(args []string) string {
 	return b.String()
 }
 
+var swapSeq atomic.Uint64
+
 func swapFiles(dir, target string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -438,7 +450,7 @@ func swapFiles(dir, target string) error {
 	if len(names) == 0 {
 		return errors.New("the update is empty")
 	}
-	suffix := ".old-" + strconv.Itoa(os.Getpid())
+	suffix := fmt.Sprintf(".old-%d-%d", os.Getpid(), swapSeq.Add(1))
 	var moved, placed [][2]string
 	undo := func() {
 		for i := len(placed) - 1; i >= 0; i-- {
@@ -571,7 +583,7 @@ func (c *Client) CleanLeftovers() {
 			}
 		}
 	}
-	parts, _ := filepath.Glob(filepath.Join(c.cacheDir(), "*.part"))
+	parts, _ := filepath.Glob(filepath.Join(c.cacheDirPath(), "*.part"))
 	for _, p := range parts {
 		if info, err := os.Stat(p); err == nil && now.Sub(info.ModTime()) > 7*24*time.Hour {
 			_ = os.Remove(p)
@@ -580,34 +592,48 @@ func (c *Client) CleanLeftovers() {
 }
 
 func workHasLivePID(workDir string) bool {
-	data, err := os.ReadFile(filepath.Join(workDir, ".active"))
-	if err != nil {
-		return false
+	for _, marker := range []string{".active", ".swapper"} {
+		data, err := os.ReadFile(filepath.Join(workDir, marker))
+		if err != nil {
+			continue
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err == nil && pidAlive(pid) {
+			return true
+		}
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
-		return false
-	}
-	return pidAlive(pid)
+	return false
 }
 
 // isUpdateLeftover reports whether name is one that swapFiles gives an entry
-// it moves aside (.<name>.old-<pid>) of a process other than pid.
+// it moves aside (.<name>.old-<pid> or .<name>.old-<pid>-<seq>) of a process
+// other than pid.
 func isUpdateLeftover(name string, pid int) bool {
 	i := strings.LastIndex(name, ".old-")
 	if i < 2 || name[0] != '.' {
 		return false
 	}
-	digits := name[i+len(".old-"):]
-	if digits == "" || len(digits) > 10 {
+	rest := name[i+len(".old-"):]
+	pidPart, seqPart, hasSeq := strings.Cut(rest, "-")
+	if !isAllASCIIDigits(pidPart, 1, 10) {
 		return false
 	}
-	for _, c := range digits {
-		if c < '0' || c > '9' {
+	if hasSeq && !isAllASCIIDigits(seqPart, 1, 20) {
+		return false
+	}
+	return pidPart != strconv.Itoa(pid)
+}
+
+func isAllASCIIDigits(s string, minLen, maxLen int) bool {
+	if len(s) < minLen || len(s) > maxLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
 			return false
 		}
 	}
-	return digits != strconv.Itoa(pid)
+	return true
 }
 
 var currentOSVersion = sync.OnceValue(func() string {

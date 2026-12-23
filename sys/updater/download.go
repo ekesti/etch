@@ -162,15 +162,19 @@ func (c *Client) downloadMirrors(
 		if err := verifyPart(); err != nil {
 			_ = os.Remove(partPath)
 			lastErr = err
+			cur := mirrorIdx % len(urls)
 			if startOffset == 0 {
-				triedClean[mirrorIdx%len(urls)] = true
+				triedClean[cur] = true
+			}
+			// If we resumed from a prior mirror's partial file, retry the current
+			// mirror cleanly from offset 0 before rotating so a corrupt primary
+			// prefix cannot ping-pong and starve healthy backup mirrors.
+			if startOffset > 0 && !triedClean[cur] && attempt+1 < maxAttempts {
+				continue
 			}
 			next := nextUntriedMirror(triedClean, mirrorIdx)
 			if attempt+1 < maxAttempts && !triedClean[next] {
 				mirrorIdx = next
-				continue
-			}
-			if startOffset > 0 && !triedClean[mirrorIdx%len(urls)] && attempt+1 < maxAttempts {
 				continue
 			}
 			return err

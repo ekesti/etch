@@ -10,6 +10,8 @@ package updater
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -160,6 +162,9 @@ type Client struct {
 	stateMu     sync.Mutex
 	stateLoaded bool
 	state       persistedState
+
+	installSemOnce sync.Once
+	installSem     chan struct{}
 
 	pendingMu   sync.Mutex
 	pending     *stagedUpdate
@@ -345,6 +350,38 @@ func (c *Client) activeSource() (Source, string) {
 	return &feedSource{client: c, feed: c.opts.Feed}, "feed:" + c.opts.Feed
 }
 
+func (c *Client) acquireInstall(ctx context.Context) (func(), error) {
+	c.installSemOnce.Do(func() {
+		c.installSem = make(chan struct{}, 1)
+	})
+	select {
+	case c.installSem <- struct{}{}:
+		return func() { <-c.installSem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *Client) fallbackCacheDir() string {
+	key := c.identifier()
+	if key == "" {
+		key = c.opts.Feed + "|" + c.Target()
+	}
+	sum := sha256.Sum256([]byte(key))
+	tag := hex.EncodeToString(sum[:6])
+	return fallbackCacheDirPath(tag)
+}
+
+func (c *Client) cacheDirPath() string {
+	if c.opts.CacheDir != "" {
+		return filepath.Join(c.opts.CacheDir, "updates")
+	}
+	if base, err := paths.Get(paths.Cache); err == nil && base != "" {
+		return filepath.Join(base, "updates")
+	}
+	return c.fallbackCacheDir()
+}
+
 func (c *Client) cacheDir() string {
 	if c.opts.CacheDir != "" {
 		dir := filepath.Join(c.opts.CacheDir, "updates")
@@ -357,20 +394,15 @@ func (c *Client) cacheDir() string {
 			return dir
 		}
 	}
-	dir := filepath.Join(os.TempDir(), "etch-updates")
-	_ = os.MkdirAll(dir, 0o755)
-	return dir
+	return ensureSecureFallbackDir(c.fallbackCacheDir())
 }
 
 func (c *Client) lastInstallErrorPath() string {
-	if c.opts.CacheDir != "" {
-		return filepath.Join(c.opts.CacheDir, "updates", "last-install-error.txt")
-	}
-	base, err := paths.Get(paths.Cache)
-	if err != nil || base == "" {
+	dir := c.cacheDirPath()
+	if dir == "" {
 		return ""
 	}
-	return filepath.Join(base, "updates", "last-install-error.txt")
+	return filepath.Join(dir, "last-install-error.txt")
 }
 
 // Enabled reports whether this client can currently self-update.
@@ -381,20 +413,27 @@ func (c *Client) Enabled() bool {
 // TakeLastInstallError returns and clears any error recorded by the post-exit
 // bundle swap helper (macOS) from a previous launch attempt.
 func (c *Client) TakeLastInstallError() error {
-	p := c.lastInstallErrorPath()
-	if p == "" {
-		return nil
+	candidates := []string{c.lastInstallErrorPath()}
+	if c.opts.CacheDir == "" {
+		fb := filepath.Join(c.fallbackCacheDir(), "last-install-error.txt")
+		if fb != candidates[0] {
+			candidates = append(candidates, fb)
+		}
 	}
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return nil
+	for _, p := range candidates {
+		if p == "" {
+			continue
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		_ = os.Remove(p)
+		if msg := strings.TrimSpace(string(data)); msg != "" {
+			return errors.New(msg)
+		}
 	}
-	_ = os.Remove(p)
-	msg := strings.TrimSpace(string(data))
-	if msg == "" {
-		return nil
-	}
-	return errors.New(msg)
+	return nil
 }
 
 // Update is a verified newer version returned by Client.Check.
@@ -545,6 +584,11 @@ func (up *Update) Install(ctx context.Context, progress func(downloaded, total i
 		return ErrManualUpdateRequired
 	}
 	c := up.client
+	release, err := c.acquireInstall(ctx)
+	if err != nil {
+		return fmt.Errorf("updater: installing update: %w", err)
+	}
+	defer release()
 	target, err := c.installTarget()
 	if err != nil {
 		return err

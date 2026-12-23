@@ -168,3 +168,79 @@ func FuzzDecodeVCDIFF(f *testing.F) {
 		}
 	})
 }
+
+func TestPROBE16VCDIFFOverflowFreeLengthAndZeroAllocEncode(t *testing.T) {
+	// 1. Concrete uint64 wraparound witness:
+	// hdrBytes=21 + dLenU=(2^63-1) + iLenU=(2^63-1) + aLenU=13 = 2^64 + 32 ≡ 32 == deltaLen.
+	// Must return errDamagedPatch cleanly without slice-bounds panic.
+	var winBody bytes.Buffer
+	winBody.WriteByte(0)                           // tgtLen = 0 (1B)
+	winBody.WriteByte(0)                           // deltaInd = 0 (1B)
+	winBody.Write(appendVCDInt(nil, (1<<63)-1))    // dLenU = 2^63-1 (9B)
+	winBody.Write(appendVCDInt(nil, (1<<63)-1))    // iLenU = 2^63-1 (9B)
+	winBody.Write(appendVCDInt(nil, 13))           // aLenU = 13 (1B) -> hdrBytes = 21
+	winBody.Write(make([]byte, 11))                // pad total deltaLen to 32
+	if winBody.Len() != 32 {
+		t.Fatalf("unexpected witness body len = %d", winBody.Len())
+	}
+	var patch bytes.Buffer
+	patch.Write(vcdiffMagic[:])
+	patch.WriteByte(0)                                      // hdrInd
+	patch.WriteByte(0)                                      // winInd = 0
+	patch.Write(appendVCDInt(nil, uint64(winBody.Len())))   // deltaLen = 32
+	patch.Write(winBody.Bytes())
+
+	var out bytes.Buffer
+	if err := DecodeVCDIFF(&out, 0, bytes.NewReader(nil), 0, bytes.NewReader(patch.Bytes())); err == nil {
+		t.Fatal("expected error for uint64-wraparound crafted VCDIFF window")
+	}
+
+	// 2. Multi-window RFC 3284 VCD_TARGET window still works when subsequent windows remain.
+	var multi bytes.Buffer
+	multi.Write(vcdiffMagic[:])
+	multi.WriteByte(0)
+	// Window 1: ADD "abcd" (4 bytes), no source.
+	var w1 bytes.Buffer
+	w1.Write(appendVCDInt(nil, 4)) // tgtLen
+	w1.WriteByte(0)                // deltaInd
+	w1.Write(appendVCDInt(nil, 4)) // dataLen
+	w1.Write(appendVCDInt(nil, 1)) // instLen
+	w1.Write(appendVCDInt(nil, 0)) // addrLen
+	w1.WriteString("abcd")
+	w1.WriteByte(vcdSingleADD[4])
+	multi.WriteByte(0) // winInd = 0
+	multi.Write(appendVCDInt(nil, uint64(w1.Len())))
+	multi.Write(w1.Bytes())
+	// Window 2: VCD_TARGET copying "abcd" from targetHist[0:4].
+	var w2 bytes.Buffer
+	w2.Write(appendVCDInt(nil, 4)) // tgtLen
+	w2.WriteByte(0)                // deltaInd
+	w2.Write(appendVCDInt(nil, 0)) // dataLen
+	w2.Write(appendVCDInt(nil, 1)) // instLen
+	w2.Write(appendVCDInt(nil, 1)) // addrLen
+	w2.WriteByte(vcdSingleCOPY[0][4])
+	w2.Write(appendVCDInt(nil, 0))
+	multi.WriteByte(vcdTarget)
+	multi.Write(appendVCDInt(nil, 4)) // srcSegLen
+	multi.Write(appendVCDInt(nil, 0)) // srcSegPos
+	multi.Write(appendVCDInt(nil, uint64(w2.Len())))
+	multi.Write(w2.Bytes())
+
+	out.Reset()
+	if err := DecodeVCDIFF(&out, 8, bytes.NewReader(nil), 0, bytes.NewReader(multi.Bytes())); err != nil {
+		t.Fatalf("multi-window VCD_TARGET decode failed: %v", err)
+	}
+	if out.String() != "abcdabcd" {
+		t.Fatalf("multi-window VCD_TARGET output = %q, want abcdabcd", out.String())
+	}
+
+	// 3. vcdAddrCache.encode must perform 0 heap allocations.
+	var cache vcdAddrCache
+	cache.reset()
+	allocs := testing.AllocsPerRun(1000, func() {
+		_, _, _ = cache.encode(12345, 54321)
+	})
+	if allocs != 0 {
+		t.Fatalf("vcdAddrCache.encode allocs/op = %.1f, want 0", allocs)
+	}
+}

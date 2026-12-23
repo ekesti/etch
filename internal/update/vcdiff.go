@@ -117,31 +117,34 @@ func (c *vcdAddrCache) update(addr int64) {
 	c.same[addr%(vcdSameSize*256)] = addr
 }
 
-func (c *vcdAddrCache) encode(addr, here int64) (mode uint8, raw []byte) {
-	var buf [10]byte
+func (c *vcdAddrCache) encode(addr, here int64) (mode uint8, bestBuf [10]byte, bestLen int) {
+	var tmp [10]byte
 	bestMode := uint8(0)
-	best := appendVCDInt(buf[:0], uint64(addr))
+	bestLen = len(appendVCDInt(bestBuf[:0], uint64(addr)))
 
 	if d := here - addr; d >= 0 {
-		cand := appendVCDInt(nil, uint64(d))
-		if len(cand) < len(best) {
-			bestMode, best = 1, cand
+		cand := appendVCDInt(tmp[:0], uint64(d))
+		if len(cand) < bestLen {
+			bestMode = 1
+			bestLen = copy(bestBuf[:], cand)
 		}
 	}
 	for m := range vcdNearSize {
 		if d := addr - c.near[m]; d >= 0 {
-			cand := appendVCDInt(nil, uint64(d))
-			if len(cand) < len(best) {
-				bestMode, best = uint8(2+m), cand
+			cand := appendVCDInt(tmp[:0], uint64(d))
+			if len(cand) < bestLen {
+				bestMode = uint8(2 + m)
+				bestLen = copy(bestBuf[:], cand)
 			}
 		}
 	}
 	if slot := addr % (vcdSameSize * 256); c.same[slot] == addr {
 		bestMode = uint8(6 + slot/256)
-		best = []byte{byte(slot % 256)}
+		bestBuf[0] = byte(slot % 256)
+		bestLen = 1
 	}
 	c.update(addr)
-	return bestMode, best
+	return bestMode, bestBuf, bestLen
 }
 
 func (c *vcdAddrCache) decode(mode uint8, here int64, r *bytes.Reader) (int64, error) {
@@ -397,7 +400,8 @@ func writeVCDWindow(out *bytes.Buffer, src []byte, srcOff int, target []byte, id
 		// Attempt (ADD 1..4, COPY 4..6 mode 0..5) or (ADD 1..4, COPY 4 mode 6..8) pair.
 		if cur.op == vcdADD && cur.size <= 4 && i+1 < len(insts) && insts[i+1].op == vcdCOPY {
 			nxt := insts[i+1]
-			mode, rawAddr := cache.encode(nxt.addr, nxt.here)
+			mode, addrBuf, addrLen := cache.encode(nxt.addr, nxt.here)
+			rawAddr := addrBuf[:addrLen]
 			if (mode <= 5 && nxt.size >= 4 && nxt.size <= 6) || (mode >= 6 && nxt.size == 4) {
 				instSec.WriteByte(vcdPairADDCOPY[mode][cur.size][nxt.size])
 				addrSec.Write(rawAddr)
@@ -416,8 +420,8 @@ func writeVCDWindow(out *bytes.Buffer, src []byte, srcOff int, target []byte, id
 			instSec.WriteByte(0)
 			instSec.Write(appendVCDInt(iBuf[:0], uint64(cur.size)))
 		case vcdCOPY:
-			mode, rawAddr := cache.encode(cur.addr, cur.here)
-			emitCOPY(&instSec, &addrSec, &iBuf, cur.size, mode, rawAddr)
+			mode, addrBuf, addrLen := cache.encode(cur.addr, cur.here)
+			emitCOPY(&instSec, &addrSec, &iBuf, cur.size, mode, addrBuf[:addrLen])
 		}
 	}
 
@@ -507,6 +511,7 @@ func decodeRawVCDIFF(w io.Writer, size int64, old io.ReaderAt, oldSize int64, sr
 	var cache vcdAddrCache
 	var written int64
 	var targetHist []byte
+	var uBuf []byte
 
 	for {
 		winInd, err := r.ReadByte()
@@ -580,7 +585,20 @@ func decodeRawVCDIFF(w io.Writer, size int64, old io.ReaderAt, oldSize int64, sr
 		if winInd&vcdAdler32 != 0 {
 			adlerBytes = 4
 		}
-		if hdrBytes+dLenU+iLenU+aLenU+adlerBytes != deltaLen {
+		// Overflow-free section length check (prevents uint64 wraparound panic on crafted patches).
+		if hdrBytes > deltaLen || adlerBytes > deltaLen-hdrBytes {
+			return errDamagedPatch
+		}
+		rem := deltaLen - hdrBytes - adlerBytes
+		if dLenU > rem {
+			return errDamagedPatch
+		}
+		rem -= dLenU
+		if iLenU > rem {
+			return errDamagedPatch
+		}
+		rem -= iLenU
+		if aLenU != rem {
 			return errDamagedPatch
 		}
 		off := int(hdrBytes)
@@ -598,7 +616,12 @@ func decodeRawVCDIFF(w io.Writer, size int64, old io.ReaderAt, oldSize int64, sr
 		}
 
 		// Window working buffer: [sourceSeg | decodedTargetWindow] for O(1) self/source COPY.
-		uBuf := make([]byte, int(srcSegLen)+tgtLen)
+		need := int(srcSegLen) + tgtLen
+		if cap(uBuf) < need {
+			uBuf = make([]byte, need)
+		} else {
+			uBuf = uBuf[:need]
+		}
 		if srcSegLen > 0 {
 			switch srcKind {
 			case vcdSource:
@@ -691,8 +714,8 @@ func decodeRawVCDIFF(w io.Writer, size int64, old io.ReaderAt, oldSize int64, sr
 			return err
 		}
 		written += int64(tgtLen)
-		// Keep previous target bytes only if file fits within VCD_TARGET window limit.
-		if int64(len(targetHist))+int64(len(winTarget)) <= vcdMaxWholeSrc {
+		// Keep previous target bytes only when subsequent windows remain (RFC 3284 VCD_TARGET).
+		if written < size && int64(len(targetHist))+int64(len(winTarget)) <= vcdMaxWholeSrc {
 			targetHist = append(targetHist, winTarget...)
 		}
 	}
