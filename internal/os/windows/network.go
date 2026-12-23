@@ -4,6 +4,7 @@ package windows
 
 import (
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 
@@ -16,6 +17,7 @@ var iphlpapi = systemDLL("iphlpapi.dll")
 var (
 	procGetNetworkConnectivityHint          = iphlpapi.NewProc("GetNetworkConnectivityHint")
 	procNotifyNetworkConnectivityHintChange = iphlpapi.NewProc("NotifyNetworkConnectivityHintChange")
+	procCancelMibChangeNotify2              = iphlpapi.NewProc("CancelMibChangeNotify2")
 )
 
 // NL_NETWORK_CONNECTIVITY_LEVEL_HINT and NL_NETWORK_CONNECTIVITY_COST_HINT.
@@ -77,8 +79,10 @@ func networkStatus(h nlNetworkConnectivityHint) driver.NetworkStatus {
 }
 
 var (
-	networkWatchOnce sync.Once
-	networkHandle    uintptr
+	networkMu      sync.Mutex
+	networkHandle  uintptr
+	networkCB      uintptr
+	networkBackend atomic.Pointer[Backend]
 )
 
 // Watch asks to be told when the connectivity hint changes. The core calls
@@ -87,15 +91,38 @@ func (n network) Watch() {
 	if !has(procNotifyNetworkConnectivityHintChange) {
 		return
 	}
-	networkWatchOnce.Do(func() {
+	networkMu.Lock()
+	defer networkMu.Unlock()
+	networkBackend.Store(n.b)
+	if networkHandle != 0 {
+		return
+	}
+	if networkCB == 0 {
 		// The callback runs on a thread of the system's, so it only posts to
 		// the application window, and the main thread reads the hint again.
 		// Its second parameter is the hint by value, which amd64 passes as a
 		// pointer and arm64 in two registers, so it is not read.
-		cb := syscall.NewCallback(func(ctx, hint uintptr) uintptr {
-			postMessage(n.b.appHwnd, wmAppNetwork, 0, 0)
+		networkCB = syscall.NewCallback(func(ctx, hint uintptr) uintptr {
+			if b := networkBackend.Load(); b != nil {
+				if hwnd := b.appHwnd.Load(); hwnd != 0 {
+					postMessage(hwnd, wmAppNetwork, 0, 0)
+				}
+			}
 			return 0
 		})
-		procNotifyNetworkConnectivityHintChange.Call(cb, 0, 0, uintptr(unsafe.Pointer(&networkHandle)))
-	})
+	}
+	procNotifyNetworkConnectivityHintChange.Call(networkCB, 0, 0, uintptr(unsafe.Pointer(&networkHandle)))
+}
+
+// cancelNetworkWatch unregisters the NCSI threadpool callback and waits for
+// any in-flight callback to finish before Exiting destroys the app window.
+func cancelNetworkWatch() {
+	networkBackend.Store(nil)
+	networkMu.Lock()
+	h := networkHandle
+	networkHandle = 0
+	networkMu.Unlock()
+	if h != 0 && has(procCancelMibChangeNotify2) {
+		procCancelMibChangeNotify2.Call(h)
+	}
 }

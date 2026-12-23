@@ -729,3 +729,170 @@ func TestUIACOMCallbackUpper32BitGarbage(t *testing.T) {
 		t.Fatalf("MoveEndpointByRange(hiGarbage|0, hiGarbage|1) = hr=%#x start=%d end=%d, want collapsed", hr, r.start, r.end)
 	}
 }
+
+// TestUIATextProviderAndRangeRenewLease verifies WIN-07: pull-based AT clients
+// querying ITextProvider or ITextRangeProvider renew the 5s access lease.
+func TestUIATextProviderAndRangeRenewLease(t *testing.T) {
+	uiaOnce.Do(initUIA)
+	savedListening := listening
+	listening = func() bool { return false }
+	t.Cleanup(func() { listening = savedListening })
+
+	now := time.Unix(1_700_000_000, 0)
+	s := &surface{
+		w:         &window{h: &sentEvents{}},
+		accessNow: func() time.Time { return now },
+	}
+	_ = s.accessRoot()
+	s.UpdateAccessibility(&driver.AccessTree{
+		Nodes: []driver.AccessNode{
+			{ID: 1, Parent: -1, Role: driver.RoleTextField, Value: "hello world"},
+		},
+	})
+	el := s.access.nodes[1]
+	if el == nil {
+		t.Fatal("missing text field element")
+	}
+
+	// Advance close to TTL and call ITextProvider::get_DocumentRange (vtable slot 7).
+	now = now.Add(accessLeaseTTL - time.Second)
+	var docRange uintptr
+	if hr := comCall(el.ptr(ifaceText), 7, uintptr(unsafe.Pointer(&docRange))); hr != sOK || docRange == 0 {
+		t.Fatalf("ITextProvider::get_DocumentRange = hr=%#x ptr=%#x", hr, docRange)
+	}
+	defer release(docRange)
+	if !s.lastQueryTime().Equal(now) {
+		t.Fatalf("ITextProvider did not renew lease: got %v, want %v", s.lastQueryTime(), now)
+	}
+
+	// Advance past original deadline; ITextRangeProvider::GetText (slot 12) must renew lease.
+	now = now.Add(accessLeaseTTL - time.Second)
+	var bstrPtr uintptr
+	if hr := comCall(docRange, 12, ^uintptr(0), uintptr(unsafe.Pointer(&bstrPtr))); hr != sOK {
+		t.Fatalf("ITextRangeProvider::GetText = hr=%#x", hr)
+	}
+	if bstrPtr != 0 {
+		procSysFreeString.Call(bstrPtr)
+	}
+	if !s.lastQueryTime().Equal(now) {
+		t.Fatalf("ITextRangeProvider did not renew lease: got %v, want %v", s.lastQueryTime(), now)
+	}
+	if s.maybeRetireAccess() {
+		t.Fatal("access tree retired despite active text range query")
+	}
+}
+
+// TestUIAAccessRootRefPinnedAcrossDestroyOnAccessibilityOn verifies WIN-07:
+// accessRootRef pins root across a re-entrant AccessibilityOn callback that
+// destroys the surface, and getObject refuses to hand a dead root to UIA.
+func TestUIAAccessRootRefPinnedAcrossDestroyOnAccessibilityOn(t *testing.T) {
+	uiaOnce.Do(initUIA)
+	var s *surface
+	h := &destroyOnAccessHandler{
+		onAccess: func() {
+			s.w.closed = true
+			s.destroyAccess()
+		},
+	}
+	s = &surface{w: &window{h: h}}
+
+	root, releaseRoot := s.accessRootRef()
+	if root == nil || releaseRoot == nil {
+		t.Fatal("expected pinned root from accessRootRef")
+	}
+	if !root.dead.Load() {
+		t.Fatal("expected root to be marked dead after destroyAccess")
+	}
+	uiaElementsMu.Lock()
+	pinned := uiaElements[root]
+	uiaElementsMu.Unlock()
+	if !pinned || root.refs.Load() != 1 {
+		t.Fatalf("root not pinned across destroyAccess: inMap=%v refs=%d", pinned, root.refs.Load())
+	}
+	releaseRoot()
+	uiaElementsMu.Lock()
+	stillPinned := uiaElements[root]
+	uiaElementsMu.Unlock()
+	if stillPinned || root.refs.Load() != 0 {
+		t.Fatalf("root leaked after releaseRoot: inMap=%v refs=%d", stillPinned, root.refs.Load())
+	}
+
+	// getObject must bail out cleanly without calling UiaReturnRawElementProvider.
+	s2 := &surface{w: &window{}}
+	s2.w.h = &destroyOnAccessHandler{
+		onAccess: func() {
+			s2.w.closed = true
+			s2.destroyAccess()
+		},
+	}
+	rootObjID := int32(uiaRootObjectID)
+	if r, ok := s2.getObject(0, uintptr(uint32(rootObjID))); r != 0 || ok {
+		t.Fatalf("getObject after re-entrant destroy = (%#x, %v), want (0, false)", r, ok)
+	}
+}
+
+type destroyOnAccessHandler struct {
+	driver.WindowHandler
+	onAccess func()
+}
+
+func (h *destroyOnAccessHandler) SurfaceEvent(ev driver.SurfaceEvent) driver.EventOutcome {
+	if ev.Kind == driver.AccessibilityOn && h.onAccess != nil {
+		h.onAccess()
+	}
+	return driver.OutcomeIgnored
+}
+
+// TestUIAAccessRetireTimerGenIgnoresStaleCallback verifies WIN-07: a queued
+// timer callback from an older generation does not clear a newer accessTimer.
+func TestUIAAccessRetireTimerGenIgnoresStaleCallback(t *testing.T) {
+	var mu sync.Mutex
+	var posted []func()
+	b := New()
+	b.h = &postCaptureAppHandler{onPost: func(fn func()) {
+		mu.Lock()
+		posted = append(posted, fn)
+		mu.Unlock()
+	}}
+	s := &surface{
+		w:        &window{b: b, h: &sentEvents{}},
+		accessOn: true,
+		accessNow: func() time.Time {
+			return time.Unix(1_700_000_000, 0)
+		},
+	}
+	s.touchAccess()
+	s.scheduleAccessRetire(time.Millisecond)
+	firstGen := s.accessTimerGen
+	// Replace timer before first callback executes on the main thread.
+	s.scheduleAccessRetire(time.Hour)
+	newerTimer := s.accessTimer
+	if s.accessTimerGen == firstGen || newerTimer == nil {
+		t.Fatalf("expected new timer generation, got gen=%d timer=%v", s.accessTimerGen, newerTimer)
+	}
+	defer s.stopAccessTimer()
+
+	// Wait briefly for the 1ms timer to post, then drain any stale callbacks.
+	time.Sleep(15 * time.Millisecond)
+	mu.Lock()
+	cbs := append([]func(){}, posted...)
+	mu.Unlock()
+	for _, fn := range cbs {
+		fn()
+	}
+	if s.accessTimer != newerTimer {
+		t.Fatal("stale retire timer callback overwrote newer s.accessTimer")
+	}
+}
+
+type postCaptureAppHandler struct {
+	driver.AppHandler
+	onPost func(func())
+}
+
+func (h *postCaptureAppHandler) Post(fn func()) bool {
+	if h.onPost != nil {
+		h.onPost(fn)
+	}
+	return true
+}

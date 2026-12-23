@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"errors"
 	"log"
 	"math"
 	"slices"
@@ -256,6 +257,10 @@ func (o *winOverlayHost) freeDeviceResources() {
 		o.target = 0
 	}
 	o.dev = nil
+	if o.hwnd != 0 && o.shown {
+		procSetWindowPos.Call(o.hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpHideWindow)
+	}
+	o.shown = false
 }
 
 func (o *winOverlayHost) destroy() {
@@ -353,14 +358,23 @@ func (s *surface) SyncOverlays(layers []driver.OverlayLayer) bool {
 		o.freeDeviceResources()
 		if hr := comCall(dev.dcomp, dcompDevCreateTargetForHwnd, o.hwnd, 1, uintptr(unsafe.Pointer(&o.target))); failed(hr) {
 			o.freeDeviceResources()
+			if dev.lost() {
+				s.w.b.loseComposition(hresultError("IDCompositionDevice::CreateTargetForHwnd", hr))
+			}
 			return false
 		}
 		if hr := comCall(dev.dcomp, dcompDevCreateVisual, uintptr(unsafe.Pointer(&o.root))); failed(hr) {
 			o.freeDeviceResources()
+			if dev.lost() {
+				s.w.b.loseComposition(hresultError("IDCompositionDevice::CreateVisual", hr))
+			}
 			return false
 		}
 		if hr := comCall(o.target, dcompTargetSetRoot, o.root); failed(hr) {
 			o.freeDeviceResources()
+			if dev.lost() {
+				s.w.b.loseComposition(hresultError("IDCompositionTarget::SetRoot", hr))
+			}
 			return false
 		}
 		o.dev = dev
@@ -432,6 +446,9 @@ func (s *surface) SyncOverlays(layers []driver.OverlayLayer) bool {
 			releaseUncommittedNew()
 			o.clearItems()
 			o.syncGeometry(s.hwnd, false)
+			if dev.lost() {
+				s.w.b.loseComposition(errors.New("etch: DirectComposition overlay build failed (device lost)"))
+			}
 			return false
 		}
 		newItems = append(newItems, it)
@@ -500,6 +517,9 @@ func (s *surface) SyncOverlays(layers []driver.OverlayLayer) bool {
 			o.items = o.items[:0]
 			o.lastScale = 0
 			o.syncGeometry(s.hwnd, false)
+			if dev.lost() {
+				s.w.b.loseComposition(hresultError("IDCompositionVisual::AddVisual", hr))
+			}
 			return false
 		}
 	}
@@ -510,6 +530,7 @@ func (s *surface) SyncOverlays(layers []driver.OverlayLayer) bool {
 		retireDiscarded(true)
 		o.items = o.items[:0]
 		o.lastScale = 0
+		o.syncGeometry(s.hwnd, false)
 		if dev.lost() {
 			s.w.b.loseComposition(hresultError("IDCompositionDevice::Commit", hr))
 		}
@@ -562,6 +583,9 @@ func (o *winOverlayHost) buildItemWithSurface(dev *composition, ol driver.Overla
 		}
 		var sc1 uintptr
 		if hr := comCall(dev.factory, dxgiFactory2CreateSwapChainForComposition, dev.core.CommandQueue(), uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&sc1))); failed(hr) || sc1 == 0 {
+			if isDXGIDeviceLost(hr) {
+				dev.invalid = true
+			}
 			return failBuild()
 		}
 		sc3 := queryInterface(sc1, &iidIDXGISwapChain3)
@@ -732,8 +756,12 @@ func (o *winOverlayHost) buildItemWithSurface(dev *composition, ol driver.Overla
 		xforms[nXforms] = it.rot
 		nXforms++
 	}
-	if hasTranslate {
+	if hasTranslate || ol.TranslateX != 0 || ol.TranslateY != 0 {
 		if hr := comCall(dev.dcomp, dcompDevCreateTranslateTransform, uintptr(unsafe.Pointer(&it.tx))); failed(hr) {
+			return failBuild()
+		}
+		if failed(dcompTranslateSetXFloat(it.tx, ol.TranslateX*float32(scale))) ||
+			failed(dcompTranslateSetYFloat(it.tx, ol.TranslateY*float32(scale))) {
 			return failBuild()
 		}
 		if animTX.Duration > 0 {
@@ -1064,6 +1092,9 @@ func uploadOverlaySurface(dev *composition, surf uintptr, scratch *[]uint32, w, 
 	idx := comCall(surf, dxgiSwapChain3GetCurrentBackBufferIndex)
 	var tex uintptr
 	if hr := comCall(surf, dxgiSwapChainGetBuffer, idx, uintptr(unsafe.Pointer(&iidID3D12Resource)), uintptr(unsafe.Pointer(&tex))); failed(hr) || tex == 0 {
+		if isDXGIDeviceLost(hr) {
+			dev.invalid = true
+		}
 		return false
 	}
 	pixBytes := unsafe.Slice((*byte)(unsafe.Pointer(&px[0])), len(px)*4)
@@ -1072,7 +1103,13 @@ func uploadOverlaySurface(dev *composition, surf uintptr, scratch *[]uint32, w, 
 	if err != nil {
 		return false
 	}
-	return !failed(comCall(surf, dxgiSwapChainPresent, 0, 0))
+	if hr := comCall(surf, dxgiSwapChainPresent, 0, 0); failed(hr) {
+		if isDXGIDeviceLost(hr) {
+			dev.invalid = true
+		}
+		return false
+	}
+	return true
 }
 
 func maxFloat32DComp(a, b float32) float32 {

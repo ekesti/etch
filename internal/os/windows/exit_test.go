@@ -24,7 +24,8 @@ func TestExitingDestroysWindows(t *testing.T) {
 		t.Fatal("cannot create the windows")
 	}
 	defer procDestroyWindow.Call(other)
-	b := &Backend{appHwnd: app}
+	b := &Backend{}
+	b.appHwnd.Store(app)
 	b.Exiting()
 	for _, w := range []struct {
 		name string
@@ -37,7 +38,7 @@ func TestExitingDestroysWindows(t *testing.T) {
 	if r, _, _ := procIsWindow.Call(other); r == 0 {
 		t.Error("a window of another class was destroyed")
 	}
-	if b.appHwnd != 0 {
+	if b.appHwnd.Load() != 0 {
 		t.Error("appHwnd is still set")
 	}
 	b.Exiting() // once only

@@ -428,7 +428,7 @@ func (c *captionBar) paint() {
 		enabledMask: enabledMask,
 		valid:       true,
 	}
-	if c.painted == key && (c.comp == nil || len(c.comp.last) > 0) {
+	if c.painted == key && (c.comp == nil || (c.comp.swapChain != 0 && len(c.comp.last) == 0)) {
 		return
 	}
 	screen, _, _ := procGetDC.Call(0)

@@ -475,6 +475,7 @@ func (s *surface) lastQueryTime() time.Time {
 }
 
 func (s *surface) stopAccessTimer() {
+	s.accessTimerGen++
 	if s.accessTimer != nil {
 		s.accessTimer.Stop()
 		s.accessTimer = nil
@@ -486,9 +487,13 @@ func (s *surface) scheduleAccessRetire(d time.Duration) {
 		return
 	}
 	s.stopAccessTimer()
+	gen := s.accessTimerGen
 	b := s.w.b
 	s.accessTimer = time.AfterFunc(d, func() {
 		b.post(func() {
+			if s.accessTimerGen != gen {
+				return
+			}
 			s.accessTimer = nil
 			if !s.maybeRetireAccess() && s.accessOn && !s.accessDead && s.w != nil && !s.w.closed {
 				rem := accessLeaseTTL - s.nowTime().Sub(s.lastQueryTime())
@@ -557,8 +562,23 @@ func (s *surface) maybeRetireAccess() bool {
 // accessRoot returns the root of the tree UI Automation sees, asking the
 // content for the tree while it has none, as before its first frame.
 func (s *surface) accessRoot() *uiaElement {
+	root, release := s.accessRootRef()
+	if release != nil {
+		release()
+	}
+	return root
+}
+
+// accessRootRef returns the accessibility root with a caller-owned COM
+// reference acquired under uiaMu so it cannot be freed or garbage-collected
+// across re-entrant AccessibilityOn callbacks or UiaReturnRawElementProvider.
+func (s *surface) accessRootRef() (*uiaElement, func()) {
 	uiaOnce.Do(initUIA)
 	uiaMu.Lock()
+	if s.accessDead || (s.w != nil && s.w.closed) {
+		uiaMu.Unlock()
+		return nil, nil
+	}
 	t := s.access
 	if t == nil {
 		t = &uiaTree{s: s, nodes: map[uint64]*uiaElement{}}
@@ -567,6 +587,7 @@ func (s *surface) accessRoot() *uiaElement {
 		s.access = t
 	}
 	root := t.root
+	root.addRef()
 	needNotify := !s.accessOn || len(t.order) == 0
 	s.touchAccess()
 	s.accessOn = true
@@ -585,7 +606,7 @@ func (s *surface) accessRoot() *uiaElement {
 		}
 		uiaMu.Unlock()
 	}
-	return root
+	return root, func() { root.release() }
 }
 
 // getObject answers WM_GETOBJECT for UI Automation.
@@ -595,10 +616,17 @@ func (s *surface) getObject(wp, lp uintptr) (uintptr, bool) {
 	// UiaReturnRawElementProvider answers both, and OBJID_CLIENT with the
 	// MSAA view of the tree. Other MSAA objects (the title bar, the
 	// scroll bars, …) are the window's.
-	if id := int32(uint32(lp)); id < 0 && id != uiaRootObjectID && id != objidClient || s.w.closed {
+	if id := int32(uint32(lp)); id < 0 && id != uiaRootObjectID && id != objidClient || s.w.closed || s.accessDead {
 		return 0, false
 	}
-	root := s.accessRoot()
+	root, releaseRoot := s.accessRootRef()
+	if root == nil {
+		return 0, false
+	}
+	defer releaseRoot()
+	if s.w.closed || s.accessDead || root.dead.Load() {
+		return 0, false
+	}
 	r, _, _ := procUiaReturnRawElementProvider.Call(s.hwnd, wp, lp, root.ptr(ifaceSimple))
 	return r, true
 }

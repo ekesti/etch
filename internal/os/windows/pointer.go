@@ -243,9 +243,6 @@ func (s *surface) sendTouch(evs []driver.SurfaceEvent, pressure float64, t uint3
 		ev.Mods = modifiers
 		ev.Pointer, ev.Pressure = driver.PointerTouch, pressure
 		ev.Buttons = uint8(s.buttons)
-		if ev.Kind == driver.PointerScroll && ev.ScrollPhase == driver.ScrollPhaseNone {
-			ev.ScrollPhase = driver.ScrollPhaseChanged
-		}
 		if ev.Kind == driver.PointerDown {
 			s.takeKeyboard()
 			// The count is in the window's pixels, as the mouse's.

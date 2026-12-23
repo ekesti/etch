@@ -15,7 +15,7 @@ var (
 func (c clipboard) WatchChanges(changed func()) (func(), error) {
 	sequence, _, _ := procGetClipboardSequenceNumber.Call()
 	if len(c.b.clipboardWatchers) == 0 {
-		if ok, _, err := procAddClipboardFormatListener.Call(c.b.appHwnd); ok == 0 {
+		if ok, _, err := procAddClipboardFormatListener.Call(c.b.appHwnd.Load()); ok == 0 {
 			return nil, fmt.Errorf("etch: watch clipboard: %w", err)
 		}
 	}
@@ -39,7 +39,7 @@ func (c clipboard) WatchChanges(changed func()) (func(), error) {
 		stopped = true
 		delete(c.b.clipboardWatchers, id)
 		if len(c.b.clipboardWatchers) == 0 {
-			procRemoveClipboardFormatListener.Call(c.b.appHwnd)
+			procRemoveClipboardFormatListener.Call(c.b.appHwnd.Load())
 		}
 	}, nil
 }

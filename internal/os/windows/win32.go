@@ -694,8 +694,12 @@ func setWindowLong(hwnd uintptr, index int32, v uintptr) {
 	procSetWindowLongPtrW.Call(hwnd, uintptr(index), v)
 }
 
-func postMessage(hwnd uintptr, m uint32, w, l uintptr) {
-	procPostMessageW.Call(hwnd, uintptr(m), w, l)
+func postMessage(hwnd uintptr, m uint32, w, l uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	r, _, _ := procPostMessageW.Call(hwnd, uintptr(m), w, l)
+	return r != 0
 }
 
 func dpiOf(hwnd uintptr) int {

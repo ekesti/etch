@@ -194,3 +194,31 @@ func TestFingerMessages(t *testing.T) {
 		})
 	}
 }
+
+// TestSendTouchPreservesScrollPhase verifies Gate G-11 (Win half): sendTouch
+// does not rewrite ScrollPhaseNone to ScrollPhaseChanged and passes through
+// phases produced by driver.TouchGesture verbatim.
+func TestSendTouchPreservesScrollPhase(t *testing.T) {
+	h := &touchHandler{}
+	s := &surface{w: &window{h: h, opts: &driver.WindowOptions{}}}
+	phases := []driver.ScrollPhase{
+		driver.ScrollPhaseNone,
+		driver.ScrollPhaseBegan,
+		driver.ScrollPhaseChanged,
+		driver.ScrollPhaseEnded,
+		driver.ScrollPhaseCancelled,
+	}
+	evs := make([]driver.SurfaceEvent, len(phases))
+	for i, ph := range phases {
+		evs[i] = driver.SurfaceEvent{Kind: driver.PointerScroll, Precise: true, DY: 10, ScrollPhase: ph}
+	}
+	s.sendTouch(evs, 0.5, 100)
+	if len(h.events) != len(phases) {
+		t.Fatalf("got %d events, want %d", len(h.events), len(phases))
+	}
+	for i, want := range phases {
+		if got := h.events[i].ScrollPhase; got != want {
+			t.Errorf("event %d ScrollPhase = %v, want %v", i, got, want)
+		}
+	}
+}

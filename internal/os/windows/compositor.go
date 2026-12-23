@@ -82,10 +82,21 @@ type composition struct {
 	factory uintptr // IDXGIFactory2*
 	event   uintptr
 	invalid bool
+	lostFn  func() bool // test hook when non-nil
 }
 
 func (c *composition) lost() bool {
-	if c == nil || c.invalid || c.dcomp == 0 || c.core == nil || c.core.IsLost() {
+	if c == nil || c.invalid {
+		return true
+	}
+	if c.lostFn != nil {
+		if c.lostFn() {
+			c.invalid = true
+			return true
+		}
+		return false
+	}
+	if c.dcomp == 0 || c.core == nil || c.core.IsLost() {
 		return true
 	}
 	var valid int32
@@ -194,8 +205,11 @@ func (b *Backend) loseComposition(err error) {
 		log.Printf("etch: DirectComposition reset: %v", err)
 	}
 	for _, c := range b.captions {
-		if c != nil && c.comp != nil {
-			c.comp.dropCOM()
+		if c != nil {
+			c.painted = captionPaintKey{}
+			if c.comp != nil {
+				c.comp.dropCOM()
+			}
 		}
 	}
 	for _, s := range b.surfaces {
@@ -220,7 +234,11 @@ func (b *Backend) loseComposition(err error) {
 }
 
 func (b *Backend) scheduleCompose(delay time.Duration) {
-	if b == nil || b.exiting || b.appHwnd == 0 {
+	if b == nil || b.exiting {
+		return
+	}
+	hwnd := b.appHwnd.Load()
+	if hwnd == 0 {
 		return
 	}
 	if delay < 16*time.Millisecond {
@@ -232,7 +250,7 @@ func (b *Backend) scheduleCompose(delay time.Duration) {
 	}
 	b.composeAt = target
 	ms := max(uint32(delay/time.Millisecond), 16)
-	procSetTimer.Call(b.appHwnd, timerCompose, uintptr(ms), 0)
+	procSetTimer.Call(hwnd, timerCompose, uintptr(ms), 0)
 }
 
 // recompose retries painting compositors whose previous frame could not be
@@ -241,23 +259,59 @@ func (b *Backend) recompose() {
 	if b == nil {
 		return
 	}
-	if b.appHwnd != 0 {
-		procKillTimer.Call(b.appHwnd, timerCompose)
+	if hwnd := b.appHwnd.Load(); hwnd != 0 {
+		procKillTimer.Call(hwnd, timerCompose)
 	}
 	b.composeAt = time.Time{}
 	dev := b.composition()
 	if dev == nil {
+		if b.composeAt.IsZero() && !b.compRetry.IsZero() {
+			delay := time.Until(b.compRetry)
+			if delay < 16*time.Millisecond {
+				delay = 16 * time.Millisecond
+			}
+			b.scheduleCompose(delay)
+		}
 		return
 	}
+	anyFailed := false
 	for hwnd, c := range b.captions {
-		if c != nil && hwnd == c.buttons && c.comp != nil && len(c.comp.last) > 0 {
-			c.comp.draw(dev, c.comp.last, c.comp.stride, c.comp.w, c.comp.h)
+		if b.comp != dev || (dev.core != nil && dev.core.IsLost()) {
+			break
+		}
+		if c == nil || hwnd != c.buttons || c.comp == nil {
+			continue
+		}
+		if len(c.comp.last) > 0 {
+			if c.comp.drawFrame(dev, c.comp.last, c.comp.stride, c.comp.w, c.comp.h) {
+				c.comp.last = nil
+			} else {
+				anyFailed = true
+			}
+		} else if c.comp.swapChain == 0 && c.w != nil && !c.w.closed && c.buttons != 0 {
+			c.paint()
+			if len(c.comp.last) > 0 {
+				anyFailed = true
+			}
 		}
 	}
 	for _, s := range b.surfaces {
-		if s != nil && s.comp != nil && len(s.comp.last) > 0 {
-			s.comp.draw(dev, s.comp.last, s.comp.stride, s.comp.w, s.comp.h)
+		if b.comp != dev || (dev.core != nil && dev.core.IsLost()) {
+			break
 		}
+		if s == nil || s.comp == nil || len(s.comp.last) == 0 {
+			continue
+		}
+		if s.comp.drawFrame(dev, s.comp.last, s.comp.stride, s.comp.w, s.comp.h) {
+			s.comp.last = nil
+		} else {
+			anyFailed = true
+		}
+	}
+	// Never overwrite loseComposition()'s exponential backoff when device loss
+	// occurred mid-recompose (b.comp == nil).
+	if anyFailed && b.comp != nil {
+		b.scheduleCompose(32 * time.Millisecond)
 	}
 }
 
@@ -286,6 +340,14 @@ type compositor struct {
 	last   []byte
 	stride int
 	w, h   int32
+	drawFn func(*composition, []byte, int, int32, int32) bool // test hook when non-nil
+}
+
+func (c *compositor) drawFrame(dev *composition, pix []byte, stride int, w, h int32) bool {
+	if c.drawFn != nil {
+		return c.drawFn(dev, pix, stride, w, h)
+	}
+	return c.draw(dev, pix, stride, w, h)
 }
 
 func newCompositor(b *Backend, hwnd uintptr) *compositor {
@@ -315,7 +377,7 @@ func (c *compositor) showBytes(pix []byte, stride int, w, h int32) {
 		return
 	}
 	dev := c.b.composition()
-	if dev != nil && c.draw(dev, pix, stride, w, h) {
+	if dev != nil && c.drawFrame(dev, pix, stride, w, h) {
 		c.last = nil
 		return
 	}
@@ -332,7 +394,17 @@ func (c *compositor) showBytes(pix []byte, stride int, w, h int32) {
 	c.stride = stride
 	c.w = w
 	c.h = h
-	c.b.scheduleCompose(32 * time.Millisecond)
+	if c.b.comp != nil {
+		c.b.scheduleCompose(32 * time.Millisecond)
+	} else if c.b.composeAt.IsZero() {
+		delay := 32 * time.Millisecond
+		if !c.b.compRetry.IsZero() {
+			if rem := time.Until(c.b.compRetry); rem > delay {
+				delay = rem
+			}
+		}
+		c.b.scheduleCompose(delay)
+	}
 }
 
 func (c *compositor) draw(dev *composition, pix []byte, stride int, w, h int32) bool {

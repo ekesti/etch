@@ -542,7 +542,7 @@ func (w *window) enableEditItems(menu uintptr) {
 }
 
 func (b *Backend) PopupMenu(m *driver.Menu, pw driver.Window, pos *driver.Point) {
-	owner := b.appHwnd
+	owner := b.appHwnd.Load()
 	w, _ := pw.(*window)
 	if w != nil && !w.closed {
 		owner = w.hwnd

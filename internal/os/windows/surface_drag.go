@@ -498,22 +498,55 @@ func dragHelper(iid *GUID) uintptr {
 	return helper
 }
 
+type shDragImage struct {
+	Size   point
+	Offset point
+	Bitmap uintptr
+	Key    uint32
+}
+
+func validDragPreview(r driver.DragRequest) bool {
+	if r.Width <= 0 || r.Height <= 0 || r.Width > 16384 || r.Height > 16384 {
+		return false
+	}
+	return len(r.Preview) >= r.Width*r.Height*4
+}
+
 func (s *surface) dragImage(r driver.DragRequest, data uintptr) {
+	if !validDragPreview(r) {
+		return
+	}
 	helper := dragHelper(&iidIDragSourceHelper)
 	if helper == 0 {
 		return
 	}
 	defer release(helper)
 	scale := float64(s.dpi()) / 96
-	w, h := max(int(float64(r.Width)*scale), 1), max(int(float64(r.Height)*scale), 1)
+	if scale <= 0 {
+		scale = 1
+	}
+	initDragImage(helper, data, r, scale)
+}
+
+func initDragImage(helper, data uintptr, r driver.DragRequest, scale float64) (uintptr, bool) {
+	if helper == 0 || !validDragPreview(r) {
+		return 0, false
+	}
+	if scale <= 0 {
+		scale = 1
+	}
+	w := min(max(int(float64(r.Width)*scale), 1), 16384)
+	h := min(max(int(float64(r.Height)*scale), 1), 16384)
 	bi := bitmapInfoHeader{Width: int32(w), Height: -int32(h), Planes: 1, BitCount: 32}
 	bi.Size = uint32(unsafe.Sizeof(bi))
 	var bits uintptr
 	bmp, _, _ := procCreateDIBSection.Call(0, uintptr(unsafe.Pointer(&bi)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
-	if bmp == 0 {
-		return
+	if bmp == 0 || bits == 0 {
+		if bmp != 0 {
+			procDeleteObject.Call(bmp)
+		}
+		return 0, false
 	}
-	defer procDeleteObject.Call(bmp)
 	pix := unsafe.Slice((*byte)(native(bits)), w*h*4)
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
@@ -521,13 +554,19 @@ func (s *surface) dragImage(r driver.DragRequest, data uintptr) {
 			copy(pix[(y*w+x)*4:][:4], r.Preview[i:i+4])
 		}
 	}
-	image := struct {
-		Size   point
-		Offset point
-		Bitmap uintptr
-		Key    uint32
-	}{point{int32(w), int32(h)}, point{int32(float64(r.HotX) * scale), int32(float64(r.HotY) * scale)}, bmp, 0xFFFFFFFF}
-	comCall(helper, 3, uintptr(unsafe.Pointer(&image)), data)
+	image := shDragImage{
+		Size:   point{int32(w), int32(h)},
+		Offset: point{int32(float64(r.HotX) * scale), int32(float64(r.HotY) * scale)},
+		Bitmap: bmp,
+		Key:    0xFFFFFFFF,
+	}
+	// IDragSourceHelper::InitializeFromBitmap takes ownership of hbmpDragImage
+	// on S_OK; delete the bitmap only when initialization fails.
+	if hr := comCall(helper, 3, uintptr(unsafe.Pointer(&image)), data); failed(hr) {
+		procDeleteObject.Call(bmp)
+		return 0, false
+	}
+	return bmp, true
 }
 
 func oleDataBytes(data uintptr, f uint16) ([]byte, error) {

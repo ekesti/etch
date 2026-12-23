@@ -52,7 +52,7 @@ type power struct{ b *Backend }
 func (p power) Watch() {
 	p.b.watchingPower = true
 	const notifyForThisSession = 0
-	procWTSRegisterSessionNotification.Call(p.b.appHwnd, notifyForThisSession)
+	procWTSRegisterSessionNotification.Call(p.b.appHwnd.Load(), notifyForThisSession)
 }
 
 // powerMessage reports the power and session messages of the application

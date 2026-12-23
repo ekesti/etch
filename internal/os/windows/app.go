@@ -7,6 +7,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -23,14 +24,22 @@ type Backend struct {
 	// ShowInactive orders windows in behind another app's foreground
 	// window (behindForeground).
 	background bool
-	appHwnd    uintptr // hidden window receiving app level messages
+	appHwnd  atomic.Uintptr // hidden window receiving app level messages
 	running  bool
 	quitting atomic.Bool
 	// exiting is set by Exiting: the windows get only the default
 	// window procedure while they are destroyed.
 	exiting bool
 
-	signaled atomic.Bool
+	signaled        atomic.Bool
+	dispatchSeq     atomic.Uint64
+	signalMu        sync.Mutex
+	signalRetry     *time.Timer
+	signalRetryGen  uint64
+	signalRetrySeq  uint64
+	signalClosed    bool
+	signalRetryStep time.Duration                                    // test hook; 0 uses 5ms
+	postMsgFn       func(hwnd uintptr, m uint32, w, l uintptr) bool // test hook; nil uses postMessage
 
 	windows   map[uintptr]*window // by HWND
 	languages []string
@@ -145,10 +154,11 @@ func (b *Backend) Init(h driver.AppHandler, opts driver.AppOptions) error {
 	if err := registerClasses(); err != nil {
 		return err
 	}
-	b.appHwnd = createWindow(0, appClass, "", wsOverlapped, 0, 0, 0, 0, 0)
-	if b.appHwnd == 0 {
+	hwnd := createWindow(0, appClass, "", wsOverlapped, 0, 0, 0, 0, 0)
+	if hwnd == 0 {
 		return fmt.Errorf("etch: cannot create the application window")
 	}
+	b.appHwnd.Store(hwnd)
 	b.taskbarCreated = registerWindowMessage("TaskbarCreated")
 	b.taskbarButtonCreated = registerWindowMessage("TaskbarButtonCreated")
 	b.applyMenuTheme() // for the menus of trays too, before any window
@@ -159,8 +169,11 @@ func (b *Backend) Init(h driver.AppHandler, opts driver.AppOptions) error {
 
 func (b *Backend) Run() error {
 	b.quitting.Store(false)
+	b.signalMu.Lock()
+	b.signalClosed = false
+	b.signalMu.Unlock()
 	b.running = true
-	postMessage(b.appHwnd, wmAppReady, 0, 0)
+	postMessage(b.appHwnd.Load(), wmAppReady, 0, 0)
 	var m msg
 	for {
 		r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
@@ -178,17 +191,106 @@ func (b *Backend) Run() error {
 // forward WM_QUIT to the loop they run in.
 func (b *Backend) Quit() {
 	b.quitting.Store(true)
+	b.cancelSignalRetry(false)
 	procPostQuitMessage.Call(0)
 }
 
 // Stopping reports whether Quit or WM_QUIT has been received.
 func (b *Backend) Stopping() bool { return b.quitting.Load() }
 
-func (b *Backend) Signal() {
-	if b.appHwnd == 0 || !b.signaled.CompareAndSwap(false, true) {
+func (b *Backend) postMsg(hwnd uintptr, m uint32, w, l uintptr) bool {
+	if b.postMsgFn != nil {
+		return b.postMsgFn(hwnd, m, w, l)
+	}
+	return postMessage(hwnd, m, w, l)
+}
+
+func (b *Backend) signalRetryInterval() time.Duration {
+	if b.signalRetryStep > 0 {
+		return b.signalRetryStep
+	}
+	return 5 * time.Millisecond
+}
+
+func (b *Backend) cancelSignalRetry(permanent bool) {
+	b.signalMu.Lock()
+	b.signalRetryGen++
+	if permanent {
+		b.signalClosed = true
+	}
+	if b.signalRetry != nil {
+		b.signalRetry.Stop()
+		b.signalRetry = nil
+	}
+	b.signalMu.Unlock()
+}
+
+// scheduleSignalRetry arms a single coalesced backoff timer to re-post
+// wmAppDispatch after a transient PostMessageW failure (e.g. Win32's 10,000
+// message queue cap). Retrying at the backend layer guarantees mainLoop's
+// signaled latch in loop.go cannot stay permanently wedged even though
+// subsequent Posts do not re-call Backend.Signal() until Dispatch() drains.
+func (b *Backend) scheduleSignalRetry(seq uint64, delay time.Duration) {
+	if b.quitting.Load() || b.appHwnd.Load() == 0 {
 		return
 	}
-	postMessage(b.appHwnd, wmAppDispatch, 0, 0)
+	b.signalMu.Lock()
+	defer b.signalMu.Unlock()
+	if b.signalClosed || b.quitting.Load() || b.appHwnd.Load() == 0 {
+		return
+	}
+	if seq >= b.signalRetrySeq {
+		b.signalRetrySeq = seq
+	}
+	if b.signalRetry != nil {
+		return
+	}
+	if delay <= 0 {
+		delay = b.signalRetryInterval()
+	}
+	b.signalRetryGen++
+	gen := b.signalRetryGen
+	b.signalRetry = time.AfterFunc(delay, func() {
+		b.signalMu.Lock()
+		if b.signalRetryGen != gen {
+			b.signalMu.Unlock()
+			return
+		}
+		b.signalRetry = nil
+		closed := b.signalClosed
+		wantSeq := b.signalRetrySeq
+		b.signalMu.Unlock()
+		if closed || b.quitting.Load() || b.dispatchSeq.Load() > wantSeq {
+			return
+		}
+		hwnd := b.appHwnd.Load()
+		if hwnd == 0 {
+			return
+		}
+		if !b.signaled.CompareAndSwap(false, true) {
+			return
+		}
+		if !b.postMsg(hwnd, wmAppDispatch, 0, 0) {
+			b.signaled.Store(false)
+			next := min(delay*2, 50*time.Millisecond)
+			b.scheduleSignalRetry(wantSeq, next)
+		}
+	})
+}
+
+func (b *Backend) Signal() {
+	hwnd := b.appHwnd.Load()
+	if hwnd == 0 || b.quitting.Load() {
+		return
+	}
+	if !b.signaled.CompareAndSwap(false, true) {
+		return
+	}
+	seq := b.dispatchSeq.Load()
+	if !b.postMsg(hwnd, wmAppDispatch, 0, 0) {
+		b.signaled.Store(false)
+		b.scheduleSignalRetry(seq, 0)
+	}
 }
 
 // post schedules fn on the main thread via the application's unified queue.
@@ -229,8 +331,8 @@ func (b *Backend) pumpMessages() bool {
 }
 
 func (b *Backend) Wake() {
-	if b.appHwnd != 0 {
-		postMessage(b.appHwnd, wmAppWake, 0, 0)
+	if hwnd := b.appHwnd.Load(); hwnd != 0 {
+		postMessage(hwnd, wmAppWake, 0, 0)
 	}
 }
 
@@ -296,7 +398,7 @@ func registerWindowMessage(name string) uint32 {
 func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 	b := theBackend
 	if b != nil && !b.exiting {
-		if hwnd == b.appHwnd {
+		if hwnd == b.appHwnd.Load() {
 			if r, ok := b.appMessage(uint32(m), wp, lp); ok {
 				return r
 			}
@@ -332,14 +434,16 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 // children go with them while the runtime still runs. Nothing of the app
 // handles their messages anymore: the app has finished.
 func (b *Backend) Exiting() {
-	if b.exiting || b.appHwnd == 0 {
+	hwnd := b.appHwnd.Load()
+	if b.exiting || hwnd == 0 {
 		return
 	}
-	thread, _, _ := procGetWindowThreadProcessId.Call(b.appHwnd, 0)
+	thread, _, _ := procGetWindowThreadProcessId.Call(hwnd, 0)
 	if uint32(thread) != currentThreadID() {
 		return // a window can be destroyed only on its own thread
 	}
 	b.exiting = true
+	b.cancelSignalRetry(true)
 	// Flush delayed-render clipboard content so copied data survives process exit.
 	if currentWinClipboard() != nil {
 		_ = (clipboard{b}).Flush()
@@ -354,18 +458,22 @@ func (b *Backend) Exiting() {
 			t.Destroy()
 		}
 	}
+	// Clear appHwnd and cancel NCSI threadpool callbacks before destroying
+	// windows so background threads stop posting to a dying HWND and no OS
+	// callback enters Go during ExitProcess (#1896).
+	b.appHwnd.Store(0)
+	cancelNetworkWatch()
 	var hwnds []uintptr
-	enum := syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
-		if hwnd != b.appHwnd && ownClass(hwnd) {
-			hwnds = append(hwnds, hwnd)
+	enum := syscall.NewCallback(func(h, _ uintptr) uintptr {
+		if h != hwnd && ownClass(h) {
+			hwnds = append(hwnds, h)
 		}
 		return 1
 	})
 	procEnumThreadWindows.Call(thread, enum, 0)
-	for _, hwnd := range append(hwnds, b.appHwnd) {
-		procDestroyWindow.Call(hwnd)
+	for _, h := range append(hwnds, hwnd) {
+		procDestroyWindow.Call(h)
 	}
-	b.appHwnd = 0
 }
 
 // ownClass reports whether hwnd is of one of the window classes that
@@ -384,7 +492,7 @@ func ownClass(hwnd uintptr) bool {
 
 // appMessage handles the messages of the application window.
 func (b *Backend) appMessage(m uint32, wp, lp uintptr) (uintptr, bool) {
-	if r, ok := b.menuItemMessage(b.appHwnd, m, wp, lp); ok {
+	if r, ok := b.menuItemMessage(b.appHwnd.Load(), m, wp, lp); ok {
 		return r, true
 	}
 	switch m {
@@ -392,6 +500,7 @@ func (b *Backend) appMessage(m uint32, wp, lp uintptr) (uintptr, bool) {
 		b.h.Ready()
 		return 0, true
 	case wmAppDispatch:
+		b.dispatchSeq.Add(1)
 		b.signaled.Store(false)
 		b.h.Dispatch()
 		return 0, true

@@ -63,7 +63,7 @@ func retryClipboard(try func() (busy bool)) {
 func (c clipboard) open() bool {
 	opened := false
 	retryClipboard(func() bool {
-		r, _, _ := procOpenClipboard.Call(c.b.appHwnd)
+		r, _, _ := procOpenClipboard.Call(c.b.appHwnd.Load())
 		opened = r != 0
 		return !opened
 	})

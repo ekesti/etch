@@ -53,7 +53,9 @@ func TestClipboardReadDataSkipsUnreadable(t *testing.T) {
 		t.Fatal("cannot create the clipboard's owner")
 	}
 	defer procDestroyWindow.Call(hwnd)
-	c := clipboard{&Backend{appHwnd: hwnd}}
+	b := &Backend{}
+	b.appHwnd.Store(hwnd)
+	c := clipboard{b}
 	if !c.open() {
 		t.Fatal("cannot open the clipboard")
 	}
@@ -254,7 +256,9 @@ func TestClipboardReadImageFromDIBV5(t *testing.T) {
 		t.Fatal("cannot create the clipboard's owner")
 	}
 	defer procDestroyWindow.Call(hwnd)
-	c := clipboard{&Backend{appHwnd: hwnd}}
+	b := &Backend{}
+	b.appHwnd.Store(hwnd)
+	c := clipboard{b}
 	if !c.open() {
 		t.Fatal("cannot open the clipboard")
 	}
@@ -291,7 +295,9 @@ func fillClipboard(t *testing.T, fill func() bool) clipboard {
 		t.Fatal("cannot create the clipboard's owner")
 	}
 	t.Cleanup(func() { procDestroyWindow.Call(hwnd) })
-	c := clipboard{&Backend{appHwnd: hwnd}}
+	b := &Backend{}
+	b.appHwnd.Store(hwnd)
+	c := clipboard{b}
 	if !c.open() {
 		t.Fatal("cannot open the clipboard")
 	}

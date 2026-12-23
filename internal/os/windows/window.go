@@ -146,7 +146,7 @@ func (b *Backend) NewWindow(o *driver.WindowOptions, h driver.WindowHandler) (dr
 		// A tool window alone may still get a taskbar button, on the
 		// taskbars of other displays: an owned one never does. The
 		// application window is hidden for good.
-		owner = b.appHwnd
+		owner = b.appHwnd.Load()
 	}
 	style, ex := w.styles()
 	class := windowClass

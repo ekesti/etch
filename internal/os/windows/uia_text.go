@@ -149,19 +149,12 @@ func rangeArray(ranges ...*textRange) uintptr {
 // textProviderMethods are ITextProvider's.
 func textProviderMethods() []uintptr {
 	cb := syscall.NewCallback
-	live := func(this uintptr) (*uiaElement, uintptr) {
-		e := uiaOf(this)
-		if e.dead.Load() {
-			return nil, uiaElementNotAvailable
-		}
-		return e, sOK
-	}
 	return []uintptr{
 		cb(func(this, p uintptr) uintptr { // GetSelection
 			uiaMu.Lock()
 			defer uiaMu.Unlock()
 			*(*uintptr)(native(p)) = 0
-			e, hr := live(this)
+			e, hr := uiaLive(this)
 			if e == nil {
 				return hr
 			}
@@ -172,7 +165,7 @@ func textProviderMethods() []uintptr {
 			uiaMu.Lock()
 			defer uiaMu.Unlock()
 			*(*uintptr)(native(p)) = 0
-			e, hr := live(this)
+			e, hr := uiaLive(this)
 			if e == nil {
 				return hr
 			}
@@ -183,7 +176,7 @@ func textProviderMethods() []uintptr {
 			uiaMu.Lock()
 			defer uiaMu.Unlock()
 			*(*uintptr)(native(p)) = 0
-			e, hr := live(this)
+			e, hr := uiaLive(this)
 			if e == nil {
 				return hr
 			}
@@ -196,7 +189,7 @@ func textProviderMethods() []uintptr {
 		cb(func(this, a1, a2 uintptr) uintptr { // RangeFromPoint
 			uiaMu.Lock()
 			defer uiaMu.Unlock()
-			e, hr := live(this)
+			e, hr := uiaLive(this)
 			p := a2
 			if runtime.GOARCH == "arm64" {
 				p = a1
@@ -210,7 +203,7 @@ func textProviderMethods() []uintptr {
 		cb(func(this, p uintptr) uintptr { // get_DocumentRange
 			uiaMu.Lock()
 			defer uiaMu.Unlock()
-			e, hr := live(this)
+			e, hr := uiaLive(this)
 			if e == nil {
 				*(*uintptr)(native(p)) = 0
 				return hr
@@ -218,6 +211,9 @@ func textProviderMethods() []uintptr {
 			return outRange(p, newTextRange(e, 0, len(e.runes())))
 		}),
 		cb(func(this, p uintptr) uintptr { // get_SupportedTextSelection
+			if e := uiaOf(this); e != nil && !e.dead.Load() && e.tree != nil && e.tree.s != nil {
+				e.tree.s.touchAccess()
+			}
 			*(*int32)(native(p)) = 1 // SupportedTextSelection_Single
 			return sOK
 		}),
@@ -490,6 +486,9 @@ func initTextRanges() {
 		r := rangeOf(this)
 		if r.e.dead.Load() {
 			return nil, uiaElementNotAvailable
+		}
+		if r.e.tree != nil && r.e.tree.s != nil {
+			r.e.tree.s.touchAccess()
 		}
 		r.clamp()
 		return r, sOK

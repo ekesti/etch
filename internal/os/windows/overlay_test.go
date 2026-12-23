@@ -178,15 +178,45 @@ func TestOverlayDirectCompositionSetupAndAnimations(t *testing.T) {
 				{Prop: driver.OverlayPropRotate, From: 0, To: float32(2 * math.Pi), Duration: time.Second, Curve: driver.OverlayCurveLinear, Repeat: -1},
 			},
 		},
+		{
+			// WIN-04: static TranslateX/TranslateY without translate animations.
+			ID:         3,
+			Rect:       driver.RectF{X: 10, Y: 10, W: 20, H: 20},
+			Color:      [4]float32{0.3, 0.7, 0.4, 1},
+			Opacity:    1,
+			TranslateX: 14.5,
+			TranslateY: -6.25,
+			ScaleX:     1,
+			ScaleY:     1,
+			AnchorX:    0.5,
+			AnchorY:    0.5,
+		},
 	}
 	for _, ol := range layers {
 		it, ok := host.buildItem(dev, ol, 1.25)
 		if !ok {
 			t.Fatalf("buildItem(layer %d) returned false", ol.ID)
 		}
+		if ol.ID == 3 && it.tx == 0 {
+			it.release()
+			t.Fatal("buildItem(static TranslateX/Y) did not create IDCompositionTranslateTransform")
+		}
 		it.release()
 	}
 	if hr := comCall(dev.dcomp, dcompDevCommit); failed(hr) {
 		t.Fatalf("IDCompositionDevice::Commit failed: %v", hresultError("Commit", hr))
+	}
+}
+
+// TestOverlayFreeDeviceResourcesClearsShown verifies WIN-04: detaching device
+// resources clears o.shown so stale visibility state does not survive recovery.
+func TestOverlayFreeDeviceResourcesClearsShown(t *testing.T) {
+	o := &winOverlayHost{shown: true, lastScale: 2}
+	o.freeDeviceResources()
+	if o.shown {
+		t.Fatal("freeDeviceResources left o.shown == true")
+	}
+	if o.lastScale != 0 || len(o.items) != 0 {
+		t.Fatalf("freeDeviceResources left stale state: scale=%v items=%d", o.lastScale, len(o.items))
 	}
 }

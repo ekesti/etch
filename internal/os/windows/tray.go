@@ -103,7 +103,7 @@ func (b *Backend) NewTray(_ string, h driver.TrayHandler) (driver.Tray, error) {
 	// the choices of the user for an icon by its number and names it by
 	// its first tooltip, and keeps none for an icon numbered by its ID
 	// that came blank (see SetID).
-	postMessage(b.appHwnd, wmAppTrayAdd, 0, 0)
+	postMessage(b.appHwnd.Load(), wmAppTrayAdd, 0, 0)
 	return t, nil
 }
 
@@ -117,7 +117,7 @@ func (b *Backend) addNewTrays() {
 }
 
 func (t *tray) data(flags uint32) notifyIconData {
-	d := notifyIconData{Wnd: t.b.appHwnd, ID: t.id, Flags: flags | nifMessage, CallbackMessage: wmAppTray, Icon: t.icon}
+	d := notifyIconData{Wnd: t.b.appHwnd.Load(), ID: t.id, Flags: flags | nifMessage, CallbackMessage: wmAppTray, Icon: t.icon}
 	d.Size = uint32(unsafe.Sizeof(d))
 	if t.icon != 0 {
 		d.Flags |= nifIcon
@@ -279,7 +279,7 @@ func (t *tray) PopUpMenu(m *driver.Menu) {
 	}
 	menu := t.b.buildMenu(m, false, id, nil, monitorDPI(monitorAt(int(pt.X), int(pt.Y))))
 	defer procDestroyMenu.Call(menu)
-	if cmd := t.b.trackPopup(menu, t.b.appHwnd, pt, flags, exclude); cmd != 0 {
+	if cmd := t.b.trackPopup(menu, t.b.appHwnd.Load(), pt, flags, exclude); cmd != 0 {
 		t.b.menuCommand(cmd, nil)
 	}
 }
@@ -381,7 +381,7 @@ func (t *tray) rect() (rect, bool) {
 		ID   uint32
 		GUID GUID
 	}
-	ident := identifier{Wnd: t.b.appHwnd, ID: t.id}
+	ident := identifier{Wnd: t.b.appHwnd.Load(), ID: t.id}
 	ident.Size = uint32(unsafe.Sizeof(ident))
 	var r rect
 	if !has(procShellNotifyIconGetRect) {
@@ -518,7 +518,7 @@ func (b *Backend) showNotification(n *driver.Notification) error {
 		d.InfoFlags |= niifNoSound
 	}
 	if len(n.Image) > 0 {
-		if t.balloon = balloonIcon(n.Image, dpiOf(b.appHwnd)); t.balloon != 0 {
+		if t.balloon = balloonIcon(n.Image, dpiOf(b.appHwnd.Load())); t.balloon != 0 {
 			d.BalloonIcon = t.balloon
 			d.InfoFlags |= niifLargeIcon
 		}
@@ -609,13 +609,13 @@ func (b *Backend) RegisterHotkey(id int, acc, _ string) error {
 	if a.Has(accel.Super) {
 		mods |= modWin
 	}
-	if r, _, err := procRegisterHotKey.Call(b.appHwnd, uintptr(id), mods, uintptr(vk)); r == 0 {
+	if r, _, err := procRegisterHotKey.Call(b.appHwnd.Load(), uintptr(id), mods, uintptr(vk)); r == 0 {
 		return fmt.Errorf("etch: cannot register %q: %v", acc, err)
 	}
 	return nil
 }
 
-func (b *Backend) UnregisterHotkey(id int) { procUnregisterHotKey.Call(b.appHwnd, uintptr(id)) }
+func (b *Backend) UnregisterHotkey(id int) { procUnregisterHotKey.Call(b.appHwnd.Load(), uintptr(id)) }
 
 // traysAppearance tells the icons whose taskbar turned dark or light. A
 // temporary icon, shown only for a notification, has no handler to tell.

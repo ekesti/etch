@@ -219,6 +219,7 @@ type surface struct {
 	accessDead      bool
 	accessLastQuery atomic.Int64
 	accessTimer     *time.Timer
+	accessTimerGen  uint64
 	accessNow       func() time.Time
 	dragSource      *oleDragSource
 
