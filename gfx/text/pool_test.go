@@ -804,3 +804,90 @@ func TestGlyphRunOverflowSafetyAndSharesNegativeFloor(t *testing.T) {
 		t.Fatalf("expected stale gs[1] to recover from live p.glyphs[k1], got %+v", gotRecovered)
 	}
 }
+
+type mockQuarterPixelEngine struct {
+	stubEngine
+	antialias Antialias
+	hinting   Hinting
+	lastDX    []float32
+}
+
+func (e *mockQuarterPixelEngine) setFontRendering(r FontRendering) {
+	e.antialias = r.Antialias
+	e.hinting = r.Hinting
+}
+
+func (e *mockQuarterPixelEngine) positions(f *Font, scale float32, _ bool) (int, bool) {
+	if e.antialias == AntialiasNone || e.hinting == HintingFull {
+		return 1, true
+	}
+	if f == nil || !validRasterScale(scale) || f.Size <= 0 || f.isColor() || f.Size*scale >= 48 {
+		return 1, true
+	}
+	return 4, true
+}
+
+func (e *mockQuarterPixelEngine) glyph(f *Font, _ uint32, scale, dx float32, _ glyphShade, _ bool) bitmap {
+	if f == nil || !validRasterScale(scale) {
+		return bitmap{}
+	}
+	e.lastDX = append(e.lastDX, dx)
+	return bitmap{left: 1, top: -8, w: 4, h: 8, pix: make([]byte, 4*8)}
+}
+
+// Verifies quarter-pixel rounded placement, carry at >=0.875, whole-pixel
+// snapping at >=48px or under HintingFull/AntialiasNone, and SetFontRendering
+// cache isolation on both isolated and shared atlas pools (TXTPLAT-14).
+func TestSubpixelPlacementQuantization(t *testing.T) {
+	t.Parallel()
+	pool := newAtlasPool(atlasPoolOptions{})
+	s := newWithPool(pool)
+	defer s.closeEngine()
+	eng := &mockQuarterPixelEngine{antialias: AntialiasGray, hinting: HintingMedium}
+	s.mu.Lock()
+	s.start(eng)
+	s.mu.Unlock()
+
+	f := &Font{Size: 13, face: glyphFaceKey{valid: true, faceName: "MockSans:400:0", sizeBits: math.Float32bits(13)}}
+	at := func(scale, x float32) glyphImg { return s.rasterGlyph(f, 1, scale, x, 0, false) }
+	same := func(a, b glyphImg) bool { return a.X == b.X && a.Y == b.Y && a.Left == b.Left }
+
+	p0 := at(2, 10)
+	p1, p2, p3, pNext := at(2, 10.13), at(2, 10.38), at(2, 10.63), at(2, 10.88)
+	if !p0.OK || !same(p0, at(2, 10.12)) || same(p0, p1) || !same(p1, at(2, 10.37)) ||
+		same(p0, p2) || same(p1, p2) || !same(p2, at(2, 10.62)) ||
+		same(p0, p3) || same(p1, p3) || same(p2, p3) || !same(p3, at(2, 10.87)) {
+		t.Fatalf("quarter-pixel buckets broken: p0=%+v p1=%+v p2=%+v p3=%+v", p0, p1, p2, p3)
+	}
+	if pNext.X != p0.X || pNext.Y != p0.Y || pNext.Left != p0.Left+1 {
+		t.Fatalf("carry at 10.88 = %+v, want slot (%d,%d) Left=%v", pNext, p0.X, p0.Y, p0.Left+1)
+	}
+	wantDX := []float32{0, 0.25, 0.5, 0.75}
+	if len(eng.lastDX) != len(wantDX) {
+		t.Fatalf("rasterized dx phases = %v, want %v", eng.lastDX, wantDX)
+	}
+	for i, w := range wantDX {
+		if eng.lastDX[i] != w {
+			t.Fatalf("dx[%d] = %v, want %v (all=%v)", i, eng.lastDX[i], w, eng.lastDX)
+		}
+	}
+
+	// >=48px snaps to nearest whole pixel.
+	l0, l49, l50 := at(4, 10), at(4, 10.49), at(4, 10.5)
+	if !l0.OK || !same(l0, l49) || l50.X != l0.X || l50.Y != l0.Y || l50.Left != l0.Left+1 {
+		t.Fatalf("large glyph (>=48px) not snapped to whole pixels: l0=%+v l49=%+v l50=%+v", l0, l49, l50)
+	}
+
+	// SetFontRendering(HintingFull) on a shared pool must invalidate placement via renderingKey.
+	s.SetFontRendering(AntialiasGray, HintingFull, SubpixelDefault)
+	if got := s.Origin(f, 2, 10.49, false); got != 10 {
+		t.Fatalf("full-hint Origin(10.49) = %v, want 10", got)
+	}
+	if got := s.Origin(f, 2, 10.5, false); got != 11 {
+		t.Fatalf("full-hint Origin(10.5) = %v, want 11", got)
+	}
+	f0, f49, f50 := at(2, 10), at(2, 10.49), at(2, 10.5)
+	if !f0.OK || !same(f0, f49) || f50.X != f0.X || f50.Y != f0.Y || f50.Left != f0.Left+1 {
+		t.Fatalf("full-hint shared-pool placement did not snap to whole pixels: f0=%+v f49=%+v f50=%+v", f0, f49, f50)
+	}
+}

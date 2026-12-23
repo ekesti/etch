@@ -125,7 +125,7 @@ func (e *pangoEngine) positions(f *Font, scale float32, _ bool) (int, bool) {
 	if e.antialias == cairoAntialiasNone || e.hintStyle == cairoHintStyleFull {
 		return 1, true
 	}
-	if f == nil || f.isColor() || f.Size*scale >= 48 {
+	if f == nil || !validRasterScale(scale) || f.Size <= 0 || f.isColor() || f.Size*scale >= 48 {
 		return 1, true
 	}
 	return 4, true

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/ebitengine/purego"
 	"golang.org/x/image/font/gofont/gomedium"
 	"golang.org/x/image/font/gofont/gomediumitalic"
 	"golang.org/x/image/font/gofont/gomonobolditalic"
@@ -667,6 +668,16 @@ func TestPangoPositionsAndSetFontRenderingInvalidation(t *testing.T) {
 	if n, round := e.positions(monoSmall, 1, false); n != 1 || !round {
 		t.Fatalf("positions(full hinting) = (%d, %v), want (1, true)", n, round)
 	}
+	e.setFontRendering(FontRendering{Antialias: AntialiasGray, Hinting: HintingSlight})
+	if n, round := e.positions(&Font{Size: 0, colorState: fontColorMono}, 1, false); n != 1 || !round {
+		t.Fatalf("positions(size=0) = (%d, %v), want (1, true)", n, round)
+	}
+	if n, round := e.positions(monoSmall, 0, false); n != 1 || !round {
+		t.Fatalf("positions(scale=0) = (%d, %v), want (1, true)", n, round)
+	}
+	if n, round := e.positions(monoSmall, float32(math.NaN()), false); n != 1 || !round {
+		t.Fatalf("positions(scale=NaN) = (%d, %v), want (1, true)", n, round)
+	}
 
 	// Populate e.fonts, e.scaled, e.inkCache, e.scratchCr, then verify setFontRendering clears them.
 	lines := e.shape([]rune("Hello"), Style{Size: 16}, nil, 0, false, false)
@@ -723,5 +734,175 @@ func TestPangoPositionsAndSetFontRenderingInvalidation(t *testing.T) {
 		if gotAA == cairoAntialiasNone {
 			t.Fatalf("retained Font stayed stuck at cairoAntialiasNone after AntialiasNone -> AntialiasDefault")
 		}
+	}
+}
+
+var (
+	cairoTestOptOnce      sync.Once
+	cairoTestGetHintMets  func(options uintptr) int32
+	cairoTestGetHintStyle func(options uintptr) int32
+	cairoTestGetSubpixel  func(options uintptr) int32
+)
+
+func loadCairoTestOptionGetters() {
+	cairoTestOptOnce.Do(func() {
+		lib, err := purego.Dlopen("libcairo.so.2", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		if err != nil {
+			return
+		}
+		bind := func(fn any, name string) {
+			if p, err := purego.Dlsym(lib, name); err == nil && p != 0 {
+				purego.RegisterFunc(fn, p)
+			}
+		}
+		bind(&cairoTestGetHintMets, "cairo_font_options_get_hint_metrics")
+		bind(&cairoTestGetHintStyle, "cairo_font_options_get_hint_style")
+		bind(&cairoTestGetSubpixel, "cairo_font_options_get_subpixel_order")
+	})
+}
+
+// TXTPLAT-11 / TXTPLAT-14: verify scaledFont applies exact Cairo font options
+// (cairoHintMetricsOff, hint style, subpixel order, and antialias without
+// subpixel fringes on !subpixel draws) and System placement switches cleanly
+// between quarter-pixel phases and whole-pixel snapping across SetFontRendering.
+func TestPangoScaledFontOptionsAndSubpixelPlacement(t *testing.T) {
+	t.Parallel()
+	e, err := newPango()
+	if err != nil {
+		t.Skip(err)
+	}
+	defer e.close()
+	loadCairoTestOptionGetters()
+
+	lines := e.shape([]rune("l"), Style{Size: 13}, nil, 0, false, false)
+	if len(lines) == 0 || len(lines[0].runs) == 0 || lines[0].runs[0].font == nil {
+		t.Fatal("missing shaped font")
+	}
+	fRetained := lines[0].runs[0].font
+
+	l := &pangoLib
+	var pat uintptr
+	if l.gObjectGetPointer != nil {
+		l.gObjectGetPointer(fRetained.native, "pattern", &pat, 0)
+	}
+	fcAllowsAA := true
+	if pat != 0 && l.fcPatternGetBool != nil {
+		var aaVal int32
+		if l.fcPatternGetBool(pat, "antialias", 0, &aaVal) == fcResultMatch && aaVal == 0 {
+			fcAllowsAA = false
+		}
+	}
+
+	checkOpts := func(name string, r FontRendering, subpixel bool, wantHint, wantSub, wantAA int32) {
+		t.Helper()
+		e.setFontRendering(r)
+		sf := e.scaledFont(fRetained, 2, subpixel)
+		if sf == 0 {
+			t.Fatalf("%s: scaledFont returned 0", name)
+		}
+		opts := l.cairoFontOptionsCreate()
+		defer l.cairoFontOptionsDestroy(opts)
+		l.cairoScaledFontOptions(sf, opts)
+		if cairoTestGetHintMets != nil {
+			if got := cairoTestGetHintMets(opts); got != cairoHintMetricsOff {
+				t.Errorf("%s: hint_metrics = %d, want %d (cairoHintMetricsOff)", name, got, cairoHintMetricsOff)
+			}
+		}
+		if cairoTestGetHintStyle != nil {
+			if got := cairoTestGetHintStyle(opts); got != wantHint {
+				t.Errorf("%s: hint_style = %d, want %d", name, got, wantHint)
+			}
+		}
+		if cairoTestGetSubpixel != nil {
+			if got := cairoTestGetSubpixel(opts); got != wantSub {
+				t.Errorf("%s: subpixel_order = %d, want %d", name, got, wantSub)
+			}
+		}
+		if l.cairoFontOptionsGetAntialias != nil {
+			gotAA := l.cairoFontOptionsGetAntialias(opts)
+			if !subpixel && gotAA == cairoAntialiasSubpixel {
+				t.Errorf("%s: !subpixel scaledFont leaked cairoAntialiasSubpixel", name)
+			}
+			if fcAllowsAA && gotAA != wantAA {
+				t.Errorf("%s: antialias = %d, want %d", name, gotAA, wantAA)
+			}
+			if !fcAllowsAA && gotAA != cairoAntialiasNone {
+				t.Errorf("%s: fontconfig antialias=false overridden to %d", name, gotAA)
+			}
+		}
+	}
+
+	checkOpts("gray/slight/!subpixel", FontRendering{Antialias: AntialiasGray, Hinting: HintingSlight, Subpixels: SubpixelRGB}, false, cairoHintStyleSlight, 1, cairoAntialiasGray)
+	checkOpts("subpixel/none/!subpixel", FontRendering{Antialias: AntialiasSubpixel, Hinting: HintingNone, Subpixels: SubpixelBGR}, false, cairoHintStyleNone, 2, cairoAntialiasGray)
+	checkOpts("subpixel/none/subpixel", FontRendering{Antialias: AntialiasSubpixel, Hinting: HintingNone, Subpixels: SubpixelBGR}, true, cairoHintStyleNone, 2, cairoAntialiasSubpixel)
+	checkOpts("none/full/!subpixel", FontRendering{Antialias: AntialiasNone, Hinting: HintingFull, Subpixels: SubpixelRGB}, false, cairoHintStyleFull, 1, cairoAntialiasNone)
+	checkOpts("default/medium/!subpixel", FontRendering{Antialias: AntialiasDefault, Hinting: HintingMedium}, false, cairoHintStyleMedium, 0, cairoAntialiasGray)
+
+	// End-to-end System quarter-pixel placement and SetFontRendering transitions.
+	s := newSystem()
+	defer s.closeEngine()
+	layoutGlyph := func() (*Font, uint32) {
+		t.Helper()
+		lay := s.Layout(Params{Text: "l", Style: Style{Size: 13}})
+		if len(lay.Lines) == 0 || len(lay.Lines[0].Glyphs) == 0 || lay.Lines[0].Glyphs[0].Font == nil {
+			t.Fatal("missing shaped glyph")
+		}
+		g := lay.Lines[0].Glyphs[0]
+		return g.Font, g.ID
+	}
+	f, gid := layoutGlyph()
+	for _, tc := range []struct{ x, want float32 }{
+		{10.0, 10.0},
+		{10.12, 10.0},
+		{10.13, 10.25},
+		{10.37, 10.25},
+		{10.38, 10.5},
+		{10.62, 10.5},
+		{10.63, 10.75},
+		{10.87, 10.75},
+		{10.88, 11.0},
+	} {
+		if got := s.Origin(f, 2, tc.x, false); got != tc.want {
+			t.Errorf("default Origin(%v) = %v, want %v", tc.x, got, tc.want)
+		}
+	}
+
+	// Switching to full hinting must immediately snap both retained and newly laid-out fonts.
+	s.SetFontRendering(AntialiasGray, HintingFull, SubpixelDefault)
+	if got := s.Origin(f, 2, 10.49, false); got != 10 {
+		t.Errorf("retained full-hint Origin(10.49) = %v, want 10", got)
+	}
+	if got := s.Origin(f, 2, 10.5, false); got != 11 {
+		t.Errorf("retained full-hint Origin(10.5) = %v, want 11", got)
+	}
+	f, gid = layoutGlyph()
+	g0 := s.rasterGlyph(f, gid, 2, 10, 0, false)
+	g49 := s.rasterGlyph(f, gid, 2, 10.49, 0, false)
+	g50 := s.rasterGlyph(f, gid, 2, 10.5, 0, false)
+	if !g0.OK || g0.X != g49.X || g0.Y != g49.Y || g0.Left != g49.Left {
+		t.Errorf("full-hint 10 vs 10.49 differed: %+v vs %+v", g0, g49)
+	}
+	if g50.X != g0.X || g50.Y != g0.Y || g50.Left != g0.Left+1 {
+		t.Errorf("full-hint 10.5 did not carry +1 from 10: %+v vs %+v", g50, g0)
+	}
+
+	// Aliased rendering also snaps to whole pixels.
+	s.SetFontRendering(AntialiasNone, HintingSlight, SubpixelDefault)
+	f, _ = layoutGlyph()
+	if got := s.Origin(f, 2, 10.49, false); got != 10 {
+		t.Errorf("aliased Origin(10.49) = %v, want 10", got)
+	}
+	if got := s.Origin(f, 2, 10.5, false); got != 11 {
+		t.Errorf("aliased Origin(10.5) = %v, want 11", got)
+	}
+
+	// Restoring default/slight antialiasing restores quarter-pixel placement.
+	s.SetFontRendering(AntialiasDefault, HintingSlight, SubpixelDefault)
+	f, _ = layoutGlyph()
+	if got := s.Origin(f, 2, 10.13, false); got != 10.25 {
+		t.Errorf("restored Origin(10.13) = %v, want 10.25", got)
+	}
+	if got := s.Origin(f, 2, 10.49, false); got != 10.5 {
+		t.Errorf("restored Origin(10.49) = %v, want 10.5", got)
 	}
 }

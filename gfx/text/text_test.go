@@ -2328,7 +2328,9 @@ func TestNewSystemsUnreachable(t *testing.T) {
 // TestPlacement checks that glyphs go to the positions within a pixel the
 // system's text stack draws them at, and baselines to its whole pixels:
 // Core Graphics' two positions a pixel at 26 pixels an em, left of the pen,
-// and baselines down to the next pixel; GTK's whole pixels.
+// and baselines down to the next pixel; Pango/Cairo's four rounded quarter-
+// pixel positions below 48 pixels an em (whole pixels at >=48px or when
+// aliased/full-hinted), and baselines up to the previous pixel.
 func TestPlacement(t *testing.T) {
 	t.Parallel()
 	s := newSystem()
@@ -2345,9 +2347,26 @@ func TestPlacement(t *testing.T) {
 			t.Errorf("baseline 20.01 drawn at %v", b)
 		}
 	case "linux":
-		// Pango rounds glyph positions to the nearest whole pixel, as GTK.
-		if !same(at(10), at(10.49)) || same(at(10), at(10.5)) {
-			t.Error("not two positions a pixel")
+		// Pango/Cairo uses unrounded fractional positioning with four rounded
+		// quarter-pixel phases below 48px (TXTPLAT-14), and snaps to whole
+		// pixels at >=48px.
+		p0 := at(10)
+		if !p0.OK {
+			t.Fatal("glyph did not rasterize")
+		}
+		p1, p2, p3, pNext := at(10.13), at(10.38), at(10.63), at(10.88)
+		if !same(p0, at(10.12)) || same(p0, p1) || !same(p1, at(10.37)) ||
+			same(p0, p2) || same(p1, p2) || !same(p2, at(10.62)) ||
+			same(p0, p3) || same(p1, p3) || same(p2, p3) || !same(p3, at(10.87)) {
+			t.Errorf("not four rounded quarter-pixel positions: p0=%+v p1=%+v p2=%+v p3=%+v", p0, p1, p2, p3)
+		}
+		if pNext.X != p0.X || pNext.Y != p0.Y || pNext.Left != p0.Left+1 {
+			t.Errorf("quarter-pixel carry at 10.88 = %+v, want slot (%d,%d) Left=%v", pNext, p0.X, p0.Y, p0.Left+1)
+		}
+		atLarge := func(x float32) glyphImg { return s.rasterGlyph(g.Font, g.ID, 4, x, 0, false) }
+		l0, l49, l50 := atLarge(10), atLarge(10.49), atLarge(10.5)
+		if !l0.OK || !same(l0, l49) || l50.X != l0.X || l50.Y != l0.Y || l50.Left != l0.Left+1 {
+			t.Errorf("large glyph (>=48px) not snapped to nearest whole pixel: l0=%+v l49=%+v l50=%+v", l0, l49, l50)
 		}
 		if b := s.Baseline(20.9); b != 20 {
 			t.Errorf("baseline 20.9 drawn at %v", b)
