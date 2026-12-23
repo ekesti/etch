@@ -320,7 +320,7 @@ func callUseInitPtr[T any](v *Root, val *T, init func(*T)) {
 	if init == nil {
 		return
 	}
-	if v != nil && v.dev != nil {
+	if v.devActive() {
 		prev := ctl.SuspendDevParamBuild()
 		init(val)
 		ctl.RestoreDevParamBuild(prev)

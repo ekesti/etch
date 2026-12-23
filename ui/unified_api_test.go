@@ -110,6 +110,9 @@ func TestMemoSkipsCleanSubtreeAndZeroAllocs(t *testing.T) {
 		t.Fatalf("inner state change: parent=%d pure=%d prop=%d badge=%d", parentBuilds, pureMemoBuilds, propMemoBuilds, seenBadge)
 	}
 
+	// Detach v before isolated steady-state allocation measurement on vAlloc.
+	v.Detach()
+
 	// Verify 0 heap allocs/op inside Memo itself on steady-state clean skip AND deps-change
 	// for both struct{}{} and multi-field comparable struct deps.
 	var step int

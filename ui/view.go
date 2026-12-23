@@ -97,6 +97,7 @@ type Root struct {
 	portalStackDirty, portalStackSynced, hasSyncedUIFont                                                                           bool
 	scopes                                                                                                                         []scopeSlot
 	freeScopes, asyncDirtyScopes, dirtyScopes, rebuiltScopes, scopeRunBuf, viewportScopes, scaleScopes, envScopes, nextFrameScopes []scopeID
+	asyncDirtySet                                                                                                                  map[scopeID]struct{}
 	freeNodes, onLayoutNodes, customChildScratch, onLayoutScratch, hoverChain                                                      []NodeID
 	pressedChain                                                                                                                   []liveNode
 	shortcutCaptureNodes, focusTrapNodes, layoutHoverNodes, dropTargetNodes, dirtySegNodes                                         []NodeID
@@ -952,6 +953,10 @@ func (v *Root) Detach() {
 	}
 	v.releaseShaderAssets()
 	v.inputAuxState = viewInputAux{}
+	v.dirtyMu.Lock()
+	v.asyncDirtyScopes = v.asyncDirtyScopes[:0]
+	clear(v.asyncDirtySet)
+	v.dirtyMu.Unlock()
 	v.detachDev()
 	clear(v.onLayoutMemos)
 	clear(v.extAttaches)

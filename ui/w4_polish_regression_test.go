@@ -639,3 +639,55 @@ func TestUIEMIT30RootClearColorGuardsAndBorderOverlayStripTagging(t *testing.T) 
 		t.Fatalf("expected opaque root ClearColor when unrounded and opaque, got opaque=%v clear=%v", v.surf.ActiveMeta().Opaque, v.surf.WorkScene().ClearColor)
 	}
 }
+
+func TestEnqueueDirtyScopeDedupAndZeroAllocs(t *testing.T) {
+	st := NewState(0)
+	v := newView(rt.NewSurface(nil, 200, 100, 1), func(c *Ctx) {
+		_ = st.Get(c)
+		Box(c).Size(Px(20), Px(20))
+	}, RootOpts{DisableTasks: true})
+	defer v.Detach()
+	v.rebuildFrame()
+
+	// 1. Repeated State.Set before drain must deduplicate scope 1 without growing asyncDirtyScopes.
+	for i := 1; i <= 300; i++ {
+		st.Set(i)
+	}
+	v.dirtyMu.Lock()
+	gotLen := len(v.asyncDirtyScopes)
+	gotCap := cap(v.asyncDirtyScopes)
+	v.dirtyMu.Unlock()
+	if gotLen != 1 {
+		t.Fatalf("duplicate State.Set queued %d entries, want 1", gotLen)
+	}
+	if gotCap > 16 {
+		t.Fatalf("duplicate State.Set grew asyncDirtyScopes cap to %d, want <= 16", gotCap)
+	}
+
+	step := 300
+	allocs := testing.AllocsPerRun(100, func() {
+		step++
+		st.Set(step)
+	})
+	if allocs != 0 {
+		t.Fatalf("duplicate enqueueDirtyScope allocs = %v, want 0", allocs)
+	}
+	v.drainAsyncDirtyScopes()
+
+	// 2. Promotion past >16 distinct scopes and re-promotion after drain must deduplicate all IDs.
+	for cycle := range 2 {
+		for sc := scopeID(1); sc <= 24; sc++ {
+			v.enqueueDirtyScope(sc)
+		}
+		for sc := scopeID(1); sc <= 24; sc++ {
+			v.enqueueDirtyScope(sc)
+		}
+		v.dirtyMu.Lock()
+		n := len(v.asyncDirtyScopes)
+		v.dirtyMu.Unlock()
+		if n != 24 {
+			t.Fatalf("cycle %d: asyncDirtyScopes len = %d, want 24", cycle, n)
+		}
+		v.drainAsyncDirtyScopes()
+	}
+}

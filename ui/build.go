@@ -11,8 +11,10 @@ func (v *Root) buildDirty() {
 	if v == nil || v.detached.Load() || v.rootFn == nil {
 		return
 	}
-	ctl.EnterDevParamBuild()
-	defer ctl.ExitDevParamBuild()
+	if v.devActive() {
+		ctl.EnterDevParamBuild()
+		defer ctl.ExitDevParamBuild()
+	}
 	v.flushPendingDraws()
 	v.frameSeq++
 	v.rebuiltScopes = v.rebuiltScopes[:0]
@@ -381,6 +383,9 @@ func (v *Root) drainAsyncDirtyScopes() {
 			v.markScopeDirtyFlag(scID)
 		}
 		v.asyncDirtyScopes = v.asyncDirtyScopes[:0]
+		if len(v.asyncDirtySet) > 0 {
+			clear(v.asyncDirtySet)
+		}
 	}
 	v.dirtyMu.Unlock()
 }
@@ -404,7 +409,34 @@ func (v *Root) enqueueDirtyScope(scope scopeID) {
 		return
 	}
 	v.dirtyMu.Lock()
-	v.asyncDirtyScopes = append(v.asyncDirtyScopes, scope)
+	dup := false
+	if n := len(v.asyncDirtyScopes); n > 0 && v.asyncDirtyScopes[n-1] == scope {
+		dup = true
+	} else if n <= 16 {
+		for _, sc := range v.asyncDirtyScopes {
+			if sc == scope {
+				dup = true
+				break
+			}
+		}
+	} else if v.asyncDirtySet != nil {
+		_, dup = v.asyncDirtySet[scope]
+	}
+	if !dup {
+		v.asyncDirtyScopes = append(v.asyncDirtyScopes, scope)
+		if len(v.asyncDirtyScopes) > 16 {
+			if v.asyncDirtySet == nil {
+				v.asyncDirtySet = make(map[scopeID]struct{}, len(v.asyncDirtyScopes))
+			}
+			if len(v.asyncDirtySet) == 0 {
+				for _, sc := range v.asyncDirtyScopes {
+					v.asyncDirtySet[sc] = struct{}{}
+				}
+			} else {
+				v.asyncDirtySet[scope] = struct{}{}
+			}
+		}
+	}
 	v.dirtyMu.Unlock()
 	v.needsBuild.Store(true)
 	if v.surf != nil {
