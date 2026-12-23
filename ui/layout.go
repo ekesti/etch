@@ -472,7 +472,13 @@ func (v *Root) layoutNodeAt(id NodeID, x, y, availW, availH float32, forceW, for
 	v.restoreDeferWindow(prevDef)
 
 	if hasFloat {
+		if v.floatParents == nil {
+			v.floatParents = make(map[NodeID]struct{}, 8)
+		}
+		v.floatParents[id] = struct{}{}
 		v.layoutFloats(id, v.box(id).Rect[2], v.box(id).Rect[3], rtl)
+	} else if len(v.floatParents) > 0 {
+		delete(v.floatParents, id)
 	}
 	box := v.box(id)
 	box.ContentW, box.ContentH, box.Baseline = max(contentW, box.Rect[2]), max(contentH, box.Rect[3]), baseline

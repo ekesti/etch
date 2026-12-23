@@ -8,6 +8,8 @@ func (v *Root) clearAuxNodeState(id NodeID) {
 	delSparse(v.onLayoutMemos, id)
 	delSparse(v.extAttaches, id)
 	delSparse(v.presenceBases, id)
+	delSparse(v.floatParents, id)
+	delSparse(v.accessEmittedGen, id)
 	v.deleteNodeOverride(id)
 	if v.dev != nil {
 		v.deleteNodeCallsite(id)

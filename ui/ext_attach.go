@@ -96,6 +96,7 @@ const (
 	extOpBindRotate
 	extOpBindWidth
 	extOpBindHeight
+	extOpInteractive
 )
 
 type extOp struct {
@@ -182,29 +183,50 @@ type extOwnerBase struct {
 }
 
 type extNodeAttach struct {
-	ownerBase extOwnerBase
-	hasBase   bool
-	lanes     []extScopeLane
+	ownerBase  extOwnerBase
+	hasBase    bool
+	deferDirty uint16
+	lanes      []extScopeLane
 }
 
 type extTargetSnap struct {
-	sty         layoutStyle
-	vis         visualFacet
-	flags       uint32
-	hitFlags    uint16
-	zorder      int32
-	cursor      input.Cursor
-	dir         Dir
-	sparseMask  uint32
-	hadInteract bool
+	sty              layoutStyle
+	vis              visualFacet
+	colorBind        colorBindNode
+	flags            uint32
+	hitFlags         uint16
+	zorder           int32
+	clipMode         ClipMode
+	cornerStyle      CornerStyle
+	cursor           input.Cursor
+	dir              Dir
+	hitSlop          [4]float32
+	hasHitSlop       bool
+	sparseMask       uint32
+	hadInteract      bool
+	hasTabIndex      bool
+	tabIndex         int
+	hasFocusNode     bool
+	focusDisabled    bool
+	focusTrap        bool
+	focusCapture     bool
+	focusRestore     bool
+	hasInteractive   bool
+	interactiveHash  uint64
+	sparseVisHash    uint64
+	sparseBorderHash uint64
+	accessHash       uint64
+	dropTargetHash   uint64
+	testID           string
 }
 
 type extTargetEntry struct {
-	node      liveNode
-	used      bool
-	hasSnap   bool
-	preSnap   extTargetSnap
-	ownerSeq  uint64
+	node     liveNode
+	used     bool
+	hasSnap  bool
+	deferred bool
+	preSnap  extTargetSnap
+	ownerSeq uint64
 }
 
 func (v *Root) isScopeAncestor(anc, desc scopeID) bool {
@@ -230,6 +252,22 @@ func (v *Root) isExtTarget(id NodeID) bool {
 	return true
 }
 
+// isExtDirtyDeferred reports whether id's layout/emit/focus dirtying is deferred
+// to markExtTargetDiff (or reusedChecks) during an external-attachment rebuild or
+// lane replay, avoiding L2 dirty storms on unchanged parent rebuilds over skipped Memos.
+func (v *Root) isExtDirtyDeferred(id NodeID) bool {
+	if v == nil || (!v.deferringExtReplay && v.extDeferDirtyDepth == 0) {
+		return false
+	}
+	if v.deferringExtReplay {
+		return true
+	}
+	if ea := v.extAttaches[id]; ea != nil && ea.deferDirty > 0 {
+		return true
+	}
+	return false
+}
+
 func (v *Root) withExtSuppress(fn func()) {
 	prev := v.replayingExt
 	v.replayingExt = true
@@ -237,19 +275,132 @@ func (v *Root) withExtSuppress(fn func()) {
 	v.replayingExt = prev
 }
 
+func hashExtVisual(h uint64, vis Visual) uint64 {
+	h = fnvMixU32(h, uint32(vis.mask))
+	h = fnvMixColor(fnvMixColor(h, vis.bg), vis.fg)
+	h = fnvMixF32(fnvMixF32(fnvMixF32(fnvMixF32(fnvMixF32(h, vis.opacity), vis.scaleX), vis.scaleY), vis.tx), vis.ty)
+	h = hashBorder(vis.border) ^ fnvMixU64(h, 0x9e3779b97f4a7c15)
+	if vis.hasOutSpring {
+		h = fnvMixF32(fnvMixF32(fnvMixF32(fnvMixByte(h, 1), float32(vis.outSpring.Stiffness)), float32(vis.outSpring.Damping)), float32(vis.outSpring.Mass))
+	}
+	return h
+}
+
+func hashExtInteractive(spec Interactive) uint64 {
+	h := fnvMixF32(fnvMixF32(fnvMixF32(fnvMixByte(fnvOffset64, byte(spec.Source)), float32(spec.Spring.Stiffness)), float32(spec.Spring.Damping)), float32(spec.Spring.Mass))
+	h = hashExtVisual(h, spec.Hover)
+	h = hashExtVisual(h, spec.Press)
+	h = hashExtVisual(h, spec.Focus)
+	return h
+}
+
+func hashExtRefs(h uint64, refs []*Ref) uint64 {
+	h = fnvMixU32(h, uint32(len(refs)))
+	for _, r := range refs {
+		if r == nil {
+			h = fnvMixU64(h, 0)
+		} else {
+			h = fnvMixU64(h, r.bound.Load())
+		}
+	}
+	return h
+}
+
+func (v *Root) hashExtAccessState(id NodeID, mask uint32) uint64 {
+	h := fnvOffset64
+	if mask&sparseAccess != 0 {
+		if a, ok := v.accesses[id]; ok {
+			h = fnvMixByte(h, 1)
+			h = fnvMixU32(h, uint32(a.Role))
+			h = fnvMixStr(fnvMixStr(fnvMixStr(fnvMixStr(fnvMixStr(h, a.Label), a.Value), a.Placeholder), a.Description), a.TestID)
+			h = fnvMixStr(fnvMixStr(h, a.KeyShortcuts), a.RoleDescription)
+			h = fnvMixU64(fnvMixU64(h, uint64(a.States)), uint64(a.Actions))
+			h = fnvMixF32(fnvMixF32(fnvMixF32(fnvMixF32(h, float32(a.Min)), float32(a.Max)), float32(a.Now)), float32(a.Step))
+			h = fnvMixU32(fnvMixU32(fnvMixU32(fnvMixU32(fnvMixU32(h, uint32(a.SelStart)), uint32(a.SelEnd)), uint32(a.Level)), uint32(a.PosInSet)), uint32(a.SetSize))
+			h = fnvMixU32(fnvMixU32(fnvMixU32(fnvMixU32(fnvMixU32(fnvMixU32(h, uint32(a.RowCount)), uint32(a.ColCount)), uint32(a.RowIndex)), uint32(a.ColIndex)), uint32(a.RowSpan)), uint32(a.ColSpan))
+			h = fnvMixByte(fnvMixByte(fnvMixByte(h, byte(a.Current)), byte(a.AutoComplete)), byte(a.HasPopup))
+			h = hashExtRefs(hashExtRefs(hashExtRefs(h, a.Controls), a.DescribedBy), a.ErrorMessage)
+			h = fnvMixU32(fnvMixU32(h, uint32(len(a.TextRuns))), uint32(len(a.LineBoxes)))
+		}
+	}
+	if mask&sparseAccessRel != 0 {
+		if r, ok := v.accessRels[id]; ok {
+			h = fnvMixByte(h, 2)
+			if r.invalid {
+				h = fnvMixByte(h, 1)
+			} else {
+				h = fnvMixByte(h, 0)
+			}
+			h = hashExtRefs(hashExtRefs(hashExtRefs(h, r.controls), r.describedBy), r.errorMessage)
+		}
+	}
+	if mask&sparseAccessProvider != 0 {
+		if p := v.accessProviders[id]; p != nil {
+			h = fnvMixU32(fnvMixByte(h, 3), uint32(p.AccessChildCount()))
+		}
+	}
+	return h
+}
+
 func (v *Root) snapExtTarget(id NodeID) extTargetSnap {
 	hdr := v.hdr(id)
-	return extTargetSnap{
+	box := v.box(id)
+	mask := hdr.SparseMask &^ sparseZOrderParent
+	snap := extTargetSnap{
 		sty:         *v.sty(id),
 		vis:         *v.vis(id),
 		flags:       hdr.Flags &^ nodeFlagsPersistent,
 		hitFlags:    hdr.HitFlags,
 		zorder:      hdr.ZOrder,
+		clipMode:    hdr.ClipMode,
+		cornerStyle: hdr.CornerStyle,
 		cursor:      hdr.Cursor,
 		dir:         hdr.Dir,
-		sparseMask:  hdr.SparseMask &^ sparseZOrderParent,
+		hitSlop:     box.HitSlop,
+		hasHitSlop:  box.HasHitSlop,
+		sparseMask:  mask,
 		hadInteract: hdr.InteractIdx != 0,
 	}
+	if mask&sparseColorBind != 0 {
+		snap.colorBind = v.colorBinds[id]
+	}
+	if mask&sparseVisualCheckMask != 0 {
+		snap.sparseVisHash = v.hashSparseVisuals(id, mask)
+	}
+	if mask&sparseBorder != 0 {
+		snap.sparseBorderHash = hashBorder(v.borders[id])
+	}
+	if mask&(sparseAccess|sparseAccessRel|sparseAccessProvider) != 0 {
+		snap.accessHash = v.hashExtAccessState(id, mask)
+	}
+	if mask&sparseTestID != 0 {
+		snap.testID = v.testIDs[id]
+	}
+	if mask&sparseDropTarget != 0 {
+		if dt, ok := v.dropTargets[id]; ok {
+			h := fnvMixU32(fnvOffset64, uint32(len(dt.AcceptFormats)))
+			for _, f := range dt.AcceptFormats {
+				h = fnvMixStr(h, string(f))
+			}
+			snap.dropTargetHash = h
+		}
+	}
+	if in := v.nodeInteractIf(id); in != nil {
+		snap.hasTabIndex = in.hasTabIndex
+		snap.tabIndex = in.tabIndex
+		if in.hasFocusNode {
+			snap.hasFocusNode = true
+			snap.focusDisabled = in.focusNode.Disabled
+			snap.focusTrap = in.focusNode.Trap
+			snap.focusCapture = in.focusNode.CaptureShortcuts
+			snap.focusRestore = in.focusNode.RestoreFocus
+		}
+		if in.hasInteractive {
+			snap.hasInteractive = true
+			snap.interactiveHash = hashExtInteractive(in.interactive)
+		}
+	}
+	return snap
 }
 
 func (v *Root) captureExtOwnerBase(id NodeID) extOwnerBase {
@@ -785,6 +936,10 @@ func (v *Root) replayExtOp(h Node, op extOp) {
 		h.Bind().Width(op.ch)
 	case extOpBindHeight:
 		h.Bind().Height(op.ch)
+	case extOpInteractive:
+		if spec, ok := op.fn.(Interactive); ok {
+			h.Interactive(spec)
+		}
 	}
 }
 
@@ -794,7 +949,9 @@ func (v *Root) replayExtLanes(id NodeID, ea *extNodeAttach) {
 	}
 	h := Node{c: &v.ctx, id: id, gen: v.hdr(id).Gen}
 	prev := v.replayingExt
+	prevDefer := v.deferringExtReplay
 	v.replayingExt = true
+	v.deferringExtReplay = true
 	out := ea.lanes[:0]
 	for i := range ea.lanes {
 		lane := ea.lanes[i]
@@ -812,6 +969,7 @@ func (v *Root) replayExtLanes(id NodeID, ea *extNodeAttach) {
 	}
 	ea.lanes = out
 	v.replayingExt = prev
+	v.deferringExtReplay = prevDefer
 }
 
 func (v *Root) markExtTargetDiff(id NodeID, pre extTargetSnap) {
@@ -819,20 +977,33 @@ func (v *Root) markExtTargetDiff(id NodeID, pre extTargetSnap) {
 		return
 	}
 	cur := v.snapExtTarget(id)
-	if cur.sty != pre.sty || cur.dir != pre.dir ||
-		(cur.flags&(nodeFlagCollapsed|nodeFlagFloat|nodeFlagExplicitPos|nodeFlagPortal|nodeFlagAnchor)) !=
-			(pre.flags&(nodeFlagCollapsed|nodeFlagFloat|nodeFlagExplicitPos|nodeFlagPortal|nodeFlagAnchor)) {
-		v.markNodeDirty(id, nodeDirtyLayout)
+	if cur == pre {
+		return
 	}
-	if cur != pre {
-		v.markNodeDirty(id, nodeDirtySubtreeEmit)
-		v.hitOrderDirty = true
+	const layoutFlagMask = nodeFlagCollapsed | nodeFlagFloat | nodeFlagExplicitPos | nodeFlagPortal | nodeFlagAnchor
+	borderChanged := cur.vis.HasBorder != pre.vis.HasBorder || cur.sparseBorderHash != pre.sparseBorderHash
+	if cur.sty != pre.sty || cur.dir != pre.dir ||
+		(cur.flags&layoutFlagMask) != (pre.flags&layoutFlagMask) ||
+		borderChanged {
+		v.markNodeDirty(id, nodeDirtyLayout)
+		if v.hdr(id).FirstChild != 0 && (cur.sty.GapRow != pre.sty.GapRow || cur.sty.GapCol != pre.sty.GapCol ||
+			cur.sty.CrossAlign != pre.sty.CrossAlign || cur.sty.HasCustom != pre.sty.HasCustom || cur.dir != pre.dir) {
+			v.invalidateChildScopeCaches(id)
+		}
+	}
+	v.markNodeDirty(id, nodeDirtySubtreeEmit)
+	v.hitOrderDirty = true
+	focusChanged := cur.flags != pre.flags || cur.hitFlags != pre.hitFlags || cur.zorder != pre.zorder ||
+		cur.hadInteract != pre.hadInteract || cur.hasTabIndex != pre.hasTabIndex || cur.tabIndex != pre.tabIndex ||
+		cur.hasFocusNode != pre.hasFocusNode || cur.focusDisabled != pre.focusDisabled ||
+		cur.focusTrap != pre.focusTrap || cur.focusCapture != pre.focusCapture || cur.focusRestore != pre.focusRestore
+	if focusChanged {
 		v.markFocusNode(id)
-		if cur.flags != pre.flags || cur.zorder != pre.zorder {
-			v.orderEmitDirty = true
-			if cur.flags != pre.flags && len(v.portals) > 0 {
-				v.portalStackDirty = true
-			}
+	}
+	if cur.flags != pre.flags || cur.zorder != pre.zorder {
+		v.orderEmitDirty = true
+		if cur.flags != pre.flags && len(v.portals) > 0 {
+			v.portalStackDirty = true
 		}
 	}
 }
@@ -852,6 +1023,7 @@ func (v *Root) beginScopeExtAttach(scID scopeID) {
 		t := &ss.extTargets[i]
 		t.used = false
 		t.hasSnap = false
+		t.deferred = false
 		id := v.liveID(t.node)
 		if id == 0 {
 			continue
@@ -862,7 +1034,10 @@ func (v *Root) beginScopeExtAttach(scID scopeID) {
 		}
 		t.preSnap = v.snapExtTarget(id)
 		t.hasSnap = true
+		t.deferred = true
 		t.ownerSeq = v.frameSeq
+		ea.deferDirty++
+		v.extDeferDirtyDepth++
 		cleared := false
 		for j := range ea.lanes {
 			if ea.lanes[j].scope == scID {
@@ -896,10 +1071,25 @@ func (v *Root) endScopeExtAttach(scID scopeID) {
 	for i := range ss.extTargets {
 		t := ss.extTargets[i]
 		id := v.liveID(t.node)
+		var ea *extNodeAttach
+		if id != 0 {
+			ea = v.extAttaches[id]
+		}
+		releaseDefer := func() {
+			if t.deferred {
+				t.deferred = false
+				if v.extDeferDirtyDepth > 0 {
+					v.extDeferDirtyDepth--
+				}
+				if ea != nil && ea.deferDirty > 0 {
+					ea.deferDirty--
+				}
+			}
+		}
 		if id == 0 {
+			releaseDefer()
 			continue
 		}
-		ea := v.extAttaches[id]
 		if !t.used {
 			if ea != nil {
 				for j := range ea.lanes {
@@ -913,7 +1103,8 @@ func (v *Root) endScopeExtAttach(scID scopeID) {
 					delete(v.extAttaches, id)
 				}
 			}
-			if t.hasSnap {
+			releaseDefer()
+			if t.hasSnap && (ea == nil || ea.deferDirty == 0) {
 				v.markExtTargetDiff(id, t.preSnap)
 			}
 			continue
@@ -938,7 +1129,8 @@ func (v *Root) endScopeExtAttach(scID scopeID) {
 				v.replayExtLanes(id, ea)
 			}
 		}
-		if t.hasSnap {
+		releaseDefer()
+		if t.hasSnap && (ea == nil || ea.deferDirty == 0) {
 			v.markExtTargetDiff(id, t.preSnap)
 		}
 		out = append(out, t)

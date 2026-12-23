@@ -259,7 +259,7 @@ func (v *Root) buildDevNodeInfo(id NodeID) DevNodeInfo {
 	if label == "" && txt != "" {
 		label = txt
 	}
-	if an, ok := v.buildAccessNode(id, b, b, false); ok {
+	if an, ok := v.buildAccessNode(id, b); ok {
 		role, label, val, states, actions = an.Role, an.Label, an.Value, an.States, an.Actions
 		if testID == "" {
 			testID = an.TestID

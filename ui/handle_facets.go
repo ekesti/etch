@@ -64,6 +64,9 @@ func (h Node) BgBrush(b Brush) Node {
 }
 
 func (v *Root) markFacetDirty(id NodeID, bits uint8) {
+	if v.isExtDirtyDeferred(id) {
+		return
+	}
 	if !v.inScopeBuild || v.hdr(id).Flags&nodeFlagReusedBuild == 0 {
 		v.markNodeDirty(id, bits)
 	}
@@ -603,10 +606,12 @@ func (h Node) ZOrder(z int32) Node {
 		}
 		old := v.hdr(h.id).ZOrder
 		v.setNodeZOrder(h.id, z)
-		if old != z {
-			v.orderEmitDirty = true
+		if !v.isExtDirtyDeferred(h.id) {
+			if old != z {
+				v.orderEmitDirty = true
+			}
+			v.hitOrderDirty = true
 		}
-		v.hitOrderDirty = true
 		v.markVisualFacetDirty(h.id)
 	}
 	return h

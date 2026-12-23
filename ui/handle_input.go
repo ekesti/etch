@@ -18,6 +18,9 @@ func addSparseNodeID(list *[]NodeID, id NodeID) {
 }
 
 func (v *Root) markSemanticEmitDirty(id NodeID) {
+	if v.isExtDirtyDeferred(id) {
+		return
+	}
 	v.markNodeDirty(id, nodeDirtySubtreeEmit)
 	if !v.inScopeBuild {
 		v.markEmitDirty()
@@ -342,7 +345,7 @@ func (h Node) PassThroughSubtree(enabled ...bool) Node {
 		} else {
 			hdr.Flags &^= nodeFlagPassThroughSubtree
 		}
-		if was != on && (!v.inScopeBuild || hdr.Flags&nodeFlagReusedBuild == 0) {
+		if was != on && !v.isExtDirtyDeferred(h.id) && (!v.inScopeBuild || hdr.Flags&nodeFlagReusedBuild == 0) {
 			v.orderEmitDirty = true
 			v.markSemanticEmitDirty(h.id)
 		}
@@ -492,13 +495,18 @@ func (h Node) Access(a Access) Node {
 		if v.isExtTarget(h.id) {
 			v.recordExtOp(h.id, extOp{kind: extOpAccess, fn: a})
 		}
+		hdr := v.hdr(h.id)
+		reused := v.inScopeBuild && hdr.Flags&nodeFlagReusedBuild != 0
+		prev, had := v.accesses[h.id]
 		setNodeSparse(v, h.id, sparseAccess, &v.accesses, a)
-		v.hdr(h.id).Flags |= nodeFlagAccess
+		hdr.Flags |= nodeFlagAccess
 		if a.TestID != "" {
 			setNodeSparse(v, h.id, sparseTestID, &v.testIDs, a.TestID)
 		}
 		if v.surf != nil && v.surf.AccessibilityOn() {
-			v.markSemanticEmitDirty(h.id)
+			if !reused || !had || !accessSemanticEqual(prev, a) {
+				v.markSemanticEmitDirty(h.id)
+			}
 		}
 	}
 	return h
@@ -546,10 +554,22 @@ func (h Node) addAccessRel(kind int, refs []*Ref) Node {
 }
 func (h Node) TestID(id string) Node {
 	if h.ok() {
-		if h.c.v.isExtTarget(h.id) {
-			h.c.v.recordExtOp(h.id, extOp{kind: extOpTestID, str: id})
+		v := h.c.v
+		if v.isExtTarget(h.id) {
+			v.recordExtOp(h.id, extOp{kind: extOpTestID, str: id})
 		}
-		setNodeSparse(h.c.v, h.id, sparseTestID, &h.c.v.testIDs, id)
+		hdr := v.hdr(h.id)
+		reused := v.inScopeBuild && hdr.Flags&nodeFlagReusedBuild != 0
+		prev, had := v.testIDs[h.id]
+		if id == "" {
+			delSparse(v.testIDs, h.id)
+			hdr.SparseMask &^= sparseTestID
+		} else {
+			setNodeSparse(v, h.id, sparseTestID, &v.testIDs, id)
+		}
+		if v.surf != nil && v.surf.AccessibilityOn() && (!reused || !had || prev != id) {
+			v.markSemanticEmitDirty(h.id)
+		}
 	}
 	return h
 }

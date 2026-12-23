@@ -3,6 +3,7 @@ package ui
 import (
 	"cmp"
 	"slices"
+	"time"
 
 	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/rt"
@@ -230,8 +231,6 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 		v.updatePointerHover(v.resolveEventTarget(e.NodeID, e.NodeGen, lh), ev)
 		return input.OutcomeHandled
 	}
-	suppress := v.suppressNextTextInput
-	v.suppressNextTextInput = false
 	switch ev.Kind {
 	case input.PointerMove:
 		v.lastPointerX, v.lastPointerY, v.hasPointerPos = float32(ev.X), float32(ev.Y), true
@@ -326,6 +325,8 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 		}
 		v.windowFocused = false
 		v.hasPointerPos = false
+		v.suppressNextTextInput = false
+		v.hasSuppressTextInputAt = false
 		v.clearPendingDrag()
 		leaveEv := input.SurfaceEvent{Kind: input.PointerLeave, Timestamp: ev.Timestamp}
 		v.updatePointerHover(0, leaveEv)
@@ -338,10 +339,12 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 		if fid := v.focusedID(); fid != 0 && v.isNodeFocusable(fid) {
 			if v.surf != nil {
 				v.surf.SetFocusState(uint64(fid), v.focused.gen, v.focusVisible)
+				v.syncAccessFocusToSurface()
 			}
 			v.syncTextInput()
 		} else if v.surf != nil {
 			v.surf.SetFocusState(0, 0, false)
+			v.syncAccessFocusToSurface()
 		}
 		return input.OutcomeHandled
 	case input.PointerScroll:
@@ -360,6 +363,8 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 			return input.OutcomeHandled
 		}
 	case input.KeyPressed:
+		v.suppressNextTextInput = false
+		v.hasSuppressTextInputAt = false
 		target := v.defaultKeyTarget()
 		if ev.Key == input.KeyEscape {
 			if v.activeDrag.state.Active {
@@ -372,11 +377,15 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 		}
 		if handled, _ := v.dispatchInputPath(target, ev, false); handled {
 			v.suppressNextTextInput = keyMayProduceTextInput(ev)
+			v.suppressNextTextInputAt = ev.Timestamp
+			v.hasSuppressTextInputAt = v.suppressNextTextInput && ev.Timestamp > 0
 			v.syncTextInputIfFocused()
 			return input.OutcomeHandled
 		}
 		if v.dispatchWindowShortcut(ev) {
 			v.suppressNextTextInput = keyMayProduceTextInput(ev)
+			v.suppressNextTextInputAt = ev.Timestamp
+			v.hasSuppressTextInputAt = v.suppressNextTextInput && ev.Timestamp > 0
 			v.syncTextInputIfFocused()
 			return input.OutcomeHandled
 		}
@@ -403,6 +412,12 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 			return input.OutcomeHandled
 		}
 	case input.TextInput:
+		suppress := v.suppressNextTextInput
+		v.suppressNextTextInput = false
+		if suppress && v.hasSuppressTextInputAt && ev.Timestamp > 0 && ev.Timestamp-v.suppressNextTextInputAt > 50*time.Millisecond {
+			suppress = false
+		}
+		v.hasSuppressTextInputAt = false
 		if !(suppress && !ev.Replace) {
 			handled, prevented := v.dispatchInputPath(v.defaultKeyTarget(), ev, false)
 			if !prevented && v.handleTextInputIME(ev) {
@@ -413,6 +428,8 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 			}
 		}
 	case input.TextComposition:
+		v.suppressNextTextInput = false
+		v.hasSuppressTextInputAt = false
 		if v.handleTextCompositionIME(ev) {
 			return input.OutcomeHandled
 		}

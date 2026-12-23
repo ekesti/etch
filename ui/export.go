@@ -135,7 +135,7 @@ func (h Node) Interactive(spec Interactive) Node {
 	}
 	v := h.c.v
 	if v.isExtTarget(h.id) {
-		v.recordExtOp(h.id, extOp{kind: extOpCustom, fn: func(n Node) { n.Interactive(spec) }})
+		v.recordExtOp(h.id, extOp{kind: extOpInteractive, fn: spec})
 	}
 	in := v.ensureInteract(h.id)
 	in.interactive, in.hasInteractive = spec, true
@@ -152,7 +152,7 @@ func (h Node) Interactive(spec Interactive) Node {
 		}
 		v.lastInteractive[h.id] = lastInteractiveEntry{gen: hdr.Gen, spec: spec}
 	}
-	if !v.inScopeBuild || hdr.Flags&nodeFlagReusedBuild == 0 || changed {
+	if !v.isExtDirtyDeferred(h.id) && (!v.inScopeBuild || hdr.Flags&nodeFlagReusedBuild == 0 || changed) {
 		v.markNodeDirty(h.id, nodeDirtySubtreeEmit)
 	}
 	return h

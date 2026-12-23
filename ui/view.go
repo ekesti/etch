@@ -69,6 +69,9 @@ type Root struct {
 	scrolls                                                                                                                        map[NodeID]*scrollNodeState
 	stickies                                                                                                                       map[NodeID]StickyOpts
 	stickyAncestors                                                                                                                map[NodeID]struct{}
+	floatParents                                                                                                                   map[NodeID]struct{}
+	cullExemptAncestors                                                                                                            map[NodeID]struct{}
+	accessEmittedGen                                                                                                               map[NodeID]uint32
 	accesses                                                                                                                       map[NodeID]Access
 	accessProviders                                                                                                                map[NodeID]AccessProvider
 	testIDs                                                                                                                        map[NodeID]string
@@ -84,10 +87,12 @@ type Root struct {
 	rootNode                                                                                                                       NodeID
 	builtOnce, detached, needsBuild, needsLayout, needsEmit, hasNextFrame, hasPendingDraws, hasPosts, hasDeferredScroll            atomic.Bool
 	uiThreadGID                                                                                                                    atomic.Uint64
-	inScopeBuild, nonScopeLayoutDirty, hasFocusTraps, viewportResized, focusVisible, windowFocused, clockSynced                    bool
-	replayingExt                                                                                                                   bool
-	hoverChainDirty, hasPointerPos, suppressNextTextInput, imeActive, hitOrderDirty, lastShortcutCaptureActive                     bool
-	hasLastTextInput, inFrameClock, nextFrameRoot, hasEmittedOnce, lastEmitAccess, pendingFullDamage                               bool
+	inScopeBuild, inRebuildFrame, nonScopeLayoutDirty, hasFocusTraps, viewportResized, focusVisible, windowFocused, clockSynced    bool
+	replayingExt, deferringExtReplay                                                                                               bool
+	extDeferDirtyDepth                                                                                                             int
+	hoverChainDirty, hasPointerPos, suppressNextTextInput, hasSuppressTextInputAt, imeActive, hitOrderDirty, lastShortcutCaptureActive bool
+	suppressNextTextInputAt                                                                                                            time.Duration
+	hasLastTextInput, inFrameClock, nextFrameRoot, hasEmittedOnce, lastEmitAccess, lastEmitOpaque, pendingFullDamage               bool
 	orderEmitDirty, nonLeafEmitDirty, deferClipActive, hasLastFit, hadInputSinceBuild, curBuildHadInputOrResize                    bool
 	portalStackDirty, portalStackSynced, hasSyncedUIFont                                                                           bool
 	scopes                                                                                                                         []scopeSlot
@@ -631,6 +636,8 @@ func (v *Root) rebuildFrame() {
 		v.reportFitContentSize()
 	}
 	if didLayout || needEmit {
+		prevInRebuild := v.inRebuildFrame
+		v.inRebuildFrame = true
 		v.reconcileFocusState()
 		v.flushPendingFocus()
 		hadPendingScrolls := len(v.pendingScrolls) > 0
@@ -648,6 +655,7 @@ func (v *Root) rebuildFrame() {
 			v.layoutPass()
 			v.reportFitContentSize()
 		}
+		v.inRebuildFrame = prevInRebuild
 		v.emitSnapshot()
 		v.syncPostFrameLifecycle()
 	}
@@ -939,8 +947,12 @@ func (v *Root) Detach() {
 	v.detachDev()
 	clear(v.onLayoutMemos)
 	clear(v.extAttaches)
+	v.extDeferDirtyDepth = 0
 	clear(v.presenceBases)
 	clear(v.intrCache)
+	clear(v.floatParents)
+	clear(v.cullExemptAncestors)
+	clear(v.accessEmittedGen)
 	clear(v.focusReaders)
 	clear(v.focusWithinReaders)
 	v.globalFocusReaders = v.globalFocusReaders[:0]

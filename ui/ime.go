@@ -117,13 +117,38 @@ func (v *Root) pushSurfaceTextInput(st input.TextInputState) {
 	v.surf.SetTextInput(st)
 }
 
+func finalizeStrandedMarkedText(prevClient input.TextInputClient) {
+	if prevClient == nil {
+		return
+	}
+	if _, marked := prevClient.MarkedRange(); marked {
+		// Invoke unwrapped client directly (never viewTextInputClient) to avoid re-entering SyncTextInput.
+		prevClient.UnmarkText()
+	}
+}
+
+func (v *Root) prevRawIMEClient() input.TextInputClient {
+	if v.imeClient != nil {
+		return v.imeClient.TextInputClient
+	}
+	if prevID := v.liveID(v.imeNode); prevID != 0 {
+		return v.textInputs[prevID].Client
+	}
+	return nil
+}
+
 func (v *Root) clearTextInputState() {
 	if !v.imeActive && (!v.hasLastTextInput || !v.lastTextInput.Active) {
 		return
 	}
+	prevRaw := v.prevRawIMEClient()
 	v.imeActive, v.imeNode, v.imeClient = false, liveNode{}, nil
 	v.imeComp.Reset()
+	// Native-first IME blur teardown: let OS backends (Darwin discardMarkedText,
+	// Linux retireStaleIMEClient, Windows CPS_CANCEL) finalize first, then clean up
+	// only if marked text remains stranded (e.g. headless/synthetic compositions).
 	v.pushSurfaceTextInput(input.TextInputState{Active: false})
+	finalizeStrandedMarkedText(prevRaw)
 }
 
 func (v *Root) syncTextInput() {
@@ -141,12 +166,17 @@ func (v *Root) syncTextInput() {
 		return
 	}
 	node := v.focused
-	if v.imeNode != node {
+	prevNode := v.imeNode
+	prevRaw := v.prevRawIMEClient()
+	if prevNode != node {
 		v.imeComp.Reset()
 	}
 	if opts.Client == nil {
 		v.imeActive, v.imeNode, v.imeClient = true, node, nil
 		v.pushSurfaceTextInput(input.TextInputState{Active: true, Purpose: opts.Purpose, NoInputMethod: true})
+		if prevRaw != nil {
+			finalizeStrandedMarkedText(prevRaw)
+		}
 		return
 	}
 	client := opts.Client
@@ -165,12 +195,16 @@ func (v *Root) syncTextInput() {
 			caretRect.X, caretRect.Y = caretRect.X+float64(wx), caretRect.Y+float64(wy)
 		}
 	}
+	switched := prevNode != node || (prevRaw != nil && prevRaw != client)
 	v.imeActive, v.imeNode = true, node
 	wantTranslate := !opts.CaretInWindow
 	if v.imeClient == nil || v.imeClient.node != node || v.imeClient.TextInputClient != client || v.imeClient.translate != wantTranslate {
 		v.imeClient = &viewTextInputClient{TextInputClient: client, v: v, node: node, translate: wantTranslate}
 	}
 	v.pushSurfaceTextInput(input.TextInputState{Active: true, Purpose: opts.Purpose, Caret: caretRect, Text: tc.Text, Start: tc.Start, End: tc.End, Client: v.imeClient, NoInputMethod: opts.NoInputMethod})
+	if switched && prevRaw != client {
+		finalizeStrandedMarkedText(prevRaw)
+	}
 }
 
 func (v *Root) focusedTextClient() (input.TextInputClient, bool) {

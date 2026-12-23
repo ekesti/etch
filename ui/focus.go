@@ -435,6 +435,10 @@ func (v *Root) setFocusedNode(next NodeID, opts FocusOpts, visible bool) bool {
 	}
 	prevAlive := v.isLive(prev)
 	v.focused, v.focusVisible = nextLive, next != 0 && visible
+	if prev != nextLive {
+		v.suppressNextTextInput = false
+		v.hasSuppressTextInputAt = false
+	}
 	var prevNotifyID NodeID
 	if prevAlive {
 		prevNotifyID = prev.id
@@ -463,6 +467,9 @@ func (v *Root) setFocusedNode(next NodeID, opts FocusOpts, visible bool) bool {
 				}
 			}
 		}
+	}
+	if v.focused == nextLive {
+		v.syncAccessFocusToSurface()
 	}
 	if v.focused == nextLive && next != 0 && !opts.PreventScroll {
 		v.execScrollIntoViewID(next, ScrollIntoOpts{Margin: EdgeAll(8)})
@@ -775,7 +782,7 @@ func (v *Root) focusScopeForNode(id NodeID) scopeID {
 	return 0
 }
 func (v *Root) markFocusNode(id NodeID) {
-	if v != nil && id != 0 && v.focus.initialized {
+	if v != nil && id != 0 && v.focus.initialized && !v.isExtDirtyDeferred(id) {
 		v.focus.markScopeDirty(v.focusScopeForNode(id))
 	}
 }

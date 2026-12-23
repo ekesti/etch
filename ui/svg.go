@@ -48,8 +48,10 @@ func SVG(c *Ctx, doc *svg.Doc, opts ...SVGOpts) Node {
 		w, h = natW, natH
 	}
 	handle := Box(c).Size(Px(max(w, 0)), Px(max(h, 0)))
-	if o.Alt != "" || o.TestID != "" {
+	if o.Alt != "" {
 		handle = handle.Access(Access{Role: input.RoleImage, Label: o.Alt, TestID: o.TestID})
+	} else if o.TestID != "" {
+		handle = handle.TestID(o.TestID)
 	}
 	if handle.id != 0 && c != nil && c.v != nil {
 		if o.Tint.IsZero() && o.CurrentColor.IsZero() {

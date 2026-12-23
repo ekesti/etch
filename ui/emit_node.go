@@ -194,13 +194,20 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 	childHasClip, childClip := hasClip, clip
 	if hasXF || animNeedsXF || interactiveHasXF || pushedStickyXF {
 		childHasClip = false
-	} else if hasClip && !vis.HasExport && !st.HasScroll && hdr.Flags&(nodeFlagFloat|nodeFlagPortal|nodeFlagAnchor) == 0 && !v.hasStickyInSubtree(id) && (!ws.accessOn || hdr.Flags&nodeFlagAccess == 0) && box.Rect[2] > 0 && box.Rect[3] > 0 {
-		pw, ph := float64(max(box.Rect[2], box.ContentW)), float64(max(box.Rect[3], box.ContentH))
-		pad := 8.0
-		if vis.HasShadow {
-			pad = 64.0
+	} else if hasClip && !vis.HasExport && !st.HasScroll && hdr.Flags&(nodeFlagFloat|nodeFlagPortal|nodeFlagAnchor) == 0 && !v.hasStickyInSubtree(id) &&
+		(!ws.accessOn || (ws.curScrollID != 0 && !v.isAccessEmitNode(id, hdr))) &&
+		(hdr.ClipMode != ClipNone || !v.hasCullExemptDescendant(id)) && box.Rect[2] > 0 && box.Rect[3] > 0 {
+		cullRect := geom.RectF{
+			X: rect.X,
+			Y: rect.Y,
+			W: float64(max(box.Rect[2], box.ContentW)),
+			H: float64(max(box.Rect[3], box.ContentH)),
 		}
-		if rect.X+pw+pad <= clip.X || rect.X-pad >= clip.X+clip.W || rect.Y+ph+pad <= clip.Y || rect.Y-pad >= clip.Y+clip.H {
+		if vis.HasShadow || vis.HasBorder {
+			cullRect = v.expandVisualDamageBounds(id, vis, cullRect)
+		}
+		const aaPad = 2.0
+		if cullRect.X+cullRect.W+aaPad <= clip.X || cullRect.X-aaPad >= clip.X+clip.W || cullRect.Y+cullRect.H+aaPad <= clip.Y || cullRect.Y-aaPad >= clip.Y+clip.H {
 			return true
 		}
 	}
@@ -953,17 +960,25 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 	if hdr.Flags&nodeFlagAnchor != 0 {
 		v.enc.AddAnchor(uint64(id), rect, effZ, true)
 	}
-	if ws.accessOn && hdr.Flags&nodeFlagAccess != 0 {
+	if ws.accessOn && v.isAccessEmitNode(id, hdr) {
+		var curXFMat scene.TransformGPU
+		hasXFMat := false
 		bounds := rect
 		if curXF := v.enc.CurrentTransform(); curXF != 0 {
 			if xf, okXF := v.enc.TransformAt(curXF); okXF {
+				curXFMat, hasXFMat = xf, true
 				if pr, okP := scene.ProjectRectH(xf, rect); okP {
 					bounds = pr
 				}
 			}
 		}
-		if an, ok := v.buildAccessNode(id, rect, bounds, true); ok {
+		if an, ok := v.buildAccessNode(id, bounds); ok {
+			if v.accessEmittedGen == nil {
+				v.accessEmittedGen = make(map[NodeID]uint32, 32)
+			}
+			v.accessEmittedGen[id] = hdr.Gen
 			v.enc.AddAccessNodeAt(an, rect)
+			v.emitVirtualAccessChildren(id, rect, bounds, curXFMat, hasXFMat)
 		}
 	}
 

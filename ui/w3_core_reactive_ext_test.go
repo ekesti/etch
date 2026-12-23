@@ -864,6 +864,234 @@ func TestExtAttachSurvivesChildScopeSelfRebuildAndCleansUp(t *testing.T) {
 	if len(v.extAttaches) != 0 {
 		t.Fatalf("unmounting child leaked %d extAttaches entries", len(v.extAttaches))
 	}
+	if v.extDeferDirtyDepth != 0 {
+		t.Fatalf("extDeferDirtyDepth leaked: %d, want 0", v.extDeferDirtyDepth)
+	}
+}
+
+// KIT-01 / MT-24: Unchanged parent rebuild over skipped Memo causes zero layout/emit/focus
+// dirty storm, while removing external overrides over an ownerBase that already has those
+// sparse bits/InteractIdx properly dirties layout, emit, focus, and AT state.
+func TestExtAttachZeroDirtyStormAndOverrideRemovalDiff(t *testing.T) {
+	surf := rt.NewSurface(nil, 300, 200, 1)
+	surf.SetEnv(osinput.Env{Scale: 1, AccessibilityOn: true}, osinput.EnvAccessibility)
+
+	parentTick := NewState(0)
+	overrideVisual := NewState(true)
+	overrideFocus := NewState(true)
+	overrideAccess := NewState(true)
+	var errRef Ref
+	var rootID NodeID
+	var childScope scopeID
+
+	scopedControl := func(c *Ctx) Node {
+		cached := Use[Node](c)
+		Memo(c, 0, func(c *Ctx, _ int) {
+			childScope = c.curScope
+			*cached = Box(c).
+				Size(Px(100), Px(36)).
+				Bg(RGBA(0.2, 0.2, 0.2, 1)).
+				Border(Border{Width: 1, Position: BorderInside, Color: RGBA(0.5, 0.5, 0.5, 1)}).
+				Shadow(Shadow{Blur: 4, Color: RGBA(0, 0, 0, 0.3)}).
+				Clip(ClipRect).
+				CornerStyle(CornerCircular).
+				HitSlop(EdgeAll(2)).
+				Focusable().
+				TabIndex(1).
+				TestID("base-tid").
+				Access(Access{Role: sysinput.RoleButton, Label: "Base"}).
+				Interactive(Interactive{Hover: Visual{}.Opacity(0.9)})
+		})
+		return *cached
+	}
+
+	v := newView(surf, func(c *Ctx) {
+		_ = parentTick.Get(c)
+		Col(c).Size(Px(300), Px(200)).Body(func() {
+			Box(c).Ref(&errRef).Access(Access{Role: sysinput.RoleText, Label: "Err"})
+			n := scopedControl(c)
+			rootID = n.id
+			if overrideVisual.Get(c) {
+				n = n.
+					Border(Border{Width: 4, Position: BorderInside, Color: RGBA(1, 0, 0, 1)}).
+					Shadow(Shadow{Blur: 12, Color: RGBA(0, 0, 0, 0.6)}).
+					Clip(ClipRounded).
+					CornerStyle(CornerContinuous).
+					HitSlop(EdgeAll(10)).
+					Interactive(Interactive{Hover: Visual{}.Opacity(0.5)})
+			}
+			if overrideFocus.Get(c) {
+				n = n.TabIndex(7)
+			}
+			if overrideAccess.Get(c) {
+				n = n.TestID("ext-tid").Access(Access{Role: sysinput.RoleButton, Label: "Ext"}).AddDescribedBy(&errRef)
+			}
+		})
+	}, RootOpts{DisableTasks: true})
+	defer v.Detach()
+	_, _ = v.stepFrame(16*time.Millisecond, 16*time.Millisecond)
+	// Initialize focusOrderIndex so we can assert zero focus-scope dirtying on unchanged rebuilds.
+	_ = v.handleTabNavigation(false)
+	v.focus.sync(v)
+
+	// 1. Unchanged parent rebuild over skipped Memo: MUST NOT dirty layout, emit, orderEmit, or focus!
+	parentTick.Set(1)
+	v.orderEmitDirty = false
+	v.buildDirty()
+	if v.hdr(rootID).Dirty&(nodeDirtyLayout|nodeDirtySubtreeEmit) != 0 {
+		t.Fatalf("unchanged parent rebuild over skipped Memo dirtied node %d (Dirty=%v)", rootID, v.hdr(rootID).Dirty)
+	}
+	if v.orderEmitDirty {
+		t.Fatalf("unchanged parent rebuild over skipped Memo set orderEmitDirty=true")
+	}
+	if int(childScope) < len(v.focus.scopes) && v.focus.scopes[childScope].dirty {
+		t.Fatalf("unchanged parent rebuild over skipped Memo dirtied focus scope %d", childScope)
+	}
+	if v.extDeferDirtyDepth != 0 {
+		t.Fatalf("extDeferDirtyDepth = %d after buildDirty, want 0", v.extDeferDirtyDepth)
+	}
+	_, _ = v.stepFrame(16*time.Millisecond, 32*time.Millisecond)
+
+	// 2. Removing visual overrides (Border/Shadow/Clip/CornerStyle/HitSlop/Interactive) where ownerBase
+	// already has those sparse bits MUST mark layout & emit dirty and restore ownerBase values!
+	overrideVisual.Set(false)
+	v.buildDirty()
+	if v.hdr(rootID).Dirty&nodeDirtyLayout == 0 {
+		t.Fatalf("removing Border override failed to mark nodeDirtyLayout")
+	}
+	if v.hdr(rootID).Dirty&nodeDirtySubtreeEmit == 0 {
+		t.Fatalf("removing visual overrides failed to mark nodeDirtySubtreeEmit")
+	}
+	if v.hdr(rootID).ClipMode != ClipRect || v.hdr(rootID).CornerStyle != CornerCircular || v.box(rootID).HitSlop != [4]float32{2, 2, 2, 2} {
+		t.Fatalf("removing visual overrides did not restore ownerBase: clip=%v corner=%v slop=%v",
+			v.hdr(rootID).ClipMode, v.hdr(rootID).CornerStyle, v.box(rootID).HitSlop)
+	}
+	_, _ = v.stepFrame(16*time.Millisecond, 48*time.Millisecond)
+
+	// 3. Removing TabIndex override where ownerBase already has InteractIdx != 0 MUST dirty focus & emit!
+	v.focus.sync(v)
+	overrideFocus.Set(false)
+	v.buildDirty()
+	if v.hdr(rootID).Dirty&nodeDirtySubtreeEmit == 0 {
+		t.Fatalf("removing TabIndex override failed to mark nodeDirtySubtreeEmit")
+	}
+	if int(childScope) < len(v.focus.scopes) && !v.focus.scopes[childScope].dirty {
+		t.Fatalf("removing TabIndex override failed to mark focus scope %d dirty", childScope)
+	}
+	if in := v.nodeInteractIf(rootID); in == nil || in.tabIndex != 1 {
+		t.Fatalf("removing TabIndex override did not restore ownerBase TabIndex(1)")
+	}
+	_, _ = v.stepFrame(16*time.Millisecond, 64*time.Millisecond)
+
+	// 4. Removing Access/TestID/DescribedBy override where ownerBase already has Access/TestID MUST dirty emit and update AccessTree!
+	overrideAccess.Set(false)
+	v.buildDirty()
+	if v.hdr(rootID).Dirty&nodeDirtySubtreeEmit == 0 {
+		t.Fatalf("removing Access/TestID override failed to mark nodeDirtySubtreeEmit")
+	}
+	_, _ = v.stepFrame(16*time.Millisecond, 80*time.Millisecond)
+	foundBase := false
+	for _, n := range surf.AccessTree().Nodes {
+		if n.ID == uint64(rootID) {
+			if n.Label != "Base" || n.TestID != "base-tid" || len(n.DescribedBy) != 0 {
+				t.Fatalf("AccessTree after removing Access/TestID override = %+v, want Label=Base TestID=base-tid DescribedBy=[]", n)
+			}
+			foundBase = true
+		}
+	}
+	if !foundBase {
+		t.Fatalf("node %d missing from AccessTree after removing Access override", rootID)
+	}
+}
+
+// Verifier #400 regression: withExtSuppress must NOT suppress layout/emit dirtying
+// on first-time conditional .W()/.Focusable() over a skipped Memo OR on Presence.From
+// toggling false->true over a retained clean Memo.
+func TestWithExtSuppressDoesNotDropFirstTimeExtOrPresenceFromDirtying(t *testing.T) {
+	t.Run("FirstTimeConditionalWAndFocusableOverSkippedMemo", func(t *testing.T) {
+		surf := rt.NewSurface(nil, 300, 120, 1)
+		applyExt := NewState(false)
+		var rootID NodeID
+
+		scopedBox := func(c *Ctx) Node {
+			cached := Use[Node](c)
+			Memo(c, 0, func(c *Ctx, _ int) {
+				*cached = Box(c).Size(Px(60), Px(30)).Bg(RGBA(0.2, 0.4, 0.8, 1))
+			})
+			return *cached
+		}
+
+		v := newView(surf, func(c *Ctx) {
+			Col(c).Size(Px(300), Px(120)).Body(func() {
+				n := scopedBox(c)
+				rootID = n.id
+				if applyExt.Get(c) {
+					n = n.W(Px(180)).Focusable()
+				}
+			})
+		}, RootOpts{DisableTasks: true})
+		defer v.Detach()
+		_, _ = v.stepFrame(16*time.Millisecond, 16*time.Millisecond)
+		if v.box(rootID).Rect[2] != 60 {
+			t.Fatalf("initial width = %v, want 60", v.box(rootID).Rect[2])
+		}
+
+		// First-time attachment (no prior extTargets entry) via withExtSuppress methods (.W, .Focusable).
+		applyExt.Set(true)
+		v.buildDirty()
+		if v.hdr(rootID).Dirty&nodeDirtyLayout == 0 {
+			t.Fatalf("first-time conditional .W() over skipped Memo dropped nodeDirtyLayout")
+		}
+		if v.hdr(rootID).Dirty&nodeDirtySubtreeEmit == 0 {
+			t.Fatalf("first-time conditional .Focusable() over skipped Memo dropped nodeDirtySubtreeEmit")
+		}
+		_, _ = v.stepFrame(16*time.Millisecond, 32*time.Millisecond)
+		if v.box(rootID).Rect[2] != 180 {
+			t.Fatalf("width after first-time conditional .W(180) = %v, want 180", v.box(rootID).Rect[2])
+		}
+	})
+
+	t.Run("PresenceFromFalseToTrueDirtiesRetainedCleanMemo", func(t *testing.T) {
+		surf := rt.NewSurface(nil, 200, 120, 1)
+		useFrom := NewState(false)
+		var childID NodeID
+
+		v := newView(surf, func(c *Ctx) {
+			var from PresenceVisual
+			if useFrom.Get(c) {
+				from = PresenceVisual{}.Opacity(0).TranslateY(20)
+			}
+			tr := TransitionSpec{Duration: 64 * time.Millisecond}
+			Presence(c, true, PresenceSpec{
+				From:            from,
+				EnterTransition: &tr,
+				ExitTransition:  &tr,
+			}, func(c *Ctx, _ PresenceState) {
+				Memo(c, 0, func(c *Ctx, _ int) {
+					childID = Box(c).Size(Px(80), Px(30)).Bg(RGBA(0.3, 0.6, 0.3, 1)).id
+				})
+			})
+		}, RootOpts{DisableTasks: true})
+		defer v.Detach()
+		_, _ = v.stepFrame(16*time.Millisecond, 16*time.Millisecond)
+
+		useFrom.Set(true)
+		v.buildDirty()
+		if v.hdr(childID).Dirty&nodeDirtySubtreeEmit == 0 {
+			t.Fatalf("Presence.From false->true over retained clean Memo dropped nodeDirtySubtreeEmit")
+		}
+		_, _ = v.stepFrame(16*time.Millisecond, 32*time.Millisecond)
+		foundBind := false
+		for _, cb := range surf.ActiveMeta().ChannelBinds {
+			if cb.NodeID == uint64(childID) || cb.TargetKind == rt.TargetTransform2D {
+				foundBind = true
+				break
+			}
+		}
+		if !foundBind {
+			t.Fatalf("Presence.From false->true over retained clean Memo did not emit L1 channel bind")
+		}
+	})
 }
 
 // KITEDIT-06 UI Prep (MT-27): Opt-in ui.TextOpts.KeepSpaces preserves trailing spaces

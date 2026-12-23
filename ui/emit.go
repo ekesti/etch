@@ -257,6 +257,74 @@ func resolveFgRGBA(vis *visualFacet) [4]float32 {
 	return [4]float32{1, 1, 1, 1}
 }
 
+func (v *Root) markCullExemptAncestors(start NodeID) {
+	if v.cullExemptAncestors == nil {
+		v.cullExemptAncestors = make(map[NodeID]struct{}, 16)
+	}
+	for cur := start; cur != 0 && int(cur) < v.nodeLen(); cur = v.hdr(cur).Parent {
+		h := v.hdr(cur)
+		if !h.isAlive() {
+			break
+		}
+		if h.ClipMode != ClipNone || v.sty(cur).HasScroll || h.Flags&nodeFlagPortal != 0 {
+			break
+		}
+		if _, seen := v.cullExemptAncestors[cur]; seen {
+			break
+		}
+		v.cullExemptAncestors[cur] = struct{}{}
+	}
+}
+
+func (v *Root) refreshCullExemptAncestors() {
+	if len(v.cullExemptAncestors) > 0 {
+		clear(v.cullExemptAncestors)
+	}
+	if len(v.transforms) == 0 && len(v.shadows) == 0 && len(v.anims) == 0 && len(v.floatParents) == 0 && len(v.borders) == 0 {
+		return
+	}
+	for id := range v.floatParents {
+		if id != 0 && int(id) < v.nodeLen() && v.hdr(id).isAlive() {
+			v.markCullExemptAncestors(id)
+		}
+	}
+	for id, tr := range v.transforms {
+		if tr == nil || id == 0 || int(id) >= v.nodeLen() || !v.hdr(id).isAlive() {
+			continue
+		}
+		if tr.hasMat4 || tr.tx != 0 || tr.ty != 0 || tr.hasScale || tr.hasRot ||
+			tr.chX.handle != 0 || tr.chY.handle != 0 || tr.chSX.handle != 0 || tr.chSY.handle != 0 || tr.chRot.handle != 0 {
+			v.markCullExemptAncestors(v.hdr(id).Parent)
+		}
+	}
+	for id, shs := range v.shadows {
+		if len(shs) == 0 || id == 0 || int(id) >= v.nodeLen() || !v.hdr(id).isAlive() {
+			continue
+		}
+		v.markCullExemptAncestors(v.hdr(id).Parent)
+	}
+	for id, an := range v.anims {
+		if an.key == 0 || an.flags == 0 || id == 0 || int(id) >= v.nodeLen() || !v.hdr(id).isAlive() {
+			continue
+		}
+		v.markCullExemptAncestors(v.hdr(id).Parent)
+	}
+	for id, b := range v.borders {
+		if !b.active() || b.Position == BorderInside || b.Position == BorderOverlay || id == 0 || int(id) >= v.nodeLen() || !v.hdr(id).isAlive() {
+			continue
+		}
+		v.markCullExemptAncestors(v.hdr(id).Parent)
+	}
+}
+
+func (v *Root) hasCullExemptDescendant(id NodeID) bool {
+	if v == nil || len(v.cullExemptAncestors) == 0 {
+		return false
+	}
+	_, ok := v.cullExemptAncestors[id]
+	return ok
+}
+
 // emitSnapshot encodes View's retained UI tree directly into L1's SceneStore via a single
 // unified SceneTxn + Encoder model. When only retained leaf/scope segments are dirty and
 // frame order/shared transforms are unchanged, emitSceneWalk seeds directly at the dirty
@@ -332,11 +400,11 @@ func (v *Root) emitSnapshot() {
 			txn.FocusedGen = v.focused.gen
 		}
 		txn.FocusVisible = v.focusVisible
+		txn.HasAccessFocus = accessOn
+		if accessOn {
+			txn.AccessFocus = v.resolvedAccessFocusID()
+		}
 		if !inPlaceOnly {
-			txn.HasAccessFocus = accessOn
-			if accessOn {
-				txn.AccessFocus = uint64(fid)
-			}
 			if len(v.deletedSegIDs) > 0 {
 				txn.Deletes = append(txn.Deletes, v.deletedSegIDs...)
 			}
@@ -363,6 +431,7 @@ func (v *Root) emitSnapshot() {
 		if inPlaceOnly {
 			ok = v.emitDirtyRetainedSeeds(&ws)
 		} else {
+			v.refreshCullExemptAncestors()
 			vpRect := geom.RectF{W: float64(w), H: float64(h)}
 			v.emitSubtreeZ(v.rootNode, &ws, 0, true, vpRect)
 
@@ -413,6 +482,11 @@ func (v *Root) emitSnapshot() {
 		v.enc.EndScene()
 		v.syncCurveTableToTxn(txn)
 		txn.Resources = v.resolvedTextResources()
+		if accessOn && !txn.FullDamage && !inPlaceOnly && txn.StagedCount() == 0 && len(txn.Deletes) == 0 {
+			if meta := v.surf.ActiveMeta(); meta != nil && meta.AccessFocus != txn.AccessFocus {
+				txn.FullDamage = true
+			}
+		}
 
 		if inPlaceOnly {
 			for _, id := range v.dirtySegNodes {
@@ -430,6 +504,7 @@ func (v *Root) emitSnapshot() {
 			v.lastEmitVP = vp
 			v.lastEmitScale = scale
 			v.lastEmitClear = clearCol
+			v.lastEmitOpaque = opaque
 			v.lastEmitAccess = accessOn
 		}
 

@@ -402,7 +402,8 @@ func (v *Root) canEmitRetainedSeedsInPlace(scale float32, accessOn, devOn bool) 
 			}
 		case nodeBox:
 			ds := v.draws[id]
-			if !v.isPureRetainedDrawLeaf(id, st, vis, hdr, ds) ||
+			if (accessOn && v.isAccessEmitNode(id, hdr)) ||
+				!v.isPureRetainedDrawLeaf(id, st, vis, hdr, ds) ||
 				!ds.seg.active() || ds.seg.devOn != devOn || ds.seg.ctx.scale != scale || ds.seg.ctx.clipXFInvalid() ||
 				box.AbsX != ds.seg.absX || box.AbsY != ds.seg.absY || box.Rect != ds.segRect {
 				return false
@@ -601,7 +602,7 @@ func (v *Root) tryEmitRetainedLeaf(id NodeID, ws *emitWalkState, hdr *nodeHeader
 
 	case nodeBox:
 		ds := v.draws[id]
-		if !exiting && hdr.SparseMask&sparseSticky == 0 && v.enc.CurrentSpan() == 0 && ws.animSegDepth == 0 && v.isPureRetainedDrawLeaf(id, st, vis, hdr, ds) {
+		if !exiting && !(ws.accessOn && v.isAccessEmitNode(id, hdr)) && hdr.SparseMask&sparseSticky == 0 && v.enc.CurrentSpan() == 0 && ws.animSegDepth == 0 && v.isPureRetainedDrawLeaf(id, st, vis, hdr, ds) {
 			v.childScopeCounter++
 			scCtx := v.captureSegEmitCtx(ws.scale, hasClip, clip, ws.dynamicXFDepth > 0, ws.dynamicScaleDepth > 0, ws.inPassThrough)
 			clean := hdr.Dirty&(nodeDirtySubtreeEmit|nodeDirtyEmitSelf) == 0 && ds.segRect == box.Rect
