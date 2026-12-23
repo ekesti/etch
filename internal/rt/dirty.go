@@ -100,7 +100,8 @@ func addDisjointRect(s *dirtySlot, cr geom.RectF, vpArea float64) {
 
 // MarkRect marks 1px-inflated viewport-clamped damage into up to 4 disjoint rects.
 func (g *DirtyGrid) MarkRect(r geom.RectF) {
-	if g.pending.full || !(r.W > 0 && r.H > 0) || !(g.vpW > 0 && g.vpH > 0) || math.IsNaN(r.X+r.Y+r.W+r.H) {
+	if g.pending.full || !(r.W > 0 && r.H > 0) || !(g.vpW > 0 && g.vpH > 0) ||
+		math.IsNaN(r.X+r.Y+r.W+r.H) || math.IsInf(r.X, 0) || math.IsInf(r.Y, 0) || math.IsInf(r.W, 0) || math.IsInf(r.H, 0) {
 		return
 	}
 	rx0, ry0 := max(r.X-1, 0), max(r.Y-1, 0)

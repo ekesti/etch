@@ -52,6 +52,7 @@ type ChannelBank struct {
 	xfAnimIdx        []int
 	xfHasInteractive []bool
 	xfAnimating      []bool
+	prevXFAnimating  []bool
 	previewMutated   []bool
 	lastAppliedXFs   []scene.TransformGPU
 
@@ -752,6 +753,7 @@ func (b *ChannelBank) installMetaLocked(meta *SceneMeta, layoutW, layoutH float3
 	b.beginAnimInstallLocked(resized)
 
 	b.boundSnap, b.boundStoreVer, b.boundApplied = meta.SnapGen, storeVer, false
+	b.prevXFAnimating = b.prevXFAnimating[:0]
 	clear(b.interactiveBindByNode)
 	clear(b.activeXFKeys)
 	b.directBinds = b.directBinds[:0]
@@ -1323,7 +1325,8 @@ func (b *ChannelBank) applyTransforms(meta *SceneMeta, work *scene.GPUScene, gri
 			if int(parentIdx) < len(b.xfAnimating) && b.xfAnimating[parentIdx] {
 				isAnimating = true
 			}
-			if !chanDirty {
+			settledNow := i < len(b.prevXFAnimating) && b.prevXFAnimating[i] && !isAnimating
+			if !chanDirty && !settledNow {
 				b.xfAnimating[i] = isAnimating
 				continue
 			}
@@ -1357,6 +1360,7 @@ func (b *ChannelBank) applyTransforms(meta *SceneMeta, work *scene.GPUScene, gri
 		}
 	}
 	clear(b.previewMutated)
+	b.prevXFAnimating = append(b.prevXFAnimating[:0], b.xfAnimating...)
 	b.lastAppliedXFs = append(b.lastAppliedXFs[:0], work.Transforms...)
 	return mutated, damage
 }

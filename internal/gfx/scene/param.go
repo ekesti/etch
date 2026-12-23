@@ -108,10 +108,7 @@ func (p *ParamTable) InternColor(premul [4]float32) (ParamID, bool) {
 		return 0, false
 	}
 	if int(id) >= len(p.interned) {
-		n := int(id) + 1
-		if len(p.interned) == 0 {
-			n = max(n, len(p.entries))
-		}
+		n := max(int(id)+1, len(p.interned)*2, len(p.entries), 16)
 		growRefs := make([]uint32, n)
 		copy(growRefs, p.internRefs)
 		p.internRefs = growRefs

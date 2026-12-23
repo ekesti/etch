@@ -30,7 +30,16 @@ func CPUPlanes(d *ExternalTextureDesc) (l CPUPlaneLayout, ok bool) {
 		return l, false
 	}
 	need := func(buf []byte, stride, rowBytes, rows int) bool {
-		return len(buf) >= (rows-1)*stride+rowBytes
+		if stride <= 0 || rowBytes <= 0 || rows <= 0 || stride < rowBytes {
+			return false
+		}
+		if uint64(len(buf)) < uint64(rowBytes) {
+			return false
+		}
+		if rows == 1 {
+			return true
+		}
+		return uint64(rows-1) <= (uint64(len(buf))-uint64(rowBytes))/uint64(stride)
 	}
 	switch d.Format {
 	case TexFormatNV12, TexFormatI420:
@@ -38,6 +47,9 @@ func CPUPlanes(d *ExternalTextureDesc) (l CPUPlaneLayout, ok bool) {
 		l.ChromaW, l.ChromaH = ChromaSize420(d.Width, d.Height)
 		rowBytes := l.ChromaW
 		if d.Format == TexFormatNV12 {
+			if l.ChromaW > math.MaxInt/2 {
+				return l, false
+			}
 			rowBytes = 2 * l.ChromaW
 		}
 		l.ChromaStride = max(d.CPUChromaStride, rowBytes)
@@ -47,8 +59,12 @@ func CPUPlanes(d *ExternalTextureDesc) (l CPUPlaneLayout, ok bool) {
 		}
 		return l, ok
 	default:
-		l.YStride = max(d.CPUStride, 4*d.Width)
-		return l, need(d.CPUPixels, l.YStride, 4*d.Width, d.Height)
+		if d.Width > math.MaxInt/4 {
+			return l, false
+		}
+		rowBytes := 4 * d.Width
+		l.YStride = max(d.CPUStride, rowBytes)
+		return l, need(d.CPUPixels, l.YStride, rowBytes, d.Height)
 	}
 }
 

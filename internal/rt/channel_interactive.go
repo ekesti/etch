@@ -413,15 +413,19 @@ func (b *ChannelBank) evalInteractiveTransformLocked(meta *SceneMeta, xfSlot uin
 		}
 	}
 	if anyContrib && (tx != 0 || ty != 0 || sx != 1 || sy != 1) {
-		interXF := scene.Transform2D{sx, 0, 0, sy, tx, ty}
-		if hasOrigin && (sx != 1 || sy != 1) {
-			interXF[4] += ox - sx*ox
-			interXF[5] += oy - sy*oy
-		}
 		if sx != 1 || sy != 1 {
+			scaleXF := scene.Transform2D{sx, 0, 0, sy, 0, 0}
+			if hasOrigin {
+				scaleXF[4] = ox - sx*ox
+				scaleXF[5] = oy - sy*oy
+			}
 			evalNode.SnapPixels = false
+			evalNode.Local2D = scene.MulTransform(evalNode.Local2D, scaleXF)
 		}
-		evalNode.Local2D = scene.MulTransform(interXF, evalNode.Local2D)
+		if tx != 0 || ty != 0 {
+			evalNode.Local2D[4] += tx
+			evalNode.Local2D[5] += ty
+		}
 	}
 	return evalNode, animating, bounds
 }

@@ -189,8 +189,8 @@ func (t *TweenState) evalCurve(u float64) float32 {
 // Start begins a tween from->to with spec (pointer-free; custom spec.Curve is baked into a LUT).
 func (t *TweenState) Start(from, to float32, spec TweenSpec) {
 	t.from, t.to = sanitizeFloat32(from), sanitizeFloat32(to)
-	t.duration, t.delay, t.bezier = spec.Duration, spec.Delay, spec.Bezier
-	t.repeat, t.maxFPS, t.curveKind, t.cadence = spec.Repeat, spec.MaxFPS, spec.CurveKind, spec.Cadence
+	t.duration, t.delay, t.bezier = spec.Duration, max(spec.Delay, 0), spec.Bezier
+	t.repeat, t.maxFPS, t.curveKind, t.cadence = spec.Repeat, max(sanitizeFloat32(spec.MaxFPS), 0), spec.CurveKind, spec.Cadence
 	t.reverse, t.instant, t.elapsed, t.accum, t.stepped = spec.Reverse, spec.Instant, 0, 0, false
 	t.hasCurve = spec.Curve != nil
 	if t.hasCurve {
@@ -200,7 +200,7 @@ func (t *TweenState) Start(from, to float32, spec TweenSpec) {
 		t.value, t.active = t.to, false
 		return
 	}
-	if spec.Delay > 0 {
+	if t.delay > 0 {
 		t.value = t.from
 	} else {
 		t.value = lerpF32(t.from, t.to, t.evalCurve(0))
@@ -312,17 +312,19 @@ func (t *TweenState) StepWithWall(dt, wallDT time.Duration, reducedMotion bool) 
 	}
 	if fps := sp.EffectiveFPS(); fps > 0 {
 		period := time.Duration(float64(time.Second) / float64(fps))
-		if t.stepped {
-			t.accum += stepDT
-			if t.accum < period-500*time.Microsecond {
-				return false
+		if period > 0 {
+			if t.stepped {
+				t.accum += stepDT
+				if t.accum < period-500*time.Microsecond {
+					return false
+				}
+				t.accum = max(t.accum-period, 0)
+				if t.accum >= period {
+					t.accum %= period
+				}
 			}
-			t.accum = max(t.accum-period, 0)
-			if t.accum >= period {
-				t.accum %= period
-			}
+			t.stepped = true
 		}
-		t.stepped = true
 	}
 	u := float64(run%dur) / float64(dur)
 	if t.reverse && cycle%2 == 1 {

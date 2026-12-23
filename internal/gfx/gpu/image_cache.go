@@ -3,6 +3,7 @@ package gpu
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 )
@@ -205,6 +206,7 @@ func (c *ImageCache) Clone() *ImageCache {
 		idx := out.allocNode()
 		out.nodes[idx].entry = e
 		out.nodes[idx].entry.Pinned = 0
+		out.nodes[idx].entry.Volatile = false
 		out.index[e.ID] = idx
 		out.insertFront(idx)
 		out.usedBytes += e.ByteSize
@@ -250,14 +252,27 @@ func validateImageInput(width, height, stride int, format ImageFormat, pix []byt
 		return 0, 0, 0, false
 	}
 	bpp := format.BytesPerPixel()
+	if bpp <= 0 || width > math.MaxInt/bpp {
+		return 0, 0, 0, false
+	}
 	minStride = width * bpp
 	if stride <= 0 {
 		stride = minStride
 	}
-	if stride < minStride || len(pix) < stride*(height-1)+minStride {
+	if stride < minStride {
 		return 0, 0, 0, false
 	}
-	return stride, minStride, uint64(minStride * height), true
+	if height > 1 && uint64(height-1) > uint64(math.MaxUint64-uint64(minStride))/uint64(stride) {
+		return 0, 0, 0, false
+	}
+	needed := uint64(stride)*uint64(height-1) + uint64(minStride)
+	if uint64(len(pix)) < needed {
+		return 0, 0, 0, false
+	}
+	if uint64(height) > math.MaxUint64/uint64(minStride) {
+		return 0, 0, 0, false
+	}
+	return stride, minStride, uint64(minStride) * uint64(height), true
 }
 
 func (c *ImageCache) allocUnusedIDLocked() (uint16, bool) {
@@ -311,6 +326,9 @@ func (c *ImageCache) putLockedWithGen(id uint16, gen uint64, width, height, stri
 		// Replacing an existing entry with a new generation invalidates prior generation references on backends.
 		if n.entry.Generation != gen {
 			c.evictEpoch.Add(1)
+			if ev != nil && c.onEvict != nil {
+				*ev = append(*ev, evictedItem{id: id, gen: n.entry.Generation})
+			}
 		}
 		c.moveToFront(idx)
 	} else {

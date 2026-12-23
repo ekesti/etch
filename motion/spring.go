@@ -50,16 +50,16 @@ func resolveSpringSpec(s SpringSpec) SpringSpec {
 	s.Stiffness, s.Damping, s.Mass = sanitizeFloat64(s.Stiffness), sanitizeFloat64(s.Damping), sanitizeFloat64(s.Mass)
 	s.InitialVelocity, s.LateTurnRatio = sanitizeFloat64(s.InitialVelocity), sanitizeFloat64(s.LateTurnRatio)
 	s.SettleEps, s.VelocityEps = sanitizeFloat64(s.SettleEps), sanitizeFloat64(s.VelocityEps)
+	if s.Mass <= 0.001 {
+		s.Mass = 1
+	}
 	if s.Stiffness <= 0 {
 		s.Stiffness = 300
 		if s.Damping <= 0 {
 			s.Damping = 34
 		}
-	} else if s.Damping < 0 {
-		s.Damping = 0
-	}
-	if s.Mass <= 0.001 {
-		s.Mass = 1
+	} else if s.Damping <= 0 {
+		s.Damping = 2 * math.Sqrt(s.Stiffness*s.Mass)
 	}
 	if s.LateTurnRatio <= 0 || s.LateTurnRatio >= 1 {
 		s.LateTurnRatio = 0.65
