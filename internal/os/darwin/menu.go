@@ -1350,8 +1350,11 @@ func iconImage(ic *driver.MenuIcon) id {
 			msgSetSize(img, sel("setSize:"), NSSize{size.Width * scale, size.Height * scale})
 		}
 		send(img, "setTemplate:", boolArg(ic.Template))
-		// NSImage may be released on any thread.
-		runtime.AddCleanup(ic, func(img id) { release(img) }, img)
+		// NSImage may be released on any thread; drain autoreleased
+		// temporaries allocated during -[NSImage dealloc] on the cleanup thread.
+		runtime.AddCleanup(ic, func(img id) {
+			withPool(func() { release(img) })
+		}, img)
 		return img
 	}).(id)
 	return img
@@ -1430,9 +1433,7 @@ func (b *Backend) PopupMenu(m *driver.Menu, pw driver.Window, pos *driver.Point)
 			// has only while the menu shows.
 			send(menu, "setUserInterfaceLayoutDirection:", 1)
 			if view != 0 {
-				was := sendInt(view, "userInterfaceLayoutDirection")
-				send(view, "setUserInterfaceLayoutDirection:", 1)
-				defer send(view, "setUserInterfaceLayoutDirection:", uintptr(was))
+				defer b.withRTLViewDirection(content, view)()
 			}
 		}
 		// A menu shown while a button is down takes its release, in its
@@ -1443,6 +1444,22 @@ func (b *Backend) PopupMenu(m *driver.Menu, pw driver.Window, pos *driver.Point)
 			content.send(driver.SurfaceEvent{Kind: driver.PointerCancel})
 		}
 	})
+}
+
+// withRTLViewDirection temporarily sets view's userInterfaceLayoutDirection to
+// right-to-left while retaining view across AppKit's nested popup tracking loop.
+// If the window closes during tracking, the returned cleanup skips messaging the
+// dead surface and releases the temporary retain safely without UAF.
+func (b *Backend) withRTLViewDirection(content *surface, view id) func() {
+	retain(view)
+	was := sendInt(view, "userInterfaceLayoutDirection")
+	send(view, "setUserInterfaceLayoutDirection:", 1)
+	return func() {
+		if content != nil && b.surfaceOf(view) == content {
+			send(view, "setUserInterfaceLayoutDirection:", uintptr(was))
+		}
+		release(view)
+	}
 }
 
 // keyEquivalent converts an accelerator to an NSMenuItem key equivalent and
