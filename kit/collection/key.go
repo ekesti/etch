@@ -87,3 +87,70 @@ func (k itemKeys[T]) mapKey(item T) any {
 	}
 	return item
 }
+
+// itemOccKey pairs a stable item identity with its zero-based duplicate
+// occurrence index within a slice so distinct items keep stable ui.Key
+// identity across inserts/reorders while duplicate items never trigger
+// duplicate_key warnings.
+type itemOccKey struct {
+	key any
+	occ int
+}
+
+// strOccKey is the allocation-free string specialization of itemOccKey.
+type strOccKey struct {
+	key string
+	occ int
+}
+
+// varVirtItem carries a slice index, stable duplicate-disambiguated key, and
+// parent build generation for variable-height ui.For virtualization.
+type varVirtItem struct {
+	idx int
+	key itemOccKey
+	gen uint64
+}
+
+func appendOccKeys[T any](dst []itemOccKey, keys itemKeys[T], items []T) []itemOccKey {
+	oldLen := len(dst)
+	dst = dst[:0]
+	if len(items) > 0 {
+		seen := make(map[any]int, len(items))
+		for i := range items {
+			mk := keys.mapKey(items[i])
+			occ := seen[mk]
+			seen[mk] = occ + 1
+			dst = append(dst, itemOccKey{key: mk, occ: occ})
+		}
+	}
+	if len(dst) < oldLen {
+		clear(dst[len(dst):oldLen])
+	}
+	return dst
+}
+
+func appendVarVirtItems[T any](dst []varVirtItem, keys itemKeys[T], items []T, gen uint64) []varVirtItem {
+	oldLen := len(dst)
+	dst = dst[:0]
+	if len(items) > 0 {
+		seen := make(map[any]int, len(items))
+		for i := range items {
+			mk := keys.mapKey(items[i])
+			occ := seen[mk]
+			seen[mk] = occ + 1
+			dst = append(dst, varVirtItem{
+				idx: i,
+				key: itemOccKey{key: mk, occ: occ},
+				gen: gen,
+			})
+		}
+	}
+	if len(dst) < oldLen {
+		clear(dst[len(dst):oldLen])
+	}
+	return dst
+}
+
+func varVirtItemKey(v varVirtItem) itemOccKey {
+	return v.key
+}

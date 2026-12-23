@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/gfx/text"
 	"ekesti.dev/etch/kit/edit"
 	"ekesti.dev/etch/kit/overlay"
@@ -86,15 +87,18 @@ type CommandPaletteOpts struct {
 }
 
 type commandPaletteSlot struct {
-	active         ui.State[int]
-	fallbackQuery  ui.State[string]
-	inputRef       ui.Ref
-	listRef        ui.Ref
-	wasOpen        bool
-	activeValid    bool
-	activeQuery    string
-	resolvedActive int
-	ordered        []CommandItem
+	active          ui.State[int]
+	fallbackQuery   ui.State[string]
+	inputRef        ui.Ref
+	listRef         ui.Ref
+	itemRefs        map[int]*ui.Ref
+	wasOpen         bool
+	activeValid     bool
+	activeQuery     string
+	resolvedActive  int
+	ordered         []CommandItem
+	pendingReset    bool
+	pendingResetGen uint64
 }
 
 func defaultCommandFilter(query string, item CommandItem) bool {
@@ -200,6 +204,7 @@ func CommandPalette(
 		slot := ui.Use(c, func(s *commandPaletteSlot) {
 			s.active.Set(-1)
 			s.resolvedActive = -1
+			s.itemRefs = make(map[int]*ui.Ref, 32)
 		})
 		qState := query
 		if qState == nil {
@@ -212,13 +217,31 @@ func CommandPalette(
 			slot.activeValid = false
 			slot.activeQuery = ""
 			slot.resolvedActive = -1
+			clear(slot.ordered)
 			slot.ordered = nil
 			if !o.NoResetQueryOnClose && qState.Peek() != "" {
-				qState.Set("")
-				if o.OnQueryChange != nil {
-					o.OnQueryChange("")
-				}
+				slot.pendingReset = true
+				slot.pendingResetGen++
 			}
+		}
+		if isOpen {
+			slot.pendingReset = false
+		}
+		if slot.pendingReset {
+			gen := slot.pendingResetGen
+			ui.Key(c, gen, func() {
+				ui.Box(c).Absolute().Size(ui.Px(0), ui.Px(0)).OnLayout(func(geom.RectF, geom.RectF) {
+					if slot.pendingReset && slot.pendingResetGen == gen && (open == nil || !open.Peek()) {
+						slot.pendingReset = false
+						if qState.Peek() != "" {
+							qState.Set("")
+							if o.OnQueryChange != nil {
+								o.OnQueryChange("")
+							}
+						}
+					}
+				})
+			})
 		}
 
 		dlgOpts := overlay.DialogOpts{
@@ -257,25 +280,30 @@ func CommandPalette(
 
 			q := qState.Get(c)
 			ordered := groupCommandItems(items, q, o.Filter)
-			storedActive := slot.active.Get(c)
-			curActive := storedActive
-			if justOpened || !slot.activeValid || q != slot.activeQuery {
-				if justOpened {
-					slot.activeValid = false
-					slot.activeQuery = q
+			if justOpened {
+				slot.activeValid = false
+				slot.activeQuery = q
+			}
+			resolveActive := func(raw int) int {
+				if !slot.activeValid || q != slot.activeQuery {
+					return firstEnabledCommand(ordered)
 				}
-				curActive = firstEnabledCommand(ordered)
-			} else if curActive < 0 || curActive >= len(ordered) || ordered[curActive].Disabled {
-				curActive = firstEnabledCommand(ordered)
+				if raw < 0 || raw >= len(ordered) || ordered[raw].Disabled {
+					return firstEnabledCommand(ordered)
+				}
+				return raw
 			}
 			slot.ordered = ordered
-			slot.resolvedActive = curActive
+			slot.resolvedActive = resolveActive(slot.active.Peek())
 
 			setActive := func(idx int) {
 				slot.activeValid = true
 				slot.activeQuery = qState.Peek()
 				slot.resolvedActive = idx
 				slot.active.Set(idx)
+				if r := slot.itemRefs[idx]; r != nil && r.Key() != 0 {
+					r.ScrollIntoView(ui.ScrollIntoOpts{Margin: ui.EdgeAll(4)})
+				}
 			}
 
 			setQuery := func(next string) {
@@ -312,21 +340,33 @@ func CommandPalette(
 			onInputKey := func(ev *ui.InputEvent) {
 				switch ev.Key {
 				case input.KeyDown:
+					if ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) != 0 {
+						return
+					}
 					if nxt := stepEnabledCommand(slot.ordered, slot.resolvedActive, 1); nxt >= 0 {
 						setActive(nxt)
 					}
 					ev.StopPropagation()
 				case input.KeyUp:
+					if ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) != 0 {
+						return
+					}
 					if nxt := stepEnabledCommand(slot.ordered, slot.resolvedActive, -1); nxt >= 0 {
 						setActive(nxt)
 					}
 					ev.StopPropagation()
 				case input.KeyHome:
+					if ev.Mods != 0 || qState.Peek() != "" {
+						return
+					}
 					if nxt := firstEnabledCommand(slot.ordered); nxt >= 0 {
 						setActive(nxt)
 					}
 					ev.StopPropagation()
 				case input.KeyEnd:
+					if ev.Mods != 0 || qState.Peek() != "" {
+						return
+					}
 					if nxt := lastEnabledCommand(slot.ordered); nxt >= 0 {
 						setActive(nxt)
 					}
@@ -453,13 +493,6 @@ func CommandPalette(
 					}
 					idx := i
 					item := it
-					isActive := idx == curActive && !item.Disabled
-					states := input.AccessSelectable
-					if item.Disabled {
-						states = input.AccessDisabled
-					} else if isActive {
-						states |= input.AccessSelected
-					}
 					baseKey := item.ID
 					if baseKey == "" {
 						baseKey = "label:" + item.Label
@@ -473,38 +506,51 @@ func CommandPalette(
 					}
 					seenIDs[baseKey]++
 					ui.Key(c, itemKey, func() {
-						ih := ui.Box(c).
-							Access(ui.Access{
-								Role:         input.RoleListItem,
-								Label:        item.Label,
-								KeyShortcuts: item.Shortcut,
-								States:       states,
-								PosInSet:     idx + 1,
-								SetSize:      total,
-								Actions:      input.ActionPress,
-								OnAction: func(kind input.AccessActionKind, _ input.AccessActionEvent) bool {
-									if kind == input.AccessPress && !item.Disabled {
+						ui.Scope(c, func(ic *ui.Ctx) {
+							curActive := resolveActive(slot.active.Get(ic))
+							isActive := idx == curActive && !item.Disabled
+							states := input.AccessSelectable
+							if item.Disabled {
+								states = input.AccessDisabled
+							} else if isActive {
+								states |= input.AccessSelected
+							}
+							itemRef := ui.Use[ui.Ref](ic)
+							trackMountedRef(ic, slot.itemRefs, idx, itemRef)
+							ih := ui.Box(ic).
+								Ref(itemRef).
+								Access(ui.Access{
+									Role:         input.RoleListItem,
+									Label:        item.Label,
+									KeyShortcuts: item.Shortcut,
+									States:       states,
+									PosInSet:     idx + 1,
+									SetSize:      total,
+									Actions:      input.ActionPress,
+									OnAction: func(kind input.AccessActionKind, _ input.AccessActionEvent) bool {
+										if kind == input.AccessPress && !item.Disabled {
+											setActive(idx)
+											selectIdx(idx)
+											return true
+										}
+										return false
+									},
+								}).
+								OnClick(func(*ui.InputEvent) {
+									if !item.Disabled {
 										setActive(idx)
 										selectIdx(idx)
-										return true
 									}
-									return false
-								},
-							}).
-							OnClick(func(*ui.InputEvent) {
-								if !item.Disabled {
-									setActive(idx)
-									selectIdx(idx)
-								}
-							})
-						if o.RenderItem != nil {
-							o.RenderItem(c, ih, item, CommandItemState{
-								Active:   isActive,
-								Disabled: item.Disabled,
-								Index:    idx,
-								Count:    total,
-							})
-						}
+								})
+							if o.RenderItem != nil {
+								o.RenderItem(ic, ih, item, CommandItemState{
+									Active:   isActive,
+									Disabled: item.Disabled,
+									Index:    idx,
+									Count:    total,
+								})
+							}
+						})
 					})
 				}
 			}

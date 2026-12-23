@@ -6,6 +6,7 @@ package edit
 import (
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -107,6 +108,8 @@ type TextBuffer struct {
 
 	layout          *text.Layout
 	layoutDirty     bool
+	textEditGen     uint64
+	layoutShapedGen uint64
 	shaper          func(displayText string) *text.Layout
 	doc             *text.DocLayout
 	docSrc          *text.Source
@@ -114,13 +117,16 @@ type TextBuffer struct {
 	docParams       text.Params
 	docSys          *text.System
 	docParamsFn     func() text.Params
+	newlineCount    int
 	scrollX         float32
 	scrollY         float32
+	viewportH       float32
 	originX         float32
 	originY         float32
 	lineHeight      float32
 	charAdvance     float32
 	bounds          text.Boundaries
+	localBounds     text.Boundaries
 	boundsValid     bool
 	cachedText      string
 	cachedTextValid bool
@@ -135,6 +141,16 @@ type TextBuffer struct {
 	hasSynced       bool
 }
 
+func countNewlinesRunes(rs []rune) int {
+	n := 0
+	for _, r := range rs {
+		if r == '\n' {
+			n++
+		}
+	}
+	return n
+}
+
 func initTextBuffer(b *TextBuffer, initial string) {
 	r := []rune(initial)
 	u := utf16.Encode(r)
@@ -142,6 +158,8 @@ func initTextBuffer(b *TextBuffer, initial string) {
 	b.MaxUndo = defaultMaxUndo
 	b.units = u
 	b.runes = r
+	b.newlineCount = countNewlinesRunes(r)
+	b.textEditGen = 1
 	b.anchor = n
 	b.caret = n
 	b.preferredCol = -1
@@ -384,6 +402,8 @@ func countRunesUTF16(u []uint16) int {
 
 func (b *TextBuffer) rebuildRunes() {
 	b.runes = utf16.Decode(b.units)
+	b.newlineCount = countNewlinesRunes(b.runes)
+	b.textEditGen++
 	b.boundsValid = false
 	b.cachedTextValid = false
 	b.invalidateLayout()
@@ -395,6 +415,131 @@ func (b *TextBuffer) ensureBoundaries() *text.Boundaries {
 		b.boundsValid = true
 	}
 	return &b.bounds
+}
+
+func isGraphemeJoinerOrRI(r rune) bool {
+	if r < 0x80 {
+		return false
+	}
+	if r == '\u200D' || (r >= 0x1F1E6 && r <= 0x1F1FF) || (r >= 0xFE00 && r <= 0xFE0F) ||
+		(r >= 0x1F3FB && r <= 0x1F3FF) || (r >= 0xE0020 && r <= 0xE007F) || (r >= 0xE0100 && r <= 0xE01EF) ||
+		(r >= 0x1100 && r <= 0x11FF) || (r >= 0xA960 && r <= 0xA97F) || (r >= 0xD7B0 && r <= 0xD7FF) {
+		return true
+	}
+	return unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r) || unicode.Is(unicode.Me, r)
+}
+
+func (b *TextBuffer) prevGraphemeRune(rIdx int) int {
+	n := len(b.runes)
+	if rIdx <= 0 || n == 0 {
+		return 0
+	}
+	if rIdx > n {
+		rIdx = n
+	}
+	prev := b.runes[rIdx-1]
+	if prev < 0x80 {
+		if prev == '\n' && rIdx >= 2 && b.runes[rIdx-2] == '\r' {
+			return rIdx - 2
+		}
+		return rIdx - 1
+	}
+	winStart := max(0, rIdx-32)
+	for winStart > 0 && (isGraphemeJoinerOrRI(b.runes[winStart]) || isGraphemeJoinerOrRI(b.runes[winStart-1]) || b.runes[winStart-1] == '\r') {
+		winStart--
+	}
+	winEnd := min(n, rIdx+32)
+	for winEnd < n && (isGraphemeJoinerOrRI(b.runes[winEnd]) || b.runes[winEnd-1] == '\u200D' || b.runes[winEnd-1] == '\r') {
+		winEnd++
+	}
+	b.localBounds.Reset(b.runes[winStart:winEnd])
+	return winStart + b.localBounds.PrevGrapheme(rIdx-winStart)
+}
+
+func (b *TextBuffer) nextGraphemeRune(rIdx int) int {
+	n := len(b.runes)
+	if rIdx >= n {
+		return n
+	}
+	if rIdx < 0 {
+		rIdx = 0
+	}
+	cur := b.runes[rIdx]
+	if cur < 0x80 {
+		if cur == '\r' && rIdx+1 < n && b.runes[rIdx+1] == '\n' {
+			return rIdx + 2
+		}
+		if rIdx+1 >= n || b.runes[rIdx+1] < 0x80 {
+			return rIdx + 1
+		}
+	}
+	winStart := max(0, rIdx-32)
+	for winStart > 0 && (isGraphemeJoinerOrRI(b.runes[winStart]) || isGraphemeJoinerOrRI(b.runes[winStart-1]) || b.runes[winStart-1] == '\r') {
+		winStart--
+	}
+	winEnd := min(n, rIdx+32)
+	for winEnd < n && (isGraphemeJoinerOrRI(b.runes[winEnd]) || b.runes[winEnd-1] == '\u200D' || b.runes[winEnd-1] == '\r') {
+		winEnd++
+	}
+	b.localBounds.Reset(b.runes[winStart:winEnd])
+	return winStart + b.localBounds.NextGrapheme(rIdx-winStart)
+}
+
+func (b *TextBuffer) wordAtRune(i int) (start, end int) {
+	n := len(b.runes)
+	if n == 0 {
+		return 0, 0
+	}
+	if i < 0 {
+		i = 0
+	} else if i >= n {
+		i = n - 1
+	}
+	start, end = i, i
+	for start > 0 && b.runes[start-1] != '\n' && !text.WordBoundary(b.runes[start-1], b.runes[start]) {
+		start--
+	}
+	if b.runes[i] != '\n' {
+		end = i + 1
+		for end < n && b.runes[end] != '\n' && !text.WordBoundary(b.runes[end-1], b.runes[end]) {
+			end++
+		}
+	}
+	return start, end
+}
+
+func (b *TextBuffer) prevWordRune(i int) int {
+	n := len(b.runes)
+	if i > n {
+		i = n
+	}
+	for i > 0 && !text.IsWordRune(b.runes[i-1]) {
+		i--
+	}
+	if i > 0 {
+		i--
+		for i > 0 && !text.WordBoundary(b.runes[i-1], b.runes[i]) {
+			i--
+		}
+	}
+	return i
+}
+
+func (b *TextBuffer) nextWordRune(i int) int {
+	n := len(b.runes)
+	if i < 0 {
+		i = 0
+	}
+	for i < n && !text.IsWordRune(b.runes[i]) {
+		i++
+	}
+	if i < n {
+		i++
+		for i < n && !text.WordBoundary(b.runes[i-1], b.runes[i]) {
+			i++
+		}
+	}
+	return i
 }
 
 // UTF16ToRune converts a UTF-16 code unit offset in b to a rune index.
@@ -619,8 +764,15 @@ func (b *TextBuffer) applySplice(a, e int, ins []uint16, insRunes []rune, insStr
 	if len(ins) > 0 && len(insRunes) == 0 {
 		insRunes = decodeUTF16RunesTo(stackRunes[:0], ins)
 	}
+	if re > ra {
+		b.newlineCount -= countNewlinesRunes(b.runes[ra:re])
+	}
+	if len(insRunes) > 0 {
+		b.newlineCount += countNewlinesRunes(insRunes)
+	}
 	b.units = slices.Replace(b.units, a, e, ins...)
 	b.runes = slices.Replace(b.runes, ra, re, insRunes...)
+	b.textEditGen++
 	if b.docSrc != nil || b.doc != nil {
 		if len(ins) > 0 && insStr == "" {
 			insStr = string(insRunes)
@@ -628,7 +780,7 @@ func (b *TextBuffer) applySplice(a, e int, ins []uint16, insRunes []rune, insStr
 		if b.docSrc != nil {
 			b.docSrc.EditUTF16(a, e-a, insStr)
 		}
-		if b.doc != nil {
+		if b.doc != nil && b.doc.Source() != b.docSrc {
 			b.doc.Source().EditUTF16(a, e-a, insStr)
 		}
 	}
@@ -997,6 +1149,10 @@ func (b *TextBuffer) BindState(st *ui.State[string]) {
 // and selection when the external value matches lastSynced, and resetting cleanly
 // when external code changes the state value.
 func (b *TextBuffer) SyncFromState(placeholder string) {
+	_ = b.syncFromStateChanged(placeholder)
+}
+
+func (b *TextBuffer) syncFromStateChanged(placeholder string) bool {
 	b.placeholder = placeholder
 	changedExt := false
 	if b.bound != nil {
@@ -1035,6 +1191,7 @@ func (b *TextBuffer) SyncFromState(placeholder string) {
 	if !b.useSourceView || changedExt {
 		b.syncDisplayState()
 	}
+	return changedExt
 }
 
 // SetTextSilent replaces the buffer contents without pushing an undo entry or
@@ -1102,6 +1259,8 @@ func (b *TextBuffer) SetText(v string) {
 func (b *TextBuffer) Clear() {
 	b.units = b.units[:0]
 	b.runes = b.runes[:0]
+	b.newlineCount = 0
+	b.textEditGen++
 	if b.docSrc != nil {
 		b.docSrc.EditUTF16(0, b.docSrc.UTF16Len(), "")
 	}
@@ -1127,6 +1286,7 @@ func (b *TextBuffer) Clear() {
 func (b *TextBuffer) SetLayout(lay *text.Layout, scrollX, scrollY, lineHeight float32) {
 	b.layout = lay
 	b.layoutDirty = false
+	b.layoutShapedGen = 0
 	b.doc = nil
 	b.docDirty = false
 	b.scrollX = scrollX
@@ -1168,21 +1328,20 @@ func (b *TextBuffer) setDocShaper(sys *text.System, paramsFn func() text.Params)
 	b.docParamsFn = paramsFn
 }
 
-const docLayoutThresholdBytes = 16 * 1024
+const docLayoutThresholdBytes = 4096
 
 func (b *TextBuffer) usableDocLayout() *text.DocLayout {
 	if !b.Multiline || b.MaskChar != 0 || b.docSys == nil || b.docParamsFn == nil {
 		return nil
 	}
-	if len(b.units) < docLayoutThresholdBytes || !slices.Contains(b.runes, '\n') {
+	if len(b.units) < docLayoutThresholdBytes || b.newlineCount <= 0 {
 		b.doc = nil
 		return nil
 	}
 	p := b.docParamsFn()
-	if b.doc == nil || !b.docParams.Equal(p) {
-		pInit := p
-		pInit.Text = b.Text()
-		b.doc = text.NewDocLayout(b.docSys, pInit, nil)
+	src := b.ensureDocSource()
+	if b.doc == nil || b.doc.Source() != src || !b.docParams.Equal(p) {
+		b.doc = text.NewDocLayout(b.docSys, p, src)
 		b.docParams = p
 		b.docDirty = false
 		return b.doc
@@ -1201,11 +1360,12 @@ func (b *TextBuffer) usableLayout() *text.Layout {
 	if (b.layoutDirty || b.layout == nil) && b.shaper != nil {
 		b.layout = b.shaper(b.DisplayText())
 		b.layoutDirty = false
+		b.layoutShapedGen = b.textEditGen
 	}
 	if b.layout == nil || len(b.layout.Runes) != len(b.runes) {
 		return nil
 	}
-	if b.MaskChar == 0 && len(b.runes) > 0 && !slices.Equal(b.layout.Runes, b.runes) {
+	if b.MaskChar == 0 && b.layoutShapedGen != b.textEditGen && len(b.runes) > 0 && !slices.Equal(b.layout.Runes, b.runes) {
 		return nil
 	}
 	return b.layout

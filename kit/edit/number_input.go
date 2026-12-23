@@ -440,29 +440,38 @@ func NumberInput(
 							commitText(clampOnBlur)
 						},
 					}).OnKeyDown(func(ev *ui.InputEvent) {
-						if o.Disabled {
+						if o.Disabled || ev == nil {
 							return
 						}
+						noMods := ev.Mods&(input.ModShift|input.ModCtrl|input.ModSuper|input.ModAlt) == 0
 						switch ev.Key {
 						case input.KeyUp:
-							stepBy(step)
-							ev.StopPropagation()
+							if noMods {
+								stepBy(step)
+								ev.StopPropagation()
+							}
 						case input.KeyDown:
-							stepBy(-step)
-							ev.StopPropagation()
+							if noMods {
+								stepBy(-step)
+								ev.StopPropagation()
+							}
 						case input.KeyPageUp:
-							stepBy(largeStep)
-							ev.StopPropagation()
+							if noMods {
+								stepBy(largeStep)
+								ev.StopPropagation()
+							}
 						case input.KeyPageDown:
-							stepBy(-largeStep)
-							ev.StopPropagation()
+							if noMods {
+								stepBy(-largeStep)
+								ev.StopPropagation()
+							}
 						case input.KeyHome:
-							if hasMin && !o.ReadOnly {
+							if noMods && hasMin && !o.ReadOnly {
 								setNumericValue(o.Min, true, true)
 								ev.StopPropagation()
 							}
 						case input.KeyEnd:
-							if hasMax && !o.ReadOnly {
+							if noMods && hasMax && !o.ReadOnly {
 								setNumericValue(o.Max, true, true)
 								ev.StopPropagation()
 							}

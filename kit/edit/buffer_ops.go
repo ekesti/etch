@@ -69,8 +69,7 @@ func (b *TextBuffer) SelectWordAt(utf16Idx int) {
 	if rIdx >= len(b.runes) {
 		rIdx = len(b.runes) - 1
 	}
-	bd := b.ensureBoundaries()
-	s, e := bd.WordAt(rIdx)
+	s, e := b.wordAtRune(rIdx)
 	b.SetSelection(b.RuneToUTF16(s), b.RuneToUTF16(e))
 }
 
@@ -138,7 +137,7 @@ func (b *TextBuffer) Backspace() {
 		return
 	}
 	if b.caret > 0 {
-		prev := b.RuneToUTF16(b.ensureBoundaries().PrevGrapheme(b.UTF16ToRune(b.caret)))
+		prev := b.RuneToUTF16(b.prevGraphemeRune(b.UTF16ToRune(b.caret)))
 		b.recordEditDelta(prev, b.caret, nil, prev, prev, text.Downstream, editBackspace)
 		b.applySplice(prev, b.caret, nil, nil, "")
 		b.anchor, b.caret = prev, prev
@@ -179,7 +178,7 @@ func (b *TextBuffer) DeleteForward() {
 		return
 	}
 	if b.caret < len(b.units) {
-		nxt := b.RuneToUTF16(b.ensureBoundaries().NextGrapheme(b.UTF16ToRune(b.caret)))
+		nxt := b.RuneToUTF16(b.nextGraphemeRune(b.UTF16ToRune(b.caret)))
 		b.recordEditDelta(b.caret, nxt, nil, b.caret, b.caret, text.Downstream, editDelete)
 		b.applySplice(b.caret, nxt, nil, nil, "")
 		b.anchor = b.caret
@@ -220,7 +219,7 @@ func (b *TextBuffer) DeleteWordBackward() {
 		prev16 = 0
 	} else {
 		rCaret := b.UTF16ToRune(b.caret)
-		prevR := b.ensureBoundaries().PrevWord(rCaret)
+		prevR := b.prevWordRune(rCaret)
 		prev16 = b.RuneToUTF16(prevR)
 	}
 	if prev16 < b.caret {
@@ -263,7 +262,7 @@ func (b *TextBuffer) DeleteWordForward() {
 		nxt16 = len(b.units)
 	} else {
 		rCaret := b.UTF16ToRune(b.caret)
-		nxtR := b.ensureBoundaries().NextWord(rCaret)
+		nxtR := b.nextWordRune(rCaret)
 		nxt16 = b.RuneToUTF16(nxtR)
 	}
 	if nxt16 > b.caret {
@@ -430,7 +429,7 @@ func (b *TextBuffer) MoveLeft(extend bool) {
 		return
 	}
 	rCaret := b.UTF16ToRune(b.caret)
-	prevR := b.ensureBoundaries().PrevGrapheme(rCaret)
+	prevR := b.prevGraphemeRune(rCaret)
 	b.moveCaretTo(b.RuneToUTF16(prevR), extend, text.Downstream)
 }
 
@@ -465,7 +464,7 @@ func (b *TextBuffer) MoveRight(extend bool) {
 		return
 	}
 	rCaret := b.UTF16ToRune(b.caret)
-	nxtR := b.ensureBoundaries().NextGrapheme(rCaret)
+	nxtR := b.nextGraphemeRune(rCaret)
 	b.moveCaretTo(b.RuneToUTF16(nxtR), extend, text.Downstream)
 }
 
@@ -476,7 +475,7 @@ func (b *TextBuffer) MoveWordLeft(extend bool) {
 		return
 	}
 	rCaret := b.UTF16ToRune(b.caret)
-	prevR := b.ensureBoundaries().PrevWord(rCaret)
+	prevR := b.prevWordRune(rCaret)
 	b.moveCaretTo(b.RuneToUTF16(prevR), extend, text.Downstream)
 }
 
@@ -487,7 +486,7 @@ func (b *TextBuffer) MoveWordRight(extend bool) {
 		return
 	}
 	rCaret := b.UTF16ToRune(b.caret)
-	nxtR := b.ensureBoundaries().NextWord(rCaret)
+	nxtR := b.nextWordRune(rCaret)
 	b.moveCaretTo(b.RuneToUTF16(nxtR), extend, text.Downstream)
 }
 
@@ -1219,7 +1218,12 @@ func (b *TextBuffer) rangeRects(rStart, rEnd int) []geom.RectF {
 		return nil
 	}
 	if doc := b.usableDocLayout(); doc != nil && doc.ParagraphCount() > 0 {
-		rects := doc.AppendSelection(nil, rStart, rEnd, 0, 0)
+		var y0, y1 float32
+		if b.viewportH > 0 {
+			y0 = max(b.scrollY, 0)
+			y1 = y0 + b.viewportH
+		}
+		rects := doc.AppendSelection(nil, rStart, rEnd, y0, y1)
 		out := make([]geom.RectF, len(rects))
 		for i, r := range rects {
 			out[i] = geom.RectF{
@@ -1342,7 +1346,13 @@ func (b *TextBuffer) BoundsForRange(r input.TextRange) (geom.RectF, input.TextRa
 		return rect, input.TextRange{Start: a, End: a}, true
 	}
 	if doc := b.usableDocLayout(); doc != nil && doc.ParagraphCount() > 0 {
-		rects := doc.AppendSelection(nil, ra, re, 0, 0)
+		var rects []text.Rect
+		if b.viewportH > 0 {
+			y0 := max(b.scrollY, 0)
+			rects = doc.AppendSelection(nil, ra, re, y0, y0+b.viewportH)
+		} else if re-ra <= 4096 {
+			rects = doc.AppendSelection(nil, ra, re, 0, 0)
+		}
 		if len(rects) > 0 {
 			u := rects[0]
 			for _, rc := range rects[1:] {

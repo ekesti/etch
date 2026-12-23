@@ -272,6 +272,7 @@ const (
 
 type textFieldCtrl struct {
 	buf            *TextBuffer
+	internalBuf    *TextBuffer
 	rev            *ui.State[uint64]
 	fieldRef       ui.Ref
 	blinkResetSeq  uint64
@@ -301,7 +302,10 @@ type textFieldCtrl struct {
 }
 
 type textFieldOptsKey struct {
+	valueState       *ui.State[string]
+	bufPtr           *TextBuffer
 	dir              ui.Dir
+	isRTL            bool
 	purpose          input.TextInputPurpose
 	placeholder      string
 	style            text.Style
@@ -324,6 +328,7 @@ type textFieldOptsKey struct {
 
 func initTextFieldCtrl(fc *textFieldCtrl, initial string) {
 	buf := NewTextBuffer(initial)
+	fc.internalBuf = buf
 	fc.buf = buf
 	fc.rev = &buf.rev
 }
@@ -966,7 +971,7 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 	if len(opts) > 0 {
 		o = opts[0]
 	}
-	isRTL := o.Dir == ui.DirRTL || (o.Dir == ui.DirAuto && c != nil && c.Env().RightToLeft)
+	isRTL := o.Dir == ui.DirRTL || (o.Dir == ui.DirAuto && c != nil && c.EffectiveDir() == ui.DirRTL)
 	if o.Dir != ui.DirAuto {
 		h = h.Dir(o.Dir)
 	}
@@ -996,8 +1001,10 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 	if o.Buffer != nil {
 		o.Buffer.ensureState()
 		ctrl.buf = o.Buffer
-		ctrl.rev = &o.Buffer.rev
+	} else {
+		ctrl.buf = ctrl.internalBuf
 	}
+	ctrl.rev = &ctrl.buf.rev
 	buf := ctrl.buf
 	buf.Multiline = false
 	ctrl.applyBufferConfig(o.Buffer != nil, o.ReadOnly, o.MaxLength, maskChar, true, o.Filter, o.OnChange)
@@ -1009,7 +1016,13 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 	buf.BindState(value)
 	buf.onIMEEdit = ctrl.ensureSingleLineCaretVisible
 
-	scaledStyle := o.Style
+	baseStyle := o.Style
+	if c != nil {
+		if envStyle := ui.EnvTextStyle().Get(c); envStyle != (text.Style{}) {
+			baseStyle = ui.MergeTextStyle(envStyle, o.Style)
+		}
+	}
+	scaledStyle := baseStyle
 	textScale := float32(1)
 	if c != nil {
 		textScale = c.TextScale()
@@ -1033,7 +1046,7 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 				Style:      scaledStyle,
 				NoWrap:     true,
 				KeepSpaces: true,
-				RTL:        isRTL,
+				RTL:        ctrl.lastRTL,
 			})
 		}
 	}
@@ -1047,7 +1060,7 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 		ctrl.lastMask = maskChar
 		ctrl.shapeInit = true
 	}
-	buf.SyncFromState(o.Placeholder)
+	extDirty := buf.syncFromStateChanged(o.Placeholder)
 
 	readClip := o.ReadClipboard
 	writeClip := o.WriteClipboard
@@ -1211,11 +1224,19 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 				if o.Disabled {
 					return
 				}
-				ctrl.resetCaretBlink(true)
+				prevRev := ctrl.rev.Peek()
+				resetHandledBlink := func() {
+					ctrl.resetCaretBlink(ctrl.rev.Peek() == prevRev)
+				}
 				if ev.Key == input.KeyContextMenu || (ev.Key == input.KeyF10 && ev.Mods&input.ModShift != 0 && ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) == 0) {
+					resetHandledBlink()
 					cr := buf.CaretRect()
-					px := float32(ctrl.rootBounds.X) + buf.originX + float32(cr.X)
-					py := float32(ctrl.rootBounds.Y) + buf.originY + float32(cr.Y+cr.H)
+					rb := ctrl.rootBounds
+					if b, ok := fieldRef.Bounds(); ok {
+						rb = b
+					}
+					px := float32(rb.X) + buf.originX + float32(cr.X)
+					py := float32(rb.Y) + buf.originY + float32(cr.Y+cr.H)
 					ctrl.openContextMenu(c, px, py, canCmd, o.RenderContextMenu != nil)
 					ev.StopPropagation()
 					return
@@ -1223,6 +1244,7 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 				if o.OnKeyDown != nil {
 					o.OnKeyDown(ev)
 					if ev.Handled() {
+						resetHandledBlink()
 						ctrl.ensureSingleLineCaretVisible()
 						syncIME()
 						return
@@ -1238,6 +1260,7 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 						return
 					}
 					if o.OnSubmit != nil {
+						resetHandledBlink()
 						o.OnSubmit(buf.Text())
 						ev.StopPropagation()
 					}
@@ -1248,6 +1271,7 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 					} else {
 						buf.MoveHome(em.shift)
 					}
+					resetHandledBlink()
 					ctrl.ensureSingleLineCaretVisible()
 					syncIME()
 					ev.StopPropagation()
@@ -1258,12 +1282,14 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 					} else {
 						buf.MoveEnd(em.shift)
 					}
+					resetHandledBlink()
 					ctrl.ensureSingleLineCaretVisible()
 					syncIME()
 					ev.StopPropagation()
 					return
 				}
 				if handleCommonEditKeyDown(ev, buf, o.ReadOnly, masked, false, macKeys, readClip, writeClip, o.OnCancel) {
+					resetHandledBlink()
 					ctrl.ensureSingleLineCaretVisible()
 					syncIME()
 				}
@@ -1271,15 +1297,17 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 		}).
 		Access(buildTextAccess(accessCfg)).
 		Body(func() {
-			extDirty := value != nil && value.Peek() != buf.lastSynced
 			if o.Render != nil || o.RenderText != nil || extDirty {
 				ctrl.forceEpoch++
 			}
 			optsKey := textFieldOptsKey{
+				valueState:       value,
+				bufPtr:           buf,
 				dir:              o.Dir,
+				isRTL:            isRTL,
 				purpose:          purpose,
 				placeholder:      o.Placeholder,
-				style:            o.Style,
+				style:            baseStyle,
 				textColor:        o.TextColor,
 				placeholderColor: o.PlaceholderColor,
 				caretColor:       o.CaretColor,
@@ -1300,6 +1328,12 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 					_ = value.Get(c)
 				}
 				_ = ctrl.rev.Get(c)
+				if o.Dir == ui.DirAuto && c != nil {
+					if memoRTL := c.EffectiveDir() == ui.DirRTL; memoRTL != ctrl.lastRTL {
+						ctrl.lastRTL = memoRTL
+						buf.invalidateLayout()
+					}
+				}
 				buf.SyncFromState(o.Placeholder)
 				ctrl.ensureSingleLineCaretVisible()
 				ctrl.accessOn = c.Env().AccessibilityOn
@@ -1382,7 +1416,7 @@ func TextInput(c *ui.Ctx, value *ui.State[string], opts ...TextInputOpts) ui.Nod
 						th = o.RenderText(c, buildRenderState())
 					}
 					if !th.Valid() {
-						th = ui.Text(c, buf.displayState.Get(c), o.Style).NoWrap()
+						th = ui.Text(c, buf.displayState.Get(c), baseStyle).TextOpts(ui.TextOpts{NoWrap: true, KeepSpaces: true})
 						if empty && !o.PlaceholderColor.IsZero() {
 							th = th.Fg(o.PlaceholderColor)
 						} else if !o.TextColor.IsZero() {

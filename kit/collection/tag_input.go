@@ -3,6 +3,7 @@ package collection
 import (
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"ekesti.dev/etch/gfx/text"
 	"ekesti.dev/etch/kit/edit"
@@ -71,10 +72,11 @@ type TagInputOpts struct {
 }
 
 type tagInputController struct {
-	open      *ui.State[bool]
-	hilite    *ui.State[int]
-	prevDraft string
-	syncing   bool
+	open        *ui.State[bool]
+	hilite      *ui.State[int]
+	popupScroll ui.ScrollState
+	prevDraft   string
+	syncing     bool
 }
 
 func tagSplitByDelimiters(s string, delims []string) ([]string, bool) {
@@ -197,12 +199,12 @@ func TagInput(c *ui.Ctx, opts ...TagInputOpts) ui.Node {
 		tags := tagsState.Get(sc)
 		draft := draftState.Get(sc)
 		isOpen := ctrl.open.Get(sc)
-		curHilite := ctrl.hilite.Get(sc)
 
-		// Keep buffer in sync if caller mutated draft state externally.
+		// Keep buffer in sync if caller mutated draft state externally without
+		// mutating reactive state or pushing undo history during build.
 		if !ctrl.syncing && buf.Text() != draft {
 			ctrl.syncing = true
-			buf.SetText(draft)
+			buf.SetTextSilent(draft)
 			ctrl.prevDraft = draft
 			ctrl.syncing = false
 		}
@@ -321,10 +323,13 @@ func TagInput(c *ui.Ctx, opts ...TagInputOpts) ui.Node {
 			errMsg = o.ErrorMessage
 		}
 
+		seenTags := make(map[string]int, len(tags))
 		for i, tag := range tags {
 				idx := i
 				tagVal := tag
-				ui.Key(sc, idx, func() {
+				occ := seenTags[tagVal]
+				seenTags[tagVal] = occ + 1
+				ui.Key(sc, strOccKey{key: tagVal, occ: occ}, func() {
 					var chipStates input.AccessStates
 					if o.Disabled {
 						chipStates |= input.AccessDisabled
@@ -418,8 +423,17 @@ func TagInput(c *ui.Ctx, opts ...TagInputOpts) ui.Node {
 					if o.Invalid {
 						states |= input.AccessInvalid
 					}
-					if ctrl.open.Get(rc) && len(filtered) > 0 {
+					openNow := ctrl.open.Get(rc) && len(filtered) > 0 && !o.Disabled && !o.ReadOnly
+					if openNow {
 						states |= input.AccessExpanded
+					}
+					var actions input.AccessActions
+					if !o.Disabled && !o.ReadOnly {
+						actions = input.ActionSetValue | input.ActionExpand | input.ActionCollapse
+					}
+					var controls []*ui.Ref
+					if openNow {
+						controls = []*ui.Ref{listRef}
 					}
 					st.Handle.Access(ui.Access{
 						Role:         input.RoleComboBox,
@@ -430,8 +444,50 @@ func TagInput(c *ui.Ctx, opts ...TagInputOpts) ui.Node {
 						HasPopup:     input.PopupListBox,
 						AutoComplete: input.AutoCompleteList,
 						States:       states,
+						Actions:      actions,
+						Controls:     controls,
 						DescribedBy:  o.DescribedBy,
 						ErrorMessage: errMsg,
+						SelStart:     st.RuneSelection[0],
+						SelEnd:       st.RuneSelection[1],
+						OnAction: func(kind input.AccessActionKind, ev input.AccessActionEvent) bool {
+							if o.Disabled {
+								return false
+							}
+							switch kind {
+							case input.AccessExpand:
+								if !o.ReadOnly && len(filtered) > 0 {
+									ctrl.open.Set(true)
+									if ctrl.hilite.Peek() < 0 {
+										ctrl.hilite.Set(0)
+									}
+									return true
+								}
+							case input.AccessCollapse:
+								ctrl.open.Set(false)
+								ctrl.hilite.Set(-1)
+								return true
+							case input.AccessSetValue:
+								if o.ReadOnly {
+									return false
+								}
+								st.Buffer.SetText(ev.Text)
+								sc.SyncTextInput()
+								return true
+							case input.AccessInsertText:
+								if o.ReadOnly {
+									return false
+								}
+								st.Buffer.ReplaceText(nil, ev.Text)
+								sc.SyncTextInput()
+								return true
+							case input.AccessSelectText:
+								st.Buffer.SetSelectionRunes(ev.From, ev.To)
+								sc.SyncTextInput()
+								return true
+							}
+							return false
+						},
 					})
 				}
 			}
@@ -460,6 +516,9 @@ func TagInput(c *ui.Ctx, opts ...TagInputOpts) ui.Node {
 					if ctrl.syncing || o.Disabled || o.ReadOnly {
 						return
 					}
+					if _, marked := buf.MarkedRange(); marked {
+						return
+					}
 					parts, hasDelim := tagSplitByDelimiters(next, delims)
 					if !hasDelim {
 						ctrl.prevDraft = next
@@ -472,9 +531,9 @@ func TagInput(c *ui.Ctx, opts ...TagInputOpts) ui.Node {
 					var toCommit []string
 					remainder := ""
 					last := parts[len(parts)-1]
-					// Ends with delimiter or multi-char paste: commit all segments.
-					// Single-char delimiter typed inside existing text: keep trailing segment.
-					if last == "" || len(next)-len(ctrl.prevDraft) > 1 {
+					// Ends with delimiter or multi-rune paste: commit all segments.
+					// Single-rune delimiter typed inside existing text: keep trailing segment.
+					if last == "" || utf8.RuneCountInString(next)-utf8.RuneCountInString(ctrl.prevDraft) > 1 {
 						toCommit = parts
 					} else {
 						toCommit = parts[:len(parts)-1]
@@ -492,7 +551,7 @@ func TagInput(c *ui.Ctx, opts ...TagInputOpts) ui.Node {
 					}
 					switch ev.Key {
 					case input.KeyDown:
-						if o.ReadOnly || !hasSuggestions || len(filtered) == 0 {
+						if o.ReadOnly || !hasSuggestions || len(filtered) == 0 || ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) != 0 {
 							return
 						}
 						if !ctrl.open.Peek() {
@@ -507,7 +566,7 @@ func TagInput(c *ui.Ctx, opts ...TagInputOpts) ui.Node {
 						}
 						ev.StopPropagation()
 					case input.KeyUp:
-						if o.ReadOnly || !hasSuggestions || len(filtered) == 0 {
+						if o.ReadOnly || !hasSuggestions || len(filtered) == 0 || ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) != 0 {
 							return
 						}
 						if !ctrl.open.Peek() {
@@ -597,53 +656,62 @@ func TagInput(c *ui.Ctx, opts ...TagInputOpts) ui.Node {
 						States: input.AccessVertical,
 					})
 					if o.MaxHeight > 0 {
-						listH.H(ui.Px(o.MaxHeight))
+						listH = listH.MaxH(ui.Px(o.MaxHeight)).Clip(ui.ClipRect).Scroll(ui.ScrollOpts{
+							State: &ctrl.popupScroll,
+							Axes:  ui.ScrollVertical,
+						})
 					}
 					buildItems := func() {
+						seenSugg := make(map[string]int, len(filtered))
 						for fi, cand := range filtered {
 							fIdx := fi
 							item := cand
-							ui.Key(sc, item, func() {
-								highlighted := fIdx == curHilite
-								var itemStates input.AccessStates
-								if highlighted {
-									itemStates |= input.AccessSelected
-								}
-								optH := ui.Row(sc).
-									Cursor(input.CursorPointer).
-									Access(ui.Access{
-										Role:     input.RoleListItem,
-										Label:    item,
-										PosInSet: fIdx + 1,
-										SetSize:  len(filtered),
-										States:   itemStates,
-										Actions:  input.ActionPress,
-										OnAction: func(kind input.AccessActionKind, _ input.AccessActionEvent) bool {
-											if kind == input.AccessPress {
-												commitSuggestion(item)
-												return true
+							occ := seenSugg[item]
+							seenSugg[item] = occ + 1
+							ui.Key(sc, strOccKey{key: item, occ: occ}, func() {
+								ui.Scope(sc, func(oc *ui.Ctx) {
+									highlighted := fIdx == ctrl.hilite.Get(oc)
+									var itemStates input.AccessStates
+									if highlighted {
+										itemStates |= input.AccessSelected
+									}
+									optH := ui.Row(oc).
+										PreserveFocus().
+										Cursor(input.CursorPointer).
+										Access(ui.Access{
+											Role:     input.RoleListItem,
+											Label:    item,
+											PosInSet: fIdx + 1,
+											SetSize:  len(filtered),
+											States:   itemStates,
+											Actions:  input.ActionPress,
+											OnAction: func(kind input.AccessActionKind, _ input.AccessActionEvent) bool {
+												if kind == input.AccessPress {
+													commitSuggestion(item)
+													return true
+												}
+												return false
+											},
+										}).
+										OnClick(func(*ui.InputEvent) {
+											commitSuggestion(item)
+										}).
+										OnHover(func(entered bool) {
+											if entered {
+												ctrl.hilite.Set(fIdx)
 											}
-											return false
-										},
-									}).
-									OnClick(func(*ui.InputEvent) {
-										commitSuggestion(item)
-									}).
-									OnHover(func(entered bool) {
-										if entered {
-											ctrl.hilite.Set(fIdx)
-										}
+										})
+									if o.RenderSuggestion != nil {
+										o.RenderSuggestion(oc, optH, item, TagSuggestionState{
+											Highlighted: highlighted,
+											Index:       fIdx,
+											Count:       len(filtered),
+										})
+										return
+									}
+									optH.Body(func() {
+										ui.Text(oc, item, o.Style)
 									})
-								if o.RenderSuggestion != nil {
-									o.RenderSuggestion(sc, optH, item, TagSuggestionState{
-										Highlighted: highlighted,
-										Index:       fIdx,
-										Count:       len(filtered),
-									})
-									return
-								}
-								optH.Body(func() {
-									ui.Text(sc, item, o.Style)
 								})
 							})
 						}

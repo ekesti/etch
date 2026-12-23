@@ -30,37 +30,38 @@ type ComboboxItemState struct {
 // RenderPopup styles the popup panel (default: the bare RoleList container).
 // MaxHeight caps the virtualized option viewport height.
 type ComboboxOpts[T any] struct {
-	Placeholder      string
-	AutoComplete     input.AccessAutoComplete
-	Anchor           ui.AnchorOpts
-	ZOrder           int32
-	Scroll           *ui.ScrollState
-	ItemHeight       float32
-	MaxHeight        float32
-	Overscan         int
-	Style            text.Style
-	Disabled         bool
-	ReadOnly         bool
-	Invalid          bool
-	Inline           bool
-	OpenOnFocus      bool
-	AllowCustomValue bool
-	ClearOnEscape    bool
-	ItemKey          func(T) string
-	ItemLabel        func(T) string
-	ItemDisabled     func(T) bool
-	ItemTestID       func(T) string
-	Filter           func(query string, item T) bool
-	Label            string
-	Description      string
-	TestID           string
-	DescribedBy      []*ui.Ref
-	ErrorMessage     []*ui.Ref
-	OnChange         func(T, bool)
-	OnInputChange    func(string)
-	OnDismiss        func(focus.DismissReason)
-	RenderInput      func(c *ui.Ctx, p ComboboxInputParts)
-	RenderPopup      func(c *ui.Ctx, p ComboboxPopupParts)
+	Placeholder         string
+	AutoComplete        input.AccessAutoComplete
+	Anchor              ui.AnchorOpts
+	ZOrder              int32
+	Scroll              *ui.ScrollState
+	ItemHeight          float32
+	EstimatedItemHeight float32
+	MaxHeight           float32
+	Overscan            int
+	Style               text.Style
+	Disabled            bool
+	ReadOnly            bool
+	Invalid             bool
+	Inline              bool
+	OpenOnFocus         bool
+	AllowCustomValue    bool
+	ClearOnEscape       bool
+	ItemKey             func(T) string
+	ItemLabel           func(T) string
+	ItemDisabled        func(T) bool
+	ItemTestID          func(T) string
+	Filter              func(query string, item T) bool
+	Label               string
+	Description         string
+	TestID              string
+	DescribedBy         []*ui.Ref
+	ErrorMessage        []*ui.Ref
+	OnChange            func(T, bool)
+	OnInputChange       func(string)
+	OnDismiss           func(focus.DismissReason)
+	RenderInput         func(c *ui.Ctx, p ComboboxInputParts)
+	RenderPopup         func(c *ui.Ctx, p ComboboxPopupParts)
 }
 
 // ComboboxInputParts passes the live edit.TextInput render state (with the
@@ -89,6 +90,10 @@ type comboboxController[T any] struct {
 	fallbackQuery  *ui.State[string]
 	committing     bool
 	filteredIdxBuf []int
+	mountedRefs    map[int]*ui.Ref
+	occKeyBuf      []itemOccKey
+	varVirtBuf     []varVirtItem
+	varVirtGen     uint64
 }
 
 func defaultComboboxFilter[T any](query string, item T, itemLabel func(T) string) bool {
@@ -145,6 +150,7 @@ func Combobox[T any](
 				cc.hilite = ui.NewState(-1)
 				cc.fallbackVal = ui.NewState(zero)
 				cc.fallbackQuery = ui.NewState("")
+				cc.mountedRefs = make(map[int]*ui.Ref, 32)
 			})
 			inputRef := ui.Use[ui.Ref](c)
 			listRef := ui.Use[ui.Ref](c)
@@ -161,7 +167,6 @@ func Combobox[T any](
 			curVal := valState.Get(c)
 			curQuery := qState.Get(c)
 			isOpen := o.Inline || ctrl.open.Get(c)
-			curHilite := ctrl.hilite.Get(c)
 			keys := newItemKeys("Combobox", "ComboboxOpts.ItemKey", ctrl.comparable, o.ItemKey)
 			hasVal := keys.indexOf(items, curVal) >= 0
 
@@ -195,9 +200,11 @@ func Combobox[T any](
 				}
 				return -1
 			}
-			if curHilite >= 0 && curHilite < len(filtered) && isItemDisabled(filtered[curHilite]) {
-				curHilite = firstEnabledFiltered()
-				ctrl.hilite.Set(curHilite)
+			resolveHilite := func(raw int) int {
+				if raw >= 0 && raw < len(filtered) && !isItemDisabled(filtered[raw]) {
+					return raw
+				}
+				return firstEnabledFiltered()
 			}
 			lastEnabledFiltered := func() int {
 				for fi := len(filtered) - 1; fi >= 0; fi-- {
@@ -329,11 +336,22 @@ func Combobox[T any](
 				}
 			}
 
-			virtualized := o.Scroll != nil && o.ItemHeight > 0
+			uniformVirt := o.Scroll != nil && o.ItemHeight > 0
+			varVirt := o.Scroll != nil && o.ItemHeight <= 0 && o.EstimatedItemHeight > 0
+			virtualized := uniformVirt || varVirt
 			setHighlight := func(fi int) {
 				ctrl.hilite.Set(fi)
-				if virtualized && fi >= 0 {
+				if fi < 0 {
+					return
+				}
+				if uniformVirt {
 					scrollRowIntoView(o.Scroll, fi, o.ItemHeight, o.MaxHeight)
+				} else if varVirt {
+					if ref := ctrl.mountedRefs[fi]; ref != nil && ref.Key() != 0 {
+						ref.ScrollIntoView(ui.ScrollIntoOpts{Margin: ui.EdgeAll(4)})
+					} else {
+						scrollRowIntoView(o.Scroll, fi, o.EstimatedItemHeight, o.MaxHeight)
+					}
 				}
 			}
 
@@ -413,32 +431,26 @@ func Combobox[T any](
 						}
 						switch ev.Key {
 						case input.KeyDown:
-							if o.ReadOnly {
+							if o.ReadOnly || ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) != 0 {
 								return
 							}
 							if !(o.Inline || ctrl.open.Peek()) {
 								ctrl.open.Set(true)
 								setHighlight(firstEnabledFiltered())
 							} else {
-								cur := ctrl.hilite.Peek()
-								if o.Inline && cur < 0 {
-									cur = firstEnabledFiltered()
-								}
+								cur := resolveHilite(ctrl.hilite.Peek())
 								setHighlight(stepFiltered(cur, 1))
 							}
 							ev.StopPropagation()
 						case input.KeyUp:
-							if o.ReadOnly {
+							if o.ReadOnly || ev.Mods&(input.ModCtrl|input.ModSuper|input.ModAlt) != 0 {
 								return
 							}
 							if !(o.Inline || ctrl.open.Peek()) {
 								ctrl.open.Set(true)
 								setHighlight(lastEnabledFiltered())
 							} else {
-								cur := ctrl.hilite.Peek()
-								if o.Inline && cur < 0 {
-									cur = lastEnabledFiltered()
-								}
+								cur := resolveHilite(ctrl.hilite.Peek())
 								setHighlight(stepFiltered(cur, -1))
 							}
 							ev.StopPropagation()
@@ -447,10 +459,7 @@ func Combobox[T any](
 								return
 							}
 							if o.Inline || ctrl.open.Peek() {
-								hi := ctrl.hilite.Peek()
-								if o.Inline && hi < 0 {
-									hi = firstEnabledFiltered()
-								}
+								hi := resolveHilite(ctrl.hilite.Peek())
 								if hi >= 0 && hi < len(filtered) && !isItemDisabled(filtered[hi]) {
 									commitFiltered(hi)
 									ev.StopPropagation()
@@ -495,12 +504,7 @@ func Combobox[T any](
 							States: input.AccessVertical,
 						})
 
-					effHilite := curHilite
-					if o.Inline && (effHilite < 0 || effHilite >= len(filtered)) {
-						effHilite = firstEnabledFiltered()
-					}
-
-					buildOption := func(oc *ui.Ctx, fIdx int) {
+					buildOptionInner := func(rc *ui.Ctx, fIdx int) {
 						if renderOption == nil || fIdx < 0 || fIdx >= len(filtered) {
 							return
 						}
@@ -508,6 +512,7 @@ func Combobox[T any](
 						item := items[origIdx]
 						dis := isItemDisabled(origIdx)
 						selected := hasVal && keys.eq(item, curVal)
+						effHilite := resolveHilite(ctrl.hilite.Get(rc))
 						highlighted := !dis && fIdx == effHilite
 						lbl := resolveItemLabel(item, o.ItemLabel)
 						var itemTestID string
@@ -528,49 +533,54 @@ func Combobox[T any](
 							actions = input.ActionPress
 						}
 
-						buildRow := func() {
-							optH := ui.Row(oc).
-								PreserveFocus().
-								Disabled(dis).
-								Access(ui.Access{
-									Role:     input.RoleListItem,
-									Label:    lbl,
-									TestID:   itemTestID,
-									PosInSet: fIdx + 1,
-									SetSize:  len(filtered),
-									States:   states,
-									Actions:  actions,
-									OnAction: func(kind input.AccessActionKind, _ input.AccessActionEvent) bool {
-										if dis || kind != input.AccessPress {
-											return false
-										}
-										commitFiltered(fIdx)
-										return true
-									},
-								}).
-								OnClick(func(*ui.InputEvent) {
-									if !dis {
-										commitFiltered(fIdx)
+						optH := ui.Row(rc).
+							PreserveFocus().
+							Disabled(dis).
+							Access(ui.Access{
+								Role:     input.RoleListItem,
+								Label:    lbl,
+								TestID:   itemTestID,
+								PosInSet: fIdx + 1,
+								SetSize:  len(filtered),
+								States:   states,
+								Actions:  actions,
+								OnAction: func(kind input.AccessActionKind, _ input.AccessActionEvent) bool {
+									if dis || kind != input.AccessPress {
+										return false
 									}
-								}).
-								OnHover(func(entered bool) {
-									if entered && !dis {
-										ctrl.hilite.Set(fIdx)
-									}
-								})
-
-							if !dis {
-								optH = optH.Cursor(input.CursorPointer)
-							}
-							renderOption(oc, optH, item, ComboboxItemState{
-								Highlighted: highlighted,
-								Selected:    selected,
-								Disabled:    dis,
-								Index:       fIdx,
-								Count:       len(filtered),
+									commitFiltered(fIdx)
+									return true
+								},
+							}).
+							OnClick(func(*ui.InputEvent) {
+								if !dis {
+									commitFiltered(fIdx)
+								}
+							}).
+							OnHover(func(entered bool) {
+								if entered && !dis {
+									ctrl.hilite.Set(fIdx)
+								}
 							})
+
+						if uniformVirt {
+							optH = optH.MinH(ui.Px(o.ItemHeight)).MaxH(ui.Px(o.ItemHeight)).Clip(ui.ClipRect)
 						}
-						ui.Key(oc, origIdx, buildRow)
+						if varVirt {
+							optRef := ui.Use[ui.Ref](rc)
+							optH = optH.Ref(optRef)
+							trackMountedRef(rc, ctrl.mountedRefs, fIdx, optRef)
+						}
+						if !dis {
+							optH = optH.Cursor(input.CursorPointer)
+						}
+						renderOption(rc, optH, item, ComboboxItemState{
+							Highlighted: highlighted,
+							Selected:    selected,
+							Disabled:    dis,
+							Index:       fIdx,
+							Count:       len(filtered),
+						})
 					}
 
 					buildOptions := func() {
@@ -578,23 +588,84 @@ func Combobox[T any](
 							return
 						}
 						if virtualized {
-							forOpts := ui.ForOpts{
-								UniformExtent: o.ItemHeight,
-							}
-							if o.Overscan > 0 {
-								forOpts.Overscan = float32(o.Overscan) * o.ItemHeight
-							}
 							vpH := ui.Col(lc).Fill().Clip(ui.ClipRect).Scroll(ui.ScrollOpts{State: o.Scroll, Axes: ui.ScrollVertical})
 							if o.MaxHeight > 0 {
-								vpH = vpH.H(ui.Px(min(o.MaxHeight, float32(len(filtered))*o.ItemHeight)))
+								if uniformVirt {
+									vpH = vpH.H(ui.Px(min(o.MaxHeight, float32(len(filtered))*o.ItemHeight)))
+								} else {
+									vpH = vpH.MaxH(ui.Px(o.MaxHeight))
+								}
 							}
-							vpH.Body(func() {
-								ui.ForN(lc, len(filtered), buildOption, forOpts)
-							})
+							if uniformVirt {
+								forOpts := ui.ForOpts{
+									UniformExtent: o.ItemHeight,
+								}
+								if o.Overscan > 0 {
+									forOpts.Overscan = float32(o.Overscan) * o.ItemHeight
+								}
+								vpH.Body(func() {
+									ui.ForN(lc, len(filtered), func(oc *ui.Ctx, fIdx int) {
+										if fIdx < 0 || fIdx >= len(filtered) {
+											return
+										}
+										mk := keys.mapKey(items[filtered[fIdx]])
+										ui.Key(oc, mk, func() {
+											buildOptionInner(oc, fIdx)
+										})
+									}, forOpts)
+								})
+							} else {
+								ctrl.varVirtGen++
+								oldVarLen := len(ctrl.varVirtBuf)
+								ctrl.varVirtBuf = ctrl.varVirtBuf[:0]
+								seen := make(map[any]int, len(filtered))
+								for fi, origIdx := range filtered {
+									mk := keys.mapKey(items[origIdx])
+									occ := seen[mk]
+									seen[mk] = occ + 1
+									ctrl.varVirtBuf = append(ctrl.varVirtBuf, varVirtItem{
+										idx: fi,
+										key: itemOccKey{key: mk, occ: occ},
+										gen: ctrl.varVirtGen,
+									})
+								}
+								if len(ctrl.varVirtBuf) < oldVarLen {
+									clear(ctrl.varVirtBuf[len(ctrl.varVirtBuf):oldVarLen])
+								}
+								forOpts := ui.ForOpts{
+									EstimatedExtent: o.EstimatedItemHeight,
+									Virtualize:      ui.ForVirtualizeAlways,
+								}
+								if o.Overscan > 0 {
+									forOpts.Overscan = float32(o.Overscan) * o.EstimatedItemHeight
+								}
+								vpH.Body(func() {
+									ui.For(lc, ctrl.varVirtBuf, varVirtItemKey, func(oc *ui.Ctx, v varVirtItem) {
+										buildOptionInner(oc, v.idx)
+									}, forOpts)
+								})
+							}
 							return
 						}
+						oldKeyLen := len(ctrl.occKeyBuf)
+						ctrl.occKeyBuf = ctrl.occKeyBuf[:0]
+						seen := make(map[any]int, len(filtered))
+						for _, origIdx := range filtered {
+							mk := keys.mapKey(items[origIdx])
+							occ := seen[mk]
+							seen[mk] = occ + 1
+							ctrl.occKeyBuf = append(ctrl.occKeyBuf, itemOccKey{key: mk, occ: occ})
+						}
+						if len(ctrl.occKeyBuf) < oldKeyLen {
+							clear(ctrl.occKeyBuf[len(ctrl.occKeyBuf):oldKeyLen])
+						}
 						for fi := range filtered {
-							buildOption(lc, fi)
+							fIdx := fi
+							ui.Key(lc, ctrl.occKeyBuf[fIdx], func() {
+								ui.Scope(lc, func(rc *ui.Ctx) {
+									buildOptionInner(rc, fIdx)
+								})
+							})
 						}
 					}
 					if o.RenderPopup != nil {

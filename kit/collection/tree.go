@@ -276,26 +276,37 @@ func (s *TreeState[T]) CollapseAll() {
 // TreeState (expansion + selection); comparable T is keyed by value when nil.
 // ViewportHeight fixes the virtualized viewport height in DIPs.
 type TreeOpts[T any] struct {
-	ItemKey        func(T) string
-	GetChildren    func(T) []T
-	IsExpandable   func(T) bool
-	ItemLabel      func(T) string
-	ItemDisabled   func(T) bool
-	ItemTestID     func(T) string
-	Scroll         *ui.ScrollState
-	RowHeight      float32
-	ViewportHeight float32
-	Overscan       int
-	Disabled       bool
-	SelectionMode  focus.SelectionMode
-	Loop           bool
-	TypeaheadReset time.Duration
-	Label          string
-	Description    string
-	TestID         string
-	OnActivate     func(T)
-	OnChange       func([]T)
-	OnExpandChange func(T, bool)
+	ItemKey            func(T) string
+	GetChildren        func(T) []T
+	IsExpandable       func(T) bool
+	ItemLabel          func(T) string
+	ItemDisabled       func(T) bool
+	ItemTestID         func(T) string
+	Scroll             *ui.ScrollState
+	RowHeight          float32
+	EstimatedRowHeight float32
+	ViewportHeight     float32
+	Overscan           int
+	Disabled           bool
+	SelectionMode      focus.SelectionMode
+	Loop               bool
+	TypeaheadReset     time.Duration
+	Label              string
+	Description        string
+	TestID             string
+	OnActivate         func(T)
+	OnChange           func([]T)
+	OnExpandChange     func(T, bool)
+}
+
+type treeVarVirtItem struct {
+	idx int
+	id  uint64
+	gen uint64
+}
+
+func treeVarVirtKey(v treeVarVirtItem) uint64 {
+	return v.id
 }
 
 type flatTreeNode[T any] struct {
@@ -317,11 +328,16 @@ type treeController[T any] struct {
 	comparable       bool
 	fallbackState    *TreeState[T]
 	focusedRef       *ui.State[*ui.Ref]
+	focusedID        uint64
+	focusedFlatIdx   int
 	flatBuf          []flatTreeNode[T]
 	orderedBuf       []T
+	varVirtBuf       []treeVarVirtItem
 	mountedRefs      map[int]*ui.Ref
 	pendingFocusIdx  int
+	pendingFocusID   uint64
 	pendingRevealIdx int
+	revealGen        uint64
 	rowGen           uint64
 
 	// ids interns item identities to stable uint64 row keys so ui.Key takes its
@@ -437,7 +453,9 @@ func TreeView[T any](
 		o = opts[0]
 	}
 
-	virtualized := o.Scroll != nil && o.RowHeight > 0
+	uniformVirt := o.Scroll != nil && o.RowHeight > 0
+	varVirt := o.Scroll != nil && o.RowHeight <= 0 && o.EstimatedRowHeight > 0
+	virtualized := uniformVirt || varVirt
 	selMode := o.SelectionMode
 	if state != nil && state.selection != nil {
 		selMode = state.selection.Mode()
@@ -469,6 +487,7 @@ func TreeView[T any](
 			ctrl := ui.Use(c, func(tc *treeController[T]) {
 				tc.comparable = isComparable[T]()
 				tc.focusedRef = ui.NewState[*ui.Ref](nil)
+				tc.focusedFlatIdx = -1
 				tc.mountedRefs = make(map[int]*ui.Ref, 32)
 				tc.pendingFocusIdx = -1
 				tc.pendingRevealIdx = -1
@@ -503,15 +522,46 @@ func TreeView[T any](
 			sel := st.selection
 			selMode = sel.Mode()
 
+			oldFlatLen := len(ctrl.flatBuf)
 			flat := flattenVisibleTree(roots, st, o, keys, ctrl)
+			if len(flat) < oldFlatLen {
+				clear(ctrl.flatBuf[len(flat):oldFlatLen])
+			}
 			ctrl.flatBuf = flat
 			count := len(flat)
 
+			oldOrdLen := len(ctrl.orderedBuf)
 			ordered := ctrl.orderedBuf[:0]
 			for i := range flat {
 				ordered = append(ordered, flat[i].item)
 			}
+			if len(ordered) < oldOrdLen {
+				clear(ctrl.orderedBuf[len(ordered):oldOrdLen])
+			}
 			ctrl.orderedBuf = ordered
+
+			if ctrl.pendingFocusIdx >= count {
+				ctrl.pendingFocusIdx = -1
+			}
+			if uniformVirt && ctrl.focusedID != 0 {
+				if curFoc := ctrl.focusedRef.Peek(); curFoc != nil && curFoc.IsFocused(nil) {
+					if ctrl.focusedFlatIdx < 0 || ctrl.focusedFlatIdx >= count || flat[ctrl.focusedFlatIdx].id != ctrl.focusedID {
+						found := -1
+						for i := range flat {
+							if flat[i].id == ctrl.focusedID {
+								found = i
+								break
+							}
+						}
+						if found >= 0 {
+							st.roving.SetActive(found)
+							ctrl.pendingFocusID = ctrl.focusedID
+						} else {
+							ctrl.pendingFocusID = 0
+						}
+					}
+				}
+			}
 
 			revealIdx := -1
 			if st.hasReveal {
@@ -524,11 +574,14 @@ func TreeView[T any](
 				if revealIdx >= 0 {
 					st.hasReveal = false
 					if virtualized {
-						if _, vpH := o.Scroll.ViewportSize(); o.ViewportHeight > 0 || vpH > 0 {
+						_, vpH := o.Scroll.ViewportSize()
+						_, contH := o.Scroll.ContentSize()
+						if uniformVirt && (o.ViewportHeight > 0 || vpH > 0) && contH >= float32(count)*o.RowHeight {
 							scrollRowIntoView(o.Scroll, revealIdx, o.RowHeight, o.ViewportHeight)
 							ctrl.pendingRevealIdx = -1
 						} else {
 							ctrl.pendingRevealIdx = revealIdx
+							ctrl.revealGen++
 						}
 						revealIdx = -1
 					}
@@ -567,11 +620,22 @@ func TreeView[T any](
 					st.roving.RefAt(targetIdx).ScrollIntoView(ui.ScrollIntoOpts{Margin: ui.EdgeAll(4)})
 					return
 				}
-				scrollRowIntoView(o.Scroll, targetIdx, o.RowHeight, o.ViewportHeight)
+				if uniformVirt {
+					scrollRowIntoView(o.Scroll, targetIdx, o.RowHeight, o.ViewportHeight)
+					st.roving.SetActive(targetIdx)
+					if ref := ctrl.mountedRefs[targetIdx]; ref != nil && ref.Key() != 0 {
+						ref.Focus()
+					} else {
+						ctrl.pendingFocusIdx = targetIdx
+					}
+					return
+				}
 				st.roving.SetActive(targetIdx)
 				if ref := ctrl.mountedRefs[targetIdx]; ref != nil && ref.Key() != 0 {
 					ref.Focus()
+					ref.ScrollIntoView(ui.ScrollIntoOpts{Margin: ui.EdgeAll(4)})
 				} else {
+					scrollRowIntoView(o.Scroll, targetIdx, o.EstimatedRowHeight, o.ViewportHeight)
 					ctrl.pendingFocusIdx = targetIdx
 				}
 			}
@@ -642,11 +706,22 @@ func TreeView[T any](
 						}
 						itemRef := ui.Use[ui.Ref](tc)
 						h := ui.Row(tc).Ref(itemRef)
+						if uniformVirt {
+							h = h.MinH(ui.Px(o.RowHeight)).MaxH(ui.Px(o.RowHeight)).Clip(ui.ClipRect)
+						}
 						if virtualized {
 							trackMountedRef(tc, ctrl.mountedRefs, idx, itemRef)
 							if ctrl.pendingFocusIdx == idx {
 								ctrl.pendingFocusIdx = -1
+								ctrl.pendingFocusID = 0
 								itemRef.Focus()
+								if varVirt {
+									itemRef.ScrollIntoView(ui.ScrollIntoOpts{Margin: ui.EdgeAll(4)})
+								}
+							} else if ctrl.pendingFocusID != 0 && ctrl.pendingFocusID == nd.id {
+								ctrl.pendingFocusID = 0
+								ctrl.focusedFlatIdx = idx
+								itemRef.Focus(ui.FocusOpts{Quiet: true, PreventScroll: true})
 							}
 						} else {
 							st.roving.Register(idx, itemRef, nd.disabled)
@@ -696,12 +771,20 @@ func TreeView[T any](
 								},
 							}).
 							OnFocus(func(bool) {
+								ctrl.pendingFocusIdx = -1
+								ctrl.pendingFocusID = 0
+								ctrl.focusedID = nd.id
+								ctrl.focusedFlatIdx = idx
 								st.roving.SetActive(idx)
 								ctrl.focusedRef.Set(itemRef)
 							}).
 							OnBlur(func() {
 								if ctrl.focusedRef.Peek() == itemRef {
 									ctrl.focusedRef.Set(nil)
+									if ctrl.pendingFocusID != nd.id {
+										ctrl.focusedID = 0
+										ctrl.focusedFlatIdx = -1
+									}
 								}
 							}).
 							Input(func() ui.Input {
@@ -713,6 +796,8 @@ func TreeView[T any](
 									OnClick: func(ev *ui.InputEvent) {
 										mods := ev.Mods | downMods
 										downMods = 0
+										ctrl.pendingFocusIdx = -1
+										ctrl.pendingFocusID = 0
 										if nd.disabled {
 											return
 										}
@@ -875,12 +960,6 @@ func TreeView[T any](
 			}
 			if virtualized {
 				ctrl.rowGen++
-				forOpts := ui.ForOpts{
-					UniformExtent: o.RowHeight,
-				}
-				if o.Overscan > 0 {
-					forOpts.Overscan = float32(o.Overscan) * o.RowHeight
-				}
 				ui.Provide(c, treeSyncKey, ctrl.rowGen, func() {
 					vpH := ui.Col(c).Fill().Clip(ui.ClipRect).Scroll(ui.ScrollOpts{State: o.Scroll, Axes: ui.ScrollVertical})
 					if o.ViewportHeight > 0 {
@@ -888,16 +967,67 @@ func TreeView[T any](
 					}
 					if ctrl.pendingRevealIdx >= 0 {
 						target := ctrl.pendingRevealIdx
-						vpH = vpH.OnLayout(func(bounds, _ geom.RectF) {
-							if bounds.H > 0 && ctrl.pendingRevealIdx == target {
+						revGen := ctrl.revealGen
+						ui.Key(c, revGen, func() {
+							ui.Box(c).Absolute().Size(ui.Px(0), ui.Px(0)).OnLayout(func(geom.RectF, geom.RectF) {
+								if ctrl.pendingRevealIdx != target || ctrl.revealGen != revGen {
+									return
+								}
+								_, liveVPH := o.Scroll.ViewportSize()
+								vpH := o.ViewportHeight
+								if vpH <= 0 {
+									vpH = liveVPH
+								}
+								if vpH <= 0 {
+									return
+								}
 								ctrl.pendingRevealIdx = -1
-								scrollRowIntoView(o.Scroll, target, o.RowHeight, float32(bounds.H))
-							}
+								if uniformVirt {
+									scrollRowIntoView(o.Scroll, target, o.RowHeight, vpH)
+								} else if ref := ctrl.mountedRefs[target]; ref != nil && ref.Key() != 0 {
+									ref.ScrollIntoView(ui.ScrollIntoOpts{Margin: ui.EdgeAll(4)})
+								} else {
+									scrollRowIntoView(o.Scroll, target, o.EstimatedRowHeight, vpH)
+								}
+							})
 						})
 					}
-					vpH.Body(func() {
-						ui.ForN(c, count, buildTreeRow, forOpts)
-					})
+					if uniformVirt {
+						forOpts := ui.ForOpts{
+							UniformExtent: o.RowHeight,
+						}
+						if o.Overscan > 0 {
+							forOpts.Overscan = float32(o.Overscan) * o.RowHeight
+						}
+						vpH.Body(func() {
+							ui.ForN(c, count, buildTreeRow, forOpts)
+						})
+					} else {
+						oldVarLen := len(ctrl.varVirtBuf)
+						ctrl.varVirtBuf = ctrl.varVirtBuf[:0]
+						for i := range flat {
+							ctrl.varVirtBuf = append(ctrl.varVirtBuf, treeVarVirtItem{
+								idx: i,
+								id:  flat[i].id,
+								gen: ctrl.rowGen,
+							})
+						}
+						if len(ctrl.varVirtBuf) < oldVarLen {
+							clear(ctrl.varVirtBuf[len(ctrl.varVirtBuf):oldVarLen])
+						}
+						forOpts := ui.ForOpts{
+							EstimatedExtent: o.EstimatedRowHeight,
+							Virtualize:      ui.ForVirtualizeAlways,
+						}
+						if o.Overscan > 0 {
+							forOpts.Overscan = float32(o.Overscan) * o.EstimatedRowHeight
+						}
+						vpH.Body(func() {
+							ui.For(c, ctrl.varVirtBuf, treeVarVirtKey, func(tc *ui.Ctx, v treeVarVirtItem) {
+								buildTreeRow(tc, v.idx)
+							}, forOpts)
+						})
+					}
 				})
 				return
 			}

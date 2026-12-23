@@ -186,6 +186,9 @@ func Sortable[T any](
 	} else {
 		root = ui.Col(c)
 	}
+	if o.Dir != ui.DirAuto {
+		root = root.Dir(o.Dir)
+	}
 	root = root.Access(ui.Access{
 		Role:        input.RoleList,
 		Label:       o.Label,
@@ -197,7 +200,7 @@ func Sortable[T any](
 
 	root.Body(func() {
 		ui.Scope(c, func(sc *ui.Ctx) {
-			isRTL := o.Dir == ui.DirRTL || (o.Dir == ui.DirAuto && sc != nil && sc.Env().RightToLeft)
+			isRTL := o.Dir == ui.DirRTL || (o.Dir == ui.DirAuto && sc != nil && sc.EffectiveDir() == ui.DirRTL)
 			ctrl := ui.Use(sc, func(c *sortableController) {
 				c.comparable = isComparable[T]()
 				c.roving = focus.NewRovingController(focus.RovingOpts{Orientation: orient, Loop: o.Loop, RTL: isRTL})
@@ -218,8 +221,10 @@ func Sortable[T any](
 			return o.ItemDisabled != nil && o.ItemDisabled(items[i])
 		}
 
-		// Commit a pending focus transfer after a keyboard reorder rebuilds the list.
+		// Commit a pending focus transfer after a keyboard reorder rebuilds the list,
+		// or clear it if the target item is no longer present.
 		if ctrl.hasPendingFocus {
+			found := false
 			for i := 0; i < count; i++ {
 				if keys.mapKey(items[i]) == ctrl.pendingFocusKey {
 					ctrl.roving.SetActive(i)
@@ -227,10 +232,17 @@ func Sortable[T any](
 					if ref := ctrl.mountedRefs[ctrl.pendingFocusKey]; ref != nil {
 						ref.Focus()
 					}
-					ctrl.hasPendingFocus = false
-					ctrl.pendingFocusKey = nil
+					found = true
 					break
 				}
+			}
+			if found || count == 0 {
+				ctrl.hasPendingFocus = false
+				ctrl.pendingFocusKey = nil
+			} else {
+				// Target item vanished before focus transfer; drop stale request.
+				ctrl.hasPendingFocus = false
+				ctrl.pendingFocusKey = nil
 			}
 		}
 
@@ -292,6 +304,10 @@ func Sortable[T any](
 		})
 
 		ctrl.roving.Begin(count)
+		for i := range count {
+			ctrl.roving.Register(i, nil, isItemDisabled(i))
+		}
+		occKeys := appendOccKeys(nil, keys, items)
 
 		makeDragSource := func(idx int, item T, k any) ui.DragSource {
 			ds := ui.DragSource{
@@ -323,7 +339,8 @@ func Sortable[T any](
 		for idx := 0; idx < count; idx++ {
 				item := items[idx]
 				k := keys.mapKey(item)
-				ui.Key(sc, k, func() {
+				okKey := occKeys[idx]
+				ui.Key(sc, okKey, func() {
 					ui.Scope(sc, func(ic *ui.Ctx) {
 						dis := isItemDisabled(idx)
 						lbl := resolveItemLabel(item, o.ItemLabel)
@@ -333,6 +350,7 @@ func Sortable[T any](
 						}
 						ref := ui.Use[ui.Ref](ic)
 						trackMountedRef(ic, ctrl.mountedRefs, k, ref)
+						trackMapCleanup(ic, ctrl.itemRects, k)
 						ctrl.roving.Register(idx, ref, dis)
 
 						curFocused := ctrl.focusedIdx.Get(ic) == idx
@@ -353,6 +371,7 @@ func Sortable[T any](
 						h := ui.Box(ic).
 							Ref(ref).
 							Focusable().
+							TabIndex(ctrl.roving.TabIndex(ic, idx)).
 							Disabled(dis).
 							Access(ui.Access{
 								Role:         input.RoleListItem,
@@ -367,6 +386,8 @@ func Sortable[T any](
 								ctrl.itemRects[k] = bounds
 							}).
 							OnFocus(func(bool) {
+								ctrl.hasPendingFocus = false
+								ctrl.pendingFocusKey = nil
 								ctrl.roving.SetActive(idx)
 								ctrl.focusedIdx.Set(idx)
 							}).
@@ -409,8 +430,14 @@ func Sortable[T any](
 									sz := ctrl.itemRects[k]
 									insertAt := idx
 									if orient == focus.Horizontal {
-										if sz.W > 0 && de.LocalX >= float32(sz.W)*0.5 {
-											insertAt = idx + 1
+										if sz.W > 0 {
+											if isRTL {
+												if de.LocalX < float32(sz.W)*0.5 {
+													insertAt = idx + 1
+												}
+											} else if de.LocalX >= float32(sz.W)*0.5 {
+												insertAt = idx + 1
+											}
 										}
 									} else {
 										if sz.H > 0 && de.LocalY >= float32(sz.H)*0.5 {
@@ -432,8 +459,14 @@ func Sortable[T any](
 									sz := ctrl.itemRects[k]
 									insertAt := idx
 									if orient == focus.Horizontal {
-										if sz.W > 0 && de.LocalX >= float32(sz.W)*0.5 {
-											insertAt = idx + 1
+										if sz.W > 0 {
+											if isRTL {
+												if de.LocalX < float32(sz.W)*0.5 {
+													insertAt = idx + 1
+												}
+											} else if de.LocalX >= float32(sz.W)*0.5 {
+												insertAt = idx + 1
+											}
 										}
 									} else {
 										if sz.H > 0 && de.LocalY >= float32(sz.H)*0.5 {
