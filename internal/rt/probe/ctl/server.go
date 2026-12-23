@@ -61,6 +61,7 @@ const (
 	defaultStreamInterval = 250 * time.Millisecond
 	minStreamInterval     = 50 * time.Millisecond
 	maxStreamInterval     = 5 * time.Second
+	streamWriteTimeout    = 5 * time.Second
 )
 
 // RuntimeInfo describes high-level runtime state exposed on `status`.
@@ -363,14 +364,25 @@ func isLoopbackHost(host string) bool {
 
 func (s *Server) acceptLoop() {
 	defer s.wg.Done()
+	backoff := 5 * time.Millisecond
+	const maxBackoff = 250 * time.Millisecond
 	for {
 		conn, err := s.ln.Accept()
 		if err != nil {
-			if s.closed.Load() {
+			if s.closed.Load() || errors.Is(err, net.ErrClosed) {
 				return
 			}
+			timer := time.NewTimer(backoff)
+			select {
+			case <-s.done:
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			backoff = min(backoff*2, maxBackoff)
 			continue
 		}
+		backoff = 5 * time.Millisecond
 		s.mu.Lock()
 		if s.closed.Load() {
 			s.mu.Unlock()
@@ -618,6 +630,11 @@ func (s *Server) execLineCore(cmd string, args []string, rest, trimmed string, d
 			if s.hooks.L1 != nil {
 				return responseOK(s.hooks.L1())
 			}
+			if !s.disableGlobals {
+				if b, ok := lookupDynamicL1(); ok {
+					return responseOK(b)
+				}
+			}
 			return responseOK(s.buildL1Bundle())
 
 		case CmdXray:
@@ -631,6 +648,11 @@ func (s *Server) execLineCore(cmd string, args []string, rest, trimmed string, d
 			}
 			if s.hooks.Xray != nil {
 				return responseOK(s.hooks.Xray())
+			}
+			if !s.disableGlobals {
+				if xb, ok := lookupDynamicXray(); ok {
+					return responseOK(xb)
+				}
 			}
 			return responseOK(s.buildXrayBundle())
 
@@ -663,6 +685,11 @@ func (s *Server) execLineCore(cmd string, args []string, rest, trimmed string, d
 				}
 				if s.hooks.Jank != nil {
 					return responseOK(s.hooks.Jank(limit))
+				}
+				if !s.disableGlobals {
+					if jb, ok := lookupDynamicJank(limit); ok {
+						return responseOK(jb)
+					}
 				}
 				return responseOK(s.buildJankBundle(since, limit))
 			}
@@ -743,6 +770,12 @@ func (s *Server) execLineCore(cmd string, args []string, rest, trimmed string, d
 			var snap probe.MemSample
 			if s.hooks.SnapshotMemory != nil {
 				snap = s.hooks.SnapshotMemory(true)
+			} else if !s.disableGlobals {
+				if ms, ok := lookupDynamicSnapshotMemory(true); ok {
+					snap = ms
+				} else {
+					probe.FillGoMemStats(&snap)
+				}
 			} else {
 				probe.FillGoMemStats(&snap)
 			}
@@ -772,6 +805,11 @@ func (s *Server) execLineCore(cmd string, args []string, rest, trimmed string, d
 				return responseErr(err)
 			}
 			return responseOK(v)
+		}
+	}
+	if cmd == CmdPixel {
+		if resp, handled := s.dispatchPixelHook(args); handled {
+			return resp
 		}
 	}
 	if s.fallback != nil {
@@ -1000,7 +1038,8 @@ func (s *Server) handleStream(conn net.Conn, enc *jsontext.Encoder, args []strin
 	}
 	sinceBucket := int64(-1)
 
-	// Detect client EOF cleanly while streaming.
+	// Detect client EOF cleanly while streaming. Always close conn before
+	// joining eofCh so the reader goroutine never outlives handleStream/s.wg.
 	eofCh := make(chan struct{})
 	go func() {
 		defer close(eofCh)
@@ -1010,6 +1049,10 @@ func (s *Server) handleStream(conn net.Conn, enc *jsontext.Encoder, args []strin
 				return
 			}
 		}
+	}()
+	defer func() {
+		_ = conn.Close()
+		<-eofCh
 	}()
 
 	var (
@@ -1041,9 +1084,13 @@ func (s *Server) handleStream(conn net.Conn, enc *jsontext.Encoder, args []strin
 		}
 		sinceSeq = snap.LastSeq
 
+		// Bound blocked writes strictly with SetWriteDeadline (never SetDeadline,
+		// which would arm a read timeout and kill healthy idle streams in eofCh).
+		_ = conn.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
 		if err := json.MarshalEncode(enc, Response{OK: true, Data: mustMarshalRaw(tick)}, ctlJSONOptions); err != nil {
 			return
 		}
+		_ = conn.SetWriteDeadline(time.Time{})
 		select {
 		case <-s.done:
 			return
@@ -1052,6 +1099,46 @@ func (s *Server) handleStream(conn net.Conn, enc *jsontext.Encoder, args []strin
 		case <-ticker.C:
 		}
 	}
+}
+
+func (s *Server) dispatchPixelHook(args []string) (Response, bool) {
+	hasHook := s.hooks.Pixel != nil
+	if !hasHook && !s.disableGlobals {
+		for _, h := range regHookList.snapshotRev() {
+			if h.Pixel != nil {
+				hasHook = true
+				break
+			}
+		}
+	}
+	if !hasHook {
+		return Response{}, false
+	}
+	if len(args) < 2 {
+		return responseErr(errors.New("usage: pixel <x> <y>")), true
+	}
+	xf, err := strconv.ParseFloat(args[0], 32)
+	if err != nil {
+		return responseErr(fmt.Errorf("invalid x %q: %w", args[0], err)), true
+	}
+	yf, err := strconv.ParseFloat(args[1], 32)
+	if err != nil {
+		return responseErr(fmt.Errorf("invalid y %q: %w", args[1], err)), true
+	}
+	if s.hooks.Pixel != nil {
+		res, err := s.hooks.Pixel(float32(xf), float32(yf))
+		if err != nil {
+			return responseErr(err), true
+		}
+		return responseOK(res), true
+	}
+	if res, ok, err := lookupDynamicPixel(float32(xf), float32(yf)); ok {
+		if err != nil {
+			return responseErr(err), true
+		}
+		return responseOK(res), true
+	}
+	return Response{}, false
 }
 
 func (s *Server) lookupWarningsSummary() (count uint64, codes []string, top string) {
@@ -1066,7 +1153,9 @@ func (s *Server) lookupWarningsSummary() (count uint64, codes []string, top stri
 			}
 		}
 	case !s.disableGlobals:
-		if wr, ok := LookupWarnings(); ok {
+		if wr, ok := lookupDynamicWarnings(); ok {
+			res = wr
+		} else if wr, ok := LookupWarnings(); ok {
 			res = wr
 		}
 	}
@@ -1110,6 +1199,10 @@ func (s *Server) buildStatus() statusView {
 	if s.hooks.Info != nil {
 		ri := s.hooks.Info()
 		rtPtr = &ri
+	} else if !s.disableGlobals {
+		if ri, ok := lookupDynamicInfo(); ok {
+			rtPtr = &ri
+		}
 	}
 	var telPtr *RenderTelemetry
 	if last, ok := s.rec.LastFrame(); ok {
@@ -1186,6 +1279,11 @@ func (s *Server) buildXrayBundle() XrayBundle {
 		ri := s.hooks.Info()
 		xb.Backend = ri.Backend
 		xb.Surfaces = ri.Surfaces
+	} else if !s.disableGlobals {
+		if ri, ok := lookupDynamicInfo(); ok {
+			xb.Backend = ri.Backend
+			xb.Surfaces = ri.Surfaces
+		}
 	}
 	if last, ok := s.rec.LastFrame(); ok {
 		xb.Telemetry = RenderTelemetryFromFrame(last)

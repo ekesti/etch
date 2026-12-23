@@ -561,6 +561,8 @@ func (h *Host) resetAppStateForNewClientOnMain(closeTransient bool) {
 	h.lastCompAppItems = 0
 	h.lastCompAppTransforms = 0
 	h.lastCompOverlayID = 0
+	h.lastCompScale = 0
+	h.lastRenderedPoolEpoch = 0
 	h.lastRenderedComposite = false
 	h.hasSurfaceBG = false
 	h.lastSurfaceBG = driver.Color{}
@@ -707,8 +709,14 @@ func (h *Host) renderSceneOnMain(sc *scene.GPUScene, cullMode uint8) (stats gpu.
 			h.lastCompAppItems = 0
 			h.lastCompAppTransforms = 0
 			h.lastCompOverlayID = 0
+			h.lastCompScale = 0
 			renderScene = &h.compositeScene
 		}
+	} else if !overlayCompositedGPU {
+		h.lastCompAppItems = 0
+		h.lastCompAppTransforms = 0
+		h.lastCompOverlayID = 0
+		h.lastCompScale = 0
 	}
 
 	if len(renderScene.DirtyRects) > 0 && bufAge > 0 && h.curPkt.Telemetry.BufferAge < bufAge {
@@ -785,6 +793,7 @@ func (h *Host) renderSceneOnMain(sc *scene.GPUScene, cullMode uint8) (stats gpu.
 		h.ovBoundsRing[h.ovBoundsCursor] = append(h.ovBoundsRing[h.ovBoundsCursor][:0], h.pendingOvBounds...)
 		h.ovBoundsCursor = (h.ovBoundsCursor + 1) % len(h.ovBoundsRing)
 	}
+	h.lastRenderedPoolEpoch = sc.PoolEpoch
 	nextBufAge = h.renderer.BufferAge()
 	h.syncOverlayAnimTimerOnMain()
 	return stats, renderNS, presentNS, bufAge, nextBufAge, nil
@@ -904,7 +913,10 @@ func (h *Host) buildCompositeSceneOnMain(sc *scene.GPUScene, lw, lh int, scale f
 		}
 	}
 
-	if sc.StoreVersion != 0 && !sc.FullPoolDirty {
+	sameEpochOverlayChange := sc.PoolEpoch != 0 &&
+		sc.PoolEpoch == h.lastRenderedPoolEpoch &&
+		(h.lastCompOverlayID == 0 || h.lastCompScale != scale)
+	if sc.StoreVersion != 0 && !sc.FullPoolDirty && !sameEpochOverlayChange {
 		h.compDirtyItemRange = append(h.compDirtyItemRange[:0], sc.DirtyItemRanges...)
 		// If app items grew over the slot where the previous overlay item lived, upload that slot too.
 		if h.lastCompOverlayID != 0 && h.lastCompAppItems < appItems {
@@ -927,6 +939,7 @@ func (h *Host) buildCompositeSceneOnMain(sc *scene.GPUScene, lw, lh int, scale f
 	h.lastCompAppItems = appItems
 	h.lastCompAppTransforms = int(xfIdx)
 	h.lastCompOverlayID = ovTexID
+	h.lastCompScale = scale
 }
 
 func (h *Host) ensureRendererOnMain(pxW, pxH int, scale float32) error {
@@ -957,6 +970,8 @@ func (h *Host) recoverDeviceLostOnMain(pxW, pxH int, scale float32) {
 	h.lastCompAppItems = 0
 	h.lastCompAppTransforms = 0
 	h.lastCompOverlayID = 0
+	h.lastCompScale = 0
+	h.lastRenderedPoolEpoch = 0
 	h.lastRenderedComposite = false
 	for i := range h.ovBoundsRing {
 		h.ovBoundsRing[i] = h.ovBoundsRing[i][:0]

@@ -87,10 +87,11 @@ func DecodeSurfaceEvent(src []byte) (SurfaceEventMsg, error) {
 	if e.Text, ok = readStr(src, &off); !ok || off+4 > len(src) {
 		return SurfaceEventMsg{}, ErrBadPayload
 	}
-	ccnt := int(rdU32(src, &off))
-	if ccnt < 0 || off+ccnt*9 > len(src) {
+	ccntU := rdU32(src, &off)
+	if uint64(ccntU)*9 > uint64(len(src)-off) {
 		return SurfaceEventMsg{}, ErrBadPayload
 	}
+	ccnt := int(ccntU)
 	if ccnt > 0 {
 		e.CompositionClauses = make([]driver.CompositionClause, ccnt)
 		for i := range e.CompositionClauses {
@@ -101,10 +102,11 @@ func DecodeSurfaceEvent(src []byte) (SurfaceEventMsg, error) {
 	if off+4 > len(src) {
 		return SurfaceEventMsg{}, ErrBadPayload
 	}
-	fcnt := int(rdU32(src, &off))
-	if fcnt < 0 {
+	fcntU := rdU32(src, &off)
+	if uint64(fcntU)*4 > uint64(len(src)-off) {
 		return SurfaceEventMsg{}, ErrBadPayload
 	}
+	fcnt := int(fcntU)
 	if fcnt > 0 {
 		e.Files = make([]string, fcnt)
 		for i := range e.Files {
@@ -124,10 +126,11 @@ func DecodeSurfaceEvent(src []byte) (SurfaceEventMsg, error) {
 		}
 		op, hasFiles, resolved := transfer.Operation(rdU32(src, &off)), src[off] != 0, src[off+1] != 0
 		off += 2
-		fmtCnt := int(rdU32(src, &off))
-		if fmtCnt < 0 {
+		fmtCntU := rdU32(src, &off)
+		if uint64(fmtCntU)*4 > uint64(len(src)-off) {
 			return SurfaceEventMsg{}, ErrBadPayload
 		}
+		fmtCnt := int(fmtCntU)
 		fmts := make([]transfer.Format, fmtCnt)
 		if fmtCnt == 0 {
 			fmts = nil
@@ -142,10 +145,11 @@ func DecodeSurfaceEvent(src []byte) (SurfaceEventMsg, error) {
 		if off+4 > len(src) {
 			return SurfaceEventMsg{}, ErrBadPayload
 		}
-		icnt := int(rdU32(src, &off))
-		if icnt < 0 {
+		icntU := rdU32(src, &off)
+		if uint64(icntU)*4 > uint64(len(src)-off) {
 			return SurfaceEventMsg{}, ErrBadPayload
 		}
+		icnt := int(icntU)
 		var items []transfer.Item
 		if icnt > 0 {
 			m.DragItems, items = make([]DragItemWire, icnt), make([]transfer.Item, icnt)
@@ -153,10 +157,11 @@ func DecodeSurfaceEvent(src []byte) (SurfaceEventMsg, error) {
 				if off+4 > len(src) {
 					return SurfaceEventMsg{}, ErrBadPayload
 				}
-				fc := int(rdU32(src, &off))
-				if fc < 0 {
+				fcU := rdU32(src, &off)
+				if uint64(fcU)*8 > uint64(len(src)-off) {
 					return SurfaceEventMsg{}, ErrBadPayload
 				}
+				fc := int(fcU)
 				fmap := make(map[transfer.Format][]byte, fc)
 				for range fc {
 					fk, ok := readStr(src, &off)
@@ -322,11 +327,12 @@ func DecodeStateReply(src []byte) (StateReply, error) {
 	}
 	reqID := binary.LittleEndian.Uint64(src[0:8])
 	found := src[8] != 0
-	cnt := int(binary.LittleEndian.Uint32(src[9:13]))
+	cntU := binary.LittleEndian.Uint32(src[9:13])
 	off := 13
-	if cnt < 0 || off+cnt*8 > len(src) {
+	if uint64(cntU)*8 > uint64(len(src)-off) {
 		return StateReply{}, ErrBadPayload
 	}
+	cnt := int(cntU)
 	var entries []StateEntry
 	if cnt > 0 {
 		entries = make([]StateEntry, cnt)
@@ -357,11 +363,12 @@ func readBytesCopy(src []byte, off *int) ([]byte, bool) {
 	if *off+4 > len(src) {
 		return nil, false
 	}
-	n := int(binary.LittleEndian.Uint32(src[*off : *off+4]))
+	nU := binary.LittleEndian.Uint32(src[*off : *off+4])
 	*off += 4
-	if n < 0 || n > maxPayloadBytes || *off+n > len(src) {
+	if uint64(nU) > maxPayloadBytes || uint64(nU) > uint64(len(src)-*off) {
 		return nil, false
 	}
+	n := int(nU)
 	if n == 0 {
 		return nil, true
 	}
@@ -380,11 +387,12 @@ func readStr(src []byte, off *int) (string, bool) {
 	if *off+4 > len(src) {
 		return "", false
 	}
-	n := int(binary.LittleEndian.Uint32(src[*off : *off+4]))
+	nU := binary.LittleEndian.Uint32(src[*off : *off+4])
 	*off += 4
-	if n < 0 || *off+n > len(src) {
+	if uint64(nU) > uint64(len(src)-*off) {
 		return "", false
 	}
+	n := int(nU)
 	if n == 0 {
 		return "", true
 	}

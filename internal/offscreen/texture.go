@@ -25,7 +25,10 @@ type TextureOpts struct {
 	Alt           string
 	Width         float32
 	Height        float32
-	Registry      *gpu.TextureRegistry
+	// SourceScale is the backing texture's pixel density (physical pixels per DIP,
+	// e.g. 2.0 for a 2x HiDPI OffscreenView export). Values <= 0 default to 1.0.
+	SourceScale float32
+	Registry    *gpu.TextureRegistry
 }
 
 type textureWatchSlot struct {
@@ -64,7 +67,7 @@ func (s *textureWatchSlot) sync(reg *gpu.TextureRegistry, id uint16, ver *ui.Sta
 			return
 		}
 		if ver != nil {
-			ver.Set(ver.Peek() + 1)
+			ver.Update(func(v uint64) uint64 { return v + 1 })
 		}
 	})
 }
@@ -82,10 +85,14 @@ func Texture(c *ui.Ctx, tex gpu.TextureHandle, opts ...TextureOpts) ui.Node {
 		reg = textureRegistryCtx.Get(c)
 	}
 	var srcW, srcH float64
+	srcScale := float64(o.SourceScale)
+	if srcScale <= 0 {
+		srcScale = 1
+	}
 	if reg != nil && tex.Valid() {
 		if ent, ok := reg.Get(gpu.TextureID(tex)); ok && ent.HasCur {
-			srcW = float64(ent.Desc.Width)
-			srcH = float64(ent.Desc.Height)
+			srcW = float64(ent.Desc.Width) / srcScale
+			srcH = float64(ent.Desc.Height) / srcScale
 		}
 	}
 	ver := ui.UseState(c, uint64(0))

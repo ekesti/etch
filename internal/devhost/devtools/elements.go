@@ -827,7 +827,7 @@ func renderL0SceneLens(c *ui.Ctx, st *Store) {
 						TestID:    "devtools-l0-snap-btn",
 						AriaLabel: "Capture GPUScene snapshot",
 					}, func() {
-						_ = st.CaptureSnapshotNow()
+						st.CaptureSnapshotAsync()
 					})
 					DevButton(c, "X-Ray →", BtnSecondary, DevButtonOpts{
 						Compact:   true,

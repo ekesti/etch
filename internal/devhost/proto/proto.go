@@ -77,7 +77,26 @@ const (
 func Listen(addr string) (net.Listener, string, error) {
 	network, target := parseAddr(addr)
 	if network == "unix" {
-		_ = os.Remove(target)
+		if fi, err := os.Lstat(target); err == nil {
+			if fi.Mode()&os.ModeSocket == 0 {
+				return nil, "", fmt.Errorf("devhost/proto: refusing to remove non-socket path %q", target)
+			}
+			_ = os.Remove(target)
+		} else if !os.IsNotExist(err) {
+			return nil, "", err
+		}
+	} else {
+		host, port, err := net.SplitHostPort(target)
+		if err != nil {
+			return nil, "", fmt.Errorf("devhost/proto: invalid tcp listen address %q: %w", target, err)
+		}
+		if host == "" {
+			host = "127.0.0.1"
+		}
+		if !isLoopbackHost(host) {
+			return nil, "", fmt.Errorf("devhost/proto: non-loopback listen host %q refused for safety", host)
+		}
+		target = net.JoinHostPort(host, port)
 	}
 	ln, err := net.Listen(network, target)
 	if err != nil {
@@ -85,9 +104,21 @@ func Listen(addr string) (net.Listener, string, error) {
 	}
 	resolved := ln.Addr().String()
 	if network == "unix" {
+		if err := os.Chmod(target, 0o600); err != nil {
+			_ = ln.Close()
+			return nil, "", err
+		}
 		return ln, resolved, nil
 	}
 	return noDelayListener{ln}, "tcp://" + resolved, nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 type noDelayListener struct {
@@ -400,6 +431,7 @@ func (f *FlyoutWire) ToDriver() *driver.Flyout {
 }
 
 type CreateWindow struct {
+	ReqID                  uint64        `json:"req_id,omitzero"`
 	Title                  string        `json:"title"`
 	X                      int           `json:"x"`
 	Y                      int           `json:"y"`
@@ -497,6 +529,7 @@ type WindowMetrics struct {
 }
 
 type WindowCreated struct {
+	ReqID   uint64        `json:"req_id,omitzero"`
 	WinID   uint32        `json:"win_id"`
 	Reused  bool          `json:"reused"`
 	Metrics WindowMetrics `json:"metrics"`

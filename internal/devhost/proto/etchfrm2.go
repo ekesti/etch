@@ -29,7 +29,9 @@ const (
 
 	frameHeaderBytes       = 72 + SectionCount*16 // 168 bytes
 	poolSubheaderPadBytes  = 112                  // 18*uint32 (72B) + 4B flags + 4*uint64 versions (32B) + 4B pad
-	layerSubheaderBytes    = 24                   // 6*uint32
+	poolExtMetaBytes       = 32                   // PoolEpoch (8B) + CurveCompactEpoch (8B) + DirtyTracked (4B) + nDirtyXF (4B) + nDirtyClip (4B) + pad (4B)
+	secScenePoolsExtMeta   = uint32(1 << 0)
+	layerSubheaderBytes    = 24 // 6*uint32
 	telemetryFixedBytes    = 96
 	channelSampleBytes     = 12
 	customBindingBytes     = 20
@@ -290,6 +292,7 @@ func AppendETCHFRM2(dst []byte, pkt *FramePacket) []byte {
 		secs[secIdx] = SectionEntry{Offset: uint32(st), Size: uint32(len(dst) - base - st), Count: cnt}
 	}
 	addSec(SecScenePools, uint32(len(pkt.Scene.Items)), func(b []byte) []byte { return appendScenePools(b, &pkt.Scene) })
+	secs[SecScenePools].Flags |= secScenePoolsExtMeta
 	addSec(SecLayersSpans, uint32(len(pkt.Scene.Spans)), func(b []byte) []byte { return appendLayersSpans(b, &pkt.Scene) })
 	addSec(SecTelemetry, uint32(len(pkt.Telemetry.Channels)), func(b []byte) []byte { return appendTelemetry(b, &pkt.Telemetry, &pkt.Scene) })
 	if !pkt.Release && len(pkt.DevItemToNode) > 0 {
@@ -391,7 +394,7 @@ func DecodeETCHFRM2Into(src []byte, dst *FramePacket) error {
 	if dst.Header.Sections[SecScenePools].Size == 0 || dst.Header.Sections[SecLayersSpans].Size == 0 || dst.Header.Sections[SecTelemetry].Size == 0 {
 		return ErrBounds
 	}
-	if err := decodeScenePools(secSlice(SecScenePools), &dst.Scene); err != nil {
+	if err := decodeScenePools(secSlice(SecScenePools), dst.Header.Sections[SecScenePools].Flags, &dst.Scene); err != nil {
 		return err
 	}
 	if err := decodeLayersSpans(secSlice(SecLayersSpans), &dst.Scene); err != nil {
@@ -491,10 +494,20 @@ func appendScenePools(dst []byte, sc *scene.GPUScene) []byte {
 	dst = appendHostSlice(dst, sc.Patches)
 	dst = appendHostSlice(dst, sc.DirtyItemRanges)
 	dst = appendHostSlice(dst, sc.DirtyGlyphRanges)
-	return appendHostSlice(dst, sc.DirtyParamRanges)
+	dst = appendHostSlice(dst, sc.DirtyParamRanges)
+	dst = pad8(dst, base)
+	extOff := len(dst)
+	dst = growZero(dst, poolExtMetaBytes)
+	le.PutUint64(dst[extOff:extOff+8], sc.PoolEpoch)
+	le.PutUint64(dst[extOff+8:extOff+16], sc.CurveCompactEpoch)
+	le.PutUint32(dst[extOff+16:extOff+20], uint32(sc.DirtyTracked))
+	le.PutUint32(dst[extOff+20:extOff+24], uint32(len(sc.DirtyTransformRanges)))
+	le.PutUint32(dst[extOff+24:extOff+28], uint32(len(sc.DirtyClipRanges)))
+	dst = appendHostSlice(dst, sc.DirtyTransformRanges)
+	return appendHostSlice(dst, sc.DirtyClipRanges)
 }
 
-func decodeScenePools(sec []byte, sc *scene.GPUScene) error {
+func decodeScenePools(sec []byte, flags uint32, sc *scene.GPUScene) error {
 	if len(sec) < poolSubheaderPadBytes {
 		return ErrBounds
 	}
@@ -547,6 +560,24 @@ func decodeScenePools(sec []byte, sc *scene.GPUScene) error {
 		!decodeHostSlice(sec, &off, counts[16], &sc.DirtyGlyphRanges) ||
 		!decodeHostSlice(sec, &off, counts[17], &sc.DirtyParamRanges) {
 		return ErrBounds
+	}
+	if flags&secScenePoolsExtMeta != 0 {
+		if off = (off + 7) &^ 7; off+poolExtMetaBytes > len(sec) {
+			return ErrBounds
+		}
+		sc.PoolEpoch = rdU64(sec, &off)
+		sc.CurveCompactEpoch = rdU64(sec, &off)
+		sc.DirtyTracked = uint8(rdU32(sec, &off))
+		cXF := rdU32(sec, &off)
+		cClip := rdU32(sec, &off)
+		_ = rdU32(sec, &off)
+		if cXF > maxPayloadBytes || cClip > maxPayloadBytes {
+			return ErrBounds
+		}
+		if !decodeHostSlice(sec, &off, int(cXF), &sc.DirtyTransformRanges) ||
+			!decodeHostSlice(sec, &off, int(cClip), &sc.DirtyClipRanges) {
+			return ErrBounds
+		}
 	}
 	return nil
 }

@@ -139,6 +139,8 @@ type Host struct {
 	lastCompAppItems        int
 	lastCompAppTransforms   int
 	lastCompOverlayID       uint16
+	lastCompScale           float32
+	lastRenderedPoolEpoch   uint64
 	lastRenderedComposite   bool
 	lastSurfaceBG           driver.Color
 	hasSurfaceBG            bool
@@ -1074,6 +1076,48 @@ func (h *Host) cloneResourcesOnMain() gpu.Resources {
 		MaskAtlas:  h.res.MaskAtlas.CloneSnapshots(),
 		ShapeAtlas: h.res.ShapeAtlas.CloneSnapshots(),
 		ColorAtlas: h.res.ColorAtlas.CloneSnapshots(),
+	}
+	return out
+}
+
+func (h *Host) snapshotAtlasStatsOnMain() *ctl.AtlasStats {
+	if h == nil {
+		return nil
+	}
+	type tier struct {
+		name string
+		pa   *atlas.PagedAtlas
+	}
+	tiers := [3]tier{
+		{name: "mask", pa: h.res.MaskAtlas},
+		{name: "shape", pa: h.res.ShapeAtlas},
+		{name: "color", pa: h.res.ColorAtlas},
+	}
+	out := &ctl.AtlasStats{
+		Kinds: make([]ctl.AtlasKindStats, 0, len(tiers)),
+	}
+	for _, t := range tiers {
+		if t.pa == nil {
+			continue
+		}
+		st := t.pa.Stats()
+		out.Kinds = append(out.Kinds, ctl.AtlasKindStats{
+			Kind:         t.name,
+			Pages:        st.Pages,
+			ActivePages:  st.ActivePages,
+			PinnedPages:  st.PinnedPages,
+			UsedArea:     st.UsedArea,
+			TotalArea:    st.TotalArea,
+			BackingBytes: st.BackingBytes,
+		})
+		if st.BackingBytes > 0 {
+			out.TotalBytes += uint64(st.BackingBytes)
+		}
+	}
+	if h.res.Images != nil {
+		out.ImageCount = h.res.Images.Len()
+		out.ImageBytes = h.res.Images.UsedBytes()
+		out.TotalBytes += out.ImageBytes
 	}
 	return out
 }

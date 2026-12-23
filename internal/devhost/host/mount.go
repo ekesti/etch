@@ -310,6 +310,17 @@ func (m *mountManager) syncOverlayUpstreamAsync() {
 	}, nil)
 }
 
+func (m *mountManager) wantLiveTabRefresh() bool {
+	if m == nil || m.st == nil {
+		return true
+	}
+	if m.st.ActiveTab != nil && m.st.ActiveTab.Peek() == devtools.TabPerf &&
+		m.st.PerfLive != nil && !m.st.PerfLive.Peek() {
+		return false
+	}
+	return true
+}
+
 // OnAppFrame notifies DevTools that Process A presented a new application frame.
 // When DevTools is closed and no tree/scope overlay is active, it is a zero-cost no-op.
 // When open (or when layout/hits/rebuilds/all overlay needs fresh node/scope snapshots),
@@ -325,8 +336,11 @@ func (m *mountManager) OnAppFrame() {
 		return
 	}
 	refreshMask := ovMask
-	if isOpen {
+	if isOpen && m.wantLiveTabRefresh() {
 		refreshMask |= devtools.RefreshMaskTab
+	}
+	if refreshMask == devtools.RefreshMaskNone {
+		return
 	}
 	now := time.Now()
 	if m.h != nil && m.h.nowFn != nil {
@@ -367,12 +381,12 @@ func (m *mountManager) OnAppFrame() {
 			}
 			openNow := m.IsOpen()
 			maskNow := m.activeOverlayRefreshMask()
-			if !openNow && maskNow == devtools.RefreshMaskNone {
+			if openNow && m.wantLiveTabRefresh() {
+				maskNow |= devtools.RefreshMaskTab
+			}
+			if maskNow == devtools.RefreshMaskNone {
 				m.liveMu.Unlock()
 				return
-			}
-			if openNow {
-				maskNow |= devtools.RefreshMaskTab
 			}
 			nowTick := time.Now()
 			if m.h != nil && m.h.nowFn != nil {

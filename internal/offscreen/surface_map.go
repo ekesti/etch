@@ -677,8 +677,11 @@ func (r *SurfaceInputRouter) RouteRay(origin, dir [3]float64, ev input.SurfaceEv
 		ev,
 		func(tgt SurfaceRouteTarget) (float64, float64, bool) {
 			if pm, ok := tgt.Map.(*PlanarSurfaceMap); ok {
-				u, v, _, ok := pm.rayUV(origin, dir, false)
-				return u * pm.WidthDIP, v * pm.HeightDIP, ok
+				u, v, t, ok := pm.rayUV(origin, dir, false)
+				if !ok || t < -1e-6 {
+					return 0, 0, false
+				}
+				return u * pm.WidthDIP, v * pm.HeightDIP, true
 			}
 			x, y, _, ok := tgt.Map.MapRay(origin, dir)
 			return x, y, ok
@@ -712,17 +715,29 @@ func (r *SurfaceInputRouter) routeMapped(
 	}
 	if r.captureIdx >= 0 && r.captureIdx < len(r.targets) {
 		tgt := r.targets[r.captureIdx]
+		releaseCapture := ev.Kind == input.PointerCancel || (ev.Kind == input.PointerUp && ev.Buttons == 0)
 		var out input.EventOutcome
 		if tgt.Map != nil && tgt.View != nil {
 			if x, y, ok := mapCaptured(tgt); ok {
 				ev.X, ev.Y = x, y
 				out = tgt.View.DispatchEvent(ev)
+			} else if releaseCapture {
+				// Emit PointerCancel (never PointerUp at a stale coordinate) so the
+				// captured view clears pressed/captured state without firing a false OnClick.
+				cancelEv := ev
+				cancelEv.Kind = input.PointerCancel
+				cancelEv.Buttons = 0
+				out = tgt.View.DispatchEvent(cancelEv)
 			}
 		}
-		if (ev.Kind == input.PointerUp || ev.Kind == input.PointerCancel) && ev.Buttons == 0 {
+		if releaseCapture {
 			r.captureIdx = -1
-			if hitIdx, _, _, hitOK := pick(); hitOK {
-				r.hoverIdx = hitIdx
+			if hitIdx, hx, hy, hitOK := pick(); hitOK {
+				if hitIdx != r.hoverIdx {
+					moveEv := ev
+					moveEv.Kind = input.PointerMove
+					r.dispatchMappedPointer(hitIdx, hx, hy, moveEv)
+				}
 			} else {
 				r.dispatchMappedPointer(-1, 0, 0, ev)
 			}

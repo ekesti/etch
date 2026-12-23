@@ -3,6 +3,8 @@
 package proto
 
 import (
+	"fmt"
+	"math"
 	"os"
 	"syscall"
 )
@@ -21,6 +23,9 @@ type SHMRing struct {
 func CreateSHM(path string, slotSize int) (*SHMRing, error) {
 	if slotSize <= 0 {
 		slotSize = DefaultSHMSlotBytes
+	}
+	if slotSize > math.MaxInt/2 {
+		return nil, ErrBadPayload
 	}
 	_ = os.Remove(path)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
@@ -44,7 +49,7 @@ func CreateSHM(path string, slotSize int) (*SHMRing, error) {
 
 // OpenSHM opens and mmaps an existing 2-slot shared-memory ring at path.
 func OpenSHM(path string, slotSize int) (*SHMRing, error) {
-	if path == "" || slotSize <= 0 {
+	if path == "" || slotSize <= 0 || slotSize > math.MaxInt/2 {
 		return nil, ErrBadPayload
 	}
 	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
@@ -52,6 +57,15 @@ func OpenSHM(path string, slotSize int) (*SHMRing, error) {
 		return nil, err
 	}
 	total := slotSize * 2
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() < int64(total) {
+		_ = f.Close()
+		return nil, fmt.Errorf("%w: shm file %q invalid size/mode (%d < %d)", ErrBadPayload, path, fi.Size(), total)
+	}
 	data, err := syscall.Mmap(int(f.Fd()), 0, total, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
 	if err != nil {
 		_ = f.Close()

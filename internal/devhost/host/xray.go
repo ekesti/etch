@@ -289,6 +289,7 @@ func buildCaptureSummary(id uint64, tsNS int64, pkt *proto.FramePacket, plan *gp
 		scale = 1
 	}
 	sum.FrameSeq = pkt.Header.FrameSeq
+	sum.ClientTimestampNS = pkt.Header.TimestampNS
 	sum.Viewport = [2]int{int(sc.LayoutWidth + 0.5), int(sc.LayoutHeight + 0.5)}
 	sum.Scale = scale
 	sum.ItemCount = len(sc.Items)

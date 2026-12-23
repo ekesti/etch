@@ -612,13 +612,13 @@ func TestClientScrollBurstCoalescing(t *testing.T) {
 	b.winMu.Unlock()
 
 	enqueue := func(ev driver.SurfaceEvent) {
-		b.evCh <- incomingMsg{
+		b.pushIncoming(incomingMsg{
 			kind: proto.MsgSurfaceEvent,
 			surface: proto.SurfaceEventMsg{
 				WinID: 1,
 				Event: ev,
 			},
-		}
+		})
 	}
 
 	// 1-3: matching PointerScroll burst -> coalesced into one event.
@@ -698,7 +698,7 @@ func TestClientScrollBurstCoalescing(t *testing.T) {
 		DY:          1.0,
 	})
 	// 8: scroll with nonzero ReqID stops coalescing and preserves FIFO order.
-	b.evCh <- incomingMsg{
+	b.pushIncoming(incomingMsg{
 		kind: proto.MsgSurfaceEvent,
 		surface: proto.SurfaceEventMsg{
 			WinID: 1,
@@ -712,7 +712,7 @@ func TestClientScrollBurstCoalescing(t *testing.T) {
 				DY:          8.0,
 			},
 		},
-	}
+	})
 
 	for range 5 {
 		b.Step()

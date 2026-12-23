@@ -2,6 +2,8 @@ package devparam
 
 import (
 	"encoding/json/v2"
+	"os"
+	"path/filepath"
 	"testing"
 
 	lowdevparam "ekesti.dev/etch/internal/devparam"
@@ -97,4 +99,62 @@ func BenchmarkDevParamReadPatched(b *testing.B) {
 		sink += DevParam[float32](1, 16)
 	}
 	_ = sink
+}
+
+func TestDEVHOST19NonJSONAndBinaryOnReloadRoundTrip(t *testing.T) {
+	ResetForTest()
+	t.Cleanup(ResetForTest)
+
+	t.Setenv("ETCH_DEV", "1")
+	t.Setenv("ETCH_DEV_CTL", "")
+	t.Setenv("ETCH_DEV_HOST", "")
+	t.Setenv("ETCH_DEV_STATE", "")
+
+	plainPayload := []byte("plain text without json quotes")
+	binaryPayload := []byte{0xff, 0x00, 0xfe, 0x80, 0x42, 0x01}
+	jsonStringPayload := []byte(`"already-json-string"`)
+
+	u1 := OnReload("plain", func() ([]byte, error) { return plainPayload, nil }, nil)
+	u2 := OnReload("bin", func() ([]byte, error) { return binaryPayload, nil }, nil)
+	u3 := OnReload("jstr", func() ([]byte, error) { return jsonStringPayload, nil }, nil)
+	defer u1()
+	defer u2()
+	defer u3()
+
+	captured := CaptureState()
+	rawFile, err := json.Marshal(reloadSnapshot{State: captured})
+	if err != nil {
+		t.Fatalf("marshal reloadSnapshot: %v", err)
+	}
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(statePath, rawFile, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	// Simulate fresh Process B reading ETCH_DEV_STATE.
+	ResetForTest()
+	t.Setenv("ETCH_DEV_STATE", statePath)
+
+	var gotPlain, gotBin, gotJSON []byte
+	r1 := OnReload("plain", nil, func(b []byte) error { gotPlain = append([]byte(nil), b...); return nil })
+	r2 := OnReload("bin", nil, func(b []byte) error { gotBin = append([]byte(nil), b...); return nil })
+	r3 := OnReload("jstr", nil, func(b []byte) error { gotJSON = append([]byte(nil), b...); return nil })
+	defer r1()
+	defer r2()
+	defer r3()
+
+	if string(gotPlain) != string(plainPayload) {
+		t.Fatalf("plain payload corrupted: got %q, want %q", gotPlain, plainPayload)
+	}
+	if len(gotBin) != len(binaryPayload) {
+		t.Fatalf("binary payload len = %d, want %d (got %x)", len(gotBin), len(binaryPayload), gotBin)
+	}
+	for i := range binaryPayload {
+		if gotBin[i] != binaryPayload[i] {
+			t.Fatalf("binary payload byte %d = %#x, want %#x", i, gotBin[i], binaryPayload[i])
+		}
+	}
+	if string(gotJSON) != string(jsonStringPayload) {
+		t.Fatalf("JSON string payload mismatch: got %q, want %q", gotJSON, jsonStringPayload)
+	}
 }

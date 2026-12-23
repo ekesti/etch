@@ -37,8 +37,30 @@ func DevParam[T DevParamScalar](id uint32, def T) T {
 }
 
 type reloadSnapshot struct {
-	Windows map[string]jsontext.Value `json:"windows,omitempty"`
-	State   map[string]jsontext.Value `json:"state,omitempty"`
+	Windows  map[string]jsontext.Value `json:"windows,omitempty"`
+	State    map[string]jsontext.Value `json:"state,omitempty"`
+	StateRaw map[string][]byte         `json:"state_raw,omitempty"`
+}
+
+// rawStateEnvelope losslessly encodes non-JSON (plain-text or binary) OnReload
+// payloads inside JSON state maps so ETCH_DEV_STATE and the Host State Vault
+// round-trip identical raw bytes without JSON-quoting or UTF-8 corruption.
+type rawStateEnvelope struct {
+	RawBytes []byte `json:"__etch_raw_b64__"`
+}
+
+func decodeStateMapValue(raw jsontext.Value) []byte {
+	trimmed := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(trimmed, `{"__etch_raw_b64__":`) && strings.HasSuffix(trimmed, "}") {
+		var env rawStateEnvelope
+		if err := json.Unmarshal(raw, &env); err == nil {
+			var probeMap map[string]jsontext.Value
+			if json.Unmarshal(raw, &probeMap) == nil && len(probeMap) == 1 {
+				return env.RawBytes
+			}
+		}
+	}
+	return append([]byte(nil), raw...)
 }
 
 type reloadHookEntry struct {
@@ -157,11 +179,17 @@ func EnsureStateLoaded() {
 	if err == nil && len(data) > 0 {
 		var snap reloadSnapshot
 		if json.Unmarshal(data, &snap) == nil {
-			if len(snap.State) > 0 {
+			if len(snap.State) > 0 || len(snap.StateRaw) > 0 {
 				if pendingState == nil {
-					pendingState = make(map[string][]byte, len(snap.State))
+					pendingState = make(map[string][]byte, len(snap.State)+len(snap.StateRaw))
 				}
 				for k, raw := range snap.State {
+					if _, already := claimedKeys[k]; already {
+						continue
+					}
+					pendingState[k] = decodeStateMapValue(raw)
+				}
+				for k, raw := range snap.StateRaw {
 					if _, already := claimedKeys[k]; already {
 						continue
 					}
@@ -179,7 +207,7 @@ func EnsureStateLoaded() {
 					pendingWindows[k] = raw.Clone()
 				}
 			}
-			if len(snap.State) > 0 || len(snap.Windows) > 0 {
+			if len(snap.State) > 0 || len(snap.StateRaw) > 0 || len(snap.Windows) > 0 {
 				pendingAt = nowFn()
 			}
 		}
@@ -387,7 +415,7 @@ func CaptureState() map[string]jsontext.Value {
 		}
 		if jsontext.Value(b).IsValid() {
 			out[h.key] = jsontext.Value(b).Clone()
-		} else if encoded, merr := json.Marshal(string(b)); merr == nil {
+		} else if encoded, merr := json.Marshal(rawStateEnvelope{RawBytes: b}); merr == nil {
 			out[h.key] = jsontext.Value(encoded)
 		}
 	}

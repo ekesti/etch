@@ -32,6 +32,13 @@ type rpcResult struct {
 	err     error
 }
 
+type frameAckWaiter struct {
+	ch    chan proto.FrameAck
+	winID uint32
+}
+
+const maxEvQueueLen = 65536
+
 // Backend implements driver.Backend over Process A's Scene Host socket + SHM ring.
 type Backend struct {
 	stub.Backend
@@ -57,21 +64,24 @@ type Backend struct {
 	wins           map[uint32]*remoteWindow
 	single         *remoteWindow // current primary window when single-window mode
 
-	initMu       sync.Mutex
-	pendingWait  map[proto.MsgKind]chan rpcResult
-	stateMu      sync.Mutex
-	nextStateReq uint64
-	stateWait    map[uint64]chan proto.StateReply
-	rpcMu        sync.Mutex
-	nextRPCReq   uint64
-	rpcWait      map[uint64]chan proto.HostRPCReply
-	rpcAsync     map[uint64]asyncRPCWaiter
+	initMu           sync.Mutex
+	pendingWait      map[proto.MsgKind]chan rpcResult
+	winCreateMu      sync.Mutex
+	nextWinCreateReq uint64
+	winCreateWait    map[uint64]chan rpcResult
+	stateMu          sync.Mutex
+	nextStateReq     uint64
+	stateWait        map[uint64]chan proto.StateReply
+	rpcMu            sync.Mutex
+	nextRPCReq       uint64
+	rpcWait          map[uint64]chan proto.HostRPCReply
+	rpcAsync         map[uint64]asyncRPCWaiter
 
 	frameMu      sync.Mutex
 	frameScratch []byte
 	nextFrameSeq atomic.Uint64
 	frameAckMu   sync.Mutex
-	frameAckWait map[uint64]chan proto.FrameAck
+	frameAckWait map[uint64]frameAckWaiter
 	activeWinID  atomic.Uint32
 	inFlight     atomic.Int32
 	readyMu      sync.Mutex
@@ -79,7 +89,10 @@ type Backend struct {
 
 	signalCh chan struct{}
 	wakeCh   chan struct{}
-	evCh     chan incomingMsg
+	evMu     sync.Mutex
+	evQueue  []incomingMsg
+	evHead   int
+	evWake   chan struct{}
 	hasPeek  bool
 	peek     incomingMsg
 	quitCh   chan struct{}
@@ -96,17 +109,18 @@ type incomingMsg struct {
 // NewBackend constructs a remote client backend dialing addr on Init.
 func NewBackend(addr string) *Backend {
 	return &Backend{
-		addr:         addr,
-		wins:         make(map[uint32]*remoteWindow),
-		pendingWait:  make(map[proto.MsgKind]chan rpcResult),
-		stateWait:    make(map[uint64]chan proto.StateReply),
-		rpcWait:      make(map[uint64]chan proto.HostRPCReply),
-		rpcAsync:     make(map[uint64]asyncRPCWaiter),
-		frameAckWait: make(map[uint64]chan proto.FrameAck),
-		signalCh:     make(chan struct{}, 1),
-		wakeCh:       make(chan struct{}, 1),
-		evCh:         make(chan incomingMsg, 256),
-		quitCh:       make(chan struct{}),
+		addr:          addr,
+		wins:          make(map[uint32]*remoteWindow),
+		pendingWait:   make(map[proto.MsgKind]chan rpcResult),
+		winCreateWait: make(map[uint64]chan rpcResult),
+		stateWait:     make(map[uint64]chan proto.StateReply),
+		rpcWait:       make(map[uint64]chan proto.HostRPCReply),
+		rpcAsync:      make(map[uint64]asyncRPCWaiter),
+		frameAckWait:  make(map[uint64]frameAckWaiter),
+		signalCh:      make(chan struct{}, 1),
+		wakeCh:        make(chan struct{}, 1),
+		evWake:        make(chan struct{}, 1),
+		quitCh:        make(chan struct{}),
 	}
 }
 
@@ -143,6 +157,13 @@ func (b *Backend) Init(h driver.AppHandler, opts driver.AppOptions) error {
 	b.sendMu.Unlock()
 
 	helloCh := b.armWaiter(proto.MsgHelloAck)
+	dropHello := func() {
+		b.initMu.Lock()
+		if b.pendingWait[proto.MsgHelloAck] == helloCh {
+			delete(b.pendingWait, proto.MsgHelloAck)
+		}
+		b.initMu.Unlock()
+	}
 	go b.readLoop()
 
 	t0 := driver.MonotonicNow()
@@ -151,17 +172,22 @@ func (b *Backend) Init(h driver.AppHandler, opts driver.AppOptions) error {
 		AppName:      opts.Name,
 		ClientMonoNS: int64(t0),
 	}); err != nil {
+		dropHello()
 		b.closeConn()
 		return err
 	}
 
+	helloTimer := time.NewTimer(5 * time.Second)
+	defer helloTimer.Stop()
 	var res rpcResult
 	select {
 	case res = <-helloCh:
 	case <-b.quitCh:
+		dropHello()
 		b.closeConn()
 		return errClosed
-	case <-time.After(5 * time.Second):
+	case <-helloTimer.C:
+		dropHello()
 		b.closeConn()
 		return errors.New("devhost/client: hello handshake timed out")
 	}
@@ -206,10 +232,7 @@ func (b *Backend) Run() error {
 			return nil
 		default:
 		}
-		if b.hasPeek {
-			msg := b.peek
-			b.peek = incomingMsg{}
-			b.hasPeek = false
+		if msg, ok := b.nextIncomingNonBlock(); ok {
 			b.handleIncomingOrCoalesce(msg)
 			continue
 		}
@@ -221,8 +244,10 @@ func (b *Backend) Run() error {
 			if b.h != nil {
 				b.h.Dispatch()
 			}
-		case msg := <-b.evCh:
-			b.handleIncomingOrCoalesce(msg)
+		case <-b.evWake:
+			if msg, ok := b.nextIncomingNonBlock(); ok {
+				b.handleIncomingOrCoalesce(msg)
+			}
 		case <-b.wakeCh:
 		}
 	}
@@ -262,10 +287,7 @@ func (b *Backend) Signal() {
 }
 
 func (b *Backend) Step() {
-	if b.hasPeek {
-		msg := b.peek
-		b.peek = incomingMsg{}
-		b.hasPeek = false
+	if msg, ok := b.nextIncomingNonBlock(); ok {
 		b.handleIncomingOrCoalesce(msg)
 		return
 	}
@@ -276,8 +298,10 @@ func (b *Backend) Step() {
 		if b.h != nil {
 			b.h.Dispatch()
 		}
-	case msg := <-b.evCh:
-		b.handleIncomingOrCoalesce(msg)
+	case <-b.evWake:
+		if msg, ok := b.nextIncomingNonBlock(); ok {
+			b.handleIncomingOrCoalesce(msg)
+		}
 	case <-b.wakeCh:
 	case <-b.quitCh:
 	case <-t.C:
@@ -320,6 +344,148 @@ func (b *Backend) armWaiter(kind proto.MsgKind) chan rpcResult {
 	b.pendingWait[kind] = ch
 	b.initMu.Unlock()
 	return ch
+}
+
+func (b *Backend) armWinCreateWaiter() (uint64, chan rpcResult) {
+	ch := make(chan rpcResult, 1)
+	b.winCreateMu.Lock()
+	if b.winCreateWait == nil {
+		b.winCreateWait = make(map[uint64]chan rpcResult)
+	}
+	b.nextWinCreateReq++
+	reqID := b.nextWinCreateReq
+	b.winCreateWait[reqID] = ch
+	b.winCreateMu.Unlock()
+	return reqID, ch
+}
+
+func (b *Backend) dropWinCreateWaiter(reqID uint64) {
+	b.winCreateMu.Lock()
+	delete(b.winCreateWait, reqID)
+	b.winCreateMu.Unlock()
+}
+
+func isCoalescableIncoming(msg incomingMsg) bool {
+	if msg.kind != proto.MsgSurfaceEvent || msg.surface.ReqID != 0 {
+		return false
+	}
+	switch msg.surface.Event.Kind {
+	case driver.PointerMove, driver.PointerScroll, driver.SurfaceResize:
+		return true
+	default:
+		return false
+	}
+}
+
+func tryCoalesceTail(tail *incomingMsg, nxt incomingMsg) bool {
+	if tail.kind != proto.MsgSurfaceEvent || nxt.kind != proto.MsgSurfaceEvent {
+		return false
+	}
+	if tail.surface.ReqID != 0 || nxt.surface.ReqID != 0 || tail.surface.WinID != nxt.surface.WinID {
+		return false
+	}
+	a := &tail.surface.Event
+	b := nxt.surface.Event
+	if a.Kind != b.Kind {
+		return false
+	}
+	switch a.Kind {
+	case driver.PointerMove:
+		if a.Pointer == b.Pointer && a.Mods == b.Mods && a.Buttons == b.Buttons {
+			*a = b
+			return true
+		}
+	case driver.SurfaceResize:
+		*a = b
+		return true
+	case driver.PointerScroll:
+		if canCoalesceScroll(tail.surface, nxt) {
+			a.DX += b.DX
+			a.DY += b.DY
+			a.X = b.X
+			a.Y = b.Y
+			a.Timestamp = b.Timestamp
+			a.TargetPresent = b.TargetPresent
+			a.RefreshPeriod = b.RefreshPeriod
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Backend) pushIncoming(msg incomingMsg) bool {
+	select {
+	case <-b.quitCh:
+		return false
+	default:
+	}
+	b.evMu.Lock()
+	n := len(b.evQueue)
+	if n > b.evHead && tryCoalesceTail(&b.evQueue[n-1], msg) {
+		b.evMu.Unlock()
+		select {
+		case b.evWake <- struct{}{}:
+		default:
+		}
+		return true
+	}
+	if n-b.evHead >= maxEvQueueLen {
+		// Shed the oldest coalescable non-discrete event so readLoop never blocks or OOMs.
+		dropped := false
+		for i := b.evHead; i < n; i++ {
+			if isCoalescableIncoming(b.evQueue[i]) {
+				copy(b.evQueue[i:], b.evQueue[i+1:])
+				b.evQueue[n-1] = incomingMsg{}
+				b.evQueue = b.evQueue[:n-1]
+				dropped = true
+				break
+			}
+		}
+		if !dropped && isCoalescableIncoming(msg) {
+			b.evMu.Unlock()
+			return true
+		}
+	}
+	b.evQueue = append(b.evQueue, msg)
+	b.evMu.Unlock()
+	select {
+	case b.evWake <- struct{}{}:
+	default:
+	}
+	return true
+}
+
+func (b *Backend) popIncoming() (incomingMsg, bool) {
+	b.evMu.Lock()
+	if b.evHead >= len(b.evQueue) {
+		b.evMu.Unlock()
+		return incomingMsg{}, false
+	}
+	msg := b.evQueue[b.evHead]
+	b.evQueue[b.evHead] = incomingMsg{}
+	b.evHead++
+	remaining := len(b.evQueue) - b.evHead
+	if remaining == 0 {
+		if cap(b.evQueue) > 4096 {
+			b.evQueue = nil
+		} else {
+			b.evQueue = b.evQueue[:0]
+		}
+		b.evHead = 0
+	} else if b.evHead >= 256 && b.evHead*2 >= len(b.evQueue) {
+		copy(b.evQueue, b.evQueue[b.evHead:])
+		clear(b.evQueue[remaining:])
+		b.evQueue = b.evQueue[:remaining]
+		b.evHead = 0
+	}
+	b.evMu.Unlock()
+	if remaining > 0 {
+		select {
+		case b.evWake <- struct{}{}:
+		default:
+		}
+	}
+	return msg, true
 }
 
 func (b *Backend) closeConn() {
@@ -506,6 +672,13 @@ func (b *Backend) readLoop() {
 		}
 		b.initMu.Unlock()
 
+		b.winCreateMu.Lock()
+		for id, ch := range b.winCreateWait {
+			delete(b.winCreateWait, id)
+			ch <- rpcResult{err: io.EOF}
+		}
+		b.winCreateMu.Unlock()
+
 		b.stateMu.Lock()
 		for id, ch := range b.stateWait {
 			delete(b.stateWait, id)
@@ -520,12 +693,14 @@ func (b *Backend) readLoop() {
 		b.shmSlotMu.Unlock()
 
 		b.frameAckMu.Lock()
-		for id, ch := range b.frameAckWait {
+		for id, w := range b.frameAckWait {
 			delete(b.frameAckWait, id)
-			close(ch)
+			if w.ch != nil {
+				close(w.ch)
+			}
 		}
-		b.frameAckMu.Unlock()
 		b.inFlight.Store(0)
+		b.frameAckMu.Unlock()
 		b.fireReadyWake()
 
 		b.quitOnce.Do(func() {
@@ -540,7 +715,7 @@ func (b *Backend) readLoop() {
 			return
 		}
 		switch kind {
-		case proto.MsgHelloAck, proto.MsgWindowCreated:
+		case proto.MsgHelloAck:
 			b.initMu.Lock()
 			ch := b.pendingWait[kind]
 			delete(b.pendingWait, kind)
@@ -549,11 +724,43 @@ func (b *Backend) readLoop() {
 				cp := append([]byte(nil), payload...)
 				ch <- rpcResult{kind: kind, payload: cp}
 			}
+		case proto.MsgWindowCreated:
+			cp := append([]byte(nil), payload...)
+			created, decErr := proto.DecodeJSON[proto.WindowCreated](cp)
+			var ch chan rpcResult
+			if decErr == nil && created.ReqID != 0 {
+				b.winCreateMu.Lock()
+				ch = b.winCreateWait[created.ReqID]
+				delete(b.winCreateWait, created.ReqID)
+				b.winCreateMu.Unlock()
+			} else {
+				b.winCreateMu.Lock()
+				if len(b.winCreateWait) == 1 {
+					for id, wch := range b.winCreateWait {
+						ch = wch
+						delete(b.winCreateWait, id)
+					}
+				}
+				b.winCreateMu.Unlock()
+				if ch == nil {
+					b.initMu.Lock()
+					ch = b.pendingWait[kind]
+					delete(b.pendingWait, kind)
+					b.initMu.Unlock()
+				}
+			}
+			if ch != nil {
+				ch <- rpcResult{kind: kind, payload: cp}
+			} else if decErr == nil && created.Error == "" && created.WinID > 1 {
+				// Late reply after caller timed out: close orphaned host window without blocking readLoop.
+				orphanID := created.WinID
+				go func() {
+					_ = b.writeJSON(proto.MsgWindowOp, proto.WindowOp{WinID: orphanID, Kind: proto.WinOpClose})
+				}()
+			}
 		case proto.MsgSurfaceEvent:
 			if ev, err := proto.DecodeSurfaceEvent(payload); err == nil {
-				select {
-				case b.evCh <- incomingMsg{kind: proto.MsgSurfaceEvent, surface: ev}:
-				case <-b.quitCh:
+				if !b.pushIncoming(incomingMsg{kind: proto.MsgSurfaceEvent, surface: ev}) {
 					return
 				}
 			}
@@ -573,15 +780,21 @@ func (b *Backend) readLoop() {
 					b.releaseSHMSlot(ack.FrameSeq)
 				}
 				b.frameAckMu.Lock()
-				ch, hadWaiter := b.frameAckWait[ack.FrameSeq]
+				w, hadWaiter := b.frameAckWait[ack.FrameSeq]
 				delete(b.frameAckWait, ack.FrameSeq)
+				wake := false
+				if hadWaiter && w.winID <= 1 {
+					if b.inFlight.Add(-1) < 0 {
+						b.inFlight.Store(0)
+					}
+					wake = true
+				}
 				b.frameAckMu.Unlock()
-				if hadWaiter && ack.WinID <= 1 {
-					b.inFlight.Add(-1)
+				if wake {
 					b.fireReadyWake()
 				}
-				if ch != nil {
-					ch <- ack
+				if hadWaiter && w.ch != nil {
+					w.ch <- ack
 				}
 			}
 		case proto.MsgHostRPCReply:
@@ -595,9 +808,7 @@ func (b *Backend) readLoop() {
 			return
 		default:
 			cp := append([]byte(nil), payload...)
-			select {
-			case b.evCh <- incomingMsg{kind: kind, payload: cp}:
-			case <-b.quitCh:
+			if !b.pushIncoming(incomingMsg{kind: kind, payload: cp}) {
 				return
 			}
 		}
@@ -634,12 +845,7 @@ func (b *Backend) nextIncomingNonBlock() (incomingMsg, bool) {
 		b.hasPeek = false
 		return msg, true
 	}
-	select {
-	case msg := <-b.evCh:
-		return msg, true
-	default:
-		return incomingMsg{}, false
-	}
+	return b.popIncoming()
 }
 
 func canCoalesceScroll(cur proto.SurfaceEventMsg, nxt incomingMsg) bool {

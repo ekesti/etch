@@ -25,9 +25,9 @@ func (s *Store) ExitScrub() {
 	s.bump()
 }
 
-func (s *Store) ExportPerfTraceJSON() (string, error) {
+func (s *Store) buildPerfTraceJSON() (txt, toast string, err error) {
 	if s == nil {
-		return "", fmt.Errorf("store is nil")
+		return "", "", fmt.Errorf("store is nil")
 	}
 	s.mu.RLock()
 	frames := slices.Clone(s.Frames)
@@ -72,17 +72,44 @@ func (s *Store) ExportPerfTraceJSON() (string, error) {
 	}
 	raw, err := json.Marshal(payloadStruct, ctl.JSONOptions(), jsontext.WithIndent("  "))
 	if err != nil {
+		return "", "", err
+	}
+	toast = fmt.Sprintf("Copied Perf JSON (%d frames [%s], %d janks · %.1f KB)",
+		len(exportFrames), sliceLabel, len(janks.Frames), float64(len(raw))/1024.0)
+	return string(raw), toast, nil
+}
+
+func (s *Store) ExportPerfTraceJSON() (string, error) {
+	txt, toast, err := s.buildPerfTraceJSON()
+	if err != nil {
 		return "", err
 	}
-	txt := string(raw)
-	s.CopyText(txt, fmt.Sprintf("Copied Perf JSON (%d frames [%s], %d janks · %.1f KB)",
-		len(exportFrames), sliceLabel, len(janks.Frames), float64(len(raw))/1024.0))
+	s.CopyText(txt, toast)
 	return txt, nil
 }
 
-func (s *Store) ExportCaptureJSON(captureID uint64) (string, error) {
+// ExportPerfTraceJSONAsync marshals the Perf trace off the main thread and copies it
+// to the OS clipboard on the main thread inside onDone.
+func (s *Store) ExportPerfTraceJSONAsync() {
 	if s == nil {
-		return "", fmt.Errorf("store is nil")
+		return
+	}
+	var txt, toast string
+	var err error
+	s.Dispatch(func() {
+		txt, toast, err = s.buildPerfTraceJSON()
+	}, func() {
+		if err != nil {
+			s.recordAsyncError(err)
+			return
+		}
+		s.CopyText(txt, toast)
+	})
+}
+
+func (s *Store) buildCaptureJSON(captureID uint64) (txt, toast string, err error) {
+	if s == nil {
+		return "", "", fmt.Errorf("store is nil")
 	}
 	cli := s.Client()
 	var dump ctl.FrameCaptureDump
@@ -106,11 +133,38 @@ func (s *Store) ExportCaptureJSON(captureID uint64) (string, error) {
 	}
 	raw, err := json.Marshal(dump, jsontext.WithIndent("  "))
 	if err != nil {
+		return "", "", err
+	}
+	toast = fmt.Sprintf("Copied Capture #%d (%d items, %d spans)", dump.Summary.CaptureID, len(dump.Items), len(dump.Spans))
+	return string(raw), toast, nil
+}
+
+func (s *Store) ExportCaptureJSON(captureID uint64) (string, error) {
+	txt, toast, err := s.buildCaptureJSON(captureID)
+	if err != nil {
 		return "", err
 	}
-	txt := string(raw)
-	s.CopyText(txt, fmt.Sprintf("Copied Capture #%d (%d items, %d spans)", dump.Summary.CaptureID, len(dump.Items), len(dump.Spans)))
+	s.CopyText(txt, toast)
 	return txt, nil
+}
+
+// ExportCaptureJSONAsync fetches/marshals capture JSON off the main thread and copies
+// it to the OS clipboard on the main thread inside onDone.
+func (s *Store) ExportCaptureJSONAsync(captureID uint64) {
+	if s == nil {
+		return
+	}
+	var txt, toast string
+	var err error
+	s.Dispatch(func() {
+		txt, toast, err = s.buildCaptureJSON(captureID)
+	}, func() {
+		if err != nil {
+			s.recordAsyncError(err)
+			return
+		}
+		s.CopyText(txt, toast)
+	})
 }
 
 func (s *Store) ApplyNodeOverride(patch ctl.NodeOverridePatch) {
@@ -275,6 +329,9 @@ func (s *Store) SyncTimelineViewport(vp widgets.TimelineViewport) {
 	if s.TimelineViewport != nil {
 		s.TimelineViewport.Set(vp)
 	}
+	if s.PerfLive != nil && s.PerfLive.Peek() != vp.FollowLive {
+		s.PerfLive.Set(vp.FollowLive)
+	}
 	if s.PerfZoomWindow != nil && vp.Span > 0 {
 		s.PerfZoomWindow.Set(max(int(math.Round(vp.Span)), 8))
 	}
@@ -404,14 +461,28 @@ func (s *Store) SetEnv(spec string) error {
 		s.envOverrideActive = true
 	}
 	s.mu.Unlock()
-	var rpcErr error
+	isAsync := s.RunAsync != nil
+	var (
+		syncErr  error
+		asyncErr error
+	)
 	s.Dispatch(func() {
 		if cli := s.Client(); cli != nil {
-			_, rpcErr = cli.Command("env " + spec)
+			_, err := cli.Command("env " + spec)
+			if isAsync {
+				asyncErr = err
+			} else {
+				syncErr = err
+			}
 			_ = s.refreshControlsData()
 		}
-	}, s.bump)
-	return rpcErr
+	}, func() {
+		if isAsync && asyncErr != nil {
+			s.recordAsyncError(asyncErr)
+		}
+		s.bump()
+	})
+	return syncErr
 }
 
 func (s *Store) ToggleMotionPause() error {
@@ -425,7 +496,11 @@ func (s *Store) ToggleMotionPause() error {
 	if paused {
 		cmd = "motion resume"
 	}
-	var rpcErr error
+	isAsync := s.RunAsync != nil
+	var (
+		syncErr  error
+		asyncErr error
+	)
 	s.Dispatch(func() {
 		if cli := s.Client(); cli != nil {
 			var mot MotionClockState
@@ -433,20 +508,31 @@ func (s *Store) ToggleMotionPause() error {
 				s.mu.Lock()
 				s.Motion = mot
 				s.mu.Unlock()
+			} else if isAsync {
+				asyncErr = err
 			} else {
-				rpcErr = err
+				syncErr = err
 			}
 			_ = s.refreshL1Data()
 		}
-	}, s.bump)
-	return rpcErr
+	}, func() {
+		if isAsync && asyncErr != nil {
+			s.recordAsyncError(asyncErr)
+		}
+		s.bump()
+	})
+	return syncErr
 }
 
 func (s *Store) SetMotionScale(scale float64) error {
 	if s == nil {
 		return nil
 	}
-	var rpcErr error
+	isAsync := s.RunAsync != nil
+	var (
+		syncErr  error
+		asyncErr error
+	)
 	s.Dispatch(func() {
 		if cli := s.Client(); cli != nil {
 			var mot MotionClockState
@@ -454,19 +540,30 @@ func (s *Store) SetMotionScale(scale float64) error {
 				s.mu.Lock()
 				s.Motion = mot
 				s.mu.Unlock()
+			} else if isAsync {
+				asyncErr = err
 			} else {
-				rpcErr = err
+				syncErr = err
 			}
 		}
-	}, s.bump)
-	return rpcErr
+	}, func() {
+		if isAsync && asyncErr != nil {
+			s.recordAsyncError(asyncErr)
+		}
+		s.bump()
+	})
+	return syncErr
 }
 
 func (s *Store) StepMotion() error {
 	if s == nil {
 		return nil
 	}
-	var rpcErr error
+	isAsync := s.RunAsync != nil
+	var (
+		syncErr  error
+		asyncErr error
+	)
 	s.Dispatch(func() {
 		if cli := s.Client(); cli != nil {
 			var mot MotionClockState
@@ -474,13 +571,20 @@ func (s *Store) StepMotion() error {
 				s.mu.Lock()
 				s.Motion = mot
 				s.mu.Unlock()
+			} else if isAsync {
+				asyncErr = err
 			} else {
-				rpcErr = err
+				syncErr = err
 			}
 			_ = s.refreshL1Data()
 		}
-	}, s.bump)
-	return rpcErr
+	}, func() {
+		if isAsync && asyncErr != nil {
+			s.recordAsyncError(asyncErr)
+		}
+		s.bump()
+	})
+	return syncErr
 }
 
 func (s *Store) SetOverlayMask(mode string) error {
@@ -583,11 +687,25 @@ func (s *Store) RefreshAudits() error {
 	if s == nil {
 		return nil
 	}
-	var err error
+	isAsync := s.RunAsync != nil
+	var (
+		syncErr  error
+		asyncErr error
+	)
 	s.Dispatch(func() {
-		err = s.refreshAuditsData()
-	}, s.bump)
-	return err
+		err := s.refreshAuditsData()
+		if isAsync {
+			asyncErr = err
+		} else {
+			syncErr = err
+		}
+	}, func() {
+		if isAsync && asyncErr != nil {
+			s.recordAsyncError(asyncErr)
+		}
+		s.bump()
+	})
+	return syncErr
 }
 
 // RunParityAudit explicitly runs the heavyweight GPU-vs-software pixel parity
@@ -596,34 +714,76 @@ func (s *Store) RunParityAudit() error {
 	if s == nil {
 		return nil
 	}
-	var err error
+	isAsync := s.RunAsync != nil
+	var (
+		syncErr  error
+		asyncErr error
+	)
 	s.Dispatch(func() {
-		err = s.refreshAuditParityData()
-	}, s.bump)
-	return err
+		err := s.refreshAuditParityData()
+		if isAsync {
+			asyncErr = err
+		} else {
+			syncErr = err
+		}
+	}, func() {
+		if isAsync && asyncErr != nil {
+			s.recordAsyncError(asyncErr)
+		}
+		s.bump()
+	})
+	return syncErr
 }
 
 func (s *Store) RefreshControls() error {
 	if s == nil {
 		return nil
 	}
-	var err error
+	isAsync := s.RunAsync != nil
+	var (
+		syncErr  error
+		asyncErr error
+	)
 	s.Dispatch(func() {
-		err = s.refreshControlsData()
+		err := s.refreshControlsData()
 		_ = s.refreshAuditsData()
-	}, s.bump)
-	return err
+		if isAsync {
+			asyncErr = err
+		} else {
+			syncErr = err
+		}
+	}, func() {
+		if isAsync && asyncErr != nil {
+			s.recordAsyncError(asyncErr)
+		}
+		s.bump()
+	})
+	return syncErr
 }
 
 func (s *Store) RefreshVault() error {
 	if s == nil {
 		return nil
 	}
-	var err error
+	isAsync := s.RunAsync != nil
+	var (
+		syncErr  error
+		asyncErr error
+	)
 	s.Dispatch(func() {
-		err = s.refreshVaultData()
-	}, s.bump)
-	return err
+		err := s.refreshVaultData()
+		if isAsync {
+			asyncErr = err
+		} else {
+			syncErr = err
+		}
+	}, func() {
+		if isAsync && asyncErr != nil {
+			s.recordAsyncError(asyncErr)
+		}
+		s.bump()
+	})
+	return syncErr
 }
 
 func (s *Store) JumpToJank(seq uint64) {

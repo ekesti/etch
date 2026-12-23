@@ -52,16 +52,22 @@ func (b *Backend) NewWindow(opts *driver.WindowOptions, h driver.WindowHandler) 
 			req.Hidden = true
 		}
 	}
-	wait := b.armWaiter(proto.MsgWindowCreated)
+	reqID, wait := b.armWinCreateWaiter()
+	req.ReqID = reqID
 	if err := b.writeJSON(proto.MsgCreateWindow, req); err != nil {
+		b.dropWinCreateWaiter(reqID)
 		return nil, err
 	}
+	t := time.NewTimer(5 * time.Second)
+	defer t.Stop()
 	var res rpcResult
 	select {
 	case res = <-wait:
 	case <-b.quitCh:
+		b.dropWinCreateWaiter(reqID)
 		return nil, errClosed
-	case <-time.After(5 * time.Second):
+	case <-t.C:
+		b.dropWinCreateWaiter(reqID)
 		return nil, errors.New("devhost/client: CreateWindow timed out")
 	}
 	if res.err != nil {

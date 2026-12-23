@@ -715,7 +715,21 @@ func scaleNumberForField(rf ruleFieldID, num float64, unit string) float64 {
 	if unit == "" {
 		return num
 	}
-	// All compiled timing fields expose milliseconds cleanly.
+	if rf == rfFrameSnapshotBuildNS {
+		switch unit {
+		case "ns":
+			return num
+		case "us":
+			return num * 1e3
+		case "ms":
+			return num * 1e6
+		case "s":
+			return num * 1e9
+		default:
+			return num
+		}
+	}
+	// All other compiled timing fields expose milliseconds cleanly.
 	switch unit {
 	case "ns":
 		return num / 1e6
@@ -1470,15 +1484,22 @@ func ExpandTemplate(tmpl string, ctx TemplateContext) string {
 			sb.WriteString(tmpl[i+open:])
 			break
 		}
-		key := strings.TrimSpace(tmpl[start : start+closeRel])
+		inner := tmpl[start : start+closeRel]
+		if lastOpen := strings.LastIndexByte(inner, '{'); lastOpen >= 0 {
+			sb.WriteByte('{')
+			sb.WriteString(inner[:lastOpen])
+			start += lastOpen + 1
+			inner = inner[lastOpen+1:]
+		}
+		key := strings.TrimSpace(inner)
 		if val, ok := lookupTemplateKey(key, ctx); ok {
 			sb.WriteString(val)
 		} else {
 			sb.WriteByte('{')
-			sb.WriteString(tmpl[start : start+closeRel])
+			sb.WriteString(inner)
 			sb.WriteByte('}')
 		}
-		i = start + closeRel + 1
+		i = start + len(inner) + 1
 	}
 	return sb.String()
 }

@@ -46,7 +46,7 @@ func renderScrubberSubView(c *ui.Ctx, st *Store, snap perfSnapshot, selCapIdx, s
 					TestID:    "perf-capture-now",
 					AriaLabel: "Capture Frame",
 				}, func() {
-					_ = st.CaptureSnapshotNow()
+					st.CaptureSnapshotAsync()
 				})
 				if hasCap {
 					DevButton(c, "Export", BtnSecondary, DevButtonOpts{
@@ -56,7 +56,7 @@ func renderScrubberSubView(c *ui.Ctx, st *Store, snap perfSnapshot, selCapIdx, s
 						TestID:    "perf-scrub-export",
 						AriaLabel: "Export Capture JSON",
 					}, func() {
-						_, _ = st.ExportCaptureJSON(capSum.CaptureID)
+						st.ExportCaptureJSONAsync(capSum.CaptureID)
 					})
 				}
 				resetVariant := BtnQuiet

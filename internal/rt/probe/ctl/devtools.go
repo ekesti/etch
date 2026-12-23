@@ -515,6 +515,25 @@ type L1Bundle struct {
 	Telemetry     *RenderTelemetry `json:"telemetry,omitempty"`
 }
 
+// AtlasKindStats summarizes page counts, area occupancy, and backing bytes of one GPU atlas tier.
+type AtlasKindStats struct {
+	Kind         string `json:"kind"`
+	Pages        int    `json:"pages"`
+	ActivePages  int    `json:"active_pages"`
+	PinnedPages  int    `json:"pinned_pages"`
+	UsedArea     int    `json:"used_area"`
+	TotalArea    int    `json:"total_area"`
+	BackingBytes int    `json:"backing_bytes"`
+}
+
+// AtlasStats aggregates live GPU atlas & decoded image cache memory telemetry.
+type AtlasStats struct {
+	TotalBytes uint64           `json:"total_bytes"`
+	Kinds      []AtlasKindStats `json:"kinds,omitempty"`
+	ImageCount int              `json:"image_count,omitzero"`
+	ImageBytes uint64           `json:"image_bytes,omitzero"`
+}
+
 // XrayBundle summarizes live compositor/RDG/ChannelBank pipeline telemetry for `etch ctl xray`.
 type XrayBundle struct {
 	Backend      string                `json:"backend,omitempty"`
@@ -525,6 +544,7 @@ type XrayBundle struct {
 	Passes       []RDGPassSummary      `json:"passes,omitempty"`
 	SceneStore   *SceneStoreStats      `json:"scene_store,omitempty"`
 	Telemetry    RenderTelemetry       `json:"telemetry"`
+	Atlas        *AtlasStats           `json:"atlas,omitempty"`
 	Channels     []L1MotionTrack       `json:"channels,omitempty"`
 	RecentInputs []InputEventRecord    `json:"recent_inputs,omitempty"`
 	RecentScopes []ScopeAttributionOut `json:"recent_scopes,omitempty"`
@@ -555,9 +575,10 @@ type ExplainPixelResult struct {
 
 // FrameCaptureSummary summarizes one captured L0 GPUScene + RDGPlan frame for X-Ray and Scrubber.
 type FrameCaptureSummary struct {
-	CaptureID      uint64  `json:"capture_id"`
-	TimestampNS    int64   `json:"timestamp_ns"`
-	FrameSeq       uint64  `json:"frame_seq"`
+	CaptureID         uint64  `json:"capture_id"`
+	TimestampNS       int64   `json:"timestamp_ns"`
+	ClientTimestampNS int64   `json:"client_ts_ns,omitzero"`
+	FrameSeq          uint64  `json:"frame_seq"`
 	Viewport       [2]int  `json:"viewport"`
 	Scale          float32 `json:"scale"`
 	ItemCount      int     `json:"item_count"`

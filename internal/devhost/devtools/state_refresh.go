@@ -26,21 +26,72 @@ func fetchWarningsFromClient(cli ctl.DevClient) (ctl.DevWarningsResult, bool) {
 	return warns, true
 }
 
+func atlasSnapshotFromCtl(src *ctl.AtlasStats) (AtlasSnapshot, bool) {
+	if src == nil {
+		return AtlasSnapshot{}, false
+	}
+	out := AtlasSnapshot{
+		TotalBytes: src.TotalBytes,
+		ImageCount: src.ImageCount,
+		ImageBytes: src.ImageBytes,
+	}
+	if len(src.Kinds) > 0 {
+		out.Kinds = make([]AtlasKindStats, len(src.Kinds))
+		for i, k := range src.Kinds {
+			out.Kinds[i] = AtlasKindStats{
+				Kind:         k.Kind,
+				Pages:        k.Pages,
+				ActivePages:  k.ActivePages,
+				PinnedPages:  k.PinnedPages,
+				UsedArea:     k.UsedArea,
+				TotalArea:    k.TotalArea,
+				BackingBytes: k.BackingBytes,
+			}
+		}
+	}
+	return out, true
+}
+
+func (s *Store) recordAsyncError(err error) {
+	if s == nil || err == nil {
+		return
+	}
+	s.mu.Lock()
+	s.LastError = err.Error()
+	s.mu.Unlock()
+	s.ShowToast(err.Error())
+}
+
 func (s *Store) RefreshForTab(tab TabID) error {
+	if s == nil {
+		return nil
+	}
+	isAsync := s.RunAsync != nil
 	var (
 		nextIdx   int
 		updateIdx bool
-		rpcErr    error
+		syncErr   error
+		asyncErr  error
 	)
 	s.Dispatch(func() {
-		nextIdx, updateIdx, rpcErr = s.refreshForTabData(tab)
+		idx, upd, err := s.refreshForTabData(tab)
+		nextIdx = idx
+		updateIdx = upd
+		if isAsync {
+			asyncErr = err
+		} else {
+			syncErr = err
+		}
 	}, func() {
-		if updateIdx {
+		if updateIdx && s.SelectedCaptureIdx != nil {
 			s.SelectedCaptureIdx.Set(nextIdx)
+		}
+		if isAsync && asyncErr != nil {
+			s.recordAsyncError(asyncErr)
 		}
 		s.bump()
 	})
-	return rpcErr
+	return syncErr
 }
 
 func (s *Store) RefreshForTabSync(tab TabID) error {
@@ -53,10 +104,43 @@ func (s *Store) RefreshForTabSync(tab TabID) error {
 }
 
 func (s *Store) RefreshAll() error {
-	for _, tab := range []TabID{TabElements, TabL1, TabPerf, TabControls, TabVault} {
-		_ = s.RefreshForTabSync(tab)
+	if s == nil {
+		return nil
 	}
-	return nil
+	isAsync := s.RunAsync != nil
+	var (
+		nextIdx   int
+		updateIdx bool
+		syncErr   error
+		asyncErr  error
+	)
+	s.Dispatch(func() {
+		var firstErr error
+		for _, tab := range []TabID{TabElements, TabL1, TabPerf, TabControls, TabVault} {
+			idx, upd, err := s.refreshForTabData(tab)
+			if upd {
+				nextIdx = idx
+				updateIdx = true
+			}
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		if isAsync {
+			asyncErr = firstErr
+		} else {
+			syncErr = firstErr
+		}
+	}, func() {
+		if updateIdx && s.SelectedCaptureIdx != nil {
+			s.SelectedCaptureIdx.Set(nextIdx)
+		}
+		if isAsync && asyncErr != nil {
+			s.recordAsyncError(asyncErr)
+		}
+		s.bump()
+	})
+	return syncErr
 }
 
 func (s *Store) RefreshMask(mask uint32) {
@@ -260,8 +344,11 @@ func (s *Store) refreshL1Data() error {
 	if hasWarns {
 		s.Warnings = warns
 	}
-	if xray.Telemetry.ItemCount > 0 || xray.SceneStore != nil || len(xray.Passes) > 0 || len(xray.RecentScopes) > 0 {
+	if xray.Telemetry.ItemCount > 0 || xray.SceneStore != nil || len(xray.Passes) > 0 || len(xray.RecentScopes) > 0 || xray.Atlas != nil {
 		s.Xray = xray
+	}
+	if atlasSnap, ok := atlasSnapshotFromCtl(xray.Atlas); ok {
+		s.Atlas = atlasSnap
 	}
 	s.mu.Unlock()
 	return nil
@@ -322,6 +409,9 @@ func (s *Store) refreshPerfData(includeCaptures bool) (int, bool, error) {
 	if xerr := cli.DoJSON(ctl.CmdXray, &xray); xerr == nil {
 		s.mu.Lock()
 		s.Xray = xray
+		if atlasSnap, ok := atlasSnapshotFromCtl(xray.Atlas); ok {
+			s.Atlas = atlasSnap
+		}
 		s.mu.Unlock()
 	}
 	if warns, ok := fetchWarningsFromClient(cli); ok {
@@ -380,6 +470,9 @@ func (s *Store) refreshXrayData() error {
 	}
 	s.mu.Lock()
 	s.Xray = xray
+	if atlasSnap, ok := atlasSnapshotFromCtl(xray.Atlas); ok {
+		s.Atlas = atlasSnap
+	}
 	s.mu.Unlock()
 	return nil
 }
@@ -506,25 +599,58 @@ func (s *Store) refreshVaultData() error {
 	return nil
 }
 
-func (s *Store) CaptureSnapshotNow() error {
+func (s *Store) captureSnapshotNowData() (ctl.FrameCaptureSummary, int, error) {
 	cli := s.Client()
 	if cli == nil {
-		return fmt.Errorf("client unavailable")
+		return ctl.FrameCaptureSummary{}, -1, fmt.Errorf("client unavailable")
 	}
 	var sum ctl.FrameCaptureSummary
 	if err := cli.DoJSON(ctl.CmdCapture+" snap", &sum); err != nil {
-		return err
+		return ctl.FrameCaptureSummary{}, -1, err
 	}
 	_ = s.refreshCapturesAndDump()
 	s.mu.RLock()
 	idx := len(s.Captures) - 1
 	s.mu.RUnlock()
-	if idx >= 0 {
+	return sum, idx, nil
+}
+
+func (s *Store) CaptureSnapshotNow() error {
+	sum, idx, err := s.captureSnapshotNowData()
+	if err != nil {
+		return err
+	}
+	if idx >= 0 && s.SelectedCaptureIdx != nil {
 		s.SelectedCaptureIdx.Set(idx)
 	}
 	s.ShowToast(fmt.Sprintf("Captured frame #%d (%d items)", sum.CaptureID, sum.ItemCount))
 	s.bump()
 	return nil
+}
+
+func (s *Store) CaptureSnapshotAsync() {
+	if s == nil {
+		return
+	}
+	var (
+		sum ctl.FrameCaptureSummary
+		idx int
+		err error
+	)
+	s.Dispatch(func() {
+		sum, idx, err = s.captureSnapshotNowData()
+	}, func() {
+		if err != nil {
+			s.recordAsyncError(err)
+			s.bump()
+			return
+		}
+		if idx >= 0 && s.SelectedCaptureIdx != nil {
+			s.SelectedCaptureIdx.Set(idx)
+		}
+		s.ShowToast(fmt.Sprintf("Captured frame #%d (%d items)", sum.CaptureID, sum.ItemCount))
+		s.bump()
+	})
 }
 
 func (s *Store) InspectPixelAt(x, y float32) {
@@ -584,29 +710,76 @@ func (s *Store) ToggleCallsites(on bool) {
 }
 
 func (s *Store) SetScrubLimit(maxItems, maxSpans int) {
+	if s == nil {
+		return
+	}
 	s.ScrubMaxItem.Set(maxItems)
 	s.ScrubMaxSpan.Set(maxSpans)
-	capID := s.activeCaptureID()
-	if s.OnScrubChange != nil {
-		s.OnScrubChange(capID, maxItems, maxSpans)
+	if maxItems < 0 && maxSpans < 0 {
+		if s.OnScrubChange != nil {
+			s.OnScrubChange(0, -1, -1)
+			s.bump()
+			return
+		}
+		s.Dispatch(func() {
+			if cli := s.Client(); cli != nil {
+				_, _ = cli.Command(ctl.CmdCapture + " exit")
+			}
+		}, s.bump)
+		return
 	}
+
+	capID := s.activeCaptureID()
+	if capID != 0 {
+		if s.OnScrubChange != nil {
+			s.OnScrubChange(capID, maxItems, maxSpans)
+			s.bump()
+			return
+		}
+		s.Dispatch(func() {
+			if cli := s.Client(); cli != nil {
+				_, _ = cli.Command(fmt.Sprintf("%s scrub %d %d %d", ctl.CmdCapture, capID, maxItems, maxSpans))
+			}
+		}, s.bump)
+		return
+	}
+
+	// No capture exists yet: take one off the main thread, then apply scrub once.
+	var (
+		sum      ctl.FrameCaptureSummary
+		idx      int
+		capErr   error
+		resolved uint64
+	)
+	hasLocalScrub := s.OnScrubChange != nil
 	s.Dispatch(func() {
-		cli := s.Client()
-		if cli == nil {
+		sum, idx, capErr = s.captureSnapshotNowData()
+		if capErr != nil {
 			return
 		}
-		if maxItems < 0 && maxSpans < 0 {
-			_, _ = cli.Command(ctl.CmdCapture + " exit")
+		resolved = s.activeCaptureID()
+		if !hasLocalScrub && resolved != 0 {
+			if cli := s.Client(); cli != nil {
+				_, _ = cli.Command(fmt.Sprintf("%s scrub %d %d %d", ctl.CmdCapture, resolved, maxItems, maxSpans))
+			}
+		}
+	}, func() {
+		if capErr != nil {
+			s.recordAsyncError(capErr)
+			s.bump()
 			return
 		}
-		if capID == 0 {
-			_ = s.CaptureSnapshotNow()
-			capID = s.activeCaptureID()
+		if idx >= 0 && s.SelectedCaptureIdx != nil {
+			s.SelectedCaptureIdx.Set(idx)
 		}
-		if capID != 0 {
-			_, _ = cli.Command(fmt.Sprintf("%s scrub %d %d %d", ctl.CmdCapture, capID, maxItems, maxSpans))
+		if sum.CaptureID != 0 {
+			s.ShowToast(fmt.Sprintf("Captured frame #%d (%d items)", sum.CaptureID, sum.ItemCount))
 		}
-	}, s.bump)
+		if hasLocalScrub && resolved != 0 {
+			s.OnScrubChange(resolved, maxItems, maxSpans)
+		}
+		s.bump()
+	})
 }
 
 func (s *Store) activeCaptureID() uint64 {

@@ -73,12 +73,7 @@ func (b *Backend) deliverHostRPCReply(payload []byte) bool {
 		return true
 	}
 	cp := append([]byte(nil), payload...)
-	select {
-	case b.evCh <- incomingMsg{kind: proto.MsgHostRPCReply, payload: cp}:
-		return true
-	case <-b.quitCh:
-		return false
-	}
+	return b.pushIncoming(incomingMsg{kind: proto.MsgHostRPCReply, payload: cp})
 }
 
 func (b *Backend) dispatchAsyncHostRPCReply(payload []byte) {

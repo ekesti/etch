@@ -169,18 +169,17 @@ func OpenSnap(data []byte) (*SnapScrubber, error) {
 	if ver != SnapVersion {
 		return nil, ErrBadVersion
 	}
+	dataLen := uint64(len(data))
 	indexOff := binary.LittleEndian.Uint64(data[16:24])
-	count := int(binary.LittleEndian.Uint32(data[24:28]))
-	if count < 0 {
-		return nil, ErrBounds
-	}
-	if count == 0 {
+	countU := binary.LittleEndian.Uint32(data[24:28])
+	if countU == 0 {
 		return &SnapScrubber{data: data}, nil
 	}
-	dirBytes := uint64(count) * snapIndexEntryByte
-	if indexOff < snapHeaderBytes || indexOff+dirBytes > uint64(len(data)) {
+	dirBytes := uint64(countU) * snapIndexEntryByte
+	if indexOff < snapHeaderBytes || indexOff > dataLen || dirBytes > dataLen-indexOff {
 		return nil, ErrBounds
 	}
+	count := int(countU)
 	entries := make([]SnapMeta, count)
 	off := int(indexOff)
 	for i := range count {
@@ -188,7 +187,7 @@ func OpenSnap(data []byte) (*SnapScrubber, error) {
 		off += snapIndexEntryByte
 		fOff := binary.LittleEndian.Uint64(rec[0:8])
 		fSz := binary.LittleEndian.Uint32(rec[8:12])
-		if fOff < snapHeaderBytes || fSz < frameHeaderBytes || fOff+uint64(fSz) > indexOff {
+		if fOff < snapHeaderBytes || fSz < frameHeaderBytes || fOff > indexOff || uint64(fSz) > indexOff-fOff {
 			return nil, ErrBounds
 		}
 		entries[i] = SnapMeta{

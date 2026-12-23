@@ -42,13 +42,13 @@ func (b *Backend) SendFrameAsync(winID uint32, pkt *proto.FramePacket) (uint64, 
 	ackCh := make(chan proto.FrameAck, 1)
 	b.frameAckMu.Lock()
 	if b.frameAckWait == nil {
-		b.frameAckWait = make(map[uint64]chan proto.FrameAck)
+		b.frameAckWait = make(map[uint64]frameAckWaiter)
 	}
-	b.frameAckWait[seq] = ackCh
-	b.frameAckMu.Unlock()
+	b.frameAckWait[seq] = frameAckWaiter{ch: ackCh, winID: winID}
 	if winID <= 1 {
 		b.inFlight.Add(1)
 	}
+	b.frameAckMu.Unlock()
 
 	slotIdx := int32(-1)
 	if winID <= 1 {
@@ -100,11 +100,17 @@ func (b *Backend) SendFrameAsync(winID uint32, pkt *proto.FramePacket) (uint64, 
 			b.releaseSHMSlot(seq)
 		}
 		b.frameAckMu.Lock()
-		_, hadWaiter := b.frameAckWait[seq]
+		w, hadWaiter := b.frameAckWait[seq]
 		delete(b.frameAckWait, seq)
+		wake := false
+		if hadWaiter && w.winID <= 1 {
+			if b.inFlight.Add(-1) < 0 {
+				b.inFlight.Store(0)
+			}
+			wake = true
+		}
 		b.frameAckMu.Unlock()
-		if hadWaiter && winID <= 1 {
-			b.inFlight.Add(-1)
+		if wake {
 			b.fireReadyWake()
 		}
 		return 0, werr
@@ -118,9 +124,9 @@ func (b *Backend) AwaitFrameAck(seq uint64, timeout time.Duration) (proto.FrameA
 		return proto.FrameAck{}, errClosed
 	}
 	b.frameAckMu.Lock()
-	ch := b.frameAckWait[seq]
+	w, ok := b.frameAckWait[seq]
 	b.frameAckMu.Unlock()
-	if ch == nil {
+	if !ok || w.ch == nil {
 		return proto.FrameAck{}, nil
 	}
 	if timeout <= 0 {
@@ -129,17 +135,42 @@ func (b *Backend) AwaitFrameAck(seq uint64, timeout time.Duration) (proto.FrameA
 	t := time.NewTimer(timeout)
 	defer t.Stop()
 	select {
-	case ack, ok := <-ch:
+	case ack, ok := <-w.ch:
 		if !ok {
 			return proto.FrameAck{}, errClosed
 		}
 		return ack, nil
 	case <-b.quitCh:
+		b.frameAckMu.Lock()
+		cur, hadWaiter := b.frameAckWait[seq]
+		delete(b.frameAckWait, seq)
+		wake := false
+		if hadWaiter && cur.winID <= 1 {
+			if b.inFlight.Add(-1) < 0 {
+				b.inFlight.Store(0)
+			}
+			wake = true
+		}
+		b.frameAckMu.Unlock()
+		if wake {
+			b.fireReadyWake()
+		}
 		return proto.FrameAck{}, errClosed
 	case <-t.C:
 		b.frameAckMu.Lock()
+		cur, hadWaiter := b.frameAckWait[seq]
 		delete(b.frameAckWait, seq)
+		wake := false
+		if hadWaiter && cur.winID <= 1 {
+			if b.inFlight.Add(-1) < 0 {
+				b.inFlight.Store(0)
+			}
+			wake = true
+		}
 		b.frameAckMu.Unlock()
+		if wake {
+			b.fireReadyWake()
+		}
 		return proto.FrameAck{}, errClosed
 	}
 }
@@ -166,6 +197,24 @@ type sentPageKey struct {
 type sentPageState struct {
 	gen uint64
 	ver uint64
+}
+
+type pageUndo struct {
+	key    sentPageKey
+	prev   sentPageState
+	hadOld bool
+}
+
+type imageUndo struct {
+	id     uint16
+	prev   sentImageState
+	hadOld bool
+}
+
+type texUndo struct {
+	id     uint16
+	prev   uint32
+	hadOld bool
 }
 
 // RemoteRenderer implements gpu.Renderer by streaming ETCHFRM2 frames over SHM/IPC to Process A.
@@ -195,6 +244,9 @@ type RemoteRenderer struct {
 	lastTexEvictEpoch uint64
 	sentTextures      map[uint16]uint32
 	liveTexIDs        map[uint16]struct{}
+	undoPages         []pageUndo
+	undoImages        []imageUndo
+	undoTextures      []texUndo
 	rectBuf           []image.Rectangle
 	scratch           atlas.ChangeScratch
 	pixBuf            [][]byte
@@ -378,6 +430,7 @@ func (r *RemoteRenderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.R
 	}
 	tel.SurfaceWidth = r.pkt.Header.LayoutWidth
 	tel.SurfaceHeight = r.pkt.Header.LayoutHeight
+	prevHasQueried := r.hasQueriedBufferAge
 	if r.hasQueriedBufferAge {
 		tel.BufferAge = r.lastQueriedBufferAge
 		r.hasQueriedBufferAge = false
@@ -389,15 +442,23 @@ func (r *RemoteRenderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.R
 	}
 	r.pkt.Telemetry = tel
 
+	prevImgEpoch := r.lastImgWriteEpoch
+	prevTexWriteEpoch := r.lastTexWriteEpoch
+	prevTexEvictEpoch := r.lastTexEvictEpoch
+	r.undoPages = r.undoPages[:0]
+	r.undoImages = r.undoImages[:0]
+	r.undoTextures = r.undoTextures[:0]
+
 	r.collectAtlasDeltas(res)
 	r.collectImageDeltas(res)
 	r.collectTextureDeltas(res)
-	r.sentFirst = true
 
 	seq, err := r.b.SendFrameAsync(r.winID, &r.pkt)
 	if err != nil {
+		r.rollbackDeltas(prevHasQueried, prevImgEpoch, prevTexWriteEpoch, prevTexEvictEpoch)
 		return gpu.FrameStats{}, err
 	}
+	r.sentFirst = true
 	r.pendingSeq = seq
 	return gpu.FrameStats{
 		Draws:       max(uint32(len(sc.Spans)), uint32(1)),
@@ -455,6 +516,53 @@ func (r *RemoteRenderer) SetResidency(tier driver.ResidencyTier) {
 
 func (r *RemoteRenderer) Destroy() {}
 
+func (r *RemoteRenderer) rollbackDeltas(prevHasQueried bool, prevImgEpoch, prevTexWriteEpoch, prevTexEvictEpoch uint64) {
+	r.hasQueriedBufferAge = prevHasQueried
+	r.lastImgWriteEpoch = prevImgEpoch
+	r.lastTexWriteEpoch = prevTexWriteEpoch
+	r.lastTexEvictEpoch = prevTexEvictEpoch
+	for i := len(r.undoPages) - 1; i >= 0; i-- {
+		u := r.undoPages[i]
+		if u.hadOld {
+			r.sentPage[u.key] = u.prev
+		} else {
+			delete(r.sentPage, u.key)
+		}
+	}
+	for i := len(r.undoImages) - 1; i >= 0; i-- {
+		u := r.undoImages[i]
+		if u.hadOld {
+			r.sentImages[u.id] = u.prev
+		} else {
+			delete(r.sentImages, u.id)
+		}
+	}
+	for i := len(r.undoTextures) - 1; i >= 0; i-- {
+		u := r.undoTextures[i]
+		if u.hadOld {
+			r.sentTextures[u.id] = u.prev
+		} else {
+			delete(r.sentTextures, u.id)
+		}
+	}
+	r.undoPages = r.undoPages[:0]
+	r.undoImages = r.undoImages[:0]
+	r.undoTextures = r.undoTextures[:0]
+}
+
+func (r *RemoteRenderer) recordPageDelete(key sentPageKey) {
+	if prev, ok := r.sentPage[key]; ok {
+		r.undoPages = append(r.undoPages, pageUndo{key: key, prev: prev, hadOld: true})
+		delete(r.sentPage, key)
+	}
+}
+
+func (r *RemoteRenderer) recordPageSet(key sentPageKey, next sentPageState) {
+	prev, ok := r.sentPage[key]
+	r.undoPages = append(r.undoPages, pageUndo{key: key, prev: prev, hadOld: ok})
+	r.sentPage[key] = next
+}
+
 func (r *RemoteRenderer) collectAtlasDeltas(res gpu.Resources) {
 	if res.AtlasLocker != nil {
 		res.AtlasLocker.Lock()
@@ -470,7 +578,7 @@ func (r *RemoteRenderer) collectAtlasDeltas(res gpu.Resources) {
 		n := pa.PageCount()
 		for k := range r.sentPage {
 			if k.kind == kind && int(k.page) >= n {
-				delete(r.sentPage, k)
+				r.recordPageDelete(k)
 			}
 		}
 		for i := range n {
@@ -478,7 +586,7 @@ func (r *RemoteRenderer) collectAtlasDeltas(res gpu.Resources) {
 			pg := pa.Page(pid)
 			key := sentPageKey{kind: kind, page: pid}
 			if pg == nil || pg.W <= 0 || pg.H <= 0 || len(pg.Pix) == 0 {
-				delete(r.sentPage, key)
+				r.recordPageDelete(key)
 				continue
 			}
 			st := r.sentPage[key]
@@ -494,7 +602,7 @@ func (r *RemoteRenderer) collectAtlasDeltas(res gpu.Resources) {
 			} else {
 				r.rectBuf, nextGen, nextVer, full = pg.AppendChanges(r.rectBuf[:0], &r.scratch, st.gen, st.ver)
 				if nextGen == 0 {
-					delete(r.sentPage, key)
+					r.recordPageDelete(key)
 					continue
 				}
 				if st.gen == nextGen && st.ver == nextVer && !full {
@@ -502,7 +610,7 @@ func (r *RemoteRenderer) collectAtlasDeltas(res gpu.Resources) {
 				}
 			}
 			firstForGen := st.gen != nextGen
-			r.sentPage[key] = sentPageState{gen: nextGen, ver: nextVer}
+			r.recordPageSet(key, sentPageState{gen: nextGen, ver: nextVer})
 			if full {
 				r.rectBuf = append(r.rectBuf[:0], image.Rect(0, 0, pg.W, pg.H))
 			} else if firstForGen && len(r.rectBuf) == 0 {
@@ -566,6 +674,7 @@ func (r *RemoteRenderer) collectImageDeltas(res gpu.Resources) {
 		r.liveImageIDs[e.ID] = struct{}{}
 		cur := sentImageState{gen: e.Generation, ver: e.Version}
 		if prev, ok := r.sentImages[e.ID]; !ok || prev != cur {
+			r.undoImages = append(r.undoImages, imageUndo{id: e.ID, prev: prev, hadOld: ok})
 			r.sentImages[e.ID] = cur
 			r.pkt.Resources.Images = append(r.pkt.Resources.Images, proto.ImageDelta{
 				ID:     e.ID,
@@ -579,8 +688,9 @@ func (r *RemoteRenderer) collectImageDeltas(res gpu.Resources) {
 		}
 		return true
 	})
-	for id := range r.sentImages {
+	for id, prev := range r.sentImages {
 		if _, ok := r.liveImageIDs[id]; !ok {
+			r.undoImages = append(r.undoImages, imageUndo{id: id, prev: prev, hadOld: true})
 			delete(r.sentImages, id)
 			r.pkt.Resources.Images = append(r.pkt.Resources.Images, proto.ImageDelta{ID: id})
 		}
@@ -615,6 +725,7 @@ func (r *RemoteRenderer) collectTextureDeltas(res gpu.Resources) {
 		}
 		r.liveTexIDs[e.ID] = struct{}{}
 		if prevGen, ok := r.sentTextures[e.ID]; !ok || prevGen != e.Gen {
+			r.undoTextures = append(r.undoTextures, texUndo{id: e.ID, prev: prevGen, hadOld: ok})
 			r.sentTextures[e.ID] = e.Gen
 			r.pkt.Resources.Textures = append(r.pkt.Resources.Textures, proto.ExternalTextureDelta{
 				ID:              e.ID,
@@ -637,8 +748,9 @@ func (r *RemoteRenderer) collectTextureDeltas(res gpu.Resources) {
 		}
 		return true
 	})
-	for id := range r.sentTextures {
+	for id, prev := range r.sentTextures {
 		if _, ok := r.liveTexIDs[id]; !ok {
+			r.undoTextures = append(r.undoTextures, texUndo{id: id, prev: prev, hadOld: true})
 			delete(r.sentTextures, id)
 			r.pkt.Resources.Textures = append(r.pkt.Resources.Textures, proto.ExternalTextureDelta{ID: id, Deleted: true})
 		}

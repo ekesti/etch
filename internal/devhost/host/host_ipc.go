@@ -471,7 +471,7 @@ func (h *Host) handleCreateWindow(cc *clientConn, cw proto.CreateWindow) {
 		return
 	}
 	if res.err != nil {
-		_ = cc.sendJSON(proto.MsgWindowCreated, proto.WindowCreated{Error: res.err.Error()})
+		_ = cc.sendJSON(proto.MsgWindowCreated, proto.WindowCreated{ReqID: cw.ReqID, Error: res.err.Error()})
 		return
 	}
 	if !h.isClientActive(cc) {
@@ -481,6 +481,7 @@ func (h *Host) handleCreateWindow(cc *clientConn, cw proto.CreateWindow) {
 		cc.reusedStartup.Store(res.reused)
 	}
 	_ = cc.sendJSON(proto.MsgWindowCreated, proto.WindowCreated{
+		ReqID:   cw.ReqID,
 		WinID:   res.winID,
 		Reused:  res.reused,
 		Metrics: res.metrics,

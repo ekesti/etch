@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"ekesti.dev/etch/internal/devhost/icon"
 	"ekesti.dev/etch/kit/pane"
@@ -99,22 +100,56 @@ func filterJankFrames(janks []ctl.JankFrameEntry, frames []probe.FrameRecord) []
 	return out
 }
 
+const (
+	devtoolsCaptureMatchMaxDeltaNS = int64(250 * time.Millisecond)
+	devtoolsCaptureSeqTieWindowNS  = int64(2 * time.Millisecond)
+)
+
 func findCaptureForFrame(rec probe.FrameRecord, jank ctl.JankBundleResult, captures []ctl.FrameCaptureSummary) (uint64, bool) {
 	for _, jf := range jank.Frames {
 		if jf.CaptureID != 0 && ((rec.Seq != 0 && jf.Seq == rec.Seq) || (rec.Timestamp > 0 && jf.TimestampNS == rec.Timestamp.Nanoseconds())) {
 			return jf.CaptureID, true
 		}
 	}
-	if rec.Timestamp > 0 {
+	if rec.Timestamp > 0 && len(captures) > 0 {
 		ts := rec.Timestamp.Nanoseconds()
+		var bestID uint64
+		bestDiff := int64(-1)
+		bestSeqMatch := false
 		for _, cp := range captures {
-			if cp.CaptureID != 0 && cp.TimestampNS == ts {
-				return cp.CaptureID, true
+			if cp.CaptureID == 0 {
+				continue
+			}
+			cts := cp.ClientTimestampNS
+			if cts <= 0 {
+				cts = cp.TimestampNS
+			}
+			if cts <= 0 {
+				continue
+			}
+			d := cts - ts
+			if d < 0 {
+				d = -d
+			}
+			if d > devtoolsCaptureMatchMaxDeltaNS {
+				continue
+			}
+			seqMatch := rec.Frame != 0 && cp.FrameSeq == rec.Frame
+			if bestID == 0 {
+				bestID, bestDiff, bestSeqMatch = cp.CaptureID, d, seqMatch
+				continue
+			}
+			if seqMatch && !bestSeqMatch && d <= bestDiff+devtoolsCaptureSeqTieWindowNS {
+				bestID, bestDiff, bestSeqMatch = cp.CaptureID, d, true
+			} else if (!bestSeqMatch || seqMatch) && d < bestDiff {
+				bestID, bestDiff, bestSeqMatch = cp.CaptureID, d, seqMatch
+			} else if bestSeqMatch && !seqMatch && d+devtoolsCaptureSeqTieWindowNS < bestDiff {
+				bestID, bestDiff, bestSeqMatch = cp.CaptureID, d, false
 			}
 		}
-	}
-	if !isOverlayActiveFrame(rec) && rec.Flags&probe.FrameFlagJank != 0 && len(captures) > 0 && captures[0].CaptureID != 0 {
-		return captures[0].CaptureID, true
+		if bestID != 0 {
+			return bestID, true
+		}
 	}
 	return 0, false
 }

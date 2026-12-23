@@ -697,11 +697,13 @@ func (b *ctlBridge) handleXrayBundle() (ctl.XrayBundle, error) {
 		sum      ctl.FrameCaptureSummary
 		passes   []ctl.RDGPassSummary
 		tel      ctl.RenderTelemetry
+		atlas    *ctl.AtlasStats
 	}
 	snap, ran := runOnMainResult(b.h, func() hostXraySnap {
 		hs := hostXraySnap{
 			backend:  b.h.resolvedBackendNameOnMain(),
 			surfaces: len(b.h.wins),
+			atlas:    b.h.snapshotAtlasStatsOnMain(),
 		}
 		if b.h.hasPkt {
 			hs.hasPkt = true
@@ -738,6 +740,9 @@ func (b *ctlBridge) handleXrayBundle() (ctl.XrayBundle, error) {
 		}
 		if snap.surfaces > 0 {
 			out.Surfaces = snap.surfaces
+		}
+		if snap.atlas != nil {
+			out.Atlas = snap.atlas
 		}
 		if snap.hasPkt {
 			out.CullMode = snap.sum.CullMode
@@ -1083,7 +1088,7 @@ func (b *ctlBridge) handleJankBundle(args []string) (any, error) {
 				f.Host = &cp
 			}
 			if f.CaptureID == 0 && len(captures) > 0 {
-				if c := matchCaptureForJank(f.TimestampNS, captures); c != nil {
+				if c := matchCaptureForJank(f.Frame, f.TimestampNS, captures); c != nil {
 					f.CaptureID = c.CaptureID
 				}
 			}
@@ -1092,17 +1097,23 @@ func (b *ctlBridge) handleJankBundle(args []string) (any, error) {
 	return out, nil
 }
 
-func matchCaptureForJank(tsNS int64, captures []ctl.FrameCaptureSummary) *ctl.FrameCaptureSummary {
-	if len(captures) == 0 {
+const (
+	jankCaptureMatchMaxDeltaNS = int64(250 * time.Millisecond)
+	jankCaptureSeqTieWindowNS  = int64(2 * time.Millisecond)
+)
+
+func matchCaptureForJank(frameSeq uint64, tsNS int64, captures []ctl.FrameCaptureSummary) *ctl.FrameCaptureSummary {
+	if len(captures) == 0 || tsNS <= 0 {
 		return nil
 	}
-	if tsNS <= 0 {
-		return &captures[len(captures)-1]
-	}
-	bestIdx := len(captures) - 1
+	bestIdx := -1
 	bestDiff := int64(-1)
+	bestSeqMatch := false
 	for i := range captures {
-		cts := captures[i].TimestampNS
+		cts := captures[i].ClientTimestampNS
+		if cts <= 0 {
+			cts = captures[i].TimestampNS
+		}
 		if cts <= 0 {
 			continue
 		}
@@ -1110,12 +1121,25 @@ func matchCaptureForJank(tsNS int64, captures []ctl.FrameCaptureSummary) *ctl.Fr
 		if d < 0 {
 			d = -d
 		}
-		if bestDiff < 0 || d < bestDiff {
-			bestDiff, bestIdx = d, i
+		if d > jankCaptureMatchMaxDeltaNS {
+			continue
+		}
+		seqMatch := frameSeq != 0 && captures[i].FrameSeq == frameSeq
+		if bestIdx < 0 {
+			bestIdx, bestDiff, bestSeqMatch = i, d, seqMatch
+			continue
+		}
+		// Prefer closer timestamp; break near-ties (<= 2ms) with exact FrameSeq match.
+		if seqMatch && !bestSeqMatch && d <= bestDiff+jankCaptureSeqTieWindowNS {
+			bestIdx, bestDiff, bestSeqMatch = i, d, true
+		} else if (!bestSeqMatch || seqMatch) && d < bestDiff {
+			bestIdx, bestDiff, bestSeqMatch = i, d, seqMatch
+		} else if bestSeqMatch && !seqMatch && d+jankCaptureSeqTieWindowNS < bestDiff {
+			bestIdx, bestDiff, bestSeqMatch = i, d, false
 		}
 	}
-	if bestDiff > int64(5*time.Second) {
-		bestIdx = len(captures) - 1
+	if bestIdx < 0 {
+		return nil
 	}
 	return &captures[bestIdx]
 }

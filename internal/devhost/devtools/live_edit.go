@@ -438,10 +438,22 @@ func renderRuleLine(c *ui.Ctx, prop string, body func()) {
 		})
 }
 
+type sliderSyncMem struct {
+	lastCur     float32
+	initialized bool
+}
+
 func renderOverrideSlider(c *ui.Ctx, label string, cur, minV, maxV, step float32, testID string, onCommit func(float64)) {
 	valSt := ui.UseState(c, float64(cur))
-	if absF32(float32(valSt.Peek())-cur) > step*0.4 {
-		valSt.Set(float64(cur))
+	mem := ui.Use[sliderSyncMem](c)
+	if !mem.initialized {
+		mem.lastCur = cur
+		mem.initialized = true
+	} else if cur != mem.lastCur {
+		mem.lastCur = cur
+		if absF32(float32(valSt.Peek())-cur) > step*0.4 {
+			valSt.Set(float64(cur))
+		}
 	}
 	v := valSt.Get(c)
 	ui.Row(c).W(ui.Fill).H(ui.Px(22)).Gap(8).Align(ui.AlignSpaceBetween, ui.AlignCenter).Body(func() {

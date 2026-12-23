@@ -203,7 +203,7 @@ func renderPerfTab(c *ui.Ctx, st *Store) {
 							TestID:    "devtools-perf-snap-btn",
 							AriaLabel: "Capture Frame Snapshot",
 						}, func() {
-							_ = st.CaptureSnapshotNow()
+							st.CaptureSnapshotAsync()
 						})
 						if !compact {
 							DevButton(c, "Export", BtnQuiet, DevButtonOpts{
@@ -213,7 +213,7 @@ func renderPerfTab(c *ui.Ctx, st *Store) {
 								TestID:    "devtools-perf-export-btn",
 								AriaLabel: "Export Perf Trace JSON",
 							}, func() {
-								_, _ = st.ExportPerfTraceJSON()
+								st.ExportPerfTraceJSONAsync()
 							})
 						}
 					})
@@ -331,6 +331,11 @@ func renderPerfProfilerToolbar(c *ui.Ctx, st *Store, totalFrames, zoomWin, panOf
 					if st.PerfLive != nil {
 						next := !st.PerfLive.Peek()
 						st.PerfLive.Set(next)
+						if st.TimelineViewport != nil {
+							curVP := st.TimelineViewport.Peek()
+							curVP.FollowLive = next
+							st.TimelineViewport.Set(curVP)
+						}
 						if next {
 							st.RefreshMask(RefreshMaskPerf)
 						}
@@ -740,7 +745,7 @@ func renderTimelineSelectionBar(c *ui.Ctx, st *Store, frames []probe.FrameRecord
 					TestID:    "perf-sel-export",
 					AriaLabel: "Export Selected Range JSON",
 				}, func() {
-					_, _ = st.ExportPerfTraceJSON()
+					st.ExportPerfTraceJSONAsync()
 				})
 				DevIconButton(c, icon.Close, BtnQuiet, DevButtonOpts{
 					Compact:   true,

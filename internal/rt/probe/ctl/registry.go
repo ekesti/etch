@@ -549,7 +549,7 @@ func StartEnv(rec *probe.Recorder) (*Server, error) {
 	if s := activeServer.Load(); s != nil {
 		return s, nil
 	}
-	s, err := Listen(addr, rec, dynamicHooks())
+	s, err := Listen(addr, rec, Hooks{})
 	if err != nil {
 		return nil, err
 	}
@@ -746,56 +746,68 @@ func RegisterHooks(h Hooks) func() {
 	return regHookList.add(h)
 }
 
-func dynamicHooks() Hooks {
-	return Hooks{
-		Info: func() RuntimeInfo {
-			for _, h := range regHookList.snapshotRev() {
-				if h.Info != nil {
-					return h.Info()
-				}
-			}
-			return RuntimeInfo{}
-		},
-		SnapshotMemory: func(includeGoMemStats bool) probe.MemSample {
-			for _, h := range regHookList.snapshotRev() {
-				if h.SnapshotMemory != nil {
-					return h.SnapshotMemory(includeGoMemStats)
-				}
-			}
-			var out probe.MemSample
-			if includeGoMemStats {
-				probe.FillGoMemStats(&out)
-			}
-			return out
-		},
-		L1: func() L1Bundle {
-			for _, h := range regHookList.snapshotRev() {
-				if h.L1 != nil {
-					return h.L1()
-				}
-			}
-			return L1Bundle{}
-		},
-		Xray: func() XrayBundle {
-			for _, h := range regHookList.snapshotRev() {
-				if h.Xray != nil {
-					return h.Xray()
-				}
-			}
-			return XrayBundle{}
-		},
-		Warnings: func() DevWarningsResult {
-			for _, h := range regHookList.snapshotRev() {
-				if h.Warnings != nil {
-					return h.Warnings()
-				}
-			}
-			if res, ok := LookupWarnings(); ok {
-				return res
-			}
-			return DevWarningsResult{}
-		},
+func lookupDynamicInfo() (RuntimeInfo, bool) {
+	for _, h := range regHookList.snapshotRev() {
+		if h.Info != nil {
+			return h.Info(), true
+		}
 	}
+	return RuntimeInfo{}, false
+}
+
+func lookupDynamicSnapshotMemory(includeGoMemStats bool) (probe.MemSample, bool) {
+	for _, h := range regHookList.snapshotRev() {
+		if h.SnapshotMemory != nil {
+			return h.SnapshotMemory(includeGoMemStats), true
+		}
+	}
+	return probe.MemSample{}, false
+}
+
+func lookupDynamicL1() (L1Bundle, bool) {
+	for _, h := range regHookList.snapshotRev() {
+		if h.L1 != nil {
+			return h.L1(), true
+		}
+	}
+	return L1Bundle{}, false
+}
+
+func lookupDynamicXray() (XrayBundle, bool) {
+	for _, h := range regHookList.snapshotRev() {
+		if h.Xray != nil {
+			return h.Xray(), true
+		}
+	}
+	return XrayBundle{}, false
+}
+
+func lookupDynamicPixel(x, y float32) (ExplainPixelResult, bool, error) {
+	for _, h := range regHookList.snapshotRev() {
+		if h.Pixel != nil {
+			res, err := h.Pixel(x, y)
+			return res, true, err
+		}
+	}
+	return ExplainPixelResult{}, false, nil
+}
+
+func lookupDynamicJank(limit int) (JankBundleResult, bool) {
+	for _, h := range regHookList.snapshotRev() {
+		if h.Jank != nil {
+			return h.Jank(limit), true
+		}
+	}
+	return JankBundleResult{}, false
+}
+
+func lookupDynamicWarnings() (DevWarningsResult, bool) {
+	for _, h := range regHookList.snapshotRev() {
+		if h.Warnings != nil {
+			return h.Warnings(), true
+		}
+	}
+	return DevWarningsResult{}, false
 }
 
 func dispatchRegisteredCommand(cmd string, args []string, rawArgs string) (any, bool, error) {

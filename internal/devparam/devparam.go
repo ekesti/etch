@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,54 +53,236 @@ type listenerEntry struct {
 	fn func()
 }
 
+type buildDepthSlot struct {
+	gid   uint64
+	depth int32
+}
+
 var (
-	tbl        atomic.Pointer[paramTable]
-	buildDepth atomic.Int32
+	tbl atomic.Pointer[paramTable]
+
+	// Per-goroutine build depth isolation so concurrent view builds / ui.Use
+	// suspensions on separate goroutines cannot clobber each other or pollute
+	// slot.liveInView. Fixed inline slots keep up to 8 concurrent builders
+	// completely allocation-free.
+	activeBuilders atomic.Int32
+	depthMu        sync.Mutex
+	depthSlots     [8]buildDepthSlot
+	depthOverflow  map[uint64]int32
+	stackBufPool   = sync.Pool{
+		New: func() any {
+			return new([64]byte)
+		},
+	}
 
 	mu        sync.Mutex
 	nextSubID uint64
 	listeners []listenerEntry
 )
 
-// EnterBuild marks the start of an active retained UI build pass so DevParam
-// calls encountered inside it are eligible for Tier 0 hot-patching.
-func EnterBuild() {
-	buildDepth.Add(1)
-}
-
-// ExitBuild marks the end of an active retained UI build pass.
-func ExitBuild() {
-	if buildDepth.Add(-1) < 0 {
-		buildDepth.Store(0)
+func curGoroutineID() uint64 {
+	bp := stackBufPool.Get().(*[64]byte)
+	n := runtime.Stack(bp[:], false)
+	var id uint64
+	const prefix = "goroutine "
+	if n > len(prefix) {
+		for i := len(prefix); i < n; i++ {
+			c := bp[i]
+			if c < '0' || c > '9' {
+				break
+			}
+			id = id*10 + uint64(c-'0')
+		}
 	}
+	stackBufPool.Put(bp)
+	return id
 }
 
-// SuspendBuild temporarily zeroes build depth (for example inside ui.Use
-// mount-only initializers) and returns the previous depth.
+func isCurGoroutineBuilding() bool {
+	gid := curGoroutineID()
+	if gid == 0 {
+		return false
+	}
+	depthMu.Lock()
+	for i := range depthSlots {
+		if depthSlots[i].gid == gid {
+			ok := depthSlots[i].depth > 0
+			depthMu.Unlock()
+			return ok
+		}
+	}
+	ok := depthOverflow[gid] > 0
+	depthMu.Unlock()
+	return ok
+}
+
+// EnterBuild marks the start of an active retained UI build pass on the current
+// goroutine so DevParam calls encountered inside it are eligible for Tier 0 hot-patching.
+func EnterBuild() {
+	gid := curGoroutineID()
+	if gid == 0 {
+		return
+	}
+	depthMu.Lock()
+	freeIdx := -1
+	for i := range depthSlots {
+		if depthSlots[i].gid == gid {
+			if depthSlots[i].depth == 0 {
+				activeBuilders.Add(1)
+			}
+			depthSlots[i].depth++
+			depthMu.Unlock()
+			return
+		}
+		if freeIdx < 0 && depthSlots[i].gid == 0 {
+			freeIdx = i
+		}
+	}
+	if d, ok := depthOverflow[gid]; ok {
+		if d == 0 {
+			activeBuilders.Add(1)
+		}
+		depthOverflow[gid] = d + 1
+		depthMu.Unlock()
+		return
+	}
+	if freeIdx >= 0 {
+		depthSlots[freeIdx] = buildDepthSlot{gid: gid, depth: 1}
+	} else {
+		if depthOverflow == nil {
+			depthOverflow = make(map[uint64]int32, 4)
+		}
+		depthOverflow[gid] = 1
+	}
+	activeBuilders.Add(1)
+	depthMu.Unlock()
+}
+
+// ExitBuild marks the end of an active retained UI build pass on the current goroutine.
+func ExitBuild() {
+	gid := curGoroutineID()
+	if gid == 0 {
+		return
+	}
+	depthMu.Lock()
+	for i := range depthSlots {
+		if depthSlots[i].gid == gid {
+			if depthSlots[i].depth > 1 {
+				depthSlots[i].depth--
+			} else {
+				if depthSlots[i].depth > 0 {
+					activeBuilders.Add(-1)
+				}
+				depthSlots[i] = buildDepthSlot{}
+			}
+			depthMu.Unlock()
+			return
+		}
+	}
+	if d, ok := depthOverflow[gid]; ok {
+		if d > 1 {
+			depthOverflow[gid] = d - 1
+		} else {
+			if d > 0 {
+				activeBuilders.Add(-1)
+			}
+			delete(depthOverflow, gid)
+		}
+	}
+	depthMu.Unlock()
+}
+
+// SuspendBuild temporarily zeroes build depth on the current goroutine (for example
+// inside ui.Use mount-only initializers) and returns the previous depth.
 func SuspendBuild() int32 {
-	return buildDepth.Swap(0)
+	gid := curGoroutineID()
+	if gid == 0 {
+		return 0
+	}
+	depthMu.Lock()
+	for i := range depthSlots {
+		if depthSlots[i].gid == gid {
+			prev := depthSlots[i].depth
+			if prev > 0 {
+				activeBuilders.Add(-1)
+			}
+			depthSlots[i] = buildDepthSlot{}
+			depthMu.Unlock()
+			return prev
+		}
+	}
+	if prev, ok := depthOverflow[gid]; ok {
+		if prev > 0 {
+			activeBuilders.Add(-1)
+		}
+		delete(depthOverflow, gid)
+		depthMu.Unlock()
+		return prev
+	}
+	depthMu.Unlock()
+	return 0
 }
 
-// RestoreBuild restores build depth previously returned by SuspendBuild.
+// RestoreBuild restores build depth previously returned by SuspendBuild on the current goroutine.
 func RestoreBuild(prev int32) {
-	buildDepth.Store(prev)
+	if prev <= 0 {
+		return
+	}
+	gid := curGoroutineID()
+	if gid == 0 {
+		return
+	}
+	depthMu.Lock()
+	freeIdx := -1
+	for i := range depthSlots {
+		if depthSlots[i].gid == gid {
+			if depthSlots[i].depth == 0 {
+				activeBuilders.Add(1)
+			}
+			depthSlots[i].depth += prev
+			depthMu.Unlock()
+			return
+		}
+		if freeIdx < 0 && depthSlots[i].gid == 0 {
+			freeIdx = i
+		}
+	}
+	if d, ok := depthOverflow[gid]; ok {
+		if d == 0 {
+			activeBuilders.Add(1)
+		}
+		depthOverflow[gid] = d + prev
+		depthMu.Unlock()
+		return
+	}
+	if freeIdx >= 0 {
+		depthSlots[freeIdx] = buildDepthSlot{gid: gid, depth: prev}
+	} else {
+		if depthOverflow == nil {
+			depthOverflow = make(map[uint64]int32, 4)
+		}
+		depthOverflow[gid] = prev
+	}
+	activeBuilders.Add(1)
+	depthMu.Unlock()
 }
 
 // Get reads a live-patchable literal slot indexed by id, returning any active
 // runtime override converted to T, or def when unpatched.
 func Get[T Scalar](id uint32, def T) T {
-	if id == 0 {
+	idx := int(id)
+	if idx <= 0 {
 		return def
 	}
 	cur := tbl.Load()
 	var slot *paramSlot
-	if cur != nil && int(id) < len(cur.slots) {
-		slot = cur.slots[id]
+	if cur != nil && idx < len(cur.slots) {
+		slot = cur.slots[idx]
 	}
 	if slot == nil {
 		slot = ensureSlot(id)
 	}
-	if buildDepth.Load() > 0 && !slot.liveInView.Load() {
+	if !slot.liveInView.Load() && activeBuilders.Load() > 0 && isCurGoroutineBuilding() {
 		slot.liveInView.Store(true)
 	}
 	if !slot.hasOverride.Load() {
@@ -194,7 +377,7 @@ func ApplyPatches(patches []Patch) (applied int, stale bool, reason string) {
 	}
 	for _, p := range patches {
 		idx := int(p.ID)
-		if idx >= len(cur.slots) || cur.slots[idx] == nil {
+		if idx < 0 || idx >= len(cur.slots) || cur.slots[idx] == nil {
 			mu.Unlock()
 			return 0, true, fmt.Sprintf("slot %d not present in binary", p.ID)
 		}
@@ -232,7 +415,11 @@ func Reset() {
 			}
 		}
 	}
-	buildDepth.Store(0)
+	depthMu.Lock()
+	clear(depthSlots[:])
+	clear(depthOverflow)
+	activeBuilders.Store(0)
+	depthMu.Unlock()
 	mu.Unlock()
 }
 
@@ -282,7 +469,7 @@ func (v paramValue) asInt64() (int64, bool) {
 		}
 		return 0, false
 	case "float":
-		if v.f64 == math.Trunc(v.f64) && v.f64 >= float64(math.MinInt64) && v.f64 <= float64(math.MaxInt64) {
+		if v.f64 == math.Trunc(v.f64) && v.f64 >= -math.Ldexp(1, 63) && v.f64 < math.Ldexp(1, 63) {
 			return int64(v.f64), true
 		}
 		return 0, false
@@ -301,7 +488,7 @@ func (v paramValue) asUint64() (uint64, bool) {
 		}
 		return 0, false
 	case "float":
-		if v.f64 >= 0 && v.f64 == math.Trunc(v.f64) && v.f64 <= float64(math.MaxUint64) {
+		if v.f64 >= 0 && v.f64 == math.Trunc(v.f64) && v.f64 < math.Ldexp(1, 64) {
 			return uint64(v.f64), true
 		}
 		return 0, false
