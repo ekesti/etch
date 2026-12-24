@@ -220,6 +220,29 @@ func (r *Renderer) inLiveResize() bool {
 func (r *Renderer) Ready(wake func()) bool {
 	return r == nil || r.isOffscreen || r.metalLayer == 0 || r.residencyTier() != driver.ResidencyActive || r.layerChanged || r.inLiveResize() || r.fetcher.ready(r.metalLayer, wake)
 }
+func (r *Renderer) lookupDrawableAge(surfID uint32, curSeq uint64) uint32 {
+	if surfID == 0 {
+		return 0
+	}
+	for i, id := range r.seenDrawableIDs {
+		if id == surfID && r.seenDrawableSeq[i] != 0 && r.seenDrawableSeq[i] <= curSeq && curSeq-r.seenDrawableSeq[i]+1 <= maxTrackedBufferAge {
+			return uint32(curSeq-r.seenDrawableSeq[i]) + 1
+		}
+	}
+	return 0
+}
+func (r *Renderer) conservativeBufferAge(curSeq uint64) uint32 {
+	var maxAge uint32
+	for i, id := range r.seenDrawableIDs {
+		if id == 0 || r.seenDrawableSeq[i] == 0 || r.seenDrawableSeq[i] > curSeq {
+			continue
+		}
+		if delta := curSeq - r.seenDrawableSeq[i] + 1; delta <= maxTrackedBufferAge && uint32(delta) > maxAge {
+			maxAge = uint32(delta)
+		}
+	}
+	return maxAge
+}
 func (r *Renderer) BufferAge() uint32 {
 	r.lastQueriedSurfID, r.lastQueriedAge = 0, 0
 	if r.needFullFrame || r.layerChanged || r.txMode || r.inLiveResize() {
@@ -234,17 +257,48 @@ func (r *Renderer) BufferAge() uint32 {
 	runtime.LockOSThread()
 	pool := poolPush()
 	defer func() { poolPop(pool); runtime.UnlockOSThread() }()
-	curSeq, tex := r.frameSeq.Load(), r.fetcher.peekOrAcquireTexture(r.metalLayer)
-	if surfID := textureIOSurfaceID(tex); tex != 0 && surfID != 0 {
-		for i, id := range r.seenDrawableIDs {
-			if id == surfID && r.seenDrawableSeq[i] != 0 && r.seenDrawableSeq[i] <= curSeq && curSeq-r.seenDrawableSeq[i]+1 <= maxTrackedBufferAge {
-				age := uint32(curSeq-r.seenDrawableSeq[i]) + 1
+	curSeq := r.frameSeq.Load()
+	tex, fetching := r.fetcher.peekOrAcquireTexture(r.metalLayer)
+	if tex != 0 {
+		if surfID := textureIOSurfaceID(tex); surfID != 0 {
+			if age := r.lookupDrawableAge(surfID, curSeq); age > 0 {
 				r.lastQueriedSurfID, r.lastQueriedAge = surfID, age
 				return age
 			}
 		}
+		return 0
+	}
+	if fetching {
+		if age := r.conservativeBufferAge(curSeq); age > 0 {
+			r.lastQueriedAge = age
+			return age
+		}
 	}
 	return 0
+}
+
+// PostPresentBufferAge implements gpu.PostPresentAgeReporter without eagerly
+// acquiring a CAMetalDrawable while idle or returning 0 during async prefetch.
+func (r *Renderer) PostPresentBufferAge() uint32 {
+	if r.needFullFrame || r.layerChanged || r.txMode || r.inLiveResize() {
+		return 0
+	}
+	if r.isOffscreen {
+		if r.offscreenRendered && r.offscreenTex != 0 {
+			return 1
+		}
+		return 0
+	}
+	curSeq := r.frameSeq.Load()
+	if tex := r.fetcher.peekTexture(r.metalLayer); tex != 0 {
+		runtime.LockOSThread()
+		pool := poolPush()
+		surfID := textureIOSurfaceID(tex)
+		poolPop(pool)
+		runtime.UnlockOSThread()
+		return r.lookupDrawableAge(surfID, curSeq)
+	}
+	return r.conservativeBufferAge(curSeq)
 }
 func (r *Renderer) Resize(width, height int, scale float32) error {
 	runtime.LockOSThread()

@@ -757,9 +757,10 @@ func (s *devSupervisor) buildChildEnv(base []string, statePath string) []string 
 func (s *devSupervisor) startChild(statePath string) (int, error) {
 	cmd := exec.Command(s.activeBin, s.cfg.AppArgs...)
 	cmd.Dir = s.cfg.WorkDir
-	cmd.Stdout = s.ui.stdout()
+	stdout, stderr := s.ui.childOutput()
+	cmd.Stdout = stdout
 	stderrTail := &tailBuffer{max: 8192}
-	cmd.Stderr = io.MultiWriter(s.ui.stderr(), stderrTail)
+	cmd.Stderr = io.MultiWriter(stderr, stderrTail)
 	configureChildCmd(cmd)
 
 	cmd.Env = s.buildChildEnv(os.Environ(), statePath)

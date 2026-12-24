@@ -547,3 +547,71 @@ func TestStaleClientOpsGatedAndCreateWindowNeverBlocks(t *testing.T) {
 		t.Fatalf("stale handleFrameAsync left pendingFrames=%d, want 0", got)
 	}
 }
+
+type spyPostPresentAgeRenderer struct {
+	bufAge           uint32
+	postPresentAge   uint32
+	bufAgeCalls      int
+	postPresentCalls int
+	lastDirtyRects   []geom.RectF
+}
+
+func (s *spyPostPresentAgeRenderer) Caps() gpu.Caps {
+	return gpu.Caps{Backend: gpu.BackendMetal, PartialDamage: true, MaxTextureSize: 4096, MaxInFlight: 3}
+}
+func (s *spyPostPresentAgeRenderer) Resize(w, h int, scale float32) error { return nil }
+func (s *spyPostPresentAgeRenderer) BufferAge() uint32 {
+	s.bufAgeCalls++
+	return s.bufAge
+}
+func (s *spyPostPresentAgeRenderer) PostPresentBufferAge() uint32 {
+	s.postPresentCalls++
+	return s.postPresentAge
+}
+func (s *spyPostPresentAgeRenderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resources) (gpu.FrameStats, error) {
+	s.lastDirtyRects = append(s.lastDirtyRects[:0], sc.DirtyRects...)
+	return gpu.FrameStats{}, nil
+}
+func (s *spyPostPresentAgeRenderer) Present() error                     { return nil }
+func (s *spyPostPresentAgeRenderer) SetResidency(driver.ResidencyTier) {}
+func (s *spyPostPresentAgeRenderer) Destroy()                           {}
+
+func TestHostUsesPostPresentAgeReporterAndPreservesClientBufAge(t *testing.T) {
+	spy := &spyPostPresentAgeRenderer{bufAge: 2, postPresentAge: 3}
+	h, err := New(Config{GPUPref: "software"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	h.renderer = spy
+	h.lastW, h.lastH, h.lastScale = 128, 128, 1
+
+	pkt := sampleScenePacket(1)
+	pkt.Scene.DirtyRects = []geom.RectF{{X: 8, Y: 8, W: 24, H: 24}}
+	pkt.Telemetry.BufferAge = 3
+	raw := proto.EncodeETCHFRM2(&pkt)
+
+	ack, ok := h.processStagedFrameOnMain(nil, proto.FrameReady{WinID: 1, Slot: -1, ByteLen: uint32(len(raw)), FrameSeq: 1}, raw, 0)
+	if !ok {
+		t.Fatal("processStagedFrameOnMain failed")
+	}
+	if ack.BufferAge != 3 {
+		t.Fatalf("ack.BufferAge = %d, want 3 from PostPresentBufferAge", ack.BufferAge)
+	}
+	if spy.bufAgeCalls != 1 || spy.postPresentCalls != 1 {
+		t.Fatalf("BufferAge calls = %d, PostPresentBufferAge calls = %d, want (1, 1)", spy.bufAgeCalls, spy.postPresentCalls)
+	}
+	if len(spy.lastDirtyRects) != 1 {
+		t.Fatalf("expected partial DirtyRects preserved on first render, got %+v", spy.lastDirtyRects)
+	}
+
+	// Telemetry.BufferAge was updated to actual pre-render bufAge (2), while Process B
+	// originally resolved DirtyRects against age 3. A subsequent overlay-only composite
+	// on a drawable with age 3 must still preserve partial DirtyRects.
+	spy.bufAge = 3
+	if _, _, _, _, nextAge, rerr := h.renderSceneOnMain(&h.curPkt.Scene, h.curPkt.Telemetry.CullMode); rerr != nil || nextAge != 3 {
+		t.Fatalf("overlay-only renderSceneOnMain: err=%v nextAge=%d", rerr, nextAge)
+	}
+	if len(spy.lastDirtyRects) != 1 {
+		t.Fatalf("expected partial DirtyRects preserved across overlay composite (clientBufAge=3 >= bufAge=3), got %+v", spy.lastDirtyRects)
+	}
+}

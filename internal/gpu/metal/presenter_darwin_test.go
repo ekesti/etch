@@ -388,3 +388,83 @@ func TestDrawableFetcherConcurrentStartStopNoPanic(t *testing.T) {
 		f.stop()
 	}
 }
+
+func TestBufferAgeAndPostPresentAgeDuringPrefetchAndIdle(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	gate := make(chan id, 1)
+	defer close(gate)
+	var nextCalls atomic.Int32
+
+	r := &Renderer{
+		metalLayer: id(0x5555),
+		fetcher: drawableFetcher{
+			nextFn: func(layer id) id {
+				nextCalls.Add(1)
+				entered <- struct{}{}
+				return <-gate
+			},
+			releaseFn: func(obj id) {},
+		},
+	}
+	defer func() {
+		select {
+		case gate <- 0:
+		default:
+		}
+		r.fetcher.stop()
+	}()
+	r.seenDrawableIDs = [maxTrackedDrawables]uint32{101, 102, 103, 0}
+	r.seenDrawableSeq = [maxTrackedDrawables]uint64{8, 9, 10, 0}
+	r.seenNext = 3
+	r.frameSeq.Store(10)
+
+	// Idle PostPresentBufferAge must NOT call nextDrawable (must not pin an idle drawable)
+	// and must still report conservative max age across seen drawables (10-8+1 = 3).
+	if got := r.PostPresentBufferAge(); got != 3 {
+		t.Fatalf("idle PostPresentBufferAge = %d, want 3", got)
+	}
+	if nextCalls.Load() != 0 {
+		t.Fatalf("idle PostPresentBufferAge acquired %d drawables, want 0", nextCalls.Load())
+	}
+
+	// While async prefetch is in flight (immediately after Present()), both PostPresentBufferAge
+	// and BufferAge must report conservative max age 3 instead of 0.
+	r.fetcher.start(r.metalLayer)
+	<-entered
+	if got := r.PostPresentBufferAge(); got != 3 {
+		t.Fatalf("in-flight PostPresentBufferAge = %d, want 3", got)
+	}
+	if got := r.BufferAge(); got != 3 {
+		t.Fatalf("in-flight BufferAge = %d, want 3", got)
+	}
+	if r.lastQueriedSurfID != 0 || r.lastQueriedAge != 3 {
+		t.Fatalf("in-flight BufferAge recorded (surf=%d, age=%d), want (0, 3)", r.lastQueriedSurfID, r.lastQueriedAge)
+	}
+
+	// Conservative lastQueriedSurfID=0, lastQueriedAge=3 allows partial damage for any seen
+	// drawable within age <= 3, but rejects unseen or older drawables.
+	if !r.resolveLiveDrawablePartial(101, 11) {
+		t.Fatal("expected seen surfID=101 (age=3 <= 3) to allow partial damage")
+	}
+	r.lastQueriedSurfID, r.lastQueriedAge = 0, 3
+	if r.resolveLiveDrawablePartial(999, 12) {
+		t.Fatal("expected unseen surfID=999 to reject partial damage")
+	}
+	r.seenDrawableIDs[3], r.seenDrawableSeq[3] = 104, 9
+	r.lastQueriedSurfID, r.lastQueriedAge = 0, 2
+	if r.resolveLiveDrawablePartial(104, 13) {
+		t.Fatal("expected surfID=104 (age=4 > queried 2) to reject partial damage")
+	}
+
+	// needFullFrame / txMode / layerChanged still force 0.
+	r.txMode = true
+	if got := r.PostPresentBufferAge(); got != 0 {
+		t.Fatalf("txMode PostPresentBufferAge = %d, want 0", got)
+	}
+	r.txMode = false
+	r.needFullFrame = true
+	if got := r.PostPresentBufferAge(); got != 0 {
+		t.Fatalf("needFullFrame PostPresentBufferAge = %d, want 0", got)
+	}
+	gate <- 0
+}

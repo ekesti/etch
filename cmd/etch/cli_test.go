@@ -13,6 +13,7 @@ import (
 
 	"ekesti.dev/etch/internal/rt/probe"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
+	"ekesti.dev/etch/internal/version"
 )
 
 func TestRootHelpGroupsAndColorControl(t *testing.T) {
@@ -28,7 +29,7 @@ func TestRootHelpGroupsAndColorControl(t *testing.T) {
 	if !strings.Contains(colored, "\x1b[") {
 		t.Fatalf("expected ANSI escape codes with CLICOLOR_FORCE=1")
 	}
-	for _, want := range []string{"DEVELOPMENT", "BUILD & RELEASE", "TOOLING", "dev", "ctl", "build", "keygen", "shaders", "icon", "sign", "notarize", "package", "i18n", "completion"} {
+	for _, want := range []string{"Development", "Build & Release", "Tooling", "dev", "ctl", "build", "keygen", "shaders", "icon", "sign", "notarize", "package", "i18n", "completion"} {
 		if !strings.Contains(colored, want) {
 			t.Fatalf("root --help missing %q:\n%s", want, colored)
 		}
@@ -59,8 +60,8 @@ func TestSubcommandHelpAndVersion(t *testing.T) {
 		if code := executeCLI(args, &out, &errBuf); code != 0 {
 			t.Fatalf("%v exited %d: %s", args, code, errBuf.String())
 		}
-		if !strings.Contains(out.String(), "USAGE") {
-			t.Fatalf("%v help missing USAGE:\n%s", args, out.String())
+		if !strings.Contains(out.String(), "Usage") {
+			t.Fatalf("%v help missing Usage:\n%s", args, out.String())
 		}
 	}
 
@@ -68,7 +69,7 @@ func TestSubcommandHelpAndVersion(t *testing.T) {
 	if code := executeCLI([]string{"version"}, &out, &errBuf); code != 0 {
 		t.Fatalf("version exited %d", code)
 	}
-	if !strings.Contains(out.String(), "etch v") {
+	if !strings.Contains(out.String(), "etch "+version.String()) {
 		t.Fatalf("unexpected version output: %q", out.String())
 	}
 
@@ -76,7 +77,7 @@ func TestSubcommandHelpAndVersion(t *testing.T) {
 	if code := executeCLI([]string{"--version"}, &out, &errBuf); code != 0 {
 		t.Fatalf("--version exited %d", code)
 	}
-	if !strings.Contains(out.String(), "etch v") {
+	if out.String() != "etch "+version.String()+"\n" {
 		t.Fatalf("unexpected --version output: %q", out.String())
 	}
 }
@@ -97,7 +98,7 @@ func TestStyledErrorAndTypoSuggestions(t *testing.T) {
 		}
 	}
 	// Must not dump full multi-screen command list on typo.
-	if strings.Contains(stderr, "DEVELOPMENT") {
+	if strings.Contains(stderr, "Development") {
 		t.Fatalf("typo error should print concise hint, not full usage wall:\n%s", stderr)
 	}
 }
@@ -199,7 +200,7 @@ func TestGeneratedCtlCommandsHelpAndLiveCompletion(t *testing.T) {
 	if code := executeCLI([]string{"ctl", "--help"}, &ctlHelp, &errBuf); code != 0 {
 		t.Fatalf("ctl --help exited %d: %s", code, errBuf.String())
 	}
-	for _, want := range []string{"SESSION & SERVER", "UI INSPECTION", "PERFORMANCE & TELEMETRY", "ENVIRONMENT & OVERRIDES", "UTILITIES", "tree", "windows", "sessions", "raw"} {
+	for _, want := range []string{"Session & Server", "UI Inspection", "Performance & Telemetry", "Environment & Overrides", "Utilities", "tree", "windows", "sessions", "raw"} {
 		if !strings.Contains(ctlHelp.String(), want) {
 			t.Fatalf("ctl --help missing %q:\n%s", want, ctlHelp.String())
 		}

@@ -18,6 +18,7 @@ import (
 	"ekesti.dev/etch/internal/rt/probe"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
 	"ekesti.dev/etch/internal/term"
+	"ekesti.dev/etch/internal/version"
 )
 
 type safeBuffer struct {
@@ -485,7 +486,7 @@ func TestDevTUIStatusFormatting(t *testing.T) {
 	}
 	s.handleKeyCommand(t.Context(), "c")
 	banner := out.String()
-	for _, want := range []string{"╱╱╱ etch v", "./examples/dash", "live in 350ms", "pid 4242", "watching ./", "control public.sock", "r reload", "R cold reset", "c clear", "h help", "q quit", "d theme", "l direction", "L locale", "m motion", "s step frame", "o overlay", "f reload diff", "p probe"} {
+	for _, want := range []string{"╱╱╱ etch " + version.String(), "./examples/dash", "live in 350ms", "pid 4242", "watching ./", "control public.sock", "r reload", "R cold reset", "c clear", "h help", "q quit", "d theme", "l direction", "L locale", "m motion", "s step frame", "o overlay", "f reload diff", "p probe"} {
 		if !strings.Contains(banner, want) {
 			t.Fatalf("banner missing %q:\n%s", want, banner)
 		}
@@ -499,6 +500,25 @@ func TestDevTUIStatusFormatting(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("help missing %q: %s", want, out.String())
 		}
+	}
+}
+
+func TestDevChildOutput(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	w := &uiAppWriter{w: &out, prefix: "  │ "}
+	_, _ = w.Write([]byte("line one\npart"))
+	_, _ = w.Write([]byte(" two\n"))
+	if got, want := out.String(), "  │ line one\n  │ part two\n"; got != want {
+		t.Fatalf("app writer output = %q, want %q", got, want)
+	}
+
+	out.Reset()
+	_, stderr := newDevTerminalUI(&out, &out, true).childOutput()
+	const record = "{\"level\":\"WARN\"}\n"
+	_, _ = stderr.Write([]byte(record))
+	if out.String() != record {
+		t.Fatalf("redirected stderr = %q, want %q", out.String(), record)
 	}
 }
 

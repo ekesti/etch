@@ -152,19 +152,25 @@ func (f *drawableFetcher) acquire(layer id) id {
 	f.mu.Unlock()
 	return d
 }
-func (f *drawableFetcher) peekOrAcquireTexture(layer id) id {
+func (f *drawableFetcher) peekOrAcquireTexture(layer id) (tex id, fetching bool) {
 	if layer == 0 {
-		return 0
+		return 0, false
 	}
 	if f.acquire(layer) == 0 {
-		return 0
+		f.lockInit()
+		fetching = !f.stopped && f.fetching
+		f.mu.Unlock()
+		return 0, fetching
 	}
 	f.lockInit()
 	defer f.mu.Unlock()
-	if f.stopped || f.fetching || f.drawable == 0 {
-		return 0
+	if f.stopped || f.fetching {
+		return 0, !f.stopped && f.fetching
 	}
-	return msg0(f.drawable, selTexture)
+	if f.drawable == 0 {
+		return 0, false
+	}
+	return msg0(f.drawable, selTexture), false
 }
 func (f *drawableFetcher) peekTexture(layer id) id {
 	if layer == 0 {

@@ -12,6 +12,7 @@ import (
 
 	"ekesti.dev/etch/cmd/etch/internal/clierr"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
+	"ekesti.dev/etch/internal/version"
 )
 
 type exitError struct {
@@ -39,7 +40,7 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 	root := &cobra.Command{
 		Use:                        "etch",
 		Short:                      "Build, run, and inspect Etch desktop apps.",
-		Version:                    resolvedVersion(),
+		Version:                    version.Resolved(),
 		SilenceErrors:              true,
 		SilenceUsage:               true,
 		SuggestionsMinimumDistance: 2,

@@ -20,6 +20,7 @@ import (
 	"ekesti.dev/etch/cmd/etch/internal/signcmd"
 	"ekesti.dev/etch/cmd/etch/internal/tracecmd"
 	"ekesti.dev/etch/internal/term"
+	"ekesti.dev/etch/internal/version"
 )
 
 func newDevCmd() *cobra.Command {
@@ -569,7 +570,7 @@ func newVersionCmd() *cobra.Command {
 		Run: func(cmd *cobra.Command, _ []string) {
 			w := cmd.OutOrStdout()
 			st := stylerFor(w, cmd)
-			fmt.Fprintln(w, term.Line(term.Columns(w), "  ", "      ", " ", st.Title("etch"), "v"+cmd.Root().Version, st.Dim(runtime.GOOS+"/"+runtime.GOARCH)))
+			fmt.Fprintln(w, term.Line(term.Columns(w), "  ", "      ", " ", st.Title("etch"), version.String(), st.Dim(runtime.GOOS+"/"+runtime.GOARCH)))
 		},
 	}
 }

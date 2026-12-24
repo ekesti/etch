@@ -572,7 +572,7 @@ func (r *Renderer) resolveLiveDrawablePartial(surfID uint32, seq uint64) bool {
 		return false
 	}
 	drawableAge := uint32(seq - prevSeq)
-	return surfID == r.lastQueriedSurfID && drawableAge <= r.lastQueriedAge
+	return (r.lastQueriedSurfID == 0 || surfID == r.lastQueriedSurfID) && drawableAge <= r.lastQueriedAge
 }
 func (r *Renderer) closeMainRE(sig bool) {
 	if r.mainRE == 0 {

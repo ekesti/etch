@@ -99,6 +99,13 @@ type FrameWaiter interface {
 	Ready(wake func()) bool
 }
 
+// PostPresentAgeReporter is an optional interface implemented by GPU renderers
+// that can report the expected next-frame swapchain buffer age immediately after
+// Present() without blocking on or eagerly acquiring the next swapchain drawable.
+type PostPresentAgeReporter interface {
+	PostPresentBufferAge() uint32
+}
+
 // MotionHint is an optional interface implemented by renderers that prefetch
 // upcoming swapchain drawables while continuous motion or scrolling is active.
 type MotionHint interface {

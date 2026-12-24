@@ -1,6 +1,7 @@
 package devcmd
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -49,6 +50,42 @@ func (lw uiLockedWriter) Write(p []byte) (int, error) {
 
 func (u *devTerminalUI) stdout() io.Writer { return uiLockedWriter{&u.mu, u.out} }
 func (u *devTerminalUI) stderr() io.Writer { return uiLockedWriter{&u.mu, u.errOut} }
+
+// Give each child stream its own gutter on a terminal. Keep redirected output
+// byte-for-byte intact, including structured logs on stderr.
+func (u *devTerminalUI) childOutput() (io.Writer, io.Writer) {
+	wrap := func(w io.Writer, st term.Styler) io.Writer {
+		if f, ok := w.(*os.File); ok && term.IsTerminal(f) {
+			w = &uiAppWriter{w: w, prefix: "  " + st.Dim("│") + " "}
+		}
+		return uiLockedWriter{&u.mu, w}
+	}
+	return wrap(u.out, u.st), wrap(u.errOut, u.errStyle)
+}
+
+type uiAppWriter struct {
+	w       io.Writer
+	prefix  string
+	partial bool
+}
+
+func (aw *uiAppWriter) Write(p []byte) (int, error) {
+	n := 0
+	for line := range bytes.Lines(p) {
+		if !aw.partial {
+			if _, err := io.WriteString(aw.w, aw.prefix); err != nil {
+				return n, err
+			}
+		}
+		written, err := aw.w.Write(line)
+		n += written
+		if err != nil {
+			return n, err
+		}
+		aw.partial = line[len(line)-1] != '\n'
+	}
+	return n, nil
+}
 
 var shortcuts = [][]struct{ key, label, action string }{
 	{
@@ -130,7 +167,7 @@ func (u *devTerminalUI) printBanner(st devUIStatus, clear bool) {
 		mode += " in " + s.Success(term.Elapsed(st.ReadyDur))
 	}
 	fmt.Fprintln(&b)
-	fmt.Fprintln(&b, term.Line(cols, "  ", "      ", "   ", s.Title("etch")+s.Dim(" v"+version.Version), s.Dim(dir)+s.Bold(name), mode))
+	fmt.Fprintln(&b, term.Line(cols, "  ", "      ", "   ", s.Title("etch")+s.Dim(" "+version.String()), s.Dim(dir)+s.Bold(name), mode))
 	var details []string
 	if st.PID != 0 {
 		details = append(details, s.Dim(fmt.Sprintf("pid %d", st.PID)))

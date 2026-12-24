@@ -16,7 +16,7 @@ Pin `cmd/etch` as a project-scoped Go tool in `go.mod` so local shells, `//go:ge
 
 ```bash [install.sh]
 go get -tool ekesti.dev/etch/cmd/etch
-go tool etch version # etch v0.10.0 (darwin/arm64) — or tagged module version
+go tool etch version # Show the Etch version and host platform
 ```
 
 ::callout
@@ -188,7 +188,7 @@ go tool etch dev [flags] [package] [-- app-args...]
 | `--replay` (`string`) | `""` | Trace JSON replayed on launch and after every reload. |
 | `--verbose` (`bool`) | `false` | Show code generation details, separate build and swap times, and each new PID. |
 
-The startup header shows the app, mode, startup time, PID, watch directories, `control` address and shortcuts. Use the `control` address with `etch ctl --addr`, including in `--live` mode.
+The startup header shows the app, mode, startup time, PID, watch directories, `control` address and shortcuts. Use the `control` address with `etch ctl --addr`, including in `--live` mode. On a terminal, `│` marks output from the app. Redirected app output has no prefix.
 
 Each save appends a result to the terminal. A green `reload` label (`[reload]` in plain text) means the new process started. A `Patched` line means the running process accepted the change without restarting. If a build fails, the compiler output appears below the error and the previous app keeps running. Only :kbd[c] clears the screen. Press :kbd[h] for the current settings and a description of each key.
 
@@ -518,7 +518,7 @@ Connects to a running dev/probe session over local Unix socket or loopback TCP J
 
 ## `etch version`
 
-Prints the Etch version and host platform. Use `etch --version` for just `etch v<version>`. Both prefer the tagged Go module version from `runtime/debug.ReadBuildInfo()` over the local development fallback (`0.10.0`).
+Prints the Etch version and host platform. Use `etch --version` for just `etch v<version>`. Both commands and the `etch dev` header use the Etch module version from Go build information. Pseudo-versions display a short revision after `+`. If the module version is unavailable, Etch uses its built-in version.
 
 ## `etch completion`
 

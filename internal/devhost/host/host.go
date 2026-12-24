@@ -145,6 +145,7 @@ type Host struct {
 	lastRenderedComposite   bool
 	lastSurfaceBG           driver.Color
 	hasSurfaceBG            bool
+	curPktClientBufAge      uint32
 	ovBoundsRing            [3][]geom.RectF
 	pendingOvBounds         []geom.RectF
 	forceFullAfterScrub     bool
@@ -1170,7 +1171,10 @@ func (h *Host) scheduleOverlayComposite() {
 			sc = &h.scrubScene
 			cull = h.scrubPkt.Telemetry.CullMode
 		}
-		_, _, _, _, _, _ = h.renderSceneOnMain(sc, cull)
+		_, _, _, _, nextBufAge, rerr := h.renderSceneOnMain(sc, cull)
+		if rerr == nil {
+			h.lastBufferAge.Store(nextBufAge)
+		}
 	})
 }
 

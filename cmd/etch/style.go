@@ -44,7 +44,7 @@ type helpRow struct{ label, desc string }
 func renderHelp(w io.Writer, cmd *cobra.Command, fullHelp bool) {
 	st := stylerFor(w, cmd)
 	cols := term.Columns(w)
-	section := func(title string) { fmt.Fprintf(w, "\n  %s\n", st.Bold(strings.ToUpper(title))) }
+	section := func(title string) { fmt.Fprintf(w, "\n  %s\n", st.Bold(title)) }
 	rows := func(title string, entries []helpRow, width int) {
 		if len(entries) == 0 {
 			return
@@ -119,7 +119,7 @@ func renderHelp(w io.Writer, cmd *cobra.Command, fullHelp bool) {
 		}
 		label := "Commands"
 		if len(cmd.Groups()) > 0 {
-			label = "Additional commands"
+			label = "Other"
 		}
 		rows(label, groups[""], width)
 	} else if cmd.HasParent() && cmd.Parent().Name() == "ctl" {
@@ -130,21 +130,6 @@ func renderHelp(w io.Writer, cmd *cobra.Command, fullHelp bool) {
 			verbs = append(verbs, helpRow{st.Accent(sub.Name), sub.Summary})
 		}
 		rows("Subcommands", verbs, 0)
-	}
-	if fullHelp && cmd.Example != "" {
-		section("Examples")
-		for line := range strings.Lines(strings.TrimSpace(cmd.Example)) {
-			line = strings.TrimSpace(line)
-			switch {
-			case line == "":
-				fmt.Fprintln(w)
-			case strings.HasPrefix(line, "$ "):
-				cmdLine := rewriteExampleCommand(line[2:], cliDisplayPrefix())
-				fmt.Fprintln(w, term.Line(cols, "    "+st.Accent("$")+" ", "      ", " ", strings.Fields(cmdLine)...))
-			default:
-				fmt.Fprintln(w, st.Dim(term.Line(cols, "    ", "      ", " ", strings.Fields(line)...)))
-			}
-		}
 	}
 	flags := func(fs *pflag.FlagSet) []helpRow {
 		var entries []helpRow
@@ -172,7 +157,22 @@ func renderHelp(w io.Writer, cmd *cobra.Command, fullHelp bool) {
 		return entries
 	}
 	rows("Flags", flags(cmd.LocalFlags()), 0)
-	rows("Global flags", flags(cmd.InheritedFlags()), 0)
+	rows("Global Flags", flags(cmd.InheritedFlags()), 0)
+	if fullHelp && cmd.Example != "" {
+		section("Examples")
+		for line := range strings.Lines(strings.TrimSpace(cmd.Example)) {
+			line = strings.TrimSpace(line)
+			switch {
+			case line == "":
+				fmt.Fprintln(w)
+			case strings.HasPrefix(line, "$ "):
+				cmdLine := rewriteExampleCommand(line[2:], cliDisplayPrefix())
+				fmt.Fprintln(w, term.Line(cols, "    "+st.Accent("$")+" ", "      ", " ", strings.Fields(cmdLine)...))
+			default:
+				fmt.Fprintln(w, st.Dim(term.Line(cols, "    ", "      ", " ", strings.Fields(line)...)))
+			}
+		}
+	}
 	if fullHelp && cmd.HasAvailableSubCommands() {
 		fmt.Fprintln(w, "\n"+st.Dim(term.Line(cols, "  ", "  ", " ", "Run '"+displayCommandPath(cmd), "<command> --help'", "for details.")))
 	}
