@@ -467,6 +467,28 @@ func TestParseDevConfigFlagOrdering(t *testing.T) {
 func TestDevTUIStatusFormatting(t *testing.T) {
 	t.Parallel()
 	ui := newDevTerminalUI(&bytes.Buffer{}, &bytes.Buffer{}, true)
+
+	// Default idle status omits the Status row and shows only concise key hints.
+	cleanBanner := ui.formatBanner(devUIStatus{
+		Pkg:         "./cmd/app",
+		CtlAddr:     "/tmp/etch-dev.sock",
+		PID:         1001,
+		LiveMode:    true,
+		Overlay:     "off",
+		ProbeMask:   "default",
+		MotionScale: 1.0,
+		ReadyDur:    820 * time.Millisecond,
+	})
+	for _, want := range []string{"etch v", "live", "ready in 820.00ms", "App", "./cmd/app", "pid 1001", "Control", "/tmp/etch-dev.sock", "press r reload · h help · q quit"} {
+		if !strings.Contains(cleanBanner, want) {
+			t.Fatalf("clean banner missing %q:\n%s", want, cleanBanner)
+		}
+	}
+	if strings.Contains(cleanBanner, "Status") {
+		t.Fatalf("clean default banner should omit Status row:\n%s", cleanBanner)
+	}
+
+	// Non-default overrides surface concisely in the Status row.
 	banner := ui.formatBanner(devUIStatus{
 		Pkg:         "./examples/dash",
 		CtlAddr:     "127.0.0.1:41999",
@@ -479,7 +501,7 @@ func TestDevTUIStatusFormatting(t *testing.T) {
 		Reloads:     2,
 		ReadyDur:    350 * time.Millisecond,
 	})
-	for _, want := range []string{"ETCH v", "dev mode", "App:", "./examples/dash", "pid 4242", "Control:", "Status:", "Keys:", "damage", "dark"} {
+	for _, want := range []string{"etch v", "dev", "App", "./examples/dash", "pid 4242", "Control", "Status", "overlay damage", "probe frames", "dark", "2 reloads"} {
 		if !strings.Contains(banner, want) {
 			t.Fatalf("banner missing %q:\n%s", want, banner)
 		}
@@ -491,6 +513,16 @@ func TestDevTUIStatusFormatting(t *testing.T) {
 	})
 	if !strings.Contains(errBanner, "compile error (old build live)") {
 		t.Fatalf("expected compile error badge in banner:\n%s", errBanner)
+	}
+
+	// Child app output streams line-by-line with a quiet gutter prefix.
+	var appBuf bytes.Buffer
+	appUI := newDevTerminalUI(&appBuf, &appBuf, true)
+	w := appUI.wrappedStdout()
+	_, _ = w.Write([]byte("line one\npart"))
+	_, _ = w.Write([]byte(" two\n"))
+	if got, want := appBuf.String(), "  │ line one\n  │ part two\n"; got != want {
+		t.Fatalf("app writer output = %q, want %q", got, want)
 	}
 }
 

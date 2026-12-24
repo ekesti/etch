@@ -303,7 +303,10 @@ func (s *devSupervisor) finishRebuildAndSwap(ctx context.Context, res buildResul
 			return
 		}
 		s.buildErr = true
-		s.ui.logError(fmt.Sprintf("compile failed in %s (keeping pid %d alive)", term.FormatDuration(res.buildDur), s.ChildPID()), res.errOut)
+		s.ui.logError(
+			fmt.Sprintf("compile failed in %s %s", term.FormatDuration(res.buildDur), s.ui.st.Dim(fmt.Sprintf("(keeping pid %d live)", s.ChildPID()))),
+			res.errOut,
+		)
 		if s.cfg.OnBuildError != nil {
 			s.cfg.OnBuildError("Compile Error", res.errOut)
 		}
@@ -347,10 +350,11 @@ func (s *devSupervisor) finishRebuildAndSwap(ctx context.Context, res buildResul
 	if s.cfg.OnSynced != nil {
 		s.cfg.OnSynced(res.buildDur + swapDur)
 	}
-	s.ui.logSuccess(fmt.Sprintf("rebuilt in %s · swapped in %s %s",
-		s.ui.st.BoldGreen(term.FormatDuration(res.buildDur)),
-		s.ui.st.Cyan(term.FormatDuration(swapDur)),
-		s.ui.st.Dim(fmt.Sprintf("(pid %d · #%d)", pid, s.reloads))))
+	s.ui.logSuccess(fmt.Sprintf("rebuilt %s %s %s  %s",
+		s.ui.st.Bold(term.FormatDuration(res.buildDur)),
+		s.ui.st.Dim("· swapped"),
+		term.FormatDuration(swapDur),
+		s.ui.st.Dim(fmt.Sprintf("#%d · pid %d", s.reloads, pid))))
 	if s.cfg.OnSwap != nil {
 		s.cfg.OnSwap(pid, res.buildDur, swapDur)
 	}
@@ -580,8 +584,10 @@ func (s *devSupervisor) applyTier0Patches(patches []devparam.Patch) (bool, strin
 	if s.cfg.OnTier0Patch != nil {
 		s.cfg.OnTier0Patch(out.Applied, dur)
 	}
-	s.ui.logAction("tier 0", fmt.Sprintf("hot-patched %d literal(s) in %s %s",
-		out.Applied, s.ui.st.BoldCyan(term.FormatDuration(dur)), s.ui.st.Dim("(0 rebuilds)")))
+	s.ui.logAction("patch", fmt.Sprintf("%s %s  %s",
+		term.Plural(out.Applied, "literal", "literals"),
+		s.ui.st.Dim("in "+term.FormatDuration(dur)),
+		s.ui.st.Dim("0 rebuilds")))
 	return true, ""
 }
 
@@ -633,8 +639,10 @@ func (s *devSupervisor) applyTokenFiles(paths []string) {
 	}
 	dur = time.Since(start)
 	applied = true
-	s.ui.logAction("tokens", fmt.Sprintf("hot-patched %d key(s) in %s %s",
-		len(merged), s.ui.st.BoldCyan(term.FormatDuration(dur)), s.ui.st.Dim("(0 rebuilds)")))
+	s.ui.logAction("tokens", fmt.Sprintf("%s %s  %s",
+		term.Plural(len(merged), "key", "keys"),
+		s.ui.st.Dim("in "+term.FormatDuration(dur)),
+		s.ui.st.Dim("0 rebuilds")))
 }
 
 func (s *devSupervisor) ctlSimple(cmdLine string) (ctl.Response, error) {
@@ -658,7 +666,11 @@ func (s *devSupervisor) cycleOverlay() {
 		return
 	}
 	s.cfg.Overlay = next
-	s.ui.logAction("overlay", s.ui.st.BoldYellow(next))
+	if next == "off" {
+		s.ui.logAction("overlay", s.ui.st.Dim(next))
+	} else {
+		s.ui.logAction("overlay", s.ui.st.Yellow(next))
+	}
 }
 
 func (s *devSupervisor) toggleDark() {
@@ -956,8 +968,9 @@ func (s *devSupervisor) regenLocales(files []string) error {
 	}
 	s.recordSelfGenFiles(generated...)
 	if len(seen) > 0 {
-		s.ui.logAction("i18n", fmt.Sprintf("compiled %d messages in %s",
-			totalMsgs, s.ui.st.BoldCyan(term.FormatDuration(time.Since(start)))))
+		s.ui.logAction("i18n", fmt.Sprintf("compiled %s  %s",
+			term.Plural(totalMsgs, "message", "messages"),
+			s.ui.st.Dim(term.FormatDuration(time.Since(start)))))
 	}
 	return nil
 }
@@ -975,8 +988,9 @@ func (s *devSupervisor) regenShaders() error {
 		s.recordSelfGenFiles(res.Generated...)
 	}
 	if len(res.Shaders) > 0 {
-		s.ui.logAction("shaders", fmt.Sprintf("compiled %d shader(s) in %s",
-			len(res.Shaders), s.ui.st.BoldCyan(term.FormatDuration(time.Since(start)))))
+		s.ui.logAction("shaders", fmt.Sprintf("compiled %s  %s",
+			term.Plural(len(res.Shaders), "shader", "shaders"),
+			s.ui.st.Dim(term.FormatDuration(time.Since(start)))))
 	}
 	return nil
 }
@@ -1010,7 +1024,8 @@ func (s *devSupervisor) cycleLocale() {
 	}
 	label := next
 	if label == "reset" {
-		label = "reset (system)"
+		s.ui.logAction("locale", s.ui.st.Dim("system"))
+	} else {
+		s.ui.logAction("locale", s.ui.st.Cyan(label))
 	}
-	s.ui.logAction("locale", s.ui.st.BoldCyan(label))
 }

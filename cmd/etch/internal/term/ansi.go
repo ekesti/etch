@@ -105,6 +105,14 @@ func FormatBytes(b uint64) string {
 	}
 }
 
+// Plural formats n with singular when n == 1 and plural otherwise.
+func Plural(n int, singular, plural string) string {
+	if n == 1 {
+		return fmt.Sprintf("1 %s", singular)
+	}
+	return fmt.Sprintf("%d %s", n, plural)
+}
+
 func TruncateEnd(s string, maxCols int) string {
 	s = strings.ReplaceAll(s, "\n", "↵")
 	s = strings.ReplaceAll(s, "\r", "")

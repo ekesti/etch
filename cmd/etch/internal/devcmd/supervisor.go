@@ -425,9 +425,13 @@ func (s *devSupervisor) statusSnapshot(building bool) devUIStatus {
 	case 2:
 		paused = true
 	}
+	ctlAddr := s.cfg.PublicCtlAddr
+	if ctlAddr == "" {
+		ctlAddr = s.cfg.CtlAddr
+	}
 	return devUIStatus{
 		Pkg:          s.cfg.Pkg,
-		CtlAddr:      s.cfg.CtlAddr,
+		CtlAddr:      ctlAddr,
 		PID:          s.ChildPID(),
 		LiveMode:     s.cfg.LiveMode,
 		Building:     building,
@@ -654,7 +658,7 @@ func (s *devSupervisor) Run(ctx context.Context) error {
 				if len(dec.TokenFiles) > 0 {
 					s.applyTokenFiles(dec.TokenFiles)
 				}
-				s.ui.logAction("tier 3", s.ui.st.BoldYellow("host/shell change · "+dec.Reason))
+				s.ui.logWarn("host restart " + s.ui.st.Dim("· "+dec.Reason))
 				if s.cfg.OnHostRestart != nil {
 					s.cfg.OnHostRestart(dec.Reason)
 				}
@@ -696,21 +700,21 @@ func normalizeInteractiveLine(raw string) string {
 func (s *devSupervisor) handleKeyCommand(ctx context.Context, cmd string) bool {
 	switch cmd {
 	case "q", "quit":
-		s.ui.logAction("quit", "shutting down cleanly...")
+		s.ui.logAction("quit", s.ui.st.Dim("shutting down…"))
 		return true
 	case "r", "reload":
 		s.requestAsyncRebuild(ctx, "manual reload", false)
 	case "R", "reset", "cold":
-		s.ui.logAction("cold reset", "clearing state vault & rebuilding...")
+		s.ui.logAction("reset", s.ui.st.Dim("clearing state vault & rebuilding…"))
 		s.requestAsyncRebuild(ctx, "cold reset", true)
 	case "o", "overlay":
 		s.cycleOverlay()
 	case "f", "flash", "diff":
 		if s.cfg.OnToggleDiff != nil {
 			if s.cfg.OnToggleDiff() {
-				s.ui.logAction("reload diff", s.ui.st.BoldYellow("on"))
+				s.ui.logAction("diff", s.ui.st.Yellow("on"))
 			} else {
-				s.ui.logAction("reload diff", s.ui.st.Dim("off"))
+				s.ui.logAction("diff", s.ui.st.Dim("off"))
 			}
 		} else {
 			s.ui.logWarn("reload diff requires --live mode")

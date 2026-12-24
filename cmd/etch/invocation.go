@@ -3,12 +3,9 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"strings"
 
 	"github.com/spf13/cobra"
-
-	"ekesti.dev/etch/internal/version"
 )
 
 // invokedViaGoTool reports whether arg0 looks like an executable launched by
@@ -78,17 +75,4 @@ func rewriteExampleCommand(cmdLine, prefix string) string {
 		return cmdLine[:idx+1] + prefix + cmdLine[idx+1+len("etch"):]
 	}
 	return cmdLine
-}
-
-// resolvedVersion returns the tagged module version from Go build info when
-// installed/run via `go tool` or `go install @vX.Y.Z`, falling back to
-// version.Version for local/devel builds.
-func resolvedVersion() string {
-	if bi, ok := debug.ReadBuildInfo(); ok {
-		v := strings.TrimSpace(bi.Main.Version)
-		if v != "" && v != "(devel)" && v != "v0.0.0" && !strings.HasPrefix(v, "v0.0.0-") {
-			return strings.TrimPrefix(v, "v")
-		}
-	}
-	return version.Version
 }

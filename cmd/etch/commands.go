@@ -18,7 +18,9 @@ import (
 	"ekesti.dev/etch/cmd/etch/internal/keygencmd"
 	"ekesti.dev/etch/cmd/etch/internal/pkgcmd"
 	"ekesti.dev/etch/cmd/etch/internal/signcmd"
+	"ekesti.dev/etch/cmd/etch/internal/term"
 	"ekesti.dev/etch/cmd/etch/internal/tracecmd"
+	"ekesti.dev/etch/internal/version"
 )
 
 func newDevCmd() *cobra.Command {
@@ -150,7 +152,7 @@ func newBuildCmd() *cobra.Command {
 			}
 			st := stylerFor(cmd.OutOrStdout(), cmd)
 			for _, target := range res.Artifacts {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", st.BoldGreen("built"), target)
+				fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", st.Green("✓"), st.Dim("built"), target)
 			}
 			return nil
 		},
@@ -250,11 +252,15 @@ func newShadersCmd() *cobra.Command {
 			}
 			st := stylerFor(cmd.OutOrStdout(), cmd)
 			if len(res.Shaders) == 0 {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s no *.etch.wgsl files found\n", st.Dim("shaders"))
+				fmt.Fprintf(cmd.OutOrStdout(), "%s\n", st.Dim("shaders  no *.etch.wgsl files found"))
 				return nil
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s %d shader(s) (%d compiled, %d cached, %d file(s) updated)\n",
-				st.BoldGreen("shaders"), len(res.Shaders), res.Compiled, res.CacheHits, len(res.Generated))
+			fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s %s\n",
+				st.Green("✓"),
+				st.Dim("shaders"),
+				term.Plural(len(res.Shaders), "shader", "shaders"),
+				st.Dim(fmt.Sprintf("(%d compiled · %d cached · %s updated)", res.Compiled, res.CacheHits, term.Plural(len(res.Generated), "file", "files"))),
+			)
 			return nil
 		},
 	}
@@ -308,9 +314,9 @@ func newSignCmd() *cobra.Command {
 			}
 			st := stylerFor(cmd.OutOrStdout(), cmd)
 			if opts.VerifyOnly {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", st.BoldGreen("verified"), opts.Artifact)
+				fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", st.Green("✓"), st.Dim("verified"), opts.Artifact)
 			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", st.BoldGreen("signed"), opts.Artifact)
+				fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", st.Green("✓"), st.Dim("signed"), opts.Artifact)
 			}
 			return nil
 		},
@@ -345,7 +351,7 @@ func newNotarizeCmd() *cobra.Command {
 				return &exitError{code: 1, msg: err.Error()}
 			}
 			st := stylerFor(cmd.OutOrStdout(), cmd)
-			fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", st.BoldGreen("notarized"), opts.Artifact)
+			fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", st.Green("✓"), st.Dim("notarized"), opts.Artifact)
 			return nil
 		},
 	}
@@ -471,10 +477,10 @@ func newVersionCmd() *cobra.Command {
 		Args:    cobra.NoArgs,
 		Run: func(cmd *cobra.Command, _ []string) {
 			st := stylerFor(cmd.OutOrStdout(), cmd)
-			fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n",
+			fmt.Fprintf(cmd.OutOrStdout(), "%s %s  %s\n",
 				st.BoldCyan("etch"),
-				st.Bold("v"+resolvedVersion()),
-				st.Dim(fmt.Sprintf("(%s/%s)", runtime.GOOS, runtime.GOARCH)),
+				st.Bold(version.String()),
+				st.Dim(fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH)),
 			)
 		},
 	}

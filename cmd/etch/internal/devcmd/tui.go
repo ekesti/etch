@@ -1,6 +1,7 @@
 package devcmd
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -60,107 +61,132 @@ func newDevTerminalUI(out, errOut io.Writer, noColor bool) *devTerminalUI {
 }
 
 func (u *devTerminalUI) wrappedStdout() io.Writer {
-	return &uiLockedWriter{ui: u, w: u.out}
+	return &uiAppWriter{ui: u, w: u.out, atLineStart: true}
 }
 
 func (u *devTerminalUI) wrappedStderr() io.Writer {
-	return &uiLockedWriter{ui: u, w: u.errOut}
+	return &uiAppWriter{ui: u, w: u.errOut, atLineStart: true}
 }
 
-type uiLockedWriter struct {
-	ui *devTerminalUI
-	w  io.Writer
+// uiAppWriter streams child app output line-by-line with a quiet dim gutter
+// ("  │ ") so application logs stay clearly separated from Etch status events.
+type uiAppWriter struct {
+	ui          *devTerminalUI
+	w           io.Writer
+	atLineStart bool
 }
 
-func (lw *uiLockedWriter) Write(p []byte) (int, error) {
-	lw.ui.mu.Lock()
-	defer lw.ui.mu.Unlock()
-	if lw.ui.spinner && lw.ui.isTTY {
-		_, _ = io.WriteString(lw.ui.out, "\r\x1b[2K")
+func (aw *uiAppWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
 	}
-	return lw.w.Write(p)
+	aw.ui.mu.Lock()
+	defer aw.ui.mu.Unlock()
+	if aw.ui.spinner && aw.ui.isTTY {
+		_, _ = io.WriteString(aw.ui.out, "\r\x1b[2K")
+	}
+	prefix := "  " + aw.ui.st.Dim("│") + " "
+	rem := p
+	for len(rem) > 0 {
+		if aw.atLineStart {
+			if _, err := io.WriteString(aw.w, prefix); err != nil {
+				return len(p) - len(rem), err
+			}
+			aw.atLineStart = false
+		}
+		if idx := bytes.IndexByte(rem, '\n'); idx >= 0 {
+			if _, err := aw.w.Write(rem[:idx+1]); err != nil {
+				return len(p) - len(rem), err
+			}
+			rem = rem[idx+1:]
+			aw.atLineStart = true
+			continue
+		}
+		if _, err := aw.w.Write(rem); err != nil {
+			return len(p) - len(rem), err
+		}
+		break
+	}
+	return len(p), nil
 }
 
 func (u *devTerminalUI) formatBanner(st devUIStatus) string {
 	s := u.st
 	var b strings.Builder
 
-	badge := s.BadgeCyan("ETCH v" + version.Version)
-	mode := s.Bold("dev mode")
+	mode := s.Dim("dev")
 	if st.LiveMode {
-		mode = s.BoldCyan("live mode")
+		mode = s.Cyan("live")
 	}
 	ready := ""
 	if st.ReadyDur > 0 {
-		ready = s.Dim("  ready in ") + s.BoldGreen(term.FormatDuration(st.ReadyDur))
+		ready = s.Dim("  ready in ") + s.Bold(term.FormatDuration(st.ReadyDur))
 	}
-	fmt.Fprintf(&b, "\n  %s  %s%s\n\n", badge, mode, ready)
+	fmt.Fprintf(&b, "\n  %s %s  %s%s\n\n", s.BoldCyan("etch"), s.Dim(version.String()), mode, ready)
 
-	stateBadge := s.Green("running")
-	if st.Building {
-		stateBadge = s.Yellow("compiling")
-	} else if st.BuildErr {
-		stateBadge = s.Red("compile error (old build live)")
+	arrow := s.Green("➜")
+	var meta []string
+	if st.PID > 0 {
+		meta = append(meta, fmt.Sprintf("pid %d", st.PID))
 	}
-	pidStr := s.Dim(fmt.Sprintf("(pid %d · %s)", st.PID, stateBadge))
-	if st.PID == 0 {
-		pidStr = s.Dim("(" + stateBadge + ")")
+	switch {
+	case st.Building:
+		arrow = s.Yellow("●")
+		meta = append(meta, s.Yellow("compiling"))
+	case st.BuildErr:
+		arrow = s.Red("✗")
+		meta = append(meta, s.Red("compile error (old build live)"))
 	}
-	fmt.Fprintf(&b, "  %s  %-9s %s %s\n", s.Green("➜"), s.Bold("App:"), s.Cyan(st.Pkg), pidStr)
-	fmt.Fprintf(&b, "  %s  %-9s %s\n", s.Green("➜"), s.Bold("Control:"), s.Dim(st.CtlAddr))
-	if u.statusSummaryLine(st) != "" {
-		fmt.Fprintf(&b, "  %s  %-9s %s\n", s.Cyan("➜"), s.Bold("Status:"), u.statusSummaryLine(st))
+	appMeta := ""
+	if len(meta) > 0 {
+		appMeta = "  " + s.Dim(strings.Join(meta, " · "))
 	}
-	fmt.Fprintf(&b, "  %s  %-9s %s\n\n", s.Magenta("➜"), s.Bold("Keys:"), u.keyHintsLine())
+	fmt.Fprintf(&b, "  %s  %s  %s%s\n", arrow, s.Dim("App    "), s.Bold(st.Pkg), appMeta)
+	if st.CtlAddr != "" {
+		fmt.Fprintf(&b, "  %s  %s  %s\n", s.Dim("➜"), s.Dim("Control"), s.Dim(st.CtlAddr))
+	}
+	if summary := u.statusSummaryLine(st); summary != "" {
+		fmt.Fprintf(&b, "  %s  %s  %s\n", s.Dim("➜"), s.Dim("Status "), summary)
+	}
+	fmt.Fprintf(&b, "  %s  %s\n\n", s.Dim("➜"), u.keyHintsLine())
 	return b.String()
 }
 
+// statusSummaryLine surfaces only non-default overrides and reload counts so
+// the startup banner stays quiet when everything is at defaults.
 func (u *devTerminalUI) statusSummaryLine(st devUIStatus) string {
 	s := u.st
-	ovCol := s.Dim(st.Overlay)
+	var parts []string
 	if st.Overlay != "" && st.Overlay != "off" {
-		ovCol = s.BoldYellow(st.Overlay)
+		parts = append(parts, s.Dim("overlay ")+s.Yellow(st.Overlay))
 	}
-	envTheme := "light"
+	if st.ProbeMask != "" && st.ProbeMask != "default" {
+		parts = append(parts, s.Dim("probe ")+s.Cyan(st.ProbeMask))
+	}
 	if st.Dark {
-		envTheme = s.Magenta("dark")
-	} else {
-		envTheme = s.Dim("light")
+		parts = append(parts, s.Magenta("dark"))
 	}
-	envDir := "ltr"
 	if st.RTL {
-		envDir = s.Cyan("rtl")
-	} else {
-		envDir = s.Dim("ltr")
+		parts = append(parts, s.Cyan("rtl"))
 	}
-	motStr := "1.0x"
 	if st.MotionPaused {
-		motStr = s.Yellow("paused")
+		parts = append(parts, s.Dim("motion ")+s.Yellow("paused"))
 	} else if st.MotionScale > 0 && st.MotionScale != 1.0 {
-		motStr = s.Cyan(fmt.Sprintf("%.2gx", st.MotionScale))
-	} else {
-		motStr = s.Dim("1.0x")
+		parts = append(parts, s.Dim("motion ")+s.Cyan(fmt.Sprintf("%.2gx", st.MotionScale)))
 	}
-	return fmt.Sprintf("overlay %s · probe %s · %s %s · motion %s · reloads %s",
-		ovCol, s.Dim(st.ProbeMask), envTheme, envDir, motStr, s.Bold(fmt.Sprintf("%d", st.Reloads)))
+	if st.Reloads > 0 {
+		parts = append(parts, s.Dim(term.Plural(st.Reloads, "reload", "reloads")))
+	}
+	return strings.Join(parts, s.Dim(" · "))
 }
 
 func (u *devTerminalUI) keyHintsLine() string {
 	s := u.st
 	kv := func(k, label string) string {
-		return s.BoldCyan(k) + " " + s.Dim(label)
+		return s.Bold(k) + " " + s.Dim(label)
 	}
-	return strings.Join([]string{
+	return s.Dim("press ") + strings.Join([]string{
 		kv("r", "reload"),
-		kv("R", "cold"),
-		kv("o", "overlay"),
-		kv("f", "diff"),
-		kv("d", "dark"),
-		kv("l", "rtl"),
-		kv("m", "motion"),
-		kv("s", "step"),
-		kv("p", "probe"),
-		kv("c", "clear"),
 		kv("h", "help"),
 		kv("q", "quit"),
 	}, s.Dim(" · "))
@@ -189,7 +215,7 @@ func (u *devTerminalUI) startSpinner(label string) {
 	u.stopSpinner()
 	u.mu.Lock()
 	if !u.isTTY {
-		_, _ = fmt.Fprintf(u.out, "%s %s\n", u.timeStamp(), u.st.Yellow("compiling ")+u.st.Dim(label))
+		_, _ = fmt.Fprintf(u.out, "  %s  %s %s\n", u.timeStamp(), u.st.Dim("compiling"), label)
 		u.mu.Unlock()
 		return
 	}
@@ -211,7 +237,7 @@ func (u *devTerminalUI) startSpinner(label string) {
 				u.mu.Unlock()
 				return
 			}
-			_, _ = fmt.Fprintf(u.out, "\r\x1b[2K  %s %s %s", u.st.Cyan(frames[idx%len(frames)]), u.st.Yellow("compiling"), u.st.Dim(label))
+			_, _ = fmt.Fprintf(u.out, "\r\x1b[2K  %s  %s %s", u.st.Cyan(frames[idx%len(frames)]), u.st.Dim("compiling"), label)
 			u.mu.Unlock()
 			idx++
 			select {
@@ -246,31 +272,32 @@ func (u *devTerminalUI) timeStamp() string {
 func (u *devTerminalUI) logSuccess(msg string) {
 	u.stopSpinner()
 	u.mu.Lock()
-	_, _ = fmt.Fprintf(u.out, "  %s %s %s\n", u.timeStamp(), u.st.BoldGreen("✓"), msg)
+	_, _ = fmt.Fprintf(u.out, "  %s  %s  %s\n", u.timeStamp(), u.st.Green("✓"), msg)
 	u.mu.Unlock()
 }
 
 func (u *devTerminalUI) logAction(tag, msg string) {
 	u.stopSpinner()
 	u.mu.Lock()
-	_, _ = fmt.Fprintf(u.out, "  %s %s %s %s\n", u.timeStamp(), u.st.Cyan("◆"), u.st.Bold(tag), msg)
+	_, _ = fmt.Fprintf(u.out, "  %s  %s  %s\n", u.timeStamp(), u.st.Cyan(tag), msg)
 	u.mu.Unlock()
 }
 
 func (u *devTerminalUI) logWarn(msg string) {
 	u.stopSpinner()
 	u.mu.Lock()
-	_, _ = fmt.Fprintf(u.errOut, "  %s %s %s\n", u.timeStamp(), u.st.BoldYellow("!"), msg)
+	_, _ = fmt.Fprintf(u.errOut, "  %s  %s  %s\n", u.timeStamp(), u.st.Yellow("!"), msg)
 	u.mu.Unlock()
 }
 
 func (u *devTerminalUI) logError(title, detail string) {
 	u.stopSpinner()
 	u.mu.Lock()
-	_, _ = fmt.Fprintf(u.errOut, "  %s %s %s\n", u.timeStamp(), u.st.BoldRed("✗"), u.st.Red(title))
+	_, _ = fmt.Fprintf(u.errOut, "  %s  %s  %s\n", u.timeStamp(), u.st.BoldRed("✗"), u.st.Red(title))
 	if strings.TrimSpace(detail) != "" {
+		gutter := u.st.Dim("│")
 		for _, ln := range strings.Split(strings.TrimRight(detail, "\n"), "\n") {
-			_, _ = fmt.Fprintf(u.errOut, "    %s\n", u.st.Dim(ln))
+			_, _ = fmt.Fprintf(u.errOut, "            %s %s\n", gutter, u.st.Dim(ln))
 		}
 	}
 	u.mu.Unlock()
@@ -281,24 +308,24 @@ func (u *devTerminalUI) printHelp() {
 	u.stopSpinner()
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	fmt.Fprintf(u.out, "\n  %s\n", s.Bold("Etch Dev Mode Shortcuts"))
+	fmt.Fprintf(u.out, "\n  %s\n", s.Bold("Shortcuts"))
 	rows := [][2]string{
-		{"r", "State-preserving Build-Before-Swap reload"},
-		{"R", "Cold reset (clear session state vault and rebuild clean)"},
+		{"r", "State-preserving rebuild & swap"},
+		{"R", "Cold reset (clear state vault and rebuild)"},
 		{"o", "Cycle GPU overlay (off → damage → clips → rebuilds → layout → hits → all)"},
-		{"f", "Toggle live reload changed-area flash overlay (--live)"},
-		{"d", "Toggle Light / Dark appearance override (env set)"},
-		{"l", "Toggle LTR / RTL layout direction override (env set)"},
-		{"L", "Cycle active locale across catalog languages & pseudo-locales"},
-		{"m", "Cycle motion speed (1.0x → 0.25x → paused → 1.0x)"},
-		{"s", "Single-step paused motion +16.67ms frame"},
-		{"p", "Print live 9-phase probe & memory summary"},
-		{"c", "Clear terminal and reprint status header"},
-		{"h", "Show this shortcut reference"},
-		{"q", "Stop child cleanly and exit dev mode"},
+		{"f", "Toggle changed-area flash overlay (--live)"},
+		{"d", "Toggle light / dark appearance"},
+		{"l", "Toggle LTR / RTL direction"},
+		{"L", "Cycle locale across catalog & pseudo-locales"},
+		{"m", "Cycle motion speed (1.0x → 0.25x → paused)"},
+		{"s", "Single-step paused motion (+16.67ms)"},
+		{"p", "Print probe & memory summary"},
+		{"c", "Clear screen"},
+		{"h", "Show shortcuts"},
+		{"q", "Quit"},
 	}
 	for _, rw := range rows {
-		fmt.Fprintf(u.out, "    %s  %s\n", s.BoldCyan(fmt.Sprintf("%-3s", rw[0])), rw[1])
+		fmt.Fprintf(u.out, "    %s  %s\n", s.Bold(fmt.Sprintf("%-2s", rw[0])), s.Dim(rw[1]))
 	}
 	fmt.Fprintln(u.out)
 }
