@@ -227,6 +227,7 @@ func (h *Host) processStagedFrameOnMain(cc *clientConn, ready proto.FrameReady, 
 		}
 	}
 	h.hasPkt = true
+	h.curPktClientBufAge = h.curPkt.Telemetry.BufferAge
 	h.hasAppFrame.Store(true)
 	h.clientReqFrame.Store(false)
 	h.standbyCreated = false
@@ -459,7 +460,7 @@ func (h *Host) processChildFrameOnMain(cc *clientConn, ready proto.FrameReady, r
 			BufferAge:     0,
 		}, false
 	}
-	nextBufAge := cr.r.BufferAge()
+	nextBufAge := postPresentBufferAge(cr.r)
 
 	return proto.FrameAck{
 		WinID:          ready.WinID,
@@ -548,6 +549,7 @@ func (h *Host) resetAppStateForNewClientOnMain(closeTransient bool) {
 	resetHostResources(h.res, gpu.TextureID(h.overlayTex))
 	h.firstSent = false
 	h.hasPkt = false
+	h.curPktClientBufAge = 0
 	h.curPkt.Reset()
 	h.compositeScene.Reset()
 	h.scrubPkt.Reset()
@@ -712,7 +714,11 @@ func (h *Host) renderSceneOnMain(sc *scene.GPUScene, cullMode uint8) (stats gpu.
 		}
 	}
 
-	if len(renderScene.DirtyRects) > 0 && bufAge > 0 && h.curPkt.Telemetry.BufferAge < bufAge {
+	clientBufAge := h.curPktClientBufAge
+	if clientBufAge == 0 {
+		clientBufAge = h.curPkt.Telemetry.BufferAge
+	}
+	if len(renderScene.DirtyRects) > 0 && bufAge > 0 && clientBufAge < bufAge {
 		// Actual swapchain drawable age exceeds what Process B resolved DirtyRects against;
 		// force a full redraw on this frame without mutating sc.
 		if renderScene == sc {
@@ -734,7 +740,7 @@ func (h *Host) renderSceneOnMain(sc *scene.GPUScene, cullMode uint8) (stats gpu.
 			h.recoverDeviceLostOnMain(pxW, pxH, scale)
 			return stats, renderNS, 0, bufAge, 0, rerr
 		}
-		return stats, renderNS, 0, bufAge, h.renderer.BufferAge(), rerr
+		return stats, renderNS, 0, bufAge, postPresentBufferAge(h.renderer), rerr
 	}
 
 	tPres0 := driver.MonotonicNow()
@@ -780,7 +786,7 @@ func (h *Host) renderSceneOnMain(sc *scene.GPUScene, cullMode uint8) (stats gpu.
 		if fw, ok := h.renderer.(gpu.FrameWaiter); ok {
 			_ = fw.Ready(h.wakeDrawableForPrimary)
 		}
-		return stats, renderNS, presentNS, bufAge, h.renderer.BufferAge(), presErr
+		return stats, renderNS, presentNS, bufAge, postPresentBufferAge(h.renderer), presErr
 	}
 	if presErr == nil {
 		if pendingOvAdvance {
@@ -790,9 +796,19 @@ func (h *Host) renderSceneOnMain(sc *scene.GPUScene, cullMode uint8) (stats gpu.
 		h.commitCompositeRenderOnMain(compCommit)
 		h.lastRenderedPoolEpoch = sc.PoolEpoch
 	}
-	nextBufAge = h.renderer.BufferAge()
+	nextBufAge = postPresentBufferAge(h.renderer)
 	h.syncOverlayAnimTimerOnMain()
 	return stats, renderNS, presentNS, bufAge, nextBufAge, nil
+}
+
+func postPresentBufferAge(r gpu.Renderer) uint32 {
+	if r == nil {
+		return 0
+	}
+	if rep, ok := r.(gpu.PostPresentAgeReporter); ok {
+		return rep.PostPresentBufferAge()
+	}
+	return r.BufferAge()
 }
 
 func swizzleRGBAToBGRA(dst, src []byte, stride, w, h int) []byte {
