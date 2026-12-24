@@ -395,7 +395,7 @@ func newDevToolsTestHarness(t *testing.T) *devtoolsTestHarness {
 func runCLIForTest(addr string, args ...string) (int, string, string) {
 	var out, errBuf bytes.Buffer
 	full := append([]string{"--addr", addr}, args...)
-	code := runWithIO(full, strings.NewReader(""), &out, &errBuf)
+	code := Run(full, nil, &out, &errBuf, nil)
 	return code, out.String(), errBuf.String()
 }
 
@@ -582,7 +582,7 @@ func TestDevToolsCLIJSONAndFormattedOutput(t *testing.T) {
 			t.Fatalf("expected ANSI-colored %q output for %q, got:\n%q", tc.want, tc.cmdLine, colored)
 		}
 		plain := formatCtlResponse(tc.sub, resp.Data, plainSt, opts)
-		if !strings.HasPrefix(plain, "╱╱╱ "+tc.want) || ansiStyle.ReplaceAllString(colored, "") != plain {
+		if !strings.HasPrefix(plain, tc.want) || ansiStyle.ReplaceAllString(colored, "") != plain {
 			t.Fatalf("expected the same layout with or without color for %q:\n%s\n%s", tc.cmdLine, plain, colored)
 		}
 	}
@@ -616,8 +616,8 @@ func TestCtlColorAndRawProtocols(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Root #1") || !strings.HasPrefix(stderr, "Warning:") || strings.Contains(out+stderr, "\x1b[") {
 		t.Fatalf("non-TTY tree: exit=%d stdout=%q stderr=%q", code, out, stderr)
 	}
-	code, out, stderr = runCLIForTest(addr, "--json", "raw", "echo", "--no-color", "--limit", "3")
-	if code != 0 || stderr != "" || out != `{"ok":true,"data":"--no-color --limit 3"}`+"\n" {
+	code, out, stderr = runCLIForTest(addr, "--json", "raw", "echo", "--help", "--no-color", "--limit", "3")
+	if code != 0 || stderr != "" || out != `{"ok":true,"data":"--help --no-color --limit 3"}`+"\n" {
 		t.Fatalf("raw JSON: exit=%d stdout=%q stderr=%q", code, out, stderr)
 	}
 	code, out, stderr = runCLIForTest(addr, "--json", "raw", "fail")
@@ -634,26 +634,8 @@ func TestCtlColorAndRawProtocols(t *testing.T) {
 	}
 }
 
-func TestDevToolsCLIValidationAndHelp(t *testing.T) {
+func TestDevToolsCLIValidation(t *testing.T) {
 	t.Parallel()
-	var out, errBuf bytes.Buffer
-	code := runWithIO([]string{"--help"}, strings.NewReader(""), &out, &errBuf)
-	if code != 0 {
-		t.Fatalf("expected --help exit 0, got %d", code)
-	}
-	help := out.String()
-	for _, cmd := range []string{
-		ctl.CmdCapabilities,
-		ctl.CmdAudit,
-		ctl.CmdInput,
-		ctl.CmdNode,
-		ctl.CmdVault,
-		ctl.CmdMount,
-	} {
-		if !strings.Contains(help, cmd) {
-			t.Fatalf("expected help text to include %q, got:\n%s", cmd, help)
-		}
-	}
 
 	badCases := [][]string{
 		{"capabilities", "extra"},
@@ -674,7 +656,7 @@ func TestDevToolsCLIValidationAndHelp(t *testing.T) {
 	}
 	for _, args := range badCases {
 		var o, e bytes.Buffer
-		c := runWithIO(args, strings.NewReader(""), &o, &e)
+		c := Run(args, nil, &o, &e, nil)
 		if c != 2 {
 			t.Fatalf("expected exit code 2 for %v, got %d (err=%q)", args, c, e.String())
 		}
@@ -827,14 +809,14 @@ func TestCtlV2SessionsDiagAndDidYouMean(t *testing.T) {
 	}
 
 	var out, errBuf bytes.Buffer
-	if code := runWithIO([]string{"sessions"}, strings.NewReader(""), &out, &errBuf); code != 0 || !strings.Contains(out.String(), "./examples/showcase") {
+	if code := Run([]string{"sessions"}, nil, &out, &errBuf, nil); code != 0 || !strings.Contains(out.String(), "./examples/showcase") {
 		t.Fatalf("sessions command failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 
 	// Empty --addr discovers single global session even from different CWD!
 	out.Reset()
 	errBuf.Reset()
-	if code := runWithIO([]string{"--json", ctl.CmdDiag}, strings.NewReader(""), &out, &errBuf); code != 0 {
+	if code := Run([]string{"--json", ctl.CmdDiag}, nil, &out, &errBuf, nil); code != 0 {
 		t.Fatalf("diag --json failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 	var diagResp struct {
@@ -847,7 +829,7 @@ func TestCtlV2SessionsDiagAndDidYouMean(t *testing.T) {
 
 	out.Reset()
 	errBuf.Reset()
-	if code := runWithIO([]string{ctl.CmdDiag}, strings.NewReader(""), &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Layout Audit") || !strings.Contains(out.String(), "Jank Bundle") {
+	if code := Run([]string{ctl.CmdDiag}, nil, &out, &errBuf, nil); code != 0 || !strings.Contains(out.String(), "Layout Audit") || !strings.Contains(out.String(), "Jank Bundle") {
 		t.Fatalf("diag human failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 

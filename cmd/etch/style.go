@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -26,25 +28,26 @@ func warningPrinter(cmd *cobra.Command) func(string) {
 func result(cmd *cobra.Command, title string, details ...string) {
 	w := cmd.OutOrStdout()
 	st := stylerFor(w, cmd)
-	fmt.Fprintln(w, term.Line(term.Columns(w), "  ", "      ", "  ", append([]string{st.Title(title)}, details...)...))
+	fmt.Fprintln(w, term.Line(term.Columns(w), "  ", "    ", "  ", append([]string{st.Title(title)}, details...)...))
 }
 
 func installStyledHelp(root *cobra.Command) {
 	root.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
-		renderHelp(cmd.OutOrStdout(), cmd, true)
+		w := cmd.OutOrStdout()
+		renderHelp(w, stylerFor(w, cmd), cmd, true)
 	})
 	root.SetUsageFunc(func(cmd *cobra.Command) error {
-		renderHelp(cmd.OutOrStderr(), cmd, false)
+		w := cmd.OutOrStderr()
+		renderHelp(w, stylerFor(w, cmd), cmd, false)
 		return nil
 	})
 }
 
 type helpRow struct{ label, desc string }
 
-func renderHelp(w io.Writer, cmd *cobra.Command, fullHelp bool) {
-	st := stylerFor(w, cmd)
+func renderHelp(w io.Writer, st term.Styler, cmd *cobra.Command, fullHelp bool) {
 	cols := term.Columns(w)
-	section := func(title string) { fmt.Fprintf(w, "\n  %s\n", st.Bold(title)) }
+	section := func(title string) { fmt.Fprintf(w, "\n  %s\n", st.Title(title)) }
 	rows := func(title string, entries []helpRow, width int) {
 		if len(entries) == 0 {
 			return
@@ -64,14 +67,14 @@ func renderHelp(w io.Writer, cmd *cobra.Command, fullHelp bool) {
 		}
 	}
 	if fullHelp {
-		title := st.Title(displayCommandPath(cmd))
-		if !cmd.HasParent() && cmd.Version != "" {
-			title += st.Dim(term.TruncateEnd(" v"+cmd.Version, cols-2-term.Width(title)))
+		if _, path, subcommand := strings.Cut(cmd.CommandPath(), " "); subcommand {
+			fmt.Fprintln(w, "  "+st.CommandTitle(path))
+		} else {
+			fmt.Fprintln(w, "  "+st.Brand("v"+cmd.Version, cols-2))
 		}
-		fmt.Fprintln(w, "  "+title)
 		desc := cmd.Long
-		if desc == "" {
-			desc = cmd.Short
+		if desc == "" && cmd.Short != "" {
+			desc = strings.TrimSuffix(cmd.Short, ".") + "."
 		}
 		for line := range strings.Lines(strings.TrimSpace(desc)) {
 			line = strings.TrimSuffix(line, "\n")
@@ -79,27 +82,32 @@ func renderHelp(w io.Writer, cmd *cobra.Command, fullHelp bool) {
 				fmt.Fprintln(w)
 				continue
 			}
-			if term.Width(line)+6 > cols {
-				line = term.Line(cols, "      ", "      ", " ", strings.Fields(line)...)
+			if term.Width(line)+2 > cols {
+				line = term.Line(cols, "  ", "  ", " ", strings.Fields(line)...)
 			} else {
-				line = "      " + line
+				line = "  " + line
 			}
 			fmt.Fprintln(w, st.Dim(line))
 		}
 	}
 
 	section("Usage")
-	usage := displayUseLine(cmd)
+	path := displayCommandPath(cmd)
+	args := strings.TrimPrefix(cmd.UseLine(), cmd.CommandPath())
 	if cmd.HasAvailableSubCommands() {
-		usage = displayCommandPath(cmd) + " <command>"
+		args = " <command>"
 		if cmd.HasAvailableFlags() {
-			usage += " [flags]"
+			args += " [flags]"
 		}
 	}
-	if term.Width(usage)+4 > cols {
-		usage = strings.ReplaceAll(usage, "|", " | ")
+	if term.Width(path)+term.Width(args)+4 > cols {
+		args = strings.ReplaceAll(args, "|", " | ")
 	}
-	fmt.Fprintln(w, term.Line(cols, "    ", "      ", " ", strings.Fields(usage)...))
+	usage := strings.Fields(path)
+	for arg := range strings.FieldsSeq(args) {
+		usage = append(usage, st.Dim(arg))
+	}
+	fmt.Fprintln(w, term.Line(cols, "    ", "    ", " ", usage...))
 	if len(cmd.Aliases) > 0 {
 		section("Aliases")
 		fmt.Fprintln(w, "    "+strings.Join(append([]string{cmd.Name()}, cmd.Aliases...), ", "))
@@ -149,6 +157,15 @@ func renderHelp(w io.Writer, cmd *cobra.Command, fullHelp bool) {
 				label += st.Dim(" <" + ft + ">")
 			}
 			usage := f.Usage
+			switch {
+			case f.Name == "help":
+				usage = "Show help for " + cmd.Name()
+			case f.Name == "version" && !cmd.HasParent():
+				usage = "Print the Etch version"
+			case usage != "":
+				first, size := utf8.DecodeRuneInString(usage)
+				usage = string(unicode.ToUpper(first)) + usage[size:]
+			}
 			if f.DefValue != "" && f.DefValue != "false" && f.DefValue != "[]" && f.DefValue != "default" {
 				usage += " " + st.Dim("(default "+f.DefValue+")")
 			}

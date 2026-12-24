@@ -166,19 +166,15 @@ func parseCtlArgs(args []string) (ctlCLIOpts, []string, error) {
 			return opts, nil, fmt.Errorf("unknown flag %q", a)
 		}
 	}
+	if len(pos) == 0 {
+		return opts, nil, fmt.Errorf("missing ctl command")
+	}
 	return opts, pos, nil
 }
 
-func Run(args []string) int {
-	return runWithIO(args, os.Stdin, os.Stdout, os.Stderr)
-}
-
-// RunIO executes `etch ctl` using caller-provided standard I/O streams.
-func RunIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	return runWithIO(args, stdin, stdout, stderr)
-}
-
-func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+// Run executes a ctl subcommand. Forwarded help requests use the canonical
+// command name after expanding shortcuts such as click and when.
+func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, showHelp func(string, term.Styler)) int {
 	opts, rest, err := parseCtlArgs(args)
 	errSt := term.NewStyler(stderr, opts.noColor || opts.jsonOut)
 	errPrefix := errSt.Failure("Error:")
@@ -191,14 +187,6 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	st := term.NewStyler(stdout, opts.noColor || opts.jsonOut)
-	if opts.help || len(rest) == 0 {
-		printCtlUsage(stdout, st)
-		if opts.help {
-			return 0
-		}
-		return 2
-	}
-
 	sub := strings.ToLower(rest[0])
 	switch sub {
 	case "shot":
@@ -218,6 +206,10 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			rewritten = append(rewritten, rest[1:]...)
 		}
 		rest = rewritten
+	}
+	if opts.help {
+		showHelp(sub, st)
+		return 0
 	}
 	if sub == "sessions" {
 		if len(rest) > 1 {
@@ -384,7 +376,7 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 1
 		}
 		if !opts.jsonOut {
-			fmt.Fprintln(stdout, term.Line(formatOpts.Width, "  ", "      ", "  ", st.Title("Wrote trace"), opts.outPath))
+			fmt.Fprintln(stdout, term.Line(formatOpts.Width, "  ", "    ", "  ", st.Title("Wrote trace"), opts.outPath))
 			return 0
 		}
 	}
@@ -979,7 +971,7 @@ func runCtlSessions(jsonOut bool, st term.Styler, stdout io.Writer) error {
 		return nil
 	}
 	if len(sessions) == 0 {
-		fmt.Fprintln(stdout, st.Title("Sessions"), st.Dim("No active sessions"))
+		fmt.Fprintln(stdout, st.Title("Sessions")+"  "+st.Dim("No active sessions"))
 		return nil
 	}
 	var b strings.Builder
@@ -1112,90 +1104,4 @@ func resolveCtlAddr(flagAddr string) (string, error) {
 		}
 	}
 	return "", nil
-}
-
-func printCtlUsage(w io.Writer, st term.Styler) {
-	fmt.Fprintln(w, st.Title("etch ctl"))
-	fmt.Fprint(w, `Usage: etch ctl [flags] <command> [args...]
-
-Flags:
-  --addr <addr>         Control server address (auto-discovers across CWDs via session registry)
-  --json                Print raw JSON responses instead of colorized human output
-  --no-color            Disable ANSI colors
-  --limit <n>           Max recent rows for frames/jank/scopes/lists (default 20, 0=all)
-  --depth <n>           Max tree depth for 'tree' (0=unlimited, auto-trims >40 nodes)
-  --max-children <n>    Max siblings per node in 'tree' (0=unlimited, auto-trims >40 nodes)
-  --filter <substr>     Filter 'tree' nodes by kind, text, label, role, test_id, callsite, or id
-  -o, --out <file>      Write output file (used by 'screenshot' and 'trace stop')
-  --timeout <dur|ms>    Override command timeout (e.g. 5s, 2000ms)
-  -i, --interactive     Open interactive TUI tree navigator (TTY opt-in)
-  --flat                Force static trimmed output for 'tree'
-
-1. Session & Server:
-  sessions                          List all live Etch dev/app sessions across CWDs
-  ping                              Check control connection
-  status                            Show probe, trigger, capture, and runtime status
-  capabilities                      Show supported DevTools host capabilities & commands
-  commands                          List all supported server commands
-  windows [resize <w> <h> [id]]      List open Etch windows or resize one
-  i18n [locale <tag|reset>]         Inspect i18n locale & catalogs or switch live locale
-  diag                              Aggregate status, env, l1, audits, and recent jank in one shot
-  session <reload-prepare|reload-clear|quit>
-  reload [stateFile]                Shorthand for 'session reload-prepare'
-  quit                              Shorthand for 'session quit'
-
-2. UI Inspection:
-  tree                              Inspect live ui.View node tree & bounds (static by default; -i for TUI)
-  focus                             Inspect active text/keyboard focus & IME state
-  pick <x> <y>                      Hit-pick and highlight UI element at (x, y)
-  highlight <nodeID|off>            Highlight node bounds in live overlay
-  node <get <id>|override [get|set <json>|clear [id]]>
-  pixel <x> <y>                     Inspect L0 primitives, color, and L2 hits at pixel (x, y)
-  callsites [on|off|status]         Toggle opt-in node creation source file:line attribution
-  warnings [clear]                  Inspect deduplicated dev-mode warnings & hints
-  tasks [--limit N|clear]           Inspect active/recent scope-bound ui.Task goroutines & leaks
-
-3. Interactive Input & Trace:
-  input <click|rclick|dblclick|hover|type|key|scroll|drag|log> ...
-  click <x y|--node id|--test-id id|--text str>
-  rclick <target>                   Right-click target coordinate or node
-  dblclick <target>                 Double-click target coordinate or node
-  hover <target>                    Move pointer to target coordinate or node
-  type <text>                       Send text input to focused control
-  key <combo>                       Send key/chord (e.g. Enter, primary+n, cmd+s, ctrl+shift+k)
-  scroll <dx> <dy> [--at x,y|--node id|--test-id id|--text str]
-  drag <x1> <y1> <x2> <y2> [--steps N]
-  trace <start|stop [-o <file>]|status|replay [<file.json>|<json>]>
-
-4. Audits:
-  audit <layout|idle|parity|all>    Run layout, idle, parity, or combined audits
-
-5. Performance & Telemetry:
-  summary [reset]                   Show P50/P95/max phase breakdown
-  frames [sinceSeq]                 Dump recent frame records (--limit N)
-  jank [sinceSeq|bundle [limit]]    Dump jank outliers or correlated jank bundle
-  scopes [sinceSeq]                 Dump scope rebuild attributions (--limit N)
-  spans [sinceSeq]                  Dump probe span stats and records (--limit N)
-  buckets [sinceSec]                Dump per-second aggregated buckets (--limit N)
-  memory [--gc]                     Snapshot atlas/image/GPU/arena/Go heap memory
-  probe <status|mask|overlay|trigger|capture|inputs|reset|release>
-  overlay <off|damage|clips|rebuilds|layout|hits|all>
-  mask <get|set|add|clear> <spec>   Shorthand for 'probe mask'
-  stream [intervalMs] [sinceSeq]    Stream live probe telemetry ticks
-
-6. Capture & Automation:
-  screenshot [-o <png>] [--node <id>] [--pad <dip>] [--crop <x,y,w,h>] [--backend <auto|metal|vulkan|software>] [--inline]
-  chain [--file <spec.json>] [--continue-on-error] [--var k=v] <step>...
-  rule <add|list|get|enable|disable|rm|clear|history|test|wait> ...
-  when <expr> [--post-frames <n>] [--cooldown <dur>] [--once] --do <step> [--wait [dur]]
-
-7. Live Environment & Overrides:
-  env <get|set <k> <v>|set <k=v>|reset>
-  motion <get|pause|resume|scale <f>|step [ms]>
-  token <list|set <k> <v>|apply <json>>
-  vault [list|clear]                List or clear preserved dev StateVault entries
-  mount [get|set <json>]            Inspect or configure DevTools workbench mount placement
-  devparam <list|set ...>           Inspect or update registered DevParams
-  raw <command...>                  Send raw line to control server
-`)
 }

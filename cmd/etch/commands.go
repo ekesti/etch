@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -174,7 +176,7 @@ func newBuildCmd() *cobra.Command {
 			} else {
 				result(cmd, "Built "+term.Count(len(res.Artifacts), "artifact"), dur)
 				for _, target := range res.Artifacts {
-					fmt.Fprintln(cmd.OutOrStdout(), "      "+target)
+					fmt.Fprintln(cmd.OutOrStdout(), "    "+target)
 				}
 			}
 			return nil
@@ -198,7 +200,7 @@ func newBuildCmd() *cobra.Command {
 	f.BoolVar(&opts.NoI18n, "no-i18n", false, "skip automatic i18n catalog compilation")
 	f.BoolVar(&opts.NoShaders, "no-shaders", false, "skip automatic *.etch.wgsl AOT shader compilation")
 	f.BoolVar(&opts.SkipSign, "skip-sign", false, "skip code signing and notarization")
-	f.StringVar(&opts.Sign, "sign", "", `macOS signing identity (default $ETCH_APPLE_SIGN_IDENTITY, macos.signingIdentity, or "-" ad-hoc)`)
+	f.StringVar(&opts.Sign, "sign", "", `signing identity for macOS (default $ETCH_APPLE_SIGN_IDENTITY, macos.signingIdentity, or "-" ad-hoc)`)
 	f.BoolVar(&opts.Notarize, "notarize", false, "notarize macOS .app and .dmg with Apple notary service")
 	f.BoolVar(&opts.SkipNotarize, "skip-notarize", false, "skip notarization even when macos.notarize is set")
 	f.BoolVar(&opts.SkipDMG, "skip-dmg", false, "skip macOS .dmg creation in release mode")
@@ -348,7 +350,7 @@ func newSignCmd() *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVar(&opts.Identity, "identity", "", `signing identity (default $ETCH_APPLE_SIGN_IDENTITY, macos.signingIdentity, or "-" ad-hoc)`)
-	f.StringVar(&opts.Entitlements, "entitlements", "", "macOS entitlements plist path")
+	f.StringVar(&opts.Entitlements, "entitlements", "", "path to the macOS entitlements plist")
 	f.BoolVar(&opts.VerifyOnly, "verify", false, "verify existing signature without re-signing")
 	f.BoolVar(&opts.NoVerify, "no-verify", false, "skip strict verification after signing")
 	f.StringVar(&opts.WindowsCert, "cert", "", "Windows .pfx certificate (default $ETCH_WINDOWS_CERT)")
@@ -386,7 +388,7 @@ func newNotarizeCmd() *cobra.Command {
 	f.StringVar(&opts.AppleID, "apple-id", "", "Apple ID email ($ETCH_APPLE_ID)")
 	f.StringVar(&opts.AppPassword, "app-password", "", "app-specific password ($ETCH_APPLE_APP_PASSWORD)")
 	f.StringVar(&opts.TeamID, "team-id", "", "Apple Developer Team ID ($ETCH_APPLE_TEAM_ID)")
-	f.StringVar(&opts.KeychainProfile, "keychain-profile", "", "notarytool keychain profile ($ETCH_APPLE_KEYCHAIN_PROFILE)")
+	f.StringVar(&opts.KeychainProfile, "keychain-profile", "", "keychain profile for notarytool ($ETCH_APPLE_KEYCHAIN_PROFILE)")
 	f.StringVar(&opts.Keychain, "keychain", "", "keychain path for --keychain-profile")
 	f.BoolVar(&opts.NoStaple, "no-staple", false, "skip xcrun stapler staple after Accepted verdict")
 	return cmd
@@ -423,7 +425,7 @@ func newPackageCmd() *cobra.Command {
 	f.StringVar(&opts.Format, "format", "", "comma-separated formats: dmg, tar.gz, deb, rpm, zip")
 	f.StringVarP(&opts.Out, "out", "o", "", "output directory (default artifact parent)")
 	f.StringVar(&opts.Arch, "arch", runtime.GOARCH, "target architecture label (arm64, amd64, universal)")
-	f.StringVar(&opts.VolumeName, "volume-name", "", "macOS DMG volume name")
+	f.StringVar(&opts.VolumeName, "volume-name", "", "volume name for the macOS DMG")
 	f.StringVar(&opts.Sign, "sign", "", "signing identity for output package")
 	f.BoolVar(&opts.Notarize, "notarize", false, "notarize .app before DMG and resulting .dmg")
 	f.BoolVar(&opts.Checksums, "checksums", false, "write SHA256SUMS manifest")
@@ -562,15 +564,27 @@ func newI18nCmd() *cobra.Command {
 }
 
 func newVersionCmd() *cobra.Command {
-	return &cobra.Command{
+	var jsonOut bool
+	cmd := &cobra.Command{
 		Use:     "version",
 		GroupID: "tools",
-		Short:   "Print Etch version and host platform",
+		Short:   "Print the Etch version and host platform",
 		Args:    cobra.NoArgs,
-		Run: func(cmd *cobra.Command, _ []string) {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			w := cmd.OutOrStdout()
+			if jsonOut {
+				info := struct {
+					Version string `json:"version"`
+					OS      string `json:"os"`
+					Arch    string `json:"arch"`
+				}{version.Resolved(), runtime.GOOS, runtime.GOARCH}
+				return commandError(json.MarshalEncode(jsontext.NewEncoder(w), info))
+			}
 			st := stylerFor(w, cmd)
-			fmt.Fprintln(w, term.Line(term.Columns(w), "  ", "      ", " ", st.Title("etch"), version.String(), st.Dim(runtime.GOOS+"/"+runtime.GOARCH)))
+			_, err := fmt.Fprintln(w, st.Title("etch"), version.String(), st.Dim(runtime.GOOS+"/"+runtime.GOARCH))
+			return commandError(err)
 		},
 	}
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "print version and platform as JSON")
+	return cmd
 }

@@ -758,10 +758,7 @@ func (tb *treeBrowser) render() {
 	var b strings.Builder
 	b.WriteString("\x1b[H\x1b[2J")
 	if tb.height >= 4 {
-		title := s.Title("UI Tree")
-		if term.Width(title) > cols {
-			title = s.Bold(term.TruncateEnd("UI Tree", cols))
-		}
+		title := s.Title(term.TruncateEnd("UI Tree", cols))
 		highlight := "off"
 		if tb.liveHighlight {
 			highlight = "live"

@@ -68,7 +68,7 @@ func TestCtlHumanFormatters(t *testing.T) {
 		t.Fatalf("unexpected color status output: %q", colOut)
 	}
 	plainOut := formatCtlResponse("status", statusRaw, plainSt, ctlFormatOpts{Width: 52})
-	if !strings.HasPrefix(plainOut, "╱╱╱ Probe Status") || !strings.Contains(plainOut, "frames+scopes") || ansiStyle.ReplaceAllString(colOut, "") != plainOut {
+	if !strings.HasPrefix(plainOut, "Probe Status") || !strings.Contains(plainOut, "frames+scopes") || ansiStyle.ReplaceAllString(colOut, "") != plainOut {
 		t.Fatalf("status layout changed with color:\n%s\n%s", colOut, plainOut)
 	}
 	for line := range strings.Lines(plainOut) {
@@ -184,7 +184,7 @@ func TestCtlVisibleColumns(t *testing.T) {
 			data := jsontext.Value(tc.data)
 			plain := formatCtlResponse(tc.command, data, term.Styler{}, ctlFormatOpts{Width: 100})
 			colored := formatCtlResponse(tc.command, data, term.Styler{Enabled: true}, ctlFormatOpts{Width: 100})
-			if !strings.HasPrefix(plain, "╱╱╱ ") || !ansiStyle.MatchString(colored) || ansiStyle.ReplaceAllString(colored, "") != plain {
+			if !ansiStyle.MatchString(colored) || ansiStyle.ReplaceAllString(colored, "") != plain {
 				t.Fatalf("plain and colored layouts differ:\n%s\n%s", plain, colored)
 			}
 			lines := strings.Split(plain, "\n")[1:]
@@ -299,7 +299,7 @@ func TestInteractiveTreeBrowserNavigation(t *testing.T) {
 	<-done
 
 	rendered := out.String()
-	if !strings.Contains(rendered, "╱╱╱ UI Tree") || !strings.Contains(rendered, "Submit Order") {
+	if !strings.Contains(rendered, "UI Tree") || !strings.Contains(rendered, "Submit Order") {
 		t.Fatalf("expected rendered TUI output with header and inspector details, got:\n%s", rendered)
 	}
 	if !refreshed {
@@ -365,7 +365,7 @@ func TestCtlStreamCleanEOFVsCorruptErrorAndDiagL1(t *testing.T) {
 		// Close cleanly right after sending 1 tick -> clean EOF.
 	}()
 	var stdout, stderr bytes.Buffer
-	code := RunIO([]string{"--addr", ln1.Addr().String(), "--json", "stream", "50"}, nil, &stdout, &stderr)
+	code := Run([]string{"--addr", ln1.Addr().String(), "--json", "stream", "50"}, nil, &stdout, &stderr, nil)
 	if code != 0 || stderr.Len() != 0 || stdout.String() != `{"epoch":1,"last_seq":2,"summary":{"TotalFrames":5}}`+"\n" {
 		t.Fatalf("clean stream EOF: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
@@ -408,7 +408,7 @@ func TestCtlStreamCleanEOFVsCorruptErrorAndDiagL1(t *testing.T) {
 	}()
 	stdout.Reset()
 	stderr.Reset()
-	if code := RunIO([]string{"--addr", ln2.Addr().String(), "--json", "stream", "50"}, nil, &stdout, &stderr); code != 1 || stderr.Len() == 0 {
+	if code := Run([]string{"--addr", ln2.Addr().String(), "--json", "stream", "50"}, nil, &stdout, &stderr, nil); code != 1 || stderr.Len() == 0 {
 		t.Fatalf("malformed stream should exit 1 with stderr, got code=%d stderr=%q", code, stderr.String())
 	}
 
@@ -422,7 +422,7 @@ func TestCtlStreamCleanEOFVsCorruptErrorAndDiagL1(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
-	code = runWithIO([]string{"--addr", srv.Addr(), "--json", "diag"}, strings.NewReader(""), &stdout, &stderr)
+	code = Run([]string{"--addr", srv.Addr(), "--json", "diag"}, nil, &stdout, &stderr, nil)
 	if code != 0 {
 		t.Fatalf("diag on live server exited %d: stderr=%q stdout=%q", code, stderr.String(), stdout.String())
 	}
@@ -442,7 +442,7 @@ func TestCtlStreamCleanEOFVsCorruptErrorAndDiagL1(t *testing.T) {
 	defer emptySrv.Close()
 	stdout.Reset()
 	stderr.Reset()
-	code = runWithIO([]string{"--addr", emptySrv.Addr(), "--json", "diag"}, strings.NewReader(""), &stdout, &stderr)
+	code = Run([]string{"--addr", emptySrv.Addr(), "--json", "diag"}, nil, &stdout, &stderr, nil)
 	if code != 1 {
 		t.Fatalf("expected diag exit 1 when all sections fail, got %d (out=%q)", code, stdout.String())
 	}

@@ -59,7 +59,7 @@ Human output uses color on terminals. `--no-color` and `NO_COLOR` take precedenc
 | **Build & Release** | [`notarize`](#etch-notarize) | Submit macOS `.app`/`.dmg`/`.pkg`/`.zip` via `xcrun notarytool` and staple via `xcrun stapler`. |
 | **Build & Release** | [`package`](#etch-package) | Package built bundles/executables into `.dmg`, `.tar.gz`, `.deb`, or `.zip` + optional `SHA256SUMS`. |
 | **Tooling** | [`i18n`](#etch-i18n) | Compile, sync, validate, and extract `locales/*.json` ICU catalogs (`gen`, `sync`, `check`, `extract`). |
-| **Tooling** | [`version`](#etch-version) | Print `etch v<version> (<goos>/<goarch>)`. |
+| **Tooling** | [`version`](#etch-version) | Print `etch v<version> <os>/<arch>` or use `--json` for scripts. |
 | **Tooling** | [`completion`](#etch-completion) | Generate dynamic shell completion scripts (`bash`, `zsh`, `fish`, `powershell`). |
 
 ::callout
@@ -518,7 +518,15 @@ Connects to a running dev/probe session over local Unix socket or loopback TCP J
 
 ## `etch version`
 
-Prints the Etch version and host platform. Use `etch --version` for just `etch v<version>`. Both commands and the `etch dev` header use the Etch module version from Go build information. Pseudo-versions display a short revision after `+`. If the module version is unavailable, Etch uses its built-in version.
+`etch version` prints one line: `etch v<version> <os>/<arch>`. Use `etch --version` for just `etch v<version>`.
+
+For scripts, `etch version --json` prints a single JSON object without terminal styling. The `version` field omits the leading `v`:
+
+```json
+{"version":"1.0.0-alpha.6","os":"linux","arch":"amd64"}
+```
+
+These commands and the `etch dev` header use the Etch module version from Go build information. Pseudo-versions display a short revision after `+`. If the module version is unavailable, Etch uses its built-in version.
 
 ## `etch completion`
 

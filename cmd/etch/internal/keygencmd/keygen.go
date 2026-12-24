@@ -89,15 +89,15 @@ func Generate(opts Options) (Result, error) {
 // WriteSummary writes a human-readable summary and etch.json snippet to w.
 func WriteSummary(w io.Writer, st term.Styler, res Result) {
 	cols := term.Columns(w)
-	fmt.Fprintln(w, term.Line(cols, "  ", "      ", "  ", st.Title("Generated keys"), st.Dim("Key ID: ")+st.Accent(res.KeyID)))
-	fmt.Fprintln(w, term.Line(cols, "      ", "        ", "  ", st.Dim("Private (0600)"), st.Bold(res.PrivateKeyPath)))
-	fmt.Fprintln(w, term.Line(cols, "      ", "        ", "  ", st.Dim("Public  (0644)"), st.Bold(res.PublicKeyPath)))
-	fmt.Fprintf(w, "\n      Add to %s:\n\n", st.Bold("etch.json"))
-	fmt.Fprintf(w, `      "updates": {
-        "publicKey": %q,
-        "feedUrl": "https://updates.example.com/app",
-        "url": "https://dl.example.com/app"
-      }
+	fmt.Fprintln(w, term.Line(cols, "  ", "    ", "  ", st.Title("Generated keys"), st.Dim("Key ID: ")+st.Accent(res.KeyID)))
+	fmt.Fprintln(w, term.Line(cols, "    ", "      ", "  ", st.Dim("Private (0600)"), st.Bold(res.PrivateKeyPath)))
+	fmt.Fprintln(w, term.Line(cols, "    ", "      ", "  ", st.Dim("Public  (0644)"), st.Bold(res.PublicKeyPath)))
+	fmt.Fprintf(w, "\n  Add to %s:\n\n", st.Bold("etch.json"))
+	fmt.Fprintf(w, `    "updates": {
+      "publicKey": %q,
+      "feedUrl": "https://updates.example.com/app",
+      "url": "https://dl.example.com/app"
+    }
 `, res.PublicKey)
 }
 

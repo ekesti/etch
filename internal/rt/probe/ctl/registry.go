@@ -187,7 +187,7 @@ var canonicalCommandCatalog = []CommandSpec{
 	{
 		Name:    "tree",
 		Group:   "ui",
-		Summary: "Inspect live ui.View node tree & bounds",
+		Summary: "Inspect the live UI tree and node bounds",
 		Flags:   []string{"filter", "depth", "max-children", "interactive", "flat"},
 	},
 	{Name: CmdL1, Group: "ui", Summary: "Inspect L1 Surface, ChannelBank, RDG, and probe snapshot"},

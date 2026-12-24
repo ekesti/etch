@@ -66,13 +66,21 @@ func (s Styler) ink(dark, light, text string) string {
 }
 
 func (s Styler) Bold(t string) string    { return s.wrap("1", t) }
+func (s Styler) Title(t string) string   { return s.Bold(t) }
 func (s Styler) Dim(t string) string     { return s.ink("38;2;170;168;161", "38;2;87;84;99", t) }
 func (s Styler) Accent(t string) string  { return s.ink("38;2;240;183;127", "38;2;145;64;0", t) }
 func (s Styler) Success(t string) string { return s.ink("38;2;147;216;179", "38;2;20;102;71", t) }
 func (s Styler) Failure(t string) string { return s.ink("1;38;2;255;144;142", "1;38;2;160;38;57", t) }
 
-func (s Styler) Title(text string) string {
-	return s.wrap("38;2;178;110;87", "╱") + s.wrap("38;2;229;149;104", "╱") + s.Accent("╱") + " " + s.Bold(text)
+// Brand is the version heading shared by root help and dev startup.
+func (s Styler) Brand(version string, width int) string {
+	mark := s.wrap("38;2;178;110;87", "╱") + s.wrap("38;2;229;149;104", "╱") + s.Accent("╱")
+	title := s.Title("etch") + " " + mark
+	return title + s.Dim(TruncateEnd(" "+version, width-Width(title)))
+}
+
+func (s Styler) CommandTitle(path string) string {
+	return s.Dim("etch") + " " + s.Accent("╱") + " " + s.Title(path)
 }
 
 func (s Styler) Timestamp(t time.Time) string {

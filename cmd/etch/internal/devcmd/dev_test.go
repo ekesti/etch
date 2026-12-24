@@ -486,7 +486,13 @@ func TestDevTUIStatusFormatting(t *testing.T) {
 	}
 	s.handleKeyCommand(t.Context(), "c")
 	banner := out.String()
-	for _, want := range []string{"╱╱╱ etch " + version.String(), "./examples/dash", "live in 350ms", "pid 4242", "watching ./", "control public.sock", "r reload", "R cold reset", "c clear", "h help", "q quit", "d theme", "l direction", "L locale", "m motion", "s step frame", "o overlay", "f reload diff", "p probe"} {
+	for _, want := range []string{
+		"\n  etch ╱╱╱ " + version.String(), "./examples/dash", "live in 350ms",
+		"\n  pid 4242", "watching ./", "control public.sock",
+		"\n  r reload", "R cold reset", "c clear", "h help", "q quit",
+		"\n  d theme", "l direction", "L locale", "m motion", "s step frame",
+		"\n  o overlay", "f reload diff", "p probe",
+	} {
 		if !strings.Contains(banner, want) {
 			t.Fatalf("banner missing %q:\n%s", want, banner)
 		}

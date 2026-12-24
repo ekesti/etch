@@ -34,8 +34,8 @@ go tool etch ctl [persistent-flags] <command> [args...]
 | `--timeout <dur\|ms>` | `ctl` persistent | command default | Override dial/command timeout (Go duration like `20s`, or bare integer milliseconds like `5000`). |
 | `--no-color` | root persistent | `false` | Disable ANSI formatting in human output (also honors `NO_COLOR`). |
 | `--limit <n>` | list commands | `20` (`0` = all) | Max rows for `frames`, `jank`, `scopes`, `spans`, `buckets`, `tasks`, `warnings`, `input log`. |
-| `--depth <n>` | `tree` | `-1` (auto) | Max tree depth (`0` = unlimited; auto-trims when `> 40` nodes). |
-| `--max-children <n>` | `tree` | `-1` (auto) | Max sibling children per node (`0` = unlimited). |
+| `--depth <n>` | `tree` | Automatic | Max tree depth. Omit for automatic trimming on trees with more than 40 nodes; `0` means unlimited. |
+| `--max-children <n>` | `tree` | Automatic | Max children per node. Omit for automatic trimming; `0` means unlimited. |
 | `--filter <substr>` | `tree` | `""` | Filter nodes by kind, text, label, role, `test_id`, callsite, or id. |
 | `-i`, `--interactive` | `tree` | `false` | Open interactive TTY tree navigator (highlights live node). |
 | `--flat`, `--no-interactive` | `tree` | `false` | Force static trimmed tree output without indentation. |

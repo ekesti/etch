@@ -116,13 +116,14 @@ func (u *devTerminalUI) writeShortcuts(b *strings.Builder, cols int, live bool) 
 			widths[i] = max(widths[i], 2+len(item.label))
 		}
 	}
-	margin, gap := "      ", "   "
+	const margin = "  "
+	gap := "   "
 	n, content := len(widths), 0
 	for _, w := range widths {
 		content += w
 	}
 	if len(margin)+content+(n-1)*len(gap) > cols {
-		margin, gap = "  ", "  "
+		gap = "  "
 	}
 	if len(margin)+content+(n-1)*len(gap) > cols {
 		n = 3
@@ -167,13 +168,13 @@ func (u *devTerminalUI) printBanner(st devUIStatus, clear bool) {
 		mode += " in " + s.Success(term.Elapsed(st.ReadyDur))
 	}
 	fmt.Fprintln(&b)
-	fmt.Fprintln(&b, term.Line(cols, "  ", "      ", "   ", s.Title("etch")+s.Dim(" "+version.String()), s.Dim(dir)+s.Bold(name), mode))
+	fmt.Fprintln(&b, term.Line(cols, "  ", "  ", "   ", s.Brand(version.String(), cols-2), s.Dim(dir)+s.Bold(name), mode))
 	var details []string
 	if st.PID != 0 {
 		details = append(details, s.Dim(fmt.Sprintf("pid %d", st.PID)))
 	}
 	details = append(details, s.Dim("watching "+st.Watching), s.Dim("control "+st.CtlAddr))
-	fmt.Fprintln(&b, term.Line(cols, "      ", "      ", "   ", details...))
+	fmt.Fprintln(&b, term.Line(cols, "  ", "  ", "   ", details...))
 	fmt.Fprintln(&b)
 	u.writeShortcuts(&b, cols, st.LiveMode)
 	fmt.Fprintln(&b)
@@ -183,7 +184,7 @@ func (u *devTerminalUI) printBanner(st devUIStatus, clear bool) {
 func (u *devTerminalUI) printHelp(st devUIStatus) {
 	var b strings.Builder
 	cols := term.Columns(u.out)
-	row := func(fields ...string) { fmt.Fprintln(&b, term.Line(cols, "      ", "      ", "   ", fields...)) }
+	row := func(fields ...string) { fmt.Fprintln(&b, term.Line(cols, "  ", "  ", "   ", fields...)) }
 	fmt.Fprintln(&b)
 	title := "Dev session"
 	if st.LiveMode {
@@ -193,7 +194,7 @@ func (u *devTerminalUI) printHelp(st devUIStatus) {
 	if st.PID > 0 {
 		status = fmt.Sprintf("pid %d", st.PID)
 	}
-	row(u.st.Bold(title), status, term.Count(st.Reloads, "reload"))
+	row(u.st.Title(title), status, term.Count(st.Reloads, "reload"))
 	row(u.st.Dim("control ") + st.CtlAddr)
 	row(st.Theme, st.Direction, "locale "+st.Locale, "motion "+st.Motion)
 	tools := []string{"overlay " + st.Overlay, "probe " + st.ProbeMask}
@@ -204,7 +205,7 @@ func (u *devTerminalUI) printHelp(st devUIStatus) {
 	for _, group := range shortcuts {
 		fmt.Fprintln(&b)
 		for _, item := range group {
-			fmt.Fprintln(&b, term.Line(cols, "      "+u.st.Accent(item.key)+"  ", "         ", " ", strings.Fields(item.action)...))
+			fmt.Fprintln(&b, term.Line(cols, "    "+u.st.Accent(item.key)+"  ", "       ", " ", strings.Fields(item.action)...))
 		}
 	}
 	fmt.Fprintln(&b)
