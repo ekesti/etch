@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"ekesti.dev/etch/cmd/etch/internal/clierr"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
 )
 
@@ -21,26 +22,31 @@ type exitError struct {
 
 func (e *exitError) Error() string { return e.msg }
 
+func commandError(err error) error {
+	if err == nil {
+		return nil
+	}
+	code := 1
+	if _, ok := err.(clierr.Usage); ok {
+		code = 2
+	}
+	return &exitError{code: code, msg: err.Error()}
+}
+
 func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 	var noColor bool
 
 	root := &cobra.Command{
 		Use:                        "etch",
-		Short:                      "Pure-Go desktop UI, Metal/GPU runtime, and release toolchain",
+		Short:                      "Build, run, and inspect Etch desktop apps.",
 		Version:                    resolvedVersion(),
 		SilenceErrors:              true,
 		SilenceUsage:               true,
 		SuggestionsMinimumDistance: 2,
 		Example: strings.TrimSpace(`
-  # Run app in dev mode with live Build-Before-Swap & i18n watch
   $ etch dev
-
-  # Inspect or switch locale of a running dev app
   $ etch ctl i18n locale zh-Hans
-
-  # Build, sign, and package a macOS bundle from etch.json
   $ etch build --bundle
-  $ etch package --checksums dist/darwin-arm64/MyApp.app
 `),
 	}
 	root.SetOut(stdout)

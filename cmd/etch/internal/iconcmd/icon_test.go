@@ -3,12 +3,16 @@ package iconcmd
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"ekesti.dev/etch/cmd/etch/internal/clierr"
 )
 
 func makeSquarePNG(t *testing.T, size int) []byte {
@@ -115,6 +119,47 @@ func TestValidateRejectsNonSquarePNG(t *testing.T) {
 	_ = png.Encode(&b, img)
 	if err := ValidatePNG(b.Bytes()); err == nil {
 		t.Fatal("expected error for non-square PNG")
+	}
+}
+
+func TestCompileMissingInput(t *testing.T) {
+	t.Chdir(t.TempDir())
+	_, err := Compile(Options{Out: "out"})
+	if _, ok := errors.AsType[clierr.Usage](err); !ok {
+		t.Fatalf("expected usage error for missing input, got %v", err)
+	}
+}
+
+func TestCompileReturnsWrittenPathsAndWarnsAboutSkippedIcon(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("PATH", "") // No xcrun, even on macOS.
+	if err := os.Mkdir("Demo.icon", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("etch.json", []byte(`{"icon":"demo.svg","macos":{"icon":"Demo.icon"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`)
+	if err := os.WriteFile("demo.svg", svg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var warnings []string
+	paths, err := Compile(Options{
+		Out:    "out",
+		Format: "car,png",
+		Warn:   func(msg string) { warnings = append(warnings, msg) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "Demo.icon") {
+		t.Fatalf("expected a warning about Demo.icon, got %q", warnings)
+	}
+	if len(paths) != 1 || paths[0] != filepath.Join("out", "icon.svg") {
+		t.Fatalf("unexpected output paths: %q", paths)
+	}
+	if data, err := os.ReadFile(paths[0]); err != nil || !bytes.Equal(data, svg) {
+		t.Fatalf("compiled SVG = %q, err = %v", data, err)
 	}
 }
 

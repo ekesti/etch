@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -167,7 +166,7 @@ func recentMenuEntries() []host.MenuEntry {
 		Click: func() {
 			go func() {
 				if err := ClearRecentDocuments(); err != nil {
-					log.Printf("etch: recent documents: %v", err)
+					log.Error("could not clear recent documents", "error", err)
 				}
 			}()
 		},

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"ekesti.dev/etch/cmd/etch/internal/term"
+	"ekesti.dev/etch/internal/term"
 )
 
 type ctlRect struct {
@@ -134,7 +134,7 @@ func (m *treeModel) descendantCount(id uint64, include map[uint64]bool) int {
 
 func formatTreeHuman(nodes []ctlTreeNode, st term.Styler, opts ctlFormatOpts) string {
 	if len(nodes) == 0 {
-		return st.Dim("empty view tree")
+		return st.Title("UI Tree") + "  " + st.Dim("No nodes")
 	}
 	m := buildTreeModel(nodes)
 	include, matched := m.filterSets(opts.Filter)
@@ -151,13 +151,14 @@ func formatTreeHuman(nodes []ctlTreeNode, st term.Styler, opts ctlFormatOpts) st
 	}
 
 	var b strings.Builder
-	b.WriteString(st.BoldCyan("UI Tree"))
-	fmt.Fprintf(&b, " %s", st.Dim(fmt.Sprintf("(%d nodes", len(nodes))))
-	if opts.Filter != "" {
-		fmt.Fprintf(&b, " %s", st.Yellow(fmt.Sprintf("· filter %q matched %d", opts.Filter, len(matched))))
+	if opts.Width <= 0 {
+		opts.Width = term.Columns(nil)
 	}
-	b.WriteString(st.Dim(")"))
-	b.WriteByte('\n')
+	header := []string{st.Title("UI Tree"), st.Dim(term.Count(len(nodes), "node"))}
+	if opts.Filter != "" {
+		header = append(header, st.Accent(fmt.Sprintf("filter %q matched %d", opts.Filter, len(matched))))
+	}
+	fmt.Fprintln(&b, term.Line(opts.Width, "", "  ", "  ", header...))
 
 	truncated := false
 	shownRoots := filterIDs(m.roots, include)
@@ -184,9 +185,9 @@ func formatTreeHuman(nodes []ctlTreeNode, st term.Styler, opts ctlFormatOpts) st
 			childPrefix = "  "
 		}
 
-		highlight := matched != nil && matched[id]
-		line := formatTreeNodeLine(n, st, highlight, opts.Width)
-		fmt.Fprintf(&b, "%s%s%s\n", prefix, st.Gray(branch), line)
+		fields := treeNodeFields(n, st, matched[id], opts.Width)
+		indent := strings.Repeat(" ", term.Width(prefix+branch)+2)
+		fmt.Fprintln(&b, term.Line(opts.Width, st.Dim(prefix+branch), indent, " ", fields...))
 
 		kids := filterIDs(m.children[id], include)
 		if len(kids) == 0 {
@@ -195,7 +196,7 @@ func formatTreeHuman(nodes []ctlTreeNode, st term.Styler, opts ctlFormatOpts) st
 		if maxDepth > 0 && depth >= maxDepth {
 			truncated = true
 			desc := m.descendantCount(id, include)
-			fmt.Fprintf(&b, "%s%s\n", childPrefix, st.Dim(fmt.Sprintf("└─ … +%d descendants (--depth 0 for all)", desc)))
+			fmt.Fprintf(&b, "%s%s\n", childPrefix, st.Dim("└─ … +"+term.Count(desc, "descendant")+" (--depth 0 for all)"))
 			return
 		}
 		limitKids := kids
@@ -210,7 +211,11 @@ func formatTreeHuman(nodes []ctlTreeNode, st term.Styler, opts ctlFormatOpts) st
 			walk(cid, childPrefix, last, depth+1, false)
 		}
 		if omitted > 0 {
-			fmt.Fprintf(&b, "%s%s\n", childPrefix, st.Dim(fmt.Sprintf("└─ … +%d more children (--max-children 0 for all)", omitted)))
+			label := "more children"
+			if omitted == 1 {
+				label = "more child"
+			}
+			fmt.Fprintf(&b, "%s%s\n", childPrefix, st.Dim(fmt.Sprintf("└─ … +%d %s (--max-children 0 for all)", omitted, label)))
 		}
 	}
 
@@ -219,7 +224,8 @@ func formatTreeHuman(nodes []ctlTreeNode, st term.Styler, opts ctlFormatOpts) st
 	}
 
 	if truncated || len(nodes) > 25 {
-		fmt.Fprintf(&b, "  %s", st.Dim("tip: use 'etch ctl tree -i' for interactive navigation or '--depth 0 --max-children 0' / '--json'"))
+		b.WriteString(term.Line(opts.Width, "  ", "  ", "  ", st.Dim("Navigate: etch ctl tree -i"),
+			st.Dim("Show all: --depth 0 --max-children 0 or --json")))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -237,7 +243,7 @@ func filterIDs(ids []uint64, include map[uint64]bool) []uint64 {
 	return out
 }
 
-func formatTreeNodeLine(n ctlTreeNode, st term.Styler, matched bool, width int) string {
+func treeNodeFields(n ctlTreeNode, st term.Styler, matched bool, width int) []string {
 	var parts []string
 
 	kind := n.Kind
@@ -245,27 +251,20 @@ func formatTreeNodeLine(n ctlTreeNode, st term.Styler, matched bool, width int) 
 		kind = "node"
 	}
 	if matched {
-		if st.Enabled {
-			kind = st.BadgeYellow(kind)
-		} else {
-			kind = "*" + kind
-		}
+		kind = st.Accent("*" + kind)
 	} else if !n.Visible {
 		kind = st.Dim(kind)
-	} else {
-		kind = st.BoldCyan(kind)
 	}
-	parts = append(parts, kind)
-	parts = append(parts, st.Dim(fmt.Sprintf("#%d", n.ID)))
+	parts = append(parts, kind+st.Dim(fmt.Sprintf(" #%d", n.ID)))
 
 	if n.Role != "" {
-		parts = append(parts, st.Magenta("["+n.Role+"]"))
+		parts = append(parts, st.Dim("["+n.Role+"]"))
 	}
 	if n.TestID != "" {
-		parts = append(parts, st.Yellow("#"+n.TestID))
+		parts = append(parts, "#"+n.TestID)
 	}
 	if n.Label != "" {
-		parts = append(parts, st.Blue("("+term.TruncateEnd(n.Label, 24)+")"))
+		parts = append(parts, "("+term.TruncateEnd(n.Label, 24)+")")
 	}
 
 	textLimit := 42
@@ -273,7 +272,7 @@ func formatTreeNodeLine(n ctlTreeNode, st term.Styler, matched bool, width int) 
 		textLimit = 64
 	}
 	if n.Text != "" {
-		parts = append(parts, st.Green(fmt.Sprintf("%q", term.TruncateEnd(n.Text, textLimit))))
+		parts = append(parts, strconv.Quote(term.TruncateEnd(n.Text, textLimit)))
 	}
 
 	parts = append(parts, st.Dim(fmt.Sprintf("%.0fx%.0f@%.0f,%.0f", n.Bounds.W, n.Bounds.H, n.Bounds.X, n.Bounds.Y)))
@@ -282,24 +281,24 @@ func formatTreeNodeLine(n ctlTreeNode, st term.Styler, matched bool, width int) 
 			math.Abs(n.ScreenBounds.Y-n.Bounds.Y) >= 0.5 ||
 			math.Abs(n.ScreenBounds.W-n.Bounds.W) >= 0.5 ||
 			math.Abs(n.ScreenBounds.H-n.Bounds.H) >= 0.5) {
-		parts = append(parts, st.Cyan(fmt.Sprintf("screen=%.0fx%.0f@%.0f,%.0f", n.ScreenBounds.W, n.ScreenBounds.H, n.ScreenBounds.X, n.ScreenBounds.Y)))
+		parts = append(parts, st.Dim(fmt.Sprintf("screen=%.0fx%.0f@%.0f,%.0f", n.ScreenBounds.W, n.ScreenBounds.H, n.ScreenBounds.X, n.ScreenBounds.Y)))
 	}
 
 	var states []string
 	if n.Focused {
-		states = append(states, st.BoldGreen("focused"))
+		states = append(states, st.Accent("focused"))
 	}
 	if n.Hovered {
-		states = append(states, st.Cyan("hovered"))
+		states = append(states, "hovered")
 	}
 	if n.Pressed {
-		states = append(states, st.BoldRed("pressed"))
+		states = append(states, "pressed")
 	}
 	if !n.Visible {
 		states = append(states, st.Dim("hidden"))
 	}
 	if n.ActiveTasks > 0 {
-		states = append(states, st.BoldCyan(fmt.Sprintf("tasks:%d", n.ActiveTasks)))
+		states = append(states, fmt.Sprintf("tasks:%d", n.ActiveTasks))
 	}
 	if len(states) > 0 {
 		parts = append(parts, strings.Join(states, ","))
@@ -307,12 +306,11 @@ func formatTreeNodeLine(n ctlTreeNode, st term.Styler, matched bool, width int) 
 	if n.Callsite != "" {
 		parts = append(parts, st.Dim("@"+n.Callsite))
 	}
-	return strings.Join(parts, " ")
+	return parts
 }
 
 type visibleTreeRow struct {
 	id       uint64
-	depth    int
 	prefix   string
 	isLast   bool
 	isRoot   bool
@@ -339,6 +337,7 @@ type treeBrowser struct {
 	outMu         sync.Mutex
 	stopping      atomic.Bool
 	statusMsg     string
+	refreshErr    error
 	highlightFn   func(id uint64)
 	refreshFn     func() ([]ctlTreeNode, error)
 	onBeforeClear func()
@@ -531,13 +530,12 @@ func (tb *treeBrowser) rows() []visibleTreeRow {
 	include, matched := tb.model.filterSets(tb.filter)
 	out := make([]visibleTreeRow, 0, len(tb.model.order))
 
-	var walk func(id uint64, prefix string, isLast bool, depth int, isRoot bool)
-	walk = func(id uint64, prefix string, isLast bool, depth int, isRoot bool) {
+	var walk func(id uint64, prefix string, isLast, isRoot bool)
+	walk = func(id uint64, prefix string, isLast, isRoot bool) {
 		kids := filterIDs(tb.model.children[id], include)
 		isExpanded := tb.expanded[id] || tb.filter != ""
 		out = append(out, visibleTreeRow{
 			id:       id,
-			depth:    depth,
 			prefix:   prefix,
 			isLast:   isLast,
 			isRoot:   isRoot,
@@ -557,13 +555,13 @@ func (tb *treeBrowser) rows() []visibleTreeRow {
 			}
 		}
 		for i, cid := range kids {
-			walk(cid, childPrefix, i == len(kids)-1, depth+1, false)
+			walk(cid, childPrefix, i == len(kids)-1, false)
 		}
 	}
 
 	roots := filterIDs(tb.model.roots, include)
 	for i, r := range roots {
-		walk(r, "", i == len(roots)-1, 0, true)
+		walk(r, "", i == len(roots)-1, true)
 	}
 	return out
 }
@@ -593,12 +591,11 @@ func (tb *treeBrowser) clampCursor(rows []visibleTreeRow) {
 }
 
 func (tb *treeBrowser) listHeight() int {
-	// Header (2 lines) + Inspector (4 lines) + Footer (2 lines) = 8 reserved lines.
-	h := tb.height - 8
-	if h < 4 {
-		return 4
+	// Title, status and shortcuts; show the four-line inspector when it fits.
+	if tb.height < 8 {
+		return max(1, tb.height-3)
 	}
-	return h
+	return tb.height - 7
 }
 
 func (tb *treeBrowser) syncHighlight(rows []visibleTreeRow) {
@@ -631,6 +628,8 @@ func (tb *treeBrowser) handleKey(ev term.KeyEvent) (quit bool) {
 
 	rows := tb.rows()
 	tb.clampCursor(rows)
+	tb.statusMsg = ""
+	tb.refreshErr = nil
 
 	if tb.filterMode {
 		switch ev.Kind {
@@ -640,7 +639,6 @@ func (tb *treeBrowser) handleKey(ev term.KeyEvent) (quit bool) {
 			tb.statusMsg = "filter cleared"
 		case term.KeyEnter:
 			tb.filterMode = false
-			tb.statusMsg = ""
 		case term.KeyBackspace:
 			if len(tb.filter) > 0 {
 				runes := []rune(tb.filter)
@@ -720,7 +718,6 @@ func (tb *treeBrowser) handleKey(ev term.KeyEvent) (quit bool) {
 			return tb.handleKey(term.KeyEvent{Kind: term.KeyEnter})
 		case '/':
 			tb.filterMode = true
-			tb.statusMsg = "filter mode: type text, Enter to lock, Esc to clear"
 		case 'H':
 			if tb.highlightFn != nil {
 				tb.liveHighlight = !tb.liveHighlight
@@ -733,10 +730,10 @@ func (tb *treeBrowser) handleKey(ev term.KeyEvent) (quit bool) {
 		case 'r':
 			if tb.refreshFn != nil {
 				if fresh, err := tb.refreshFn(); err != nil {
-					tb.statusMsg = "refresh failed: " + err.Error()
+					tb.refreshErr = err
 				} else {
 					tb.model = buildTreeModel(fresh)
-					tb.statusMsg = fmt.Sprintf("refreshed (%d nodes)", len(fresh))
+					tb.statusMsg = "Refreshed " + term.Count(len(fresh), "node")
 				}
 			}
 		}
@@ -749,118 +746,67 @@ func (tb *treeBrowser) handleKey(ev term.KeyEvent) (quit bool) {
 }
 
 func (tb *treeBrowser) render() {
+	if f, ok := tb.out.(*os.File); ok {
+		tb.width, tb.height = term.Size(int(f.Fd()))
+	}
 	rows := tb.rows()
 	tb.clampCursor(rows)
 
+	// Leave the last cell free: auto-wrap must never scroll the alternate screen.
+	cols := tb.width - 1
 	s := tb.st
 	var b strings.Builder
 	b.WriteString("\x1b[H\x1b[2J")
-
-	// Header
-	hiBadge := s.Dim("highlight:off")
-	if tb.liveHighlight {
-		hiBadge = s.BoldGreen("highlight:live")
+	if tb.height >= 4 {
+		title := s.Title("UI Tree")
+		if term.Width(title) > cols {
+			title = s.Bold(term.TruncateEnd("UI Tree", cols))
+		}
+		highlight := "off"
+		if tb.liveHighlight {
+			highlight = "live"
+		}
+		detail := fmt.Sprintf("  %d/%d visible  highlight:%s", len(rows), len(tb.model.order), highlight)
+		fmt.Fprintln(&b, title+s.Dim(term.TruncateEnd(detail, cols-term.Width(title))))
 	}
-	filterStr := ""
-	if tb.filterMode {
-		filterStr = "  " + s.BadgeYellow("/ "+tb.filter+"_")
-	} else if tb.filter != "" {
-		filterStr = "  " + s.Yellow(fmt.Sprintf("filter:%q", tb.filter))
-	}
-	fmt.Fprintf(&b, "%s  %s  %s%s\n",
-		s.BadgeCyan("ETCH TREE"),
-		s.Dim(fmt.Sprintf("%d/%d visible", len(rows), len(tb.model.order))),
-		hiBadge,
-		filterStr,
-	)
-	b.WriteString(s.Gray(strings.Repeat("─", minInt(tb.width, 100))) + "\n")
-
-	// List viewport
-	viewH := tb.listHeight()
-	if len(rows) == 0 {
-		fmt.Fprintf(&b, "  %s\n", s.Dim("(no matching nodes)"))
-		for i := 1; i < viewH; i++ {
-			b.WriteByte('\n')
-		}
-	} else {
-		end := tb.scroll + viewH
-		if end > len(rows) {
-			end = len(rows)
-		}
-		rendered := 0
-		for i := tb.scroll; i < end; i++ {
-			r := rows[i]
-			n := tb.model.byID[r.id]
-			cursorMark := "  "
-			if i == tb.cursor {
-				cursorMark = s.BoldCyan("▸ ")
-			}
-			marker := "  "
-			if r.hasKids {
-				if r.expanded {
-					marker = s.Gray("▾ ")
-				} else {
-					marker = s.Yellow("▸ ")
-				}
-			}
-			branch := ""
-			if !r.isRoot {
-				if r.isLast {
-					branch = "└─ "
-				} else {
-					branch = "├─ "
-				}
-			}
-			line := formatTreeNodeLine(n, s, r.matched, tb.width)
-			if i == tb.cursor && s.Enabled {
-				line = "\x1b[7m" + line + "\x1b[27m"
-			}
-			fmt.Fprintf(&b, "%s%s%s%s%s\n", cursorMark, s.Gray(r.prefix+branch), marker, line, "")
-			rendered++
-		}
-		for i := rendered; i < viewH; i++ {
+	if tb.height >= 3 {
+		switch {
+		case tb.filterMode:
+			fmt.Fprintln(&b, s.Accent(term.TruncateEnd("/ "+tb.filter+"_", cols)))
+		case tb.refreshErr != nil:
+			prefix := s.Failure(term.TruncateEnd("Error:", cols))
+			fmt.Fprintln(&b, prefix+term.TruncateEnd(" refresh failed: "+tb.refreshErr.Error(), cols-term.Width(prefix)))
+		case tb.statusMsg != "":
+			fmt.Fprintln(&b, s.Dim(term.TruncateEnd(tb.statusMsg, cols)))
+		case tb.filter != "":
+			fmt.Fprintln(&b, s.Accent(term.TruncateEnd("Filter: "+tb.filter, cols)))
+		default:
 			b.WriteByte('\n')
 		}
 	}
 
-	// Inspector pane
-	b.WriteString(s.Gray(strings.Repeat("─", minInt(tb.width, 100))) + "\n")
-	if len(rows) > 0 {
-		sel := tb.model.byID[rows[tb.cursor].id]
-		fmt.Fprintf(&b, "  %s (%.1f, %.1f, %.1fx%.1f)  %s (%.1f, %.1f, %.1fx%.1f)\n",
-			s.Gray("bounds:"), sel.Bounds.X, sel.Bounds.Y, sel.Bounds.W, sel.Bounds.H,
-			s.Gray("visible:"), sel.VisibleRect.X, sel.VisibleRect.Y, sel.VisibleRect.W, sel.VisibleRect.H,
-		)
-		var meta []string
-		if sel.Role != "" {
-			meta = append(meta, "role="+sel.Role)
+	for i := range tb.listHeight() {
+		idx := tb.scroll + i
+		if idx < len(rows) {
+			b.WriteString(tb.renderRow(rows[idx], idx == tb.cursor, cols))
+		} else if len(rows) == 0 && i == 0 {
+			b.WriteString(s.Dim(term.TruncateEnd("  No matching nodes", cols)))
 		}
-		if sel.TestID != "" {
-			meta = append(meta, "test_id="+sel.TestID)
+		if tb.height > 1 {
+			b.WriteByte('\n')
 		}
-		if sel.Label != "" {
-			meta = append(meta, "label="+sel.Label)
-		}
-		if sel.Text != "" {
-			meta = append(meta, fmt.Sprintf("text=%q", term.TruncateEnd(sel.Text, maxInt(30, tb.width-35))))
-		}
-		if len(meta) == 0 {
-			meta = append(meta, s.Dim("no label/text/a11y metadata"))
-		}
-		fmt.Fprintf(&b, "  %s %s\n", s.Gray("meta:"), strings.Join(meta, "  "))
-	} else {
-		b.WriteString("\n\n\n")
 	}
-
-	// Keybind footer
-	msg := tb.statusMsg
-	if msg != "" {
-		msg = "  " + s.Yellow(msg)
+	if tb.height >= 8 {
+		fmt.Fprintln(&b, s.Dim(strings.Repeat("─", cols)))
+		if len(rows) > 0 {
+			tb.writeInspector(&b, tb.model.byID[rows[tb.cursor].id], cols)
+		} else {
+			b.WriteString("\n\n\n")
+		}
 	}
-	fmt.Fprintf(&b, "%s%s",
-		s.Dim("  ↑↓/jk move · ←→/hl fold · Enter toggle · / filter · H highlight · r refresh · q quit"),
-		msg,
-	)
+	if tb.height >= 2 {
+		b.WriteString(tb.shortcuts(cols))
+	}
 
 	tb.outMu.Lock()
 	if !tb.stopping.Load() {
@@ -869,16 +815,93 @@ func (tb *treeBrowser) render() {
 	tb.outMu.Unlock()
 }
 
-func minInt(a, b int) int {
-	if a < b {
-		return a
+func (tb *treeBrowser) renderRow(r visibleTreeRow, selected bool, cols int) string {
+	branch := r.prefix
+	if !r.isRoot {
+		if r.isLast {
+			branch += "└─ "
+		} else {
+			branch += "├─ "
+		}
 	}
-	return b
+	if branch != "" && term.Width(branch)+16 > cols {
+		branch = "… "
+	}
+	marker := "  "
+	if r.hasKids {
+		marker = "▸ "
+		if r.expanded {
+			marker = "▾ "
+		}
+	}
+	cursor := "  "
+	if selected {
+		cursor = "› "
+	}
+	n := tb.model.byID[r.id]
+	fields := treeNodeFields(n, term.Styler{}, r.matched, cols)
+	line := term.TruncateEnd(cursor+branch+marker+strings.Join(fields, " "), cols)
+	switch {
+	case selected:
+		return tb.st.Accent(line)
+	case r.matched:
+		return tb.st.Bold(line)
+	case !n.Visible:
+		return tb.st.Dim(line)
+	default:
+		return line
+	}
 }
 
-func maxInt(a, b int) int {
-	if a > b {
-		return a
+func (tb *treeBrowser) writeInspector(b *strings.Builder, sel ctlTreeNode, cols int) {
+	field := func(name, value string) {
+		label := tb.st.Dim(term.TruncateEnd(term.Pad("  "+name+":", 11), cols))
+		fmt.Fprintln(b, label+term.TruncateEnd(value, cols-term.Width(label)))
 	}
-	return b
+	rect := func(r ctlRect) string {
+		return fmt.Sprintf("%.1f,%.1f %.1fx%.1f", r.X, r.Y, r.W, r.H)
+	}
+	field("bounds", rect(sel.Bounds))
+	field("visible", rect(sel.VisibleRect))
+	var meta []string
+	if sel.Role != "" {
+		meta = append(meta, "role="+sel.Role)
+	}
+	if sel.TestID != "" {
+		meta = append(meta, "test_id="+sel.TestID)
+	}
+	if sel.Label != "" {
+		meta = append(meta, "label="+sel.Label)
+	}
+	if sel.Text != "" {
+		meta = append(meta, "text="+strconv.Quote(term.TruncateEnd(sel.Text, cols)))
+	}
+	if len(meta) == 0 {
+		meta = append(meta, "—")
+	}
+	field("meta", strings.Join(meta, "  "))
+}
+
+func (tb *treeBrowser) shortcuts(cols int) string {
+	hints := []string{"q quit", "/ filter", "↑↓/jk move", "←→/hl fold"}
+	if tb.highlightFn != nil {
+		hints = append(hints, "H highlight")
+	}
+	if tb.refreshFn != nil {
+		hints = append(hints, "r refresh")
+	}
+	hints = append(hints, "Enter toggle")
+	if tb.filterMode {
+		hints = []string{"Esc clear", "Enter apply"}
+	}
+	var parts []string
+	for _, hint := range hints {
+		if term.Width(hint) > cols {
+			continue
+		}
+		key, action, _ := strings.Cut(hint, " ")
+		parts = append(parts, tb.st.Accent(key)+" "+tb.st.Dim(action))
+		cols -= term.Width(hint) + 2
+	}
+	return strings.Join(parts, "  ")
 }

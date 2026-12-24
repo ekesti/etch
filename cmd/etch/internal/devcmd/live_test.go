@@ -460,6 +460,9 @@ func main() {
 	if got := sup.ChildPID(); got != pid1 {
 		t.Fatalf("Tier 0 changed PID: got %d, want %d", got, pid1)
 	}
+	if got := buf.String(); !strings.Contains(got, "Patched 1 value in main.go (") || strings.Contains(got, "[reload]") {
+		t.Fatalf("live patch did not report the file or was labeled as a reload: %s", got)
+	}
 	waitPixel([4]byte{40, 200, 110, 255}, "Tier 0 patched green frame")
 
 	// 3. Edit Window Title literal (outside View build) -> Process B reports stale=true -> promotes to Tier 1!
@@ -474,6 +477,9 @@ func main() {
 	}
 	if pid2 := sup.ChildPID(); pid2 == 0 || pid2 == pid1 {
 		t.Fatalf("expected new PID after Tier 1 promotion: pid1=%d pid2=%d", pid1, pid2)
+	}
+	if got := buf.String(); strings.Count(got, "[reload] main.go (") != 1 {
+		t.Fatalf("expected one reload after patch promotion: %s", got)
 	}
 	if line1 := waitBootLine(1); !strings.Contains(line1, "restored:saved-from-fresh") {
 		t.Fatalf("expected OnReload preserved across Tier 1 promotion, got %q", line1)

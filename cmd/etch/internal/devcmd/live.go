@@ -14,13 +14,12 @@ import (
 	"ekesti.dev/etch/internal/os/bootstrap"
 )
 
-func runLiveDevCmd(ctx context.Context, stop context.CancelFunc, cfg supervisorConfig) int {
+func runLiveDevCmd(ctx context.Context, stop context.CancelFunc, cfg supervisorConfig) error {
 	runtime.LockOSThread()
 
 	shmDir, err := os.MkdirTemp("", "etch-live-*")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "etch dev --live: mkdirtemp: %v\n", err)
-		return 1
+		return fmt.Errorf("create live session directory: %w", err)
 	}
 	defer os.RemoveAll(shmDir)
 
@@ -68,13 +67,12 @@ func runLiveDevCmd(ctx context.Context, stop context.CancelFunc, cfg supervisorC
 		},
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "etch dev --live: init host: %v\n", err)
-		return 1
+		return fmt.Errorf("start live host: %w", err)
 	}
 
-	resolvedCtlAddr := liveHost.CtlAddr()
-	if resolvedCtlAddr != "" {
-		cfg.PublicCtlAddr = resolvedCtlAddr
+	cfg.PublicCtlAddr = liveHost.CtlAddr()
+	if cfg.PublicCtlAddr == "" {
+		cfg.PublicCtlAddr = publicCtlAddr
 	}
 	cfg.CtlAddr = childCtlAddr
 	cfg.LiveHostAddr = liveHost.Addr()
@@ -106,8 +104,7 @@ func runLiveDevCmd(ctx context.Context, stop context.CancelFunc, cfg supervisorC
 	sup, err := newDevSupervisor(cfg)
 	if err != nil {
 		liveHost.Quit()
-		fmt.Fprintf(os.Stderr, "etch dev --live: %v\n", err)
-		return 1
+		return err
 	}
 
 	supErrCh := make(chan error, 1)
@@ -122,14 +119,9 @@ func runLiveDevCmd(ctx context.Context, stop context.CancelFunc, cfg supervisorC
 	supErr := <-supErrCh
 
 	if hostErr != nil && !errors.Is(hostErr, context.Canceled) {
-		fmt.Fprintf(os.Stderr, "etch dev --live: host error: %v\n", hostErr)
-		return 1
+		return fmt.Errorf("live host: %w", hostErr)
 	}
-	if supErr != nil && !errors.Is(supErr, context.Canceled) {
-		fmt.Fprintf(os.Stderr, "etch dev --live: %v\n", supErr)
-		return 1
-	}
-	return 0
+	return supErr
 }
 
 func defaultLiveHostAddr() string {

@@ -10,13 +10,15 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"log"
 	"time"
 	"unsafe"
 
+	"ekesti.dev/etch/internal/logging"
 	"ekesti.dev/etch/internal/os/accel"
 	"ekesti.dev/etch/internal/os/driver"
 )
+
+var trayLog = logging.New("Tray")
 
 // notifyIconData is NOTIFYICONDATAW.
 type notifyIconData struct {
@@ -153,7 +155,7 @@ func (t *tray) add() {
 	}
 	t.added = r != 0
 	if !t.added && !t.refused {
-		log.Printf("etch: the notification area did not take the tray icon %q: %v", t.tip, err)
+		trayLog.Warn("the notification area did not take the tray icon", "tray_id", t.id, "error", err)
 	}
 	t.refused = !t.added
 }

@@ -5,11 +5,14 @@ package text
 import (
 	"fmt"
 	"hash/maphash"
-	"log"
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"ekesti.dev/etch/internal/gfx/textbridge"
 )
+
+var log = textbridge.NewLogger("DirectWrite")
 
 // DirectWrite lays out paragraphs with IDWriteTextLayout, which finds the
 // fonts, falls back to others for what a font lacks, shapes, and breaks
@@ -29,7 +32,7 @@ import (
 func newEngine() engine {
 	e, err := newDWrite()
 	if err != nil {
-		log.Printf("etch: %v: text will not show", err)
+		log.Error("text will not be displayed", "error", err)
 		return &stubEngine{}
 	}
 	return e

@@ -5,16 +5,19 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"ekesti.dev/etch/cmd/etch/internal/appconfig"
+	"ekesti.dev/etch/cmd/etch/internal/clierr"
 )
 
 func TestDSStoreEncoding(t *testing.T) {
@@ -166,16 +169,34 @@ func TestBuildDebEmitsParentDirectoryHeaders(t *testing.T) {
 	}
 }
 
-func TestBuildZipAndChecksums(t *testing.T) {
+func TestPackageUnsupportedFormat(t *testing.T) {
+	t.Parallel()
+	_, err := Package(Options{Artifact: filepath.Join(t.TempDir(), "app.exe"), Format: "rar"})
+	if _, ok := errors.AsType[clierr.Usage](err); !ok {
+		t.Fatalf("expected usage error for unsupported format, got %v", err)
+	}
+}
+
+func TestPackageZipAndChecksums(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	srcFile := filepath.Join(dir, "hello.txt")
-	_ = os.WriteFile(srcFile, []byte("hello world"), 0o644)
-	zipPath := filepath.Join(dir, "out.zip")
-	if err := BuildZip(srcFile, zipPath); err != nil {
-		t.Fatalf("BuildZip: %v", err)
+	if err := os.WriteFile(srcFile, []byte("hello world"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	zr, err := zip.OpenReader(zipPath)
+	cfgPath := filepath.Join(dir, "etch.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"name":"Demo","version":"v1.2.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := Package(Options{Artifact: srcFile, Arch: "arm64", ConfigPath: cfgPath, Checksums: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{filepath.Join(dir, "demo-1.2.0-arm64.zip"), filepath.Join(dir, "SHA256SUMS")}
+	if !slices.Equal(paths, want) {
+		t.Fatalf("Package paths = %q, want %q", paths, want)
+	}
+	zr, err := zip.OpenReader(paths[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,12 +205,11 @@ func TestBuildZipAndChecksums(t *testing.T) {
 		t.Fatalf("unexpected zip entries: %+v", zr.File)
 	}
 
-	sumFile, err := WriteChecksums(dir, []string{zipPath})
+	sumBytes, err := os.ReadFile(paths[1])
 	if err != nil {
 		t.Fatal(err)
 	}
-	sumBytes, _ := os.ReadFile(sumFile)
-	if !strings.Contains(string(sumBytes), "  out.zip\n") {
+	if !strings.Contains(string(sumBytes), "  demo-1.2.0-arm64.zip\n") {
 		t.Fatalf("unexpected SHA256SUMS:\n%s", string(sumBytes))
 	}
 	if got := SanitizeReleaseFilename("foo~bar+1.deb"); got != "foo.bar.1.deb" {

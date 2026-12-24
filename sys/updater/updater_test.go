@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"ekesti.dev/etch/internal/logging"
 	"ekesti.dev/etch/internal/update"
 )
 
@@ -938,6 +940,47 @@ func (s *customTestSource) Open(ctx context.Context, u string, offset int64) (io
 		return nil, false, err
 	}
 	return resp.Body, resp.StatusCode == http.StatusPartialContent, nil
+}
+
+func TestUpdateWarningsOmitCredentials(t *testing.T) {
+	var out bytes.Buffer
+	logging.SetLogger(slog.New(slog.NewTextHandler(&out, nil)))
+	t.Cleanup(func() { logging.SetLogger(nil) })
+	oldWait := mirrorRetryWait
+	mirrorRetryWait = nil
+	t.Cleanup(func() { mirrorRetryWait = oldWait })
+
+	srv, key, priv, m, _ := updateServer(t, "1.2.0", "v2", "1.1.9", 5)
+	// The custom source returns the full URL in its error for non-service URLs.
+	m.Deltas[0].URL = "https://example.com/delta?token=private-download"
+	m.Artifact.URL = "service:app.tar.zst"
+	raw, err := update.SignManifest([]ed25519.PrivateKey{priv}, &m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, _ := installedApp(t)
+	c := New(Options{
+		Source:         &customTestSource{srv: srv, raw: raw},
+		PublicKeys:     key,
+		Target:         testTarget(),
+		CurrentVersion: "1.1.9",
+		CacheDir:       t.TempDir(),
+		InstallTarget:  target,
+	})
+	state := `{"entries":{"feed:https://example.com?token=private-feed":{"maxSequence":"invalid"}}}`
+	if err := os.WriteFile(c.statePath(), []byte(state), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	up, err := c.Check(t.Context(), CheckOptions{})
+	if err != nil || up == nil {
+		t.Fatalf("Check: %v, %v", up, err)
+	}
+	if err := up.Install(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if s := out.String(); strings.Contains(s, "private-") || !strings.Contains(s, "byte_offset=") || !strings.Contains(s, "from=1.1.9") {
+		t.Errorf("expected state and delta warnings without credentials, got %q", s)
+	}
 }
 
 func TestCustomSourceAndManualUpdateRequired(t *testing.T) {

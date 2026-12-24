@@ -4,7 +4,6 @@ package windows
 
 import (
 	"cmp"
-	"log"
 	"math"
 	"strings"
 	"unsafe"
@@ -121,7 +120,7 @@ func newCaptionBar(w *window) *captionBar {
 		c.buttons = createWindow(wsExLayered, captionClass, "", wsChild|wsClipSiblings, 0, 0, 0, 0, w.hwnd)
 	}
 	if c.buttons == 0 {
-		log.Print("etch: cannot create the window controls of a window with a hidden title bar")
+		log.Error("could not create window controls with the title bar hidden")
 		return nil
 	}
 	w.b.captions[c.buttons] = c

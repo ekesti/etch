@@ -4,7 +4,6 @@ package windows
 
 import (
 	"errors"
-	"log"
 	"math"
 	"slices"
 	"unsafe"
@@ -525,14 +524,16 @@ func (s *surface) SyncOverlays(layers []driver.OverlayLayer) bool {
 	}
 
 	if hr := comCall(dev.dcomp, dcompDevCommit); failed(hr) {
-		log.Printf("etch: DirectComposition overlay commit failed: %v", hresultError("IDCompositionDevice::Commit", hr))
+		err := hresultError("IDCompositionDevice::Commit", hr)
 		comCall(o.root, dcompVisualRemoveAll)
 		retireDiscarded(true)
 		o.items = o.items[:0]
 		o.lastScale = 0
 		o.syncGeometry(s.hwnd, false)
 		if dev.lost() {
-			s.w.b.loseComposition(hresultError("IDCompositionDevice::Commit", hr))
+			s.w.b.loseComposition(err)
+		} else {
+			log.Error("DirectComposition overlay commit failed", "error", err)
 		}
 		return false
 	}

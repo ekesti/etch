@@ -6,7 +6,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -34,47 +33,6 @@ type notaryResult struct {
 	Status  string `json:"status"`
 	Message string `json:"message"`
 }
-
-// RunNotarize executes `etch notarize`.
-func RunNotarize(args []string) int {
-	fs := flag.NewFlagSet("notarize", flag.ContinueOnError)
-	key := fs.String("key", "", "App Store Connect API key path, PEM, or base64 (default $ETCH_APPLE_API_KEY)")
-	keyID := fs.String("key-id", "", "App Store Connect API key ID (default $ETCH_APPLE_API_KEY_ID)")
-	issuer := fs.String("issuer", "", "App Store Connect issuer UUID (default $ETCH_APPLE_API_ISSUER)")
-	appleID := fs.String("apple-id", "", "Apple ID email (default $ETCH_APPLE_ID)")
-	appPass := fs.String("app-password", "", "app-specific password (default $ETCH_APPLE_APP_PASSWORD)")
-	teamID := fs.String("team-id", "", "Apple Developer Team ID (default $ETCH_APPLE_TEAM_ID)")
-	profile := fs.String("keychain-profile", "", "notarytool keychain profile (default $ETCH_APPLE_KEYCHAIN_PROFILE)")
-	keychain := fs.String("keychain", "", "keychain path for --keychain-profile (default $ETCH_APPLE_KEYCHAIN)")
-	noStaple := fs.Bool("no-staple", false, "skip xcrun stapler staple after Accepted verdict")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	if fs.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "etch notarize: missing artifact path (usage: etch notarize [flags] <.app|.dmg|.pkg|.zip>)")
-		return 2
-	}
-	opts := NotarizeOptions{
-		Artifact:        fsFlagArg(fs, 0),
-		Key:             *key,
-		KeyID:           *keyID,
-		Issuer:          *issuer,
-		AppleID:         *appleID,
-		AppPassword:     *appPass,
-		TeamID:          *teamID,
-		KeychainProfile: *profile,
-		Keychain:        *keychain,
-		NoStaple:        *noStaple,
-	}
-	if err := Notarize(opts); err != nil {
-		fmt.Fprintf(os.Stderr, "etch notarize: %v\n", err)
-		return 1
-	}
-	fmt.Printf("notarized %s\n", opts.Artifact)
-	return 0
-}
-
-func fsFlagArg(fs *flag.FlagSet, i int) string { return fs.Arg(i) }
 
 // Notarize submits a macOS artifact (.app, .dmg, .pkg, or .zip) to Apple's
 // notary service, fetches diagnostic logs on rejection, and staples the ticket.

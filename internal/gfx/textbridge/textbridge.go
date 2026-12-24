@@ -4,11 +4,18 @@
 package textbridge
 
 import (
+	"log/slog"
 	"sync"
 
 	"ekesti.dev/etch/internal/gfx/atlas"
 	"ekesti.dev/etch/internal/gfx/scene"
+	"ekesti.dev/etch/internal/logging"
 )
+
+// NewLogger binds the native backend without exposing a shared logger.
+func NewLogger(backend string) *slog.Logger {
+	return logging.New("Text").With("backend", backend)
+}
 
 // GlyphRaster holds atlas placement metrics for one rasterized glyph.
 type GlyphRaster struct {

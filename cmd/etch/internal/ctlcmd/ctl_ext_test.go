@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"ekesti.dev/etch/cmd/etch/internal/term"
 	"ekesti.dev/etch/internal/rt/probe"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
+	"ekesti.dev/etch/internal/term"
 )
 
 func TestParseCLIChainStepAndRuleBuild(t *testing.T) {

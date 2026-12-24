@@ -168,7 +168,7 @@ func buildReleaseTarget(
 		if err != nil {
 			return nil, err
 		}
-		if err := signReleaseDarwinApp(cfg, builtApp, signID, opts.SkipSign, opts.ConfigPath); err != nil {
+		if err := signReleaseDarwinApp(opts, cfg, builtApp, signID); err != nil {
 			return nil, err
 		}
 		artifacts = append(artifacts, builtApp)
@@ -190,7 +190,7 @@ func buildReleaseTarget(
 				}
 			}
 		case runtime.GOOS != "darwin":
-			fmt.Fprintf(os.Stderr, "etch build: warning: skipping .dmg for %s: disk images require macOS\n", target)
+			opts.Warn(fmt.Sprintf("skipping .dmg for %s: disk images require macOS", target))
 		default:
 			dmgName := fmt.Sprintf("%s-%s-%s.dmg", cfg.Slug, cfg.Version, goarch)
 			if goarch == "universal" {
@@ -207,6 +207,7 @@ func buildReleaseTarget(
 				SignIdentity: dmgSignID,
 				Notarize:     wantNotarize,
 				NotaryOpts:   notaryOpts,
+				Warn:         opts.Warn,
 			})
 			if err != nil {
 				return nil, err
@@ -242,7 +243,7 @@ func buildReleaseTarget(
 			return nil, err
 		}
 		if !opts.SkipSign && runtime.GOOS == "windows" && strings.TrimSpace(os.Getenv("ETCH_WINDOWS_CERT")) != "" {
-			if err := signcmd.Sign(signcmd.Options{Artifact: exePath, ConfigPath: opts.ConfigPath}); err != nil {
+			if err := signcmd.Sign(signcmd.Options{Artifact: exePath, ConfigPath: opts.ConfigPath, Warn: opts.Warn}); err != nil {
 				return nil, err
 			}
 		}
@@ -260,10 +261,10 @@ func buildReleaseTarget(
 				return nil, err
 			}
 			if setupPath == "" {
-				fmt.Fprintf(os.Stderr, "etch build: warning: skipping Windows installer for %s: makensis not found (install NSIS or pass --skip-installer)\n", target)
+				opts.Warn(fmt.Sprintf("skipping Windows installer for %s: makensis not found (install NSIS or pass --skip-installer)", target))
 			} else {
 				if !opts.SkipSign && runtime.GOOS == "windows" && strings.TrimSpace(os.Getenv("ETCH_WINDOWS_CERT")) != "" {
-					if err := signcmd.Sign(signcmd.Options{Artifact: setupPath, ConfigPath: opts.ConfigPath}); err != nil {
+					if err := signcmd.Sign(signcmd.Options{Artifact: setupPath, ConfigPath: opts.ConfigPath, Warn: opts.Warn}); err != nil {
 						return nil, err
 					}
 				}
@@ -345,7 +346,7 @@ func buildReleaseTarget(
 		artifacts = append(artifacts, shPath)
 
 	default:
-		return nil, fmt.Errorf("etch build --release: unsupported target OS %q (supported: darwin, windows, linux)", goos)
+		return nil, fmt.Errorf("--release: unsupported target OS %q (supported: darwin, windows, linux)", goos)
 	}
 
 	finalDir := filepath.Join(outRoot, target)
@@ -383,8 +384,8 @@ func composeLDFlags(opts Options, cfg *appconfig.Config, target string) (string,
 	return strings.Join(parts, " "), nil
 }
 
-func signReleaseDarwinApp(cfg *appconfig.Config, appPath, signID string, skipSign bool, configPath string) error {
-	if skipSign {
+func signReleaseDarwinApp(opts Options, cfg *appconfig.Config, appPath, signID string) error {
+	if opts.SkipSign {
 		return nil
 	}
 	if cmdTmpl := strings.TrimSpace(cfg.MacOS.SignCommand); cmdTmpl != "" {
@@ -402,7 +403,8 @@ func signReleaseDarwinApp(cfg *appconfig.Config, appPath, signID string, skipSig
 	return signcmd.Sign(signcmd.Options{
 		Artifact:   appPath,
 		Identity:   signID,
-		ConfigPath: configPath,
+		ConfigPath: opts.ConfigPath,
+		Warn:       opts.Warn,
 	})
 }
 

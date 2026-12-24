@@ -5,7 +5,6 @@ package text
 import (
 	"fmt"
 	"hash/maphash"
-	"log"
 	"runtime"
 	"strings"
 	"sync"
@@ -15,7 +14,11 @@ import (
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 	"github.com/go-text/typesetting/segmenter"
+
+	"ekesti.dev/etch/internal/gfx/textbridge"
 )
+
+var log = textbridge.NewLogger("Core Text")
 
 // Core Text lays out paragraphs: a typesetter finds the fonts, falls back
 // to others for what a font lacks, shapes, and suggests line breaks, and
@@ -26,7 +29,7 @@ import (
 func newEngine() engine {
 	e, err := newCoreText()
 	if err != nil {
-		log.Printf("etch: %v: text will not show", err)
+		log.Error("text will not be displayed", "error", err)
 		return &stubEngine{}
 	}
 	return e

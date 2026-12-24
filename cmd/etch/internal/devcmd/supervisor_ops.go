@@ -19,10 +19,10 @@ import (
 	"ekesti.dev/etch/cmd/etch/internal/buildcmd"
 	"ekesti.dev/etch/cmd/etch/internal/ctlcmd"
 	"ekesti.dev/etch/cmd/etch/internal/i18ncmd"
-	"ekesti.dev/etch/cmd/etch/internal/term"
 	"ekesti.dev/etch/cmd/etch/internal/tier0"
 	"ekesti.dev/etch/internal/devparam"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
+	"ekesti.dev/etch/internal/term"
 )
 
 func (s *devSupervisor) cancelInFlightBuild() {
@@ -213,7 +213,6 @@ func (s *devSupervisor) launchAsyncBuild(ctx context.Context, req buildRequest) 
 		prevCancel()
 	}
 
-	s.ui.startSpinner(req.reason)
 	if s.cfg.OnBuilding != nil {
 		s.cfg.OnBuilding(req.reason)
 	}
@@ -277,7 +276,6 @@ func (s *devSupervisor) handleBuildResult(ctx context.Context, res buildResult) 
 }
 
 func (s *devSupervisor) rebuildAndSwap(ctx context.Context, reason string, coldReset bool) {
-	s.ui.startSpinner(reason)
 	if s.cfg.OnBuilding != nil {
 		s.cfg.OnBuilding(reason)
 	}
@@ -293,23 +291,29 @@ func (s *devSupervisor) rebuildAndSwap(ctx context.Context, reason string, coldR
 	})
 }
 
+func (s *devSupervisor) buildFailed(title, detail string) {
+	s.buildErr = true
+	s.ui.logError(title, detail, s.ChildPID())
+	if s.cfg.OnBuildError != nil {
+		s.cfg.OnBuildError(title, detail)
+	}
+	if s.cfg.OnBuildFailed != nil {
+		s.cfg.OnBuildFailed(detail)
+	}
+}
+
 func (s *devSupervisor) finishRebuildAndSwap(ctx context.Context, res buildResult) {
 	if res.err != nil {
 		if res.outPath != "" {
 			_ = os.Remove(res.outPath)
 		}
 		if ctx.Err() != nil {
-			s.ui.stopSpinner()
 			return
 		}
-		s.buildErr = true
-		s.ui.logError(fmt.Sprintf("compile failed in %s (keeping pid %d alive)", term.FormatDuration(res.buildDur), s.ChildPID()), res.errOut)
-		if s.cfg.OnBuildError != nil {
-			s.cfg.OnBuildError("Compile Error", res.errOut)
+		if res.errOut == "" {
+			res.errOut = res.err.Error()
 		}
-		if s.cfg.OnBuildFailed != nil {
-			s.cfg.OnBuildFailed(res.errOut)
-		}
+		s.buildFailed("Build failed", res.errOut)
 		return
 	}
 	s.buildErr = false
@@ -325,19 +329,13 @@ func (s *devSupervisor) finishRebuildAndSwap(ctx context.Context, res buildResul
 	s.stopChildWithMode(true)
 	if err := os.Rename(res.outPath, s.activeBin); err != nil {
 		_ = os.Remove(res.outPath)
-		s.ui.logError("binary swap failed", err.Error())
-		if s.cfg.OnBuildError != nil {
-			s.cfg.OnBuildError("Swap Failed", err.Error())
-		}
+		s.buildFailed("Binary swap failed", err.Error())
 		return
 	}
 
 	pid, err := s.startChild(stateFile)
 	if err != nil {
-		s.ui.logError("launch failed", err.Error())
-		if s.cfg.OnBuildError != nil {
-			s.cfg.OnBuildError("Launch Failed", err.Error())
-		}
+		s.buildFailed("Launch failed", err.Error())
 		return
 	}
 	s.reloads++
@@ -347,10 +345,7 @@ func (s *devSupervisor) finishRebuildAndSwap(ctx context.Context, res buildResul
 	if s.cfg.OnSynced != nil {
 		s.cfg.OnSynced(res.buildDur + swapDur)
 	}
-	s.ui.logSuccess(fmt.Sprintf("rebuilt in %s · swapped in %s %s",
-		s.ui.st.BoldGreen(term.FormatDuration(res.buildDur)),
-		s.ui.st.Cyan(term.FormatDuration(swapDur)),
-		s.ui.st.Dim(fmt.Sprintf("(pid %d · #%d)", pid, s.reloads))))
+	s.ui.reloaded(res.reason, pid, res.buildDur, swapDur, s.cfg.Verbose)
 	if s.cfg.OnSwap != nil {
 		s.cfg.OnSwap(pid, res.buildDur, swapDur)
 	}
@@ -475,8 +470,8 @@ func (s *devSupervisor) replayTraceAsync() {
 			case <-time.After(50 * time.Millisecond):
 			}
 		}
-		if lastErr != "" && s.cfg.Stderr != nil {
-			fmt.Fprintf(s.cfg.Stderr, "etch dev: warning: --replay trace failed: %s\n", lastErr)
+		if lastErr != "" {
+			s.ui.logWarn("Trace replay failed: " + lastErr)
 		}
 	}(s.cfg.CtlAddr, s.replayJSON, stopCh)
 }
@@ -533,7 +528,7 @@ func (s *devSupervisor) startHotPatch() func(ok bool, dur time.Duration) {
 	}
 }
 
-func (s *devSupervisor) applyTier0Patches(patches []devparam.Patch) (bool, string) {
+func (s *devSupervisor) applyTier0Patches(patches []devparam.Patch, files string) (bool, string) {
 	payload, err := json.Marshal(patches)
 	if err != nil {
 		return false, err.Error()
@@ -552,13 +547,7 @@ func (s *devSupervisor) applyTier0Patches(patches []devparam.Patch) (bool, strin
 
 	resp, err := cl.Command("devparam patch " + string(payload))
 	if err != nil || !resp.OK {
-		msg := ""
-		if err != nil {
-			msg = err.Error()
-		} else {
-			msg = resp.Error
-		}
-		return false, msg
+		return false, ctlError(resp, err)
 	}
 	var out struct {
 		Applied int    `json:"applied"`
@@ -576,12 +565,10 @@ func (s *devSupervisor) applyTier0Patches(patches []devparam.Patch) (bool, strin
 	}
 	dur = time.Since(start)
 	applied = true
-	s.reloads++
+	s.ui.patched(out.Applied, files, dur)
 	if s.cfg.OnTier0Patch != nil {
 		s.cfg.OnTier0Patch(out.Applied, dur)
 	}
-	s.ui.logAction("tier 0", fmt.Sprintf("hot-patched %d literal(s) in %s %s",
-		out.Applied, s.ui.st.BoldCyan(term.FormatDuration(dur)), s.ui.st.Dim("(0 rebuilds)")))
 	return true, ""
 }
 
@@ -624,17 +611,19 @@ func (s *devSupervisor) applyTokenFiles(paths []string) {
 
 	resp, err := cl.Command("token apply " + string(payload))
 	if err != nil || !resp.OK {
-		msg := ""
-		if !resp.OK {
-			msg = resp.Error
-		}
-		s.ui.logError("token apply failed", fmt.Sprintf("%v %s", err, msg))
+		s.ui.logError("Token patch failed", ctlError(resp, err), 0)
 		return
 	}
 	dur = time.Since(start)
 	applied = true
-	s.ui.logAction("tokens", fmt.Sprintf("hot-patched %d key(s) in %s %s",
-		len(merged), s.ui.st.BoldCyan(term.FormatDuration(dur)), s.ui.st.Dim("(0 rebuilds)")))
+	s.ui.patched(len(merged), shortFileList(s.cfg.WorkDir, paths), dur)
+}
+
+func ctlError(resp ctl.Response, err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	return resp.Error
 }
 
 func (s *devSupervisor) ctlSimple(cmdLine string) (ctl.Response, error) {
@@ -649,98 +638,83 @@ func (s *devSupervisor) ctlSimple(cmdLine string) (ctl.Response, error) {
 	return cl.Command(cmdLine)
 }
 
-func (s *devSupervisor) cycleOverlay() {
-	s.overlayIx = (s.overlayIx + 1) % len(overlayCycleOrder)
-	next := overlayCycleOrder[s.overlayIx]
-	resp, err := s.ctlSimple("probe overlay set " + next)
+// Only update the session shown by h after the child accepts the command.
+func (s *devSupervisor) applyOverride(cmd string) bool {
+	resp, err := s.ctlSimple(cmd)
 	if err != nil || !resp.OK {
-		s.ui.logWarn(fmt.Sprintf("overlay %s failed: %v %s", next, err, resp.Error))
-		return
+		s.ui.logWarn(cmd + ": " + ctlError(resp, err))
+		return false
 	}
-	s.cfg.Overlay = next
-	s.ui.logAction("overlay", s.ui.st.BoldYellow(next))
+	return true
+}
+
+func (s *devSupervisor) cycleOverlay() {
+	i := (s.overlayIx + 1) % len(overlayCycleOrder)
+	next := overlayCycleOrder[i]
+	if s.applyOverride("probe overlay set " + next) {
+		s.overlayIx, s.cfg.Overlay = i, next
+		s.ui.info("Overlay: " + next)
+	}
 }
 
 func (s *devSupervisor) toggleDark() {
-	s.darkOverride = !s.darkOverride
-	resp, err := s.ctlSimple(fmt.Sprintf("env set dark=%t", s.darkOverride))
-	if err != nil || !resp.OK {
-		s.ui.logWarn(fmt.Sprintf("env dark toggle failed: %v %s", err, resp.Error))
-		return
+	if s.applyOverride(fmt.Sprintf("env set dark=%t", !s.darkOverride)) {
+		s.darkOverride = !s.darkOverride
+		s.ui.info("Theme: " + s.statusSnapshot().Theme)
 	}
-	label := "light"
-	if s.darkOverride {
-		label = "dark"
-	}
-	s.ui.logAction("theme", s.ui.st.Magenta(label))
 }
 
 func (s *devSupervisor) toggleRTL() {
-	s.rtlOverride = !s.rtlOverride
-	resp, err := s.ctlSimple(fmt.Sprintf("env set rtl=%t", s.rtlOverride))
-	if err != nil || !resp.OK {
-		s.ui.logWarn(fmt.Sprintf("env rtl toggle failed: %v %s", err, resp.Error))
-		return
+	if s.applyOverride(fmt.Sprintf("env set rtl=%t", !s.rtlOverride)) {
+		s.rtlOverride = !s.rtlOverride
+		s.ui.info("Direction: " + s.statusSnapshot().Direction)
 	}
-	label := "ltr"
-	if s.rtlOverride {
-		label = "rtl"
-	}
-	s.ui.logAction("direction", s.ui.st.Cyan(label))
 }
 
+var motionLabels = [...]string{"1×", "0.25×", "paused"}
+
 func (s *devSupervisor) cycleMotion() {
-	s.motionMode = (s.motionMode + 1) % 3
-	var cmd, label string
-	switch s.motionMode {
+	next := (s.motionMode + 1) % len(motionLabels)
+	var ok bool
+	switch next {
 	case 0:
-		cmd, label = "motion resume", "1.0x (resumed)"
-		if resp, err := s.ctlSimple("motion scale 1.0"); err != nil || !resp.OK {
-			s.ui.logWarn(fmt.Sprintf("motion scale failed: %v %s", err, resp.Error))
-			return
-		}
+		ok = s.applyOverride("motion scale 1.0") && s.applyOverride("motion resume")
 	case 1:
-		cmd, label = "motion scale 0.25", "0.25x slow-mo"
-		_, _ = s.ctlSimple("motion resume")
+		ok = s.applyOverride("motion resume") && s.applyOverride("motion scale 0.25")
 	case 2:
-		cmd, label = "motion pause", "paused (press s to step)"
+		ok = s.applyOverride("motion pause")
 	}
-	resp, err := s.ctlSimple(cmd)
-	if err != nil || !resp.OK {
-		s.ui.logWarn(fmt.Sprintf("motion update failed: %v %s", err, resp.Error))
-		return
+	if ok {
+		s.motionMode = next
+		s.ui.info("Motion: " + motionLabels[next])
 	}
-	s.ui.logAction("motion", s.ui.st.Yellow(label))
 }
 
 func (s *devSupervisor) stepMotion() {
 	if s.motionMode != 2 {
+		if !s.applyOverride("motion pause") {
+			return
+		}
 		s.motionMode = 2
-		_, _ = s.ctlSimple("motion pause")
 	}
-	resp, err := s.ctlSimple("motion step 16.67ms")
-	if err != nil || !resp.OK {
-		s.ui.logWarn(fmt.Sprintf("motion step failed: %v %s", err, resp.Error))
-		return
+	if s.applyOverride("motion step 16.67ms") {
+		s.ui.info("Motion paused. Advanced one frame (16.67ms).")
 	}
-	s.ui.logAction("motion", s.ui.st.Cyan("step +16.67ms"))
 }
 
 func (s *devSupervisor) printProbeSummary() {
 	resp, err := s.ctlSimple("summary")
 	if err != nil || !resp.OK {
-		s.ui.logWarn(fmt.Sprintf("probe summary failed: %v %s", err, resp.Error))
+		s.ui.logWarn("Probe summary failed: " + ctlError(resp, err))
 		return
 	}
 	memResp, memErr := s.ctlSimple("memory gc")
-	s.ui.stopSpinner()
-	out := ctlcmd.FormatSummaryHuman(resp.Data, s.ui.st)
+	width := term.Columns(s.ui.out)
+	out := ctlcmd.FormatSummaryHuman(resp.Data, s.ui.st, width)
 	if memErr == nil && memResp.OK {
-		out += ctlcmd.FormatMemoryHuman(memResp.Data, s.ui.st)
+		out += "\n\n" + ctlcmd.FormatMemoryHuman(memResp.Data, s.ui.st, width)
 	}
-	s.ui.mu.Lock()
-	_, _ = io.WriteString(s.ui.out, "\n"+out+"\n")
-	s.ui.mu.Unlock()
+	io.WriteString(s.ui.stdout(), "\n"+out+"\n")
 }
 
 func setEnvVar(env []string, key, val string) []string {
@@ -783,12 +757,17 @@ func (s *devSupervisor) buildChildEnv(base []string, statePath string) []string 
 func (s *devSupervisor) startChild(statePath string) (int, error) {
 	cmd := exec.Command(s.activeBin, s.cfg.AppArgs...)
 	cmd.Dir = s.cfg.WorkDir
-	cmd.Stdout = s.ui.wrappedStdout()
+	cmd.Stdout = s.ui.stdout()
 	stderrTail := &tailBuffer{max: 8192}
-	cmd.Stderr = io.MultiWriter(s.ui.wrappedStderr(), stderrTail)
+	cmd.Stderr = io.MultiWriter(s.ui.stderr(), stderrTail)
 	configureChildCmd(cmd)
 
 	cmd.Env = s.buildChildEnv(os.Environ(), statePath)
+	color := "0"
+	if s.ui.errStyle.Enabled {
+		color = "1"
+	}
+	cmd.Env = setEnvVar(cmd.Env, "ETCH_DEV_LOG_COLOR", color)
 
 	if err := cmd.Start(); err != nil {
 		return 0, err
@@ -797,12 +776,12 @@ func (s *devSupervisor) startChild(statePath string) (int, error) {
 	cp := &childProc{
 		cmd:    cmd,
 		pid:    cmd.Process.Pid,
-		doneCh: make(chan error, 1),
+		doneCh: make(chan struct{}),
 	}
 	go func() {
 		werr := cmd.Wait()
 		detachChild()
-		cp.doneCh <- werr
+		close(cp.doneCh)
 		if werr != nil && s.cfg.OnChildCrash != nil {
 			s.mu.Lock()
 			stopped := cp.expectedStop
@@ -955,9 +934,8 @@ func (s *devSupervisor) regenLocales(files []string) error {
 		totalMsgs += res.Messages
 	}
 	s.recordSelfGenFiles(generated...)
-	if len(seen) > 0 {
-		s.ui.logAction("i18n", fmt.Sprintf("compiled %d messages in %s",
-			totalMsgs, s.ui.st.BoldCyan(term.FormatDuration(time.Since(start)))))
+	if s.cfg.Verbose && len(seen) > 0 {
+		s.ui.info("Compiled " + term.Count(totalMsgs, "message") + " in " + term.Elapsed(time.Since(start)))
 	}
 	return nil
 }
@@ -974,9 +952,8 @@ func (s *devSupervisor) regenShaders() error {
 	if len(res.Generated) > 0 {
 		s.recordSelfGenFiles(res.Generated...)
 	}
-	if len(res.Shaders) > 0 {
-		s.ui.logAction("shaders", fmt.Sprintf("compiled %d shader(s) in %s",
-			len(res.Shaders), s.ui.st.BoldCyan(term.FormatDuration(time.Since(start)))))
+	if s.cfg.Verbose && len(res.Shaders) > 0 {
+		s.ui.info(fmt.Sprintf("Shaders: %d compiled, %d cached (%s)", res.Compiled, res.CacheHits, term.Elapsed(time.Since(start))))
 	}
 	return nil
 }
@@ -984,7 +961,7 @@ func (s *devSupervisor) regenShaders() error {
 func (s *devSupervisor) cycleLocale() {
 	resp, err := s.ctlSimple("i18n")
 	if err != nil || !resp.OK {
-		s.ui.logWarn(fmt.Sprintf("i18n status failed: %v %s", err, resp.Error))
+		s.ui.logWarn("Locale status failed: " + ctlError(resp, err))
 		return
 	}
 	var snap struct {
@@ -993,24 +970,16 @@ func (s *devSupervisor) cycleLocale() {
 	_ = json.Unmarshal(resp.Data, &snap)
 	cycle := append([]string(nil), snap.SupportedLanguages...)
 	cycle = append(cycle, "en-XA", "ar-XB", "reset")
-	if len(cycle) == 0 {
+	i := (s.localeIx + 1) % len(cycle)
+	next := cycle[i]
+	if !s.applyOverride("i18n locale " + next) {
 		return
 	}
-	s.localeIx = (s.localeIx + 1) % len(cycle)
-	next := cycle[s.localeIx]
-	r2, cerr := s.ctlSimple("i18n locale " + next)
-	if cerr != nil || !r2.OK {
-		s.ui.logWarn(fmt.Sprintf("i18n locale %s failed: %v %s", next, cerr, r2.Error))
-		return
-	}
+	s.localeIx = i
 	if next == "reset" {
 		s.localeOverride = ""
 	} else {
 		s.localeOverride = next
 	}
-	label := next
-	if label == "reset" {
-		label = "reset (system)"
-	}
-	s.ui.logAction("locale", s.ui.st.BoldCyan(label))
+	s.ui.info("Locale: " + s.statusSnapshot().Locale)
 }

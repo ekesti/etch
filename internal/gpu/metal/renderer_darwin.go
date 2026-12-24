@@ -5,7 +5,6 @@ package metal
 import (
 	"fmt"
 	"image"
-	"log"
 	"math"
 	"os"
 	"runtime"
@@ -17,8 +16,11 @@ import (
 	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/gfx/scene"
+	"ekesti.dev/etch/internal/logging"
 	"ekesti.dev/etch/internal/os/driver"
 )
+
+var log = logging.New("GPU").With("backend", "Metal")
 
 const (
 	maxTrackedDrawables    = 4
@@ -717,7 +719,7 @@ func (r *Renderer) checkCmdStatus(cmd id) bool {
 	}
 	if status := uint64(msg0(cmd, selStatus)); status == mtlCommandBufferStatusError {
 		errObj := msg0(cmd, selError)
-		log.Printf("metal: command buffer failed: %s", nsErrorMessage(errObj))
+		log.Error("command buffer failed", "error", nsErrorMessage(errObj))
 		r.deviceLost.Store(true)
 		return false
 	}

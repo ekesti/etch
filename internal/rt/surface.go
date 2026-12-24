@@ -2,7 +2,6 @@ package rt
 
 import (
 	"errors"
-	"log"
 	"math"
 	"sync"
 	"sync/atomic"
@@ -487,7 +486,7 @@ func (s *Surface) recreateHostRendererLocked(forceSoftware bool) bool {
 	var newR gpu.Renderer
 	if forceSoftware {
 		if rh, ok := any(conn.Surface).(driver.RenderHost); ok {
-			log.Printf("etch: falling back to software host renderer after repeated GPU device loss")
+			log.Warn("repeated device loss; using software rendering")
 			newR = newSoftwareHostRenderer(rh)
 		}
 	} else {
@@ -836,10 +835,10 @@ func (s *Surface) Resize(w, h, scale float32) {
 			if errors.Is(rErr, ErrDeviceLost) {
 				s.DeviceLostCount++
 				if !s.recreateHostRendererLocked(false) {
-					log.Printf("etch: renderer device lost during resize and could not be recreated (%v)", rErr)
+					log.Error("could not recreate the renderer after device loss during resize", "error", rErr)
 				}
 			} else {
-				log.Printf("etch: renderer resize failed (%v)", rErr)
+				log.Error("could not resize the renderer", "error", rErr)
 			}
 			s.dirty.MarkFull()
 			s.workScene.FullPoolDirty = true
@@ -1551,32 +1550,29 @@ func (s *Surface) RenderFrame(now time.Duration) (rendered bool, err error) {
 		if compileDur, renderDur, presentDur, err = s.renderCurrentTimed(probeOn); err != nil {
 			skipped := errors.Is(err, gpu.ErrFrameSkipped)
 			if !skipped {
-				log.Printf("etch: frame render failed (%v)", err)
 				s.rendererMu.Lock()
 				canSWFallback := !s.firstPresented && s.renderer != nil && s.renderer.Caps().Backend != gpu.BackendSoftware
 				s.rendererMu.Unlock()
-				if canSWFallback {
-					if c := s.connPtr.Load(); c != nil && c.Surface != nil {
-						if rh, ok := any(c.Surface).(driver.RenderHost); ok {
-							log.Printf("etch: falling back to software host renderer after first-frame GPU error")
-							s.rendererMu.Lock()
-							old, wasOwned := s.renderer, s.ownedRenderer
-							s.rendererMu.Unlock()
-							sw := newSoftwareHostRenderer(rh)
-							if s.width > 0 && s.height > 0 {
-								_ = sw.Resize(max(int(math.Round(float64(s.width*s.scale))), 1), max(int(math.Round(float64(s.height*s.scale))), 1), s.scale)
-							}
-							s.setRenderer(sw, true)
-							if old != nil && !wasOwned {
-								old.Destroy()
-							}
-							s.dirty.MarkFull()
-							if compileDur, renderDur, presentDur, err = s.renderCurrentTimed(probeOn); err == nil {
-								goto frameRendered
-							}
-							log.Printf("etch: software fallback frame failed (%v)", err)
-						}
+				if c := s.connPtr.Load(); canSWFallback && c != nil && c.Surface != nil {
+					log.Warn("first frame failed; using software rendering", "error", err)
+					s.rendererMu.Lock()
+					old, wasOwned := s.renderer, s.ownedRenderer
+					s.rendererMu.Unlock()
+					sw := newSoftwareHostRenderer(c.Surface)
+					if s.width > 0 && s.height > 0 {
+						_ = sw.Resize(max(int(math.Round(float64(s.width*s.scale))), 1), max(int(math.Round(float64(s.height*s.scale))), 1), s.scale)
 					}
+					s.setRenderer(sw, true)
+					if old != nil && !wasOwned {
+						old.Destroy()
+					}
+					s.dirty.MarkFull()
+					if compileDur, renderDur, presentDur, err = s.renderCurrentTimed(probeOn); err == nil {
+						goto frameRendered
+					}
+					log.Error("software fallback frame failed", "error", err)
+				} else {
+					log.Error("frame rendering failed", "error", err)
 				}
 			}
 			if skipped {

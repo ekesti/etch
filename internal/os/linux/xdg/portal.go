@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
 	"maps"
 	"net/url"
 	"os"
@@ -21,9 +20,12 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
+	"ekesti.dev/etch/internal/logging"
 	"ekesti.dev/etch/internal/os/accel"
 	"ekesti.dev/etch/internal/os/driver"
 )
+
+var log = logging.New("Shortcuts")
 
 const (
 	PortalDest = "org.freedesktop.portal.Desktop"
@@ -1006,7 +1008,7 @@ func (p *Portal) handlePortalOwnerChanged(oldOwner, newOwner string) {
 	}
 	if resyncShortcuts {
 		if err := p.syncShortcuts(); err != nil {
-			log.Printf("etch: global shortcuts resync after portal restart: %v", err)
+			log.Warn("could not restore global shortcuts after the portal restarted", "error", err)
 		}
 	}
 }
@@ -1507,7 +1509,7 @@ func (p *Portal) UnregisterHotkey(id int) {
 	p.mu.Unlock()
 	if ok {
 		if err := p.syncShortcuts(); err != nil {
-			log.Printf("etch: global shortcuts: %v", err)
+			log.Warn("could not unregister a global shortcut", "id", id, "error", err)
 		}
 	}
 }
@@ -1560,7 +1562,7 @@ func shortcutSessionToken() (string, error) {
 	return portalRandomToken("etch_session_")
 }
 
-func (p *Portal) completeShortcutSync(gen uint64, keys map[string]string, errMsg string) {
+func (p *Portal) completeShortcutSync(gen uint64, keys map[string]string, warning string, args ...any) {
 	p.mu.Lock()
 	if p.closed || p.shortcuts.gen != gen {
 		p.mu.Unlock()
@@ -1571,13 +1573,13 @@ func (p *Portal) completeShortcutSync(gen uint64, keys map[string]string, errMsg
 	p.shortcuts.stale = false
 	p.mu.Unlock()
 
-	if errMsg != "" {
-		log.Print(errMsg)
+	if warning != "" {
+		log.Warn(warning, args...)
 	}
 	p.reportShortcuts(keys, false)
 	if stale {
 		if err := p.syncShortcuts(); err != nil {
-			log.Printf("etch: global shortcuts: %v", err)
+			log.Warn("could not update global shortcuts", "error", err)
 		}
 	}
 }
@@ -1647,7 +1649,7 @@ func (p *Portal) onShortcutsSessionCreated(gen uint64, code uint32, results map[
 	session := dbus.ObjectPath(sessStr)
 	if code != portalRespSuccess || session == "" {
 		p.closeSession(session)
-		p.completeShortcutSync(gen, nil, fmt.Sprintf("etch: global shortcuts: the desktop portal did not create a session (response %d)", code))
+		p.completeShortcutSync(gen, nil, "the desktop portal did not create a global shortcut session", "response", code)
 		return
 	}
 
@@ -1672,12 +1674,12 @@ func (p *Portal) onShortcutsSessionCreated(gen uint64, code uint32, results map[
 		[]any{session, specs, ""}, nil,
 		func(code uint32, results map[string]dbus.Variant) {
 			if code != portalRespSuccess {
-				p.completeShortcutSync(gen, nil, fmt.Sprintf("etch: global shortcuts: the desktop did not bind them (response %d)", code))
+				p.completeShortcutSync(gen, nil, "the desktop did not bind the global shortcuts", "response", code)
 				return
 			}
 			p.completeShortcutSync(gen, extractShortcutTriggers(results["shortcuts"]), "")
 		}); err != nil {
-		p.completeShortcutSync(gen, nil, fmt.Sprintf("etch: global shortcuts: %v", err))
+		p.completeShortcutSync(gen, nil, "could not bind global shortcuts", "error", err)
 	}
 }
 
@@ -1722,7 +1724,7 @@ func (p *Portal) reportShortcuts(keys map[string]string, changed bool) {
 			continue
 		}
 		if k == "" {
-			log.Printf("etch: global shortcuts: the desktop bound no keys to %s", it.s.Accelerator)
+			log.Warn("the desktop did not assign any keys", "shortcut", it.s.String())
 		}
 		if onBound != nil {
 			onBound(it.id, k)

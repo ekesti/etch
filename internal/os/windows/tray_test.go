@@ -4,13 +4,15 @@ package windows
 
 import (
 	"bytes"
+	"encoding/json/v2"
 	"image"
 	"image/color"
 	"image/png"
-	"log"
-	"strings"
+	"log/slog"
 	"syscall"
 	"testing"
+
+	"ekesti.dev/etch/internal/logging"
 )
 
 // TestTrayNumber numbers icons by their IDs, whatever order they come in,
@@ -89,10 +91,10 @@ func TestTrayRefused(t *testing.T) {
 		return 0, syscall.Errno(1460) // ERROR_TIMEOUT
 	}
 	var out bytes.Buffer
-	defer log.SetOutput(log.Writer())
-	log.SetOutput(&out)
+	logging.SetLogger(slog.New(slog.NewJSONHandler(&out, nil)))
+	t.Cleanup(func() { logging.SetLogger(nil) })
 	b := &Backend{trays: map[uint32]*tray{}}
-	tr := &tray{b: b, id: 1, tip: "refused"}
+	tr := &tray{b: b, id: 1, tip: "private tooltip"}
 	b.trays[tr.id] = tr
 	tr.add()
 	tr.add()
@@ -102,8 +104,20 @@ func TestTrayRefused(t *testing.T) {
 	if calls != 4 {
 		t.Errorf("expected 4 Shell_NotifyIconW attempts (add+modify twice), got %d", calls)
 	}
-	if n := strings.Count(out.String(), "did not take the tray icon"); n != 1 {
-		t.Errorf("the log says %d times that the icon was refused: %q", n, out.String())
+	var warning struct {
+		Level     string `json:"level"`
+		Subsystem string `json:"subsystem"`
+		TrayID    uint32 `json:"tray_id"`
+		Error     string `json:"error"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &warning); err != nil {
+		t.Fatalf("expected one tray warning, got %q: %v", out.String(), err)
+	}
+	if warning.Level != "WARN" || warning.Subsystem != "tray" || warning.TrayID != tr.id || warning.Error != syscall.Errno(1460).Error() {
+		t.Errorf("unexpected tray warning: %+v", warning)
+	}
+	if bytes.Contains(out.Bytes(), []byte(tr.tip)) {
+		t.Error("tray warning exposed the tooltip")
 	}
 	tr.Destroy()
 }

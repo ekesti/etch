@@ -8,8 +8,15 @@
 //	go tool etch build --bundle
 package main
 
-import "os"
+import (
+	"os"
+
+	"ekesti.dev/etch/internal/logging"
+)
 
 func main() {
+	if hasNoColorArg(os.Args[1:]) {
+		logging.DisableColor()
+	}
 	os.Exit(executeCLI(os.Args[1:], os.Stdout, os.Stderr))
 }

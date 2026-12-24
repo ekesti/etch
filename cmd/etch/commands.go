@@ -19,14 +19,15 @@ import (
 	"ekesti.dev/etch/cmd/etch/internal/pkgcmd"
 	"ekesti.dev/etch/cmd/etch/internal/signcmd"
 	"ekesti.dev/etch/cmd/etch/internal/tracecmd"
+	"ekesti.dev/etch/internal/term"
 )
 
 func newDevCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "dev [flags] [package] [-- app-args...]",
 		GroupID: "dev",
-		Short:   "Run app in Standard Dev Mode with Build-Before-Swap & state handover",
-		Long:    "Run an Etch app with automatic file watching, Build-Before-Swap reloads, state handover, live locale cycling (L), and integrated DevTools.",
+		Short:   "Run the app and reload it when files change",
+		Long:    "Watch the project and reload the app after each successful build. Use --live to keep the window open across reloads.",
 		Example: strings.TrimSpace(`
   $ etch dev
   $ etch dev --live ./cmd/myapp -- --open demo.md
@@ -36,7 +37,7 @@ func newDevCmd() *cobra.Command {
 			var fwd []string
 			fwd = append(fwd, forwardChangedFlags(cmd,
 				"watch", "watch-tokens", "addr", "probe", "overlay", "interval",
-				"tags", "args", "no-reload-state", "live", "live-diff", "no-tier0", "replay",
+				"tags", "args", "no-reload-state", "live", "live-diff", "no-tier0", "replay", "verbose",
 			)...)
 			if f := cmd.Root().PersistentFlags().Lookup("no-color"); f != nil && f.Changed && f.Value.String() == "true" {
 				fwd = append(fwd, "--no-color")
@@ -49,22 +50,23 @@ func newDevCmd() *cobra.Command {
 			} else {
 				fwd = append(fwd, args...)
 			}
-			return runSubprocessExit(devcmd.Run(fwd))
+			return commandError(devcmd.Run(fwd, cmd.OutOrStdout(), cmd.ErrOrStderr()))
 		},
 	}
 	f := cmd.Flags()
 	f.StringSlice("watch", nil, "directory to watch (repeatable)")
-	f.StringSlice("watch-tokens", nil, "JSON token file to hot-patch without recompiling")
+	f.StringSlice("watch-tokens", nil, "JSON token file to patch without rebuilding")
 	f.String("addr", "", "control socket/address (default auto-managed)")
-	f.String("probe", "default", "probe telemetry mask (off, default, all, or comma list)")
-	f.String("overlay", "off", "initial probe overlay (off, damage, clips, rebuilds, layout, hits, all)")
+	f.String("probe", "default", "probe mask: off, default, all, or a comma-separated list")
+	f.String("overlay", "off", "overlay: off, damage, clips, rebuilds, layout, hits, all")
 	f.Duration("interval", 120*time.Millisecond, "file watcher poll interval")
 	f.String("tags", "", "additional go build -tags")
 	f.String("args", "", "space-separated arguments forwarded to child app")
 	f.Bool("no-reload-state", false, "disable automatic state handover across restarts")
-	f.Bool("live", false, "use Always-Live Scene Host window (Process A + B)")
+	f.Bool("live", false, "keep the app window open across reloads")
+	f.Bool("verbose", false, "show code generation, build and swap times, and new PIDs")
 	f.Bool("live-diff", false, "flash changed UI regions across --live reloads")
-	f.Bool("no-tier0", false, "disable Tier 0 instant literal hot-patching under --live")
+	f.Bool("no-tier0", false, "rebuild instead of patching literals in --live mode")
 	f.String("replay", "", "path to recorded trace JSON to replay on launch and reloads")
 	return cmd
 }
@@ -73,7 +75,7 @@ func newTraceCmd() *cobra.Command {
 	parent := &cobra.Command{
 		Use:                        "trace",
 		GroupID:                    "dev",
-		Short:                      "Export recorded input traces to Perfetto JSON or uitest Go code",
+		Short:                      "Export traces to Perfetto JSON or Go tests",
 		SuggestionsMinimumDistance: 2,
 		RunE:                       requireSubcommandRunE,
 		Example: strings.TrimSpace(`
@@ -81,34 +83,54 @@ func newTraceCmd() *cobra.Command {
   $ etch trace gen-test trace.json -o replay_test.go --name replayFlow
 `),
 	}
+	var exportOut, testOut, pkg, name string
 	exportCmd := &cobra.Command{
 		Use:   "export <input.json>",
 		Short: "Convert recorded TraceEvent JSON to Chrome/Perfetto Trace Event JSON",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			fwd := append([]string{"export"}, forwardChangedFlags(cmd, "out")...)
-			fwd = append(fwd, args...)
-			return runSubprocessExit(tracecmd.RunIO(fwd, cmd.OutOrStdout(), cmd.ErrOrStderr()))
+			data, err := tracecmd.Export(args[0])
+			if err != nil {
+				return commandError(err)
+			}
+			return writeTrace(cmd, exportOut, data)
 		},
 	}
-	exportCmd.Flags().StringP("out", "o", "", "output Perfetto JSON file path")
+	exportCmd.Flags().StringVarP(&exportOut, "out", "o", "", "write Perfetto JSON to a file instead of stdout")
 
 	genCmd := &cobra.Command{
 		Use:   "gen-test <input.json>",
 		Short: "Generate a Go ui/uitest replay test file from recorded TraceEvent JSON",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			fwd := append([]string{"gen-test"}, forwardChangedFlags(cmd, "out", "pkg", "name")...)
-			fwd = append(fwd, args...)
-			return runSubprocessExit(tracecmd.RunIO(fwd, cmd.OutOrStdout(), cmd.ErrOrStderr()))
+			data, err := tracecmd.GenTest(args[0], pkg, name)
+			if err != nil {
+				return commandError(err)
+			}
+			return writeTrace(cmd, testOut, data)
 		},
 	}
-	genCmd.Flags().StringP("out", "o", "", "output Go test file path")
-	genCmd.Flags().String("pkg", "", "Go package name for generated test")
-	genCmd.Flags().String("name", "", "generated Go replay helper function name")
+	genCmd.Flags().StringVarP(&testOut, "out", "o", "", "write Go code to a file instead of stdout")
+	genCmd.Flags().StringVar(&pkg, "pkg", "app_test", "Go package for the generated test")
+	genCmd.Flags().StringVar(&name, "name", "replayTrace", "name of the replay helper")
 
 	parent.AddCommand(exportCmd, genCmd)
 	return parent
+}
+
+func writeTrace(cmd *cobra.Command, path string, data []byte) error {
+	if path == "" {
+		_, err := cmd.OutOrStdout().Write(data)
+		return commandError(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return commandError(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return commandError(err)
+	}
+	result(cmd, "Wrote", path)
+	return nil
 }
 
 func newBuildCmd() *cobra.Command {
@@ -118,7 +140,7 @@ func newBuildCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "build [flags] [package]",
 		GroupID: "build",
-		Short:   "Build a release binary or OS bundle (.app / .exe / .AppDir)",
+		Short:   "Build a release binary or app bundle",
 		Long:    "Builds a production Etch binary or OS bundle using defaults from etch.json (compiling icons, resources, .lproj localizations, and i18n catalogs automatically).",
 		Args:    cobra.MaximumNArgs(1),
 		Example: strings.TrimSpace(`
@@ -137,20 +159,22 @@ func newBuildCmd() *cobra.Command {
 			if len(args) > 0 {
 				runOpts.Pkg = args[0]
 			}
-			if strings.TrimSpace(schemesRaw) != "" {
-				for _, p := range strings.Split(schemesRaw, ",") {
-					if s := strings.TrimSpace(p); s != "" {
-						runOpts.URLSchemes = append(runOpts.URLSchemes, s)
-					}
-				}
-			}
+			runOpts.URLSchemes = splitList(schemesRaw)
+			runOpts.Warn = warningPrinter(cmd)
+			start := time.Now()
 			res, err := buildcmd.ExecuteAll(runOpts)
 			if err != nil {
 				return &exitError{code: 1, msg: err.Error()}
 			}
 			st := stylerFor(cmd.OutOrStdout(), cmd)
-			for _, target := range res.Artifacts {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", st.BoldGreen("built"), target)
+			dur := st.Success(term.Elapsed(time.Since(start)))
+			if len(res.Artifacts) == 1 {
+				result(cmd, "Built", st.Bold(res.Artifacts[0]), dur)
+			} else {
+				result(cmd, "Built "+term.Count(len(res.Artifacts), "artifact"), dur)
+				for _, target := range res.Artifacts {
+					fmt.Fprintln(cmd.OutOrStdout(), "      "+target)
+				}
 			}
 			return nil
 		},
@@ -200,7 +224,7 @@ func newKeygenCmd() *cobra.Command {
 			if err != nil {
 				return &exitError{code: 1, msg: err.Error()}
 			}
-			keygencmd.WriteSummary(cmd.OutOrStdout(), res)
+			keygencmd.WriteSummary(cmd.OutOrStdout(), stylerFor(cmd.OutOrStdout(), cmd), res)
 			return nil
 		},
 	}
@@ -215,7 +239,7 @@ func newShadersCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "shaders [flags] [dir]",
 		GroupID: "build",
-		Short:   "Compile *.etch.wgsl custom shaders AOT to SPIR-V, MSL, and HLSL",
+		Short:   "Compile *.etch.wgsl to SPIR-V, MSL, and HLSL",
 		Long:    "Discovers *.etch.wgsl files recursively, compiles them with pure-Go naga to SPIR-V 1.6, MSL 3.0 (plus optional MTLLib), and HLSL SM 5.1, and emits OS-build-tagged shaders*_gen.go files per package.",
 		Args:    cobra.MaximumNArgs(1),
 		Example: strings.TrimSpace(`
@@ -248,13 +272,11 @@ func newShadersCmd() *cobra.Command {
 			if err != nil {
 				return &exitError{code: 1, msg: err.Error()}
 			}
-			st := stylerFor(cmd.OutOrStdout(), cmd)
 			if len(res.Shaders) == 0 {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s no *.etch.wgsl files found\n", st.Dim("shaders"))
+				result(cmd, "Shaders", "No *.etch.wgsl files found")
 				return nil
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s %d shader(s) (%d compiled, %d cached, %d file(s) updated)\n",
-				st.BoldGreen("shaders"), len(res.Shaders), res.Compiled, res.CacheHits, len(res.Generated))
+			result(cmd, term.Count(len(res.Shaders), "shader"), fmt.Sprintf("%d compiled, %d cached", res.Compiled, res.CacheHits), term.Count(len(res.Generated), "file")+" updated")
 			return nil
 		},
 	}
@@ -266,25 +288,33 @@ func newShadersCmd() *cobra.Command {
 }
 
 func newIconCmd() *cobra.Command {
+	var opts iconcmd.Options
 	cmd := &cobra.Command{
 		Use:     "icon [flags]",
 		GroupID: "build",
-		Short:   "Compile/convert app icons (.icon / .png / .svg -> .car, .icns, .ico, .png)",
+		Short:   "Convert app icons to .car, .icns, .ico, or .png",
 		Example: strings.TrimSpace(`
   $ etch icon --out dist/icons
   $ etch icon --in assets/icon.png --format icns,ico --out dist/icons
 `),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			fwd := forwardChangedFlags(cmd, "in", "png", "out", "format", "min-macos")
-			return runSubprocessExit(iconcmd.Run(fwd))
+			opts.Warn = warningPrinter(cmd)
+			paths, err := iconcmd.Compile(opts)
+			if err != nil {
+				return commandError(err)
+			}
+			for _, path := range paths {
+				result(cmd, "Wrote", path)
+			}
+			return nil
 		},
 	}
 	f := cmd.Flags()
-	f.String("in", "", "input icon (.icon directory, .png, .svg, .icns, .ico, or .car)")
-	f.String("png", "", "optional square PNG source for Windows/Linux fallbacks")
-	f.StringP("out", "o", "dist/icons", "output directory for compiled icons")
-	f.String("format", "", "comma-separated formats: car,icns,ico,png")
-	f.String("min-macos", "", "minimum macOS deployment target for actool")
+	f.StringVar(&opts.In, "in", "", "input icon (.icon directory, .png, .svg, .icns, .ico, or .car)")
+	f.StringVar(&opts.PNG, "png", "", "optional square PNG source for Windows/Linux fallbacks")
+	f.StringVarP(&opts.Out, "out", "o", "dist/icons", "output directory for compiled icons")
+	f.StringVar(&opts.Format, "format", "", "comma-separated formats: car,icns,ico,png")
+	f.StringVar(&opts.MinMacOS, "min-macos", "", "minimum macOS deployment target for actool")
 	return cmd
 }
 
@@ -293,7 +323,7 @@ func newSignCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "sign [flags] <artifact>",
 		GroupID: "build",
-		Short:   "Sign and strictly verify a built bundle or binary",
+		Short:   "Sign and verify a bundle or binary",
 		Long:    "Signs a macOS .app/.dmg (bottom-up nested binaries, hardened runtime, optional entitlements) or Windows .exe using flags or ETCH_APPLE_SIGN_IDENTITY / ETCH_WINDOWS_CERT.",
 		Args:    cobra.ExactArgs(1),
 		Example: strings.TrimSpace(`
@@ -303,14 +333,14 @@ func newSignCmd() *cobra.Command {
 `),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.Artifact = args[0]
+			opts.Warn = warningPrinter(cmd)
 			if err := signcmd.Sign(opts); err != nil {
 				return &exitError{code: 1, msg: err.Error()}
 			}
-			st := stylerFor(cmd.OutOrStdout(), cmd)
 			if opts.VerifyOnly {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", st.BoldGreen("verified"), opts.Artifact)
+				result(cmd, "Verified", opts.Artifact)
 			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", st.BoldGreen("signed"), opts.Artifact)
+				result(cmd, "Signed", opts.Artifact)
 			}
 			return nil
 		},
@@ -332,7 +362,7 @@ func newNotarizeCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "notarize [flags] <.app|.dmg|.pkg|.zip>",
 		GroupID: "build",
-		Short:   "Submit a macOS artifact to Apple notary service and staple",
+		Short:   "Notarize a macOS app, installer, or archive",
 		Long:    "Submits a macOS .app, .dmg, .pkg, or .zip via xcrun notarytool using App Store Connect API key ($ETCH_APPLE_API_KEY + $ETCH_APPLE_API_KEY_ID), Apple ID, or keychain profile, printing Apple logs automatically on failure.",
 		Args:    cobra.ExactArgs(1),
 		Example: strings.TrimSpace(`
@@ -344,8 +374,7 @@ func newNotarizeCmd() *cobra.Command {
 			if err := signcmd.Notarize(opts); err != nil {
 				return &exitError{code: 1, msg: err.Error()}
 			}
-			st := stylerFor(cmd.OutOrStdout(), cmd)
-			fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", st.BoldGreen("notarized"), opts.Artifact)
+			result(cmd, "Notarized", opts.Artifact)
 			return nil
 		},
 	}
@@ -363,31 +392,52 @@ func newNotarizeCmd() *cobra.Command {
 }
 
 func newPackageCmd() *cobra.Command {
+	var opts pkgcmd.Options
 	cmd := &cobra.Command{
 		Use:     "package [flags] <bundle-or-exe>",
 		GroupID: "build",
-		Short:   "Package a built bundle into distributables (.dmg, .tar.gz, .deb, .rpm, .zip)",
+		Short:   "Create a .dmg, .tar.gz, .deb, .rpm, or .zip",
 		Args:    cobra.ExactArgs(1),
 		Example: strings.TrimSpace(`
   $ etch package --checksums dist/darwin-arm64/MyApp.app
   $ etch package --format tar.gz,deb,rpm --arch amd64 dist/linux-amd64/MyApp.AppDir
 `),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			fwd := forwardChangedFlags(cmd, "format", "out", "arch", "volume-name", "sign", "notarize", "checksums", "config")
-			fwd = append(fwd, args...)
-			return runSubprocessExit(pkgcmd.Run(fwd))
+			opts.Artifact = strings.TrimSpace(args[0])
+			if opts.Artifact == "" {
+				return fmt.Errorf("artifact path must not be empty")
+			}
+			opts.Warn = warningPrinter(cmd)
+			paths, err := pkgcmd.Package(opts)
+			if err != nil {
+				return commandError(err)
+			}
+			for _, path := range paths {
+				result(cmd, "Packaged", path)
+			}
+			return nil
 		},
 	}
 	f := cmd.Flags()
-	f.String("format", "", "comma-separated formats: dmg, tar.gz, deb, rpm, zip")
-	f.StringP("out", "o", "", "output directory (default artifact parent)")
-	f.String("arch", runtime.GOARCH, "target architecture label (arm64, amd64, universal)")
-	f.String("volume-name", "", "macOS DMG volume name")
-	f.String("sign", "", "signing identity for output package")
-	f.Bool("notarize", false, "notarize .app before DMG and resulting .dmg")
-	f.Bool("checksums", false, "write SHA256SUMS manifest")
-	f.String("config", "", "path to etch.json")
+	f.StringVar(&opts.Format, "format", "", "comma-separated formats: dmg, tar.gz, deb, rpm, zip")
+	f.StringVarP(&opts.Out, "out", "o", "", "output directory (default artifact parent)")
+	f.StringVar(&opts.Arch, "arch", runtime.GOARCH, "target architecture label (arm64, amd64, universal)")
+	f.StringVar(&opts.VolumeName, "volume-name", "", "macOS DMG volume name")
+	f.StringVar(&opts.Sign, "sign", "", "signing identity for output package")
+	f.BoolVar(&opts.Notarize, "notarize", false, "notarize .app before DMG and resulting .dmg")
+	f.BoolVar(&opts.Checksums, "checksums", false, "write SHA256SUMS manifest")
+	f.StringVar(&opts.ConfigPath, "config", "", "path to etch.json")
 	return cmd
+}
+
+func splitList(raw string) []string {
+	var out []string
+	for p := range strings.SplitSeq(raw, ",") {
+		if s := strings.TrimSpace(p); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func newI18nCmd() *cobra.Command {
@@ -406,60 +456,107 @@ func newI18nCmd() *cobra.Command {
 `),
 	}
 
+	var dir, source, state string
+	var lookup, strict bool
+	var gen i18ncmd.GenOptions
+	var scanCheck, scanExtract string
+	applyConfig := func(cmd *cobra.Command, _ []string) error {
+		cfg, err := appconfig.Load(".")
+		if err != nil {
+			return commandError(err)
+		}
+		if c := cfg.I18n; c != nil {
+			f := cmd.Flags()
+			if !f.Changed("dir") && c.Dir != "" {
+				dir = c.Dir
+			}
+			if !f.Changed("source") && c.Source != "" {
+				source = c.Source
+			}
+			if !f.Changed("lookup") {
+				lookup = c.Lookup
+			}
+		}
+		return nil
+	}
 	genCmd := &cobra.Command{
 		Use:   "gen",
 		Short: "Compile locales/*.json into zero-alloc Go catalog code",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			fwd := append([]string{"gen"}, forwardChangedFlags(cmd, "dir", "source", "pkg", "out", "lookup")...)
-			return runSubprocessExit(i18ncmd.Run(fwd))
+			gen.Dir, gen.Source, gen.Lookup = dir, source, lookup
+			res, err := i18ncmd.Generate(gen)
+			if err != nil {
+				return commandError(err)
+			}
+			result(cmd, "Generated", res.OutPath, term.Count(res.Messages, "message"), strings.Join(res.Languages, ", "))
+			return nil
 		},
 	}
-	genCmd.Flags().String("dir", "locales", "catalogs directory")
-	genCmd.Flags().String("source", "en", "source locale tag")
-	genCmd.Flags().String("pkg", "", "Go package name (defaults to dir base)")
-	genCmd.Flags().StringP("out", "o", "catalog_gen.go", "output Go file inside dir")
-	genCmd.Flags().Bool("lookup", false, "generate dynamic Has/Lookup/FormatWith helpers")
+	genCmd.Flags().StringVar(&gen.Pkg, "pkg", "", "Go package name (defaults to dir base)")
+	genCmd.Flags().StringVarP(&gen.Out, "out", "o", "catalog_gen.go", "output Go file inside dir")
+	genCmd.Flags().BoolVar(&lookup, "lookup", false, "generate Has, Lookup, and FormatWith helpers")
 
 	syncCmd := &cobra.Command{
 		Use:   "sync",
 		Short: "Sync target locale files with source, trim plurals, and track drift",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			fwd := append([]string{"sync"}, forwardChangedFlags(cmd, "dir", "source", "state")...)
-			return runSubprocessExit(i18ncmd.Run(fwd))
+			res, err := i18ncmd.Sync(i18ncmd.SyncOptions{Dir: dir, Source: source, StateFile: state})
+			if err != nil {
+				return commandError(err)
+			}
+			result(cmd, "Synced "+term.Count(len(res.Targets), "locale"))
+			for _, t := range res.Targets {
+				fmt.Fprintf(cmd.OutOrStdout(), "      %s  %d added, %d removed, %d need review\n", t.Locale, t.Added, t.Removed, t.NeedsReview)
+			}
+			return nil
 		},
 	}
-	syncCmd.Flags().String("dir", "locales", "catalogs directory")
-	syncCmd.Flags().String("source", "en", "source locale tag")
-	syncCmd.Flags().String("state", ".i18n-state.json", "drift state file inside dir")
 
 	checkCmd := &cobra.Command{
 		Use:   "check",
 		Short: "Validate ICU syntax, placeholder parity, plurals, and unused keys",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			fwd := append([]string{"check"}, forwardChangedFlags(cmd, "dir", "source", "state", "scan", "strict")...)
-			return runSubprocessExit(i18ncmd.Run(fwd))
+			res, err := i18ncmd.Check(i18ncmd.CheckOptions{Dir: dir, Source: source, StateFile: state, ScanDirs: splitList(scanCheck), Strict: strict})
+			if err != nil {
+				return commandError(err)
+			}
+			warn := warningPrinter(cmd)
+			for _, msg := range res.Warnings {
+				warn(msg)
+			}
+			if len(res.Errors) > 0 {
+				return commandError(fmt.Errorf("%s\n    %s", term.Count(len(res.Errors), "catalog error"), strings.Join(res.Errors, "\n    ")))
+			}
+			result(cmd, "Checked "+term.Count(res.Messages, "message"), strings.Join(res.Languages, ", "))
+			return nil
 		},
 	}
-	checkCmd.Flags().String("dir", "locales", "catalogs directory")
-	checkCmd.Flags().String("source", "en", "source locale tag")
-	checkCmd.Flags().String("state", ".i18n-state.json", "drift state file inside dir")
-	checkCmd.Flags().String("scan", "", "comma-separated directories to scan for unused keys")
-	checkCmd.Flags().Bool("strict", false, "fail if any entry is untranslated or needs_review")
+	checkCmd.Flags().StringVar(&scanCheck, "scan", "", "comma-separated directories to scan for unused keys")
+	checkCmd.Flags().BoolVar(&strict, "strict", false, "fail if any entry is untranslated or needs_review")
 
 	extractCmd := &cobra.Command{
 		Use:   "extract",
 		Short: `Extract i18n.T("...") inline strings from Go files into source catalog`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			fwd := append([]string{"extract"}, forwardChangedFlags(cmd, "dir", "source", "scan", "state")...)
-			return runSubprocessExit(i18ncmd.Run(fwd))
+			res, err := i18ncmd.Extract(i18ncmd.ExtractOptions{Dir: dir, Source: source, StateFile: state, ScanDirs: splitList(scanExtract)})
+			if err != nil {
+				return commandError(err)
+			}
+			result(cmd, "Extracted "+term.Count(res.Found, "string"), fmt.Sprintf("%d added to %s", res.Added, res.SourceFile))
+			return nil
 		},
 	}
-	extractCmd.Flags().String("dir", "locales", "catalogs directory")
-	extractCmd.Flags().String("source", "en", "source locale tag")
-	extractCmd.Flags().String("scan", ".", "comma-separated directories to scan")
-	extractCmd.Flags().String("state", ".i18n-state.json", "drift state file inside dir")
+	extractCmd.Flags().StringVar(&scanExtract, "scan", ".", "comma-separated directories to scan")
 
-	parent.AddCommand(genCmd, syncCmd, checkCmd, extractCmd)
+	for _, cmd := range []*cobra.Command{genCmd, syncCmd, checkCmd, extractCmd} {
+		cmd.PreRunE = applyConfig
+		cmd.Flags().StringVar(&dir, "dir", "locales", "catalogs directory")
+		cmd.Flags().StringVar(&source, "source", "en", "source locale tag")
+		if cmd != genCmd {
+			cmd.Flags().StringVar(&state, "state", ".i18n-state.json", "drift state file inside dir")
+		}
+		parent.AddCommand(cmd)
+	}
 	return parent
 }
 
@@ -470,12 +567,9 @@ func newVersionCmd() *cobra.Command {
 		Short:   "Print Etch version and host platform",
 		Args:    cobra.NoArgs,
 		Run: func(cmd *cobra.Command, _ []string) {
-			st := stylerFor(cmd.OutOrStdout(), cmd)
-			fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n",
-				st.BoldCyan("etch"),
-				st.Bold("v"+resolvedVersion()),
-				st.Dim(fmt.Sprintf("(%s/%s)", runtime.GOOS, runtime.GOARCH)),
-			)
+			w := cmd.OutOrStdout()
+			st := stylerFor(w, cmd)
+			fmt.Fprintln(w, term.Line(term.Columns(w), "  ", "      ", " ", st.Title("etch"), "v"+cmd.Root().Version, st.Dim(runtime.GOOS+"/"+runtime.GOARCH)))
 		},
 	}
 }

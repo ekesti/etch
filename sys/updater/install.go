@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -182,7 +181,9 @@ func (c *Client) installUpdate(ctx context.Context, open mirrorOpener, m update.
 		if ctx.Err() != nil {
 			return err
 		}
-		log.Printf("updater: falling back to full archive after delta failure: %v", err)
+		// Source errors can include signed download URLs or credentials.
+		log.WarnContext(ctx, "delta update failed; downloading the full archive",
+			"from", d.From, "to", m.Version)
 		if err := os.RemoveAll(unpacked); err != nil {
 			return err
 		}
@@ -456,13 +457,15 @@ func swapFiles(dir, target string) error {
 		for i := len(placed) - 1; i >= 0; i-- {
 			if err := renameFile(placed[i][1], placed[i][0]); err != nil {
 				if rmErr := os.RemoveAll(placed[i][1]); rmErr != nil {
-					log.Printf("updater: reverting placed file %s: %v (remove: %v)", placed[i][1], err, rmErr)
+					log.Error("could not roll back a newly installed file",
+						"path", placed[i][1], "error", err, "remove_error", rmErr)
 				}
 			}
 		}
 		for i := len(moved) - 1; i >= 0; i-- {
 			if err := renameFile(moved[i][1], moved[i][0]); err != nil {
-				log.Printf("updater: restoring %s from %s: %v", moved[i][0], moved[i][1], err)
+				log.Error("could not restore a file during rollback",
+					"path", moved[i][0], "backup", moved[i][1], "error", err)
 			}
 		}
 	}
@@ -487,7 +490,7 @@ func swapFiles(dir, target string) error {
 			continue
 		}
 		if err := moveAside(dst); err != nil {
-			log.Printf("updater: leaving %s, which the update no longer has: %v", dst, err)
+			log.Warn("could not remove an obsolete file", "path", dst, "error", err)
 			left = append(left, name)
 		}
 	}
@@ -520,7 +523,7 @@ func installedEntries(target string) []string {
 	b, err := readAppFile(filepath.Join(target, update.FileList))
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			log.Printf("updater: removing none of the files that the update no longer has: %v", err)
+			log.Warn("could not read the installed file list; keeping obsolete files", "error", err)
 		}
 		return nil
 	}

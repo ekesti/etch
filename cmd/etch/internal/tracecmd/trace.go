@@ -5,12 +5,9 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
-	"flag"
 	"fmt"
 	"go/format"
-	"io"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -35,43 +32,36 @@ var durationNanoOpts = json.JoinOptions(
 	})),
 )
 
-// Run executes the `etch trace` subcommand and returns an exit code.
-func Run(args []string) int {
-	return runWithIO(args, os.Stdout, os.Stderr)
-}
-
-// RunIO executes the `etch trace` subcommand using caller-provided output streams.
-func RunIO(args []string, stdout, stderr io.Writer) int {
-	return runWithIO(args, stdout, stderr)
-}
-
-func runWithIO(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		printTraceUsage(stdout)
-		return 0
+func readTrace(path string) ([]probe.TraceEvent, []probe.FrameRecord, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
 	}
-	sub := strings.ToLower(args[0])
-	switch sub {
-	case "export":
-		return runExport(args[1:], stdout, stderr)
-	case "gen-test":
-		return runGenTest(args[1:], stdout, stderr)
-	default:
-		fmt.Fprintf(stderr, "etch trace: unknown subcommand %q\n\n", args[0])
-		printTraceUsage(stderr)
-		return 2
+	events, frames, err := ParseTraceFile(raw)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse %s: %w", path, err)
 	}
+	return events, frames, nil
 }
 
-func printTraceUsage(w io.Writer) {
-	fmt.Fprint(w, `Usage: etch trace <command> [flags] <input.json>
+func Export(path string) ([]byte, error) {
+	events, frames, err := readTrace(path)
+	if err != nil {
+		return nil, err
+	}
+	data, err := ExportPerfettoJSON(events, frames)
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
 
-Commands:
-  export <in.json> [-o|--out <out.perfetto.json>]
-      Convert recorded TraceEvent JSON to Chrome/Perfetto Trace Event JSON.
-  gen-test <in.json> [-o|--out <out_test.go>] [-pkg <pkg>] [-name <helperName>]
-      Generate a Go ui/uitest replay test file from recorded TraceEvent JSON.
-`)
+func GenTest(path, pkg, name string) ([]byte, error) {
+	events, _, err := readTrace(path)
+	if err != nil {
+		return nil, err
+	}
+	return GenerateUITest(events, pkg, name)
 }
 
 // ParseTraceEvents reads either a JSON array of probe.TraceEvent or a
@@ -488,140 +478,4 @@ func surfaceEventKindName(k input.SurfaceEventKind) string {
 	default:
 		return fmt.Sprintf("Event(%d)", k)
 	}
-}
-
-func runExport(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("trace export", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	var outPath string
-	fs.StringVar(&outPath, "o", "", "output Perfetto JSON file path (default stdout)")
-	fs.StringVar(&outPath, "out", "", "output Perfetto JSON file path (default stdout)")
-	inPath, err := parseFlagAndPositional(fs, args)
-	if err != nil || inPath == "" {
-		if err != nil {
-			fmt.Fprintf(stderr, "etch trace export: %v\n", err)
-		} else {
-			fmt.Fprintln(stderr, "usage: etch trace export <in.json> [-o|--out <out.perfetto.json>]")
-		}
-		return 2
-	}
-	raw, err := os.ReadFile(inPath)
-	if err != nil {
-		fmt.Fprintf(stderr, "etch trace export: %v\n", err)
-		return 1
-	}
-	events, frames, err := ParseTraceFile(raw)
-	if err != nil {
-		fmt.Fprintf(stderr, "etch trace export: parse %s: %v\n", inPath, err)
-		return 1
-	}
-	encoded, err := ExportPerfettoJSON(events, frames)
-	if err != nil {
-		fmt.Fprintf(stderr, "etch trace export: %v\n", err)
-		return 1
-	}
-	if outPath != "" {
-		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
-			fmt.Fprintf(stderr, "etch trace export: %v\n", err)
-			return 1
-		}
-		if err := os.WriteFile(outPath, append(encoded, '\n'), 0o644); err != nil {
-			fmt.Fprintf(stderr, "etch trace export: %v\n", err)
-			return 1
-		}
-		return 0
-	}
-	_, _ = fmt.Fprintln(stdout, string(encoded))
-	return 0
-}
-
-func runGenTest(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("trace gen-test", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	var outPath string
-	fs.StringVar(&outPath, "o", "", "output Go test file path (default stdout)")
-	fs.StringVar(&outPath, "out", "", "output Go test file path (default stdout)")
-	pkg := fs.String("pkg", "app_test", "package name for generated test")
-	name := fs.String("name", "replayTrace", "test helper function name")
-	inPath, err := parseFlagAndPositional(fs, args)
-	if err != nil || inPath == "" {
-		if err != nil {
-			fmt.Fprintf(stderr, "etch trace gen-test: %v\n", err)
-		} else {
-			fmt.Fprintln(stderr, "usage: etch trace gen-test <in.json> [-o|--out <out_test.go>] [-pkg <pkg>] [-name <helperName>]")
-		}
-		return 2
-	}
-	raw, err := os.ReadFile(inPath)
-	if err != nil {
-		fmt.Fprintf(stderr, "etch trace gen-test: %v\n", err)
-		return 1
-	}
-	events, err := ParseTraceEvents(raw)
-	if err != nil {
-		fmt.Fprintf(stderr, "etch trace gen-test: parse %s: %v\n", inPath, err)
-		return 1
-	}
-	code, err := GenerateUITest(events, *pkg, *name)
-	if err != nil {
-		fmt.Fprintf(stderr, "etch trace gen-test: %v\n", err)
-		return 1
-	}
-	if outPath != "" {
-		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
-			fmt.Fprintf(stderr, "etch trace gen-test: %v\n", err)
-			return 1
-		}
-		if err := os.WriteFile(outPath, code, 0o644); err != nil {
-			fmt.Fprintf(stderr, "etch trace gen-test: %v\n", err)
-			return 1
-		}
-		return 0
-	}
-	_, _ = stdout.Write(code)
-	return 0
-}
-
-type isBoolFlagger interface {
-	IsBoolFlag() bool
-}
-
-func parseFlagAndPositional(fs *flag.FlagSet, args []string) (string, error) {
-	var flags, pos []string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			pos = append(pos, args[i+1:]...)
-			break
-		}
-		if strings.HasPrefix(a, "-") && len(a) > 1 {
-			flags = append(flags, a)
-			if !strings.Contains(a, "=") && i+1 < len(args) {
-				fName := strings.TrimLeft(a, "-")
-				fl := fs.Lookup(fName)
-				isBool := fName == "h" || fName == "help"
-				if fl != nil {
-					if bf, ok := fl.Value.(isBoolFlagger); ok && bf.IsBoolFlag() {
-						isBool = true
-					}
-				}
-				if !isBool {
-					i++
-					flags = append(flags, args[i])
-				}
-			}
-			continue
-		}
-		pos = append(pos, a)
-	}
-	if err := fs.Parse(flags); err != nil {
-		return "", err
-	}
-	if fs.NArg() > 0 {
-		return fs.Arg(0), nil
-	}
-	if len(pos) > 0 {
-		return pos[0], nil
-	}
-	return "", nil
 }

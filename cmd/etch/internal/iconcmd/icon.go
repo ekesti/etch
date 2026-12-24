@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"flag"
 	"fmt"
 	"image"
 	"image/color"
@@ -24,6 +23,7 @@ import (
 	"strings"
 
 	"ekesti.dev/etch/cmd/etch/internal/appconfig"
+	"ekesti.dev/etch/cmd/etch/internal/clierr"
 )
 
 const (
@@ -70,26 +70,25 @@ type Resolved struct {
 	SVG       []byte
 }
 
-// Run dispatches `etch icon`.
-func Run(args []string) int {
-	fs := flag.NewFlagSet("icon", flag.ContinueOnError)
-	inPath := fs.String("in", "", "input icon (.icon directory, .png, .svg, .icns, .ico, or .car)")
-	basePNG := fs.String("png", "", "optional square PNG source for Windows/Linux fallbacks")
-	outDir := fs.String("out", "dist/icons", "output directory for compiled icons")
-	formats := fs.String("format", "", "comma-separated formats: car,icns,ico,png (default all applicable)")
-	minMacOS := fs.String("min-macos", "", "minimum macOS deployment target for actool (default 13.0)")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
+// Options configures `etch icon`.
+type Options struct {
+	In       string
+	PNG      string
+	Out      string
+	Format   string
+	MinMacOS string
+	Warn     func(string)
+}
 
+// Compile writes icons in the requested formats and returns their paths.
+func Compile(opts Options) ([]string, error) {
 	cfg, err := appconfig.Load(".")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "etch icon: %v\n", err)
-		return 1
+		return nil, err
 	}
 
-	src := cleanPath(strings.TrimSpace(*inPath))
-	fallbackPNG := cleanPath(strings.TrimSpace(*basePNG))
+	src := cleanPath(opts.In)
+	fallbackPNG := cleanPath(opts.PNG)
 	macOSIcon := ""
 	if src == "" {
 		if cfg.MacOS.Icon != "" {
@@ -110,11 +109,10 @@ func Run(args []string) int {
 		}
 	}
 	if src == "" && macOSIcon == "" {
-		fmt.Fprintln(os.Stderr, "etch icon: no input icon specified (pass --in or set icon/macos.icon in etch.json)")
-		return 2
+		return nil, clierr.Usage("no input icon specified (pass --in or set icon/macos.icon in etch.json)")
 	}
 
-	minVer := strings.TrimSpace(*minMacOS)
+	minVer := strings.TrimSpace(opts.MinMacOS)
 	if minVer == "" {
 		minVer = cfg.MacOS.MinVersion
 	}
@@ -123,9 +121,9 @@ func Run(args []string) int {
 	}
 
 	want := map[string]bool{"car": true, "icns": true, "ico": true, "png": true}
-	if strings.TrimSpace(*formats) != "" {
+	if strings.TrimSpace(opts.Format) != "" {
 		want = make(map[string]bool)
-		for _, f := range strings.Split(*formats, ",") {
+		for _, f := range strings.Split(opts.Format, ",") {
 			f = strings.TrimSpace(strings.ToLower(f))
 			if f != "" {
 				want[f] = true
@@ -133,15 +131,11 @@ func Run(args []string) int {
 		}
 	}
 
-	if err := os.MkdirAll(*outDir, 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "etch icon: %v\n", err)
-		return 1
+	if err := os.MkdirAll(opts.Out, 0o755); err != nil {
+		return nil, err
 	}
 
 	var written []string
-	warn := func(msg string) {
-		fmt.Fprintf(os.Stderr, "warning: %s\n", msg)
-	}
 
 	if want["car"] || want["icns"] {
 		r, rerr := Resolve(ResolveOptions{
@@ -149,17 +143,15 @@ func Run(args []string) int {
 			Icon:             src,
 			MacOSIcon:        macOSIcon,
 			MinSystemVersion: minVer,
-			Warn:             warn,
+			Warn:             opts.Warn,
 		})
 		if rerr != nil {
-			fmt.Fprintf(os.Stderr, "etch icon (darwin): %v\n", rerr)
-			return 1
+			return nil, fmt.Errorf("darwin: %w", rerr)
 		}
 		if want["car"] && len(r.AssetsCar) > 0 {
-			p := filepath.Join(*outDir, appleCatalogName)
+			p := filepath.Join(opts.Out, appleCatalogName)
 			if err := os.WriteFile(p, r.AssetsCar, 0o644); err != nil {
-				fmt.Fprintf(os.Stderr, "etch icon: %v\n", err)
-				return 1
+				return nil, err
 			}
 			written = append(written, p)
 		}
@@ -168,10 +160,9 @@ func Run(args []string) int {
 			if name == "" {
 				name = appleBundleIconName + ".icns"
 			}
-			p := filepath.Join(*outDir, name)
+			p := filepath.Join(opts.Out, name)
 			if err := os.WriteFile(p, r.ICNS, 0o644); err != nil {
-				fmt.Fprintf(os.Stderr, "etch icon: %v\n", err)
-				return 1
+				return nil, err
 			}
 			written = append(written, p)
 		}
@@ -183,17 +174,15 @@ func Run(args []string) int {
 			Icon:             src,
 			MacOSIcon:        macOSIcon,
 			MinSystemVersion: minVer,
-			Warn:             warn,
+			Warn:             opts.Warn,
 		})
 		if rerr != nil {
-			fmt.Fprintf(os.Stderr, "etch icon (windows): %v\n", rerr)
-			return 1
+			return nil, fmt.Errorf("windows: %w", rerr)
 		}
 		if len(r.ICO) > 0 {
-			p := filepath.Join(*outDir, "AppIcon.ico")
+			p := filepath.Join(opts.Out, "AppIcon.ico")
 			if err := os.WriteFile(p, r.ICO, 0o644); err != nil {
-				fmt.Fprintf(os.Stderr, "etch icon: %v\n", err)
-				return 1
+				return nil, err
 			}
 			written = append(written, p)
 		}
@@ -205,38 +194,31 @@ func Run(args []string) int {
 			Icon:             src,
 			MacOSIcon:        macOSIcon,
 			MinSystemVersion: minVer,
-			Warn:             warn,
+			Warn:             opts.Warn,
 		})
 		if rerr != nil {
-			fmt.Fprintf(os.Stderr, "etch icon (png): %v\n", rerr)
-			return 1
+			return nil, fmt.Errorf("png: %w", rerr)
 		}
 		if len(r.PNG) > 0 {
-			p := filepath.Join(*outDir, "icon.png")
+			p := filepath.Join(opts.Out, "icon.png")
 			if err := os.WriteFile(p, r.PNG, 0o644); err != nil {
-				fmt.Fprintf(os.Stderr, "etch icon: %v\n", err)
-				return 1
+				return nil, err
 			}
 			written = append(written, p)
 		}
 		if len(r.SVG) > 0 {
-			p := filepath.Join(*outDir, "icon.svg")
+			p := filepath.Join(opts.Out, "icon.svg")
 			if err := os.WriteFile(p, r.SVG, 0o644); err != nil {
-				fmt.Fprintf(os.Stderr, "etch icon: %v\n", err)
-				return 1
+				return nil, err
 			}
 			written = append(written, p)
 		}
 	}
 
 	if len(written) == 0 {
-		fmt.Fprintln(os.Stderr, "etch icon: no outputs matched the requested formats")
-		return 1
+		return nil, fmt.Errorf("no outputs matched the requested formats")
 	}
-	for _, p := range written {
-		fmt.Printf("wrote %s\n", p)
-	}
-	return 0
+	return written, nil
 }
 
 // Resolve resolves and converts configured icons for opts.TargetOS.

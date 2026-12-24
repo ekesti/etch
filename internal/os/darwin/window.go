@@ -4,14 +4,16 @@ package darwin
 
 import (
 	"errors"
-	"log"
 	"math"
 	"sync/atomic"
 
 	"github.com/ebitengine/purego/objc"
 
+	"ekesti.dev/etch/internal/logging"
 	"ekesti.dev/etch/internal/os/driver"
 )
+
+var log = logging.New("Window")
 
 const (
 	styleTitled              = 1 << 0
@@ -1403,7 +1405,7 @@ func (w *window) SetVibrancy(material string) {
 		}
 		if !ok && !glass {
 			if material != "" {
-				log.Printf("etch: unknown vibrancy %q", material)
+				log.Warn("unknown vibrancy material", "material", material)
 			}
 			w.removeEffect()
 			return

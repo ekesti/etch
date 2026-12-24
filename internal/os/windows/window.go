@@ -6,8 +6,11 @@ import (
 	"errors"
 	"unsafe"
 
+	"ekesti.dev/etch/internal/logging"
 	"ekesti.dev/etch/internal/os/driver"
 )
+
+var log = logging.New("Window")
 
 var errDestroyed = errors.New("etch: window has been destroyed")
 

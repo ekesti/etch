@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,10 +24,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"ekesti.dev/etch/internal/logging"
 	"ekesti.dev/etch/internal/os/host"
 	"ekesti.dev/etch/internal/update"
 	"ekesti.dev/etch/sys/paths"
 )
+
+var log = logging.New("Updater")
 
 // Build-time metadata injected via `etch build -ldflags -X`.
 var (
@@ -606,11 +608,11 @@ func (up *Update) Install(ctx context.Context, progress func(downloaded, total i
 		switch runtime.GOOS {
 		case "linux":
 			if err := update.RefreshDesktopEntry(target, filepath.Base(startExe)); err != nil {
-				log.Printf("updater: refreshing desktop entry: %v", err)
+				log.WarnContext(ctx, "could not refresh the desktop entry", "error", err)
 			}
 		case "windows":
 			if err := update.RefreshUninstallEntry(target, c.identifier(), up.Version); err != nil {
-				log.Printf("updater: refreshing uninstall entry: %v", err)
+				log.WarnContext(ctx, "could not refresh the uninstall entry", "error", err)
 			}
 		}
 	}

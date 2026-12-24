@@ -16,8 +16,7 @@ import (
 	"time"
 
 	"ekesti.dev/etch/internal/rt/probe/ctl"
-
-	"ekesti.dev/etch/cmd/etch/internal/term"
+	"ekesti.dev/etch/internal/term"
 )
 
 type ctlCLIOpts struct {
@@ -181,12 +180,19 @@ func RunIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	opts, rest, err := parseCtlArgs(args)
+	errSt := term.NewStyler(stderr, opts.noColor || opts.jsonOut)
+	errPrefix := errSt.Failure("Error:")
+	if opts.jsonOut {
+		// Client-side errors are plain stderr, not server response envelopes.
+		errPrefix = "etch ctl:"
+	}
 	if err != nil {
-		fmt.Fprintf(stderr, "etch ctl: %v\n", err)
+		fmt.Fprintln(stderr, errPrefix, err)
 		return 2
 	}
+	st := term.NewStyler(stdout, opts.noColor || opts.jsonOut)
 	if opts.help || len(rest) == 0 {
-		printCtlUsage(stdout)
+		printCtlUsage(stdout, st)
 		if opts.help {
 			return 0
 		}
@@ -213,12 +219,19 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		rest = rewritten
 	}
-	st := term.NewStyler(stdout, opts.noColor)
 	if sub == "sessions" {
-		return runCtlSessions(rest[1:], opts.jsonOut, st, stdout, stderr)
+		if len(rest) > 1 {
+			fmt.Fprintln(stderr, errPrefix, "usage: etch ctl sessions")
+			return 2
+		}
+		if err := runCtlSessions(opts.jsonOut, st, stdout); err != nil {
+			fmt.Fprintln(stderr, errPrefix, "sessions:", err)
+			return 1
+		}
+		return 0
 	}
 	if sub == "raw" && len(rest) < 2 {
-		fmt.Fprintln(stderr, "usage: etch ctl raw <command...>")
+		fmt.Fprintln(stderr, errPrefix, "usage: etch ctl raw <command...>")
 		return 2
 	}
 
@@ -242,18 +255,18 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			cmdLine, uerr = buildCtlCommand(sub, rest, opts)
 		}
 		if uerr != nil {
-			fmt.Fprintf(stderr, "etch ctl: %v\n", uerr)
+			fmt.Fprintln(stderr, errPrefix, uerr)
 			return 2
 		}
 	}
 
 	addr, addrErr := resolveCtlAddr(opts.addr)
 	if addrErr != nil {
-		fmt.Fprintf(stderr, "etch ctl: %v\n", addrErr)
+		fmt.Fprintln(stderr, errPrefix, addrErr)
 		return 1
 	}
 	if addr == "" {
-		fmt.Fprintln(stderr, "etch ctl: no active dev/probe session found (set --addr, ETCH_DEV_CTL, or start 'go tool etch dev')")
+		fmt.Fprintln(stderr, errPrefix, "no active dev/probe session found (set --addr, ETCH_DEV_CTL, or start 'go tool etch dev')")
 		return 1
 	}
 
@@ -263,7 +276,7 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	cl, err := ctl.DialTimeout(addr, dialTimeout)
 	if err != nil {
-		fmt.Fprintf(stderr, "etch ctl: dial %s: %v\n", addr, err)
+		fmt.Fprintf(stderr, "%s dial %s: %v\n", errPrefix, addr, err)
 		return 1
 	}
 	defer cl.Close()
@@ -274,16 +287,12 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		cl.SetCommandTimeout(cmdTimeout)
 	}
 
-	width := 0
-	if outFile, ok := stdout.(*os.File); ok {
-		width, _ = term.Size(int(outFile.Fd()))
-	}
 	formatOpts := ctlFormatOpts{
 		Limit:       opts.limit,
 		MaxDepth:    opts.maxDepth,
 		MaxChildren: opts.maxChildren,
 		Filter:      opts.filter,
-		Width:       width,
+		Width:       term.Columns(stdout),
 	}
 	if (sub == ctl.CmdInput || sub == ctl.CmdJank || sub == ctl.CmdTasks) && !opts.limitSet {
 		for _, a := range rest[1:] {
@@ -295,11 +304,15 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	if sub == "stream" {
-		return runCtlStream(cl, rest[1:], opts.jsonOut, st, stdout, stderr)
+		if err := runCtlStream(cl, rest[1:], opts.jsonOut, st, stdout); err != nil {
+			fmt.Fprintln(stderr, errPrefix, err)
+			return 1
+		}
+		return 0
 	}
 	if sub == ctl.CmdDiag {
 		if len(rest) > 1 {
-			fmt.Fprintln(stderr, "usage: etch ctl diag")
+			fmt.Fprintln(stderr, errPrefix, "usage: etch ctl diag")
 			return 2
 		}
 		return runCtlDiag(cl, opts.jsonOut, st, formatOpts, stdout)
@@ -307,7 +320,7 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	resp, err := cl.Command(cmdLine)
 	if err != nil {
-		fmt.Fprintf(stderr, "etch ctl: %v\n", err)
+		fmt.Fprintln(stderr, errPrefix, err)
 		return 1
 	}
 	if !resp.OK {
@@ -321,28 +334,32 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			resp.Error = errMsg
 			fmt.Fprintln(stderr, marshalJSONLine(resp))
 		} else {
-			fmt.Fprintf(stderr, "%s %s\n", st.BoldRed("etch ctl:"), errMsg)
+			fmt.Fprintln(stderr, errPrefix, errMsg)
 		}
 		return 1
 	}
 
 	if hasRuleWt {
 		var added ctl.RuleStatus
-		if uerr := json.Unmarshal(resp.Data, &added); uerr != nil || added.ID == "" {
-			fmt.Fprintf(stderr, "etch ctl: rule add response missing id: %v\n", uerr)
+		if uerr := json.Unmarshal(resp.Data, &added); uerr != nil {
+			fmt.Fprintln(stderr, errPrefix, "rule add response:", uerr)
+			return 1
+		}
+		if added.ID == "" {
+			fmt.Fprintln(stderr, errPrefix, "rule add response missing id")
 			return 1
 		}
 		waitLine := fmt.Sprintf("%s wait %s %d", ctl.CmdRule, added.ID, max(int(waitDur.Milliseconds()), 1000))
 		resp, err = cl.Command(waitLine)
 		if err != nil {
-			fmt.Fprintf(stderr, "etch ctl: %v\n", err)
+			fmt.Fprintln(stderr, errPrefix, err)
 			return 1
 		}
 		if !resp.OK {
 			if opts.jsonOut {
 				fmt.Fprintln(stderr, marshalJSONLine(resp))
 			} else {
-				fmt.Fprintf(stderr, "%s %s\n", st.BoldRed("etch ctl:"), resp.Error)
+				fmt.Fprintln(stderr, errPrefix, resp.Error)
 			}
 			return 1
 		}
@@ -361,24 +378,19 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
-	if opts.jsonOut {
-		if sub == "trace" && len(rest) >= 2 && strings.EqualFold(rest[1], "stop") && opts.outPath != "" {
-			if err := writeTraceOutFile(opts.outPath, resp.Data); err != nil {
-				fmt.Fprintf(stderr, "etch ctl: write %s: %v\n", opts.outPath, err)
-				return 1
-			}
-		}
-		fmt.Fprintln(stdout, marshalJSONLine(resp))
-		return exitCode
-	}
-
 	if sub == "trace" && len(rest) >= 2 && strings.EqualFold(rest[1], "stop") && opts.outPath != "" {
 		if err := writeTraceOutFile(opts.outPath, resp.Data); err != nil {
-			fmt.Fprintf(stderr, "etch ctl: write %s: %v\n", opts.outPath, err)
+			fmt.Fprintf(stderr, "%s write %s: %v\n", errPrefix, opts.outPath, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "%s %s\n", st.Green("wrote trace:"), opts.outPath)
-		return 0
+		if !opts.jsonOut {
+			fmt.Fprintln(stdout, term.Line(formatOpts.Width, "  ", "      ", "  ", st.Title("Wrote trace"), opts.outPath))
+			return 0
+		}
+	}
+	if opts.jsonOut {
+		fmt.Fprintln(stdout, marshalJSONLine(resp))
+		return exitCode
 	}
 
 	if sub == "tree" {
@@ -389,7 +401,7 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			tty := okIn && okOut && term.IsTerminal(inFile) && term.IsTerminal(outFile)
 			enterInteractive := opts.interactive && !opts.flat
 			if enterInteractive && !tty {
-				fmt.Fprintln(stderr, "etch ctl: -i requested without TTY, falling back to formatted tree")
+				fmt.Fprintln(stderr, errSt.Accent("Warning:"), "-i requires a TTY. Showing the static tree instead.")
 				enterInteractive = false
 			}
 			if enterInteractive {
@@ -901,7 +913,7 @@ type ctlStreamTick struct {
 	Summary ctlSummaryPayload `json:"summary"`
 }
 
-func runCtlStream(cl *ctl.Client, args []string, jsonOut bool, st term.Styler, stdout, stderr io.Writer) int {
+func runCtlStream(cl *ctl.Client, args []string, jsonOut bool, st term.Styler, stdout io.Writer) error {
 	intervalMs := 250
 	var sinceSeq uint64
 	if len(args) > 0 {
@@ -911,21 +923,18 @@ func runCtlStream(cl *ctl.Client, args []string, jsonOut bool, st term.Styler, s
 		_, _ = fmt.Sscanf(args[1], "%d", &sinceSeq)
 	}
 	if err := cl.StartStream(intervalMs, sinceSeq); err != nil {
-		fmt.Fprintf(stderr, "etch ctl: stream: %v\n", err)
-		return 1
+		return fmt.Errorf("stream: %w", err)
 	}
 	for {
 		resp, rerr := cl.ReadNext()
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) {
-				return 0
+				return nil
 			}
-			fmt.Fprintf(stderr, "etch ctl: stream: %v\n", rerr)
-			return 1
+			return fmt.Errorf("stream: %w", rerr)
 		}
 		if !resp.OK {
-			fmt.Fprintf(stderr, "etch ctl: %s\n", resp.Error)
-			return 1
+			return errors.New(resp.Error)
 		}
 		if jsonOut {
 			fmt.Fprintln(stdout, string(resp.Data))
@@ -936,12 +945,8 @@ func runCtlStream(cl *ctl.Client, args []string, jsonOut bool, st term.Styler, s
 			fmt.Fprintln(stdout, string(resp.Data))
 			continue
 		}
-		jankStr := st.Green(fmt.Sprintf("%d", tick.Summary.JankCount))
-		if tick.Summary.JankCount > 0 {
-			jankStr = st.BoldRed(fmt.Sprintf("%d", tick.Summary.JankCount))
-		}
-		fmt.Fprintf(stdout, "%s epoch=%d seq=%d frames=%d wakeups=%d p50=%s p95=%s max=%s jank=%s\n",
-			st.Dim(time.Now().Format("15:04:05")),
+		fmt.Fprintf(stdout, "%sepoch=%d seq=%d frames=%d wakeups=%d p50=%s p95=%s max=%s jank=%s\n",
+			st.Timestamp(time.Now()),
 			tick.Epoch,
 			tick.LastSeq,
 			tick.Summary.TotalFrames,
@@ -949,7 +954,7 @@ func runCtlStream(cl *ctl.Client, args []string, jsonOut bool, st term.Styler, s
 			term.FormatDuration(tick.Summary.TotalP50),
 			colorDuration(st, tick.Summary.TotalP95, 8*time.Millisecond, 16*time.Millisecond),
 			colorDuration(st, tick.Summary.TotalMax, 12*time.Millisecond, 20*time.Millisecond),
-			jankStr,
+			formatJankCount(st, tick.Summary.JankCount),
 		)
 	}
 }
@@ -963,43 +968,33 @@ type ctlDiagBundle struct {
 	Errors     map[string]string `json:"errors,omitempty"`
 }
 
-func runCtlSessions(args []string, jsonOut bool, st term.Styler, stdout, stderr io.Writer) int {
-	if len(args) > 0 {
-		fmt.Fprintln(stderr, "usage: etch ctl sessions")
-		return 2
-	}
+func runCtlSessions(jsonOut bool, st term.Styler, stdout io.Writer) error {
 	sessions, err := ctl.ListSessions()
 	if err != nil {
-		fmt.Fprintf(stderr, "etch ctl: sessions: %v\n", err)
-		return 1
+		return err
 	}
 	if jsonOut {
 		b, _ := json.Marshal(sessions)
 		fmt.Fprintln(stdout, marshalJSONLine(ctl.Response{OK: true, Data: b}))
-		return 0
+		return nil
 	}
 	if len(sessions) == 0 {
-		fmt.Fprintln(stdout, st.Dim("(no active dev/probe sessions)"))
-		return 0
+		fmt.Fprintln(stdout, st.Title("Sessions"), st.Dim("No active sessions"))
+		return nil
 	}
 	var b strings.Builder
-	b.WriteString(st.BoldCyan("Active Etch Sessions"))
-	fmt.Fprintf(&b, " %s\n", st.Dim(fmt.Sprintf("(%d live)", len(sessions))))
-	fmt.Fprintf(&b, "  %s\n", st.Gray("PID     MODE   ADDR                        CWD                                     APP"))
+	fmt.Fprintf(&b, "%s  %s", st.Title("Sessions"), st.Dim(fmt.Sprintf("%d live", len(sessions))))
+	rows := [][]string{columnHeadings(st, "PID", "Mode", "Address", "CWD", "App")}
 	for _, s := range sessions {
 		mode := s.Mode
 		if mode == "" {
 			mode = "dev"
 		}
-		fmt.Fprintf(&b, "  %-6d  %-5s  %-26s  %-38s  %s\n",
-			s.PID, mode,
-			term.TruncateEnd(s.Addr, 26),
-			term.TruncateEnd(s.CWD, 38),
-			s.App,
-		)
+		rows = append(rows, []string{strconv.Itoa(s.PID), mode, s.Addr, term.TruncateEnd(s.CWD, 38), s.App})
 	}
-	fmt.Fprintln(stdout, strings.TrimRight(b.String(), "\n"))
-	return 0
+	writeColumns(&b, rows)
+	fmt.Fprintln(stdout, b.String())
+	return nil
 }
 
 func runCtlDiag(cl *ctl.Client, jsonOut bool, st term.Styler, opts ctlFormatOpts, stdout io.Writer) int {
@@ -1062,14 +1057,20 @@ func runCtlDiag(cl *ctl.Client, jsonOut bool, st term.Styler, opts ctlFormatOpts
 	}
 	if len(bundle.Errors) > 0 {
 		var eb strings.Builder
-		eb.WriteString(st.Yellow("Unavailable sections:"))
-		for k, v := range bundle.Errors {
-			fmt.Fprintf(&eb, "\n  %s: %s", k, st.Dim(v))
+		if succeeded == 0 {
+			eb.WriteString(st.Failure("Error:") + " All diagnostic sections failed")
+		} else {
+			eb.WriteString(st.Accent("Warning:") + " Unavailable sections")
+		}
+		for _, k := range []string{"status", "env", "l1", "audit", "jank_bundle"} {
+			if v, ok := bundle.Errors[k]; ok {
+				fmt.Fprintf(&eb, "\n  %s %s", reportLabel(st, k), v)
+			}
 		}
 		sections = append(sections, eb.String())
 	}
 	if len(sections) == 0 {
-		fmt.Fprintln(stdout, st.Dim("(no diagnostic sections returned)"))
+		fmt.Fprintln(stdout, st.Failure("Error:"), "No diagnostic sections returned")
 		return 1
 	}
 	fmt.Fprintln(stdout, strings.Join(sections, "\n\n"))
@@ -1113,7 +1114,8 @@ func resolveCtlAddr(flagAddr string) (string, error) {
 	return "", nil
 }
 
-func printCtlUsage(w io.Writer) {
+func printCtlUsage(w io.Writer, st term.Styler) {
+	fmt.Fprintln(w, st.Title("etch ctl"))
 	fmt.Fprint(w, `Usage: etch ctl [flags] <command> [args...]
 
 Flags:

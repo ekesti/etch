@@ -23,8 +23,8 @@ func TestCLI22StylerEnvAndFormatting(t *testing.T) {
 	if !st.Enabled {
 		t.Fatal("expected FORCE_COLOR=1 to enable styling")
 	}
-	if got := st.BoldGreen("ok"); !strings.Contains(got, "\x1b[1;32mok\x1b[0m") {
-		t.Fatalf("unexpected BoldGreen output: %q", got)
+	if got := st.ReloadBadge(); !strings.Contains(got, "48;2;") || !strings.HasSuffix(got, " reload \x1b[0m") {
+		t.Fatalf("reload badge must reset its background: %q", got)
 	}
 	if disabled := NewStyler(&buf, true); disabled.Enabled {
 		t.Fatal("expected explicit noColor=true to override FORCE_COLOR")
@@ -46,6 +46,21 @@ func TestCLI22StylerEnvAndFormatting(t *testing.T) {
 	}
 	if got := TruncateEnd("hello world", 5); got != "hell…" {
 		t.Fatalf("TruncateEnd = %q", got)
+	}
+}
+
+func TestTerminalLayout(t *testing.T) {
+	for _, st := range []Styler{{}, {Enabled: true}} {
+		name := st.Bold("界e\u0301")
+		if Width(name) != 3 || Pad(name, 5) != name+"  " || Width(st.ReloadBadge()) != 8 {
+			t.Fatalf("incorrect display width: %q %q", name, st.ReloadBadge())
+		}
+		if got := Line(10, "  ", "    ", " ", name, "file", "config.go"); got != "  "+name+" file\n config.go" {
+			t.Fatalf("wrapped fields: %q", got)
+		}
+	}
+	if got := TruncateEnd("中文测试", 4); got != "中…" {
+		t.Fatalf("truncated CJK: %q", got)
 	}
 }
 

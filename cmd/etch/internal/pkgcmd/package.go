@@ -1,67 +1,57 @@
 package pkgcmd
 
 import (
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"ekesti.dev/etch/cmd/etch/internal/appconfig"
+	"ekesti.dev/etch/cmd/etch/internal/clierr"
 	"ekesti.dev/etch/cmd/etch/internal/signcmd"
 )
 
-// Run executes `etch package`.
-func Run(args []string) int {
-	fs := flag.NewFlagSet("package", flag.ContinueOnError)
-	formats := fs.String("format", "", "comma-separated formats: dmg, tar.gz, deb, rpm, zip (default inferred from artifact)")
-	outDir := fs.String("out", "", "output directory (default artifact parent directory)")
-	arch := fs.String("arch", runtime.GOARCH, "target architecture label for filenames/deb/rpm (e.g. arm64, amd64, universal)")
-	volName := fs.String("volume-name", "", "macOS DMG volume name (default from etch.json or app name)")
-	signID := fs.String("sign", "", "signing identity for output package (macOS Developer ID)")
-	notarize := fs.Bool("notarize", false, "notarize .app (before DMG) and resulting .dmg")
-	checksums := fs.Bool("checksums", false, "write SHA256SUMS manifest in output directory")
-	cfgPath := fs.String("config", "", "path to etch.json")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	if fs.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "etch package: missing artifact path (usage: etch package [flags] <bundle-or-exe>)")
-		return 2
-	}
-	artifact := strings.TrimSpace(fs.Arg(0))
-	if artifact == "" {
-		fmt.Fprintln(os.Stderr, "etch package: artifact path must not be empty")
-		return 2
-	}
-	artifact = filepath.Clean(artifact)
+// Options configures `etch package`.
+type Options struct {
+	Artifact   string
+	Format     string
+	Out        string
+	Arch       string
+	VolumeName string
+	Sign       string
+	ConfigPath string
+	Notarize   bool
+	Checksums  bool
+	Warn       func(string)
+}
+
+// Package creates distributables and returns their paths, with SHA256SUMS last if requested.
+func Package(opts Options) ([]string, error) {
+	artifact := filepath.Clean(strings.TrimSpace(opts.Artifact))
 
 	var cfg *appconfig.Config
 	var err error
-	if strings.TrimSpace(*cfgPath) != "" {
-		cfg, err = appconfig.LoadFile(strings.TrimSpace(*cfgPath))
+	if cfgPath := strings.TrimSpace(opts.ConfigPath); cfgPath != "" {
+		cfg, err = appconfig.LoadFile(cfgPath)
 	} else {
 		cfg, err = appconfig.Load(".")
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "etch package: %v\n", err)
-		return 1
+		return nil, err
 	}
 
-	destDir := strings.TrimSpace(*outDir)
+	destDir := strings.TrimSpace(opts.Out)
 	if destDir == "" {
 		destDir = filepath.Dir(artifact)
 	}
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "etch package: %v\n", err)
-		return 1
+		return nil, err
 	}
 
-	fmtList := parseFormats(*formats, artifact)
+	fmtList := parseFormats(opts.Format, artifact)
 	slug := cfg.Slug
 	ver := strings.TrimPrefix(cfg.Version, "v")
-	archLabel := strings.TrimSpace(*arch)
+	archLabel := strings.TrimSpace(opts.Arch)
 	var outputs []string
 
 	for _, f := range fmtList {
@@ -76,75 +66,65 @@ func Run(args []string) int {
 				notaryOpts.KeychainProfile = cfg.MacOS.Notarize.KeychainProfile
 				notaryOpts.Keychain = cfg.MacOS.Notarize.Keychain
 			}
-			effSignID := firstNonEmpty(*signID, os.Getenv("ETCH_APPLE_SIGN_IDENTITY"), cfg.MacOS.SigningIdentity)
+			effSignID := firstNonEmpty(opts.Sign, os.Getenv("ETCH_APPLE_SIGN_IDENTITY"), cfg.MacOS.SigningIdentity)
 			out, err := BuildDMG(DMGOptions{
 				AppPath:      artifact,
 				OutPath:      filepath.Join(destDir, dmgName),
-				VolumeName:   firstNonEmpty(*volName, cfg.MacOS.DMGTitle, cfg.Name),
+				VolumeName:   firstNonEmpty(opts.VolumeName, cfg.MacOS.DMGTitle, cfg.Name),
 				SignIdentity: effSignID,
-				Notarize:     *notarize || cfg.MacOS.Notarize != nil,
+				Notarize:     opts.Notarize || cfg.MacOS.Notarize != nil,
 				NotaryOpts:   notaryOpts,
+				Warn:         opts.Warn,
 			})
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "etch package (dmg): %v\n", err)
-				return 1
+				return nil, fmt.Errorf("dmg: %w", err)
 			}
 			outputs = append(outputs, out)
 		case "tar.gz":
 			tarName := fmt.Sprintf("%s-%s-linux-%s.tar.gz", slug, ver, archLabel)
 			out := filepath.Join(destDir, tarName)
 			if err := BuildTarGz(artifact, out, slug); err != nil {
-				fmt.Fprintf(os.Stderr, "etch package (tar.gz): %v\n", err)
-				return 1
+				return nil, fmt.Errorf("tar.gz: %w", err)
 			}
 			outputs = append(outputs, out)
 		case "deb":
 			debName := SanitizeReleaseFilename(fmt.Sprintf("%s-%s-linux-%s.deb", slug, debVersion(ver), archLabel))
 			out := filepath.Join(destDir, debName)
 			if err := BuildDeb(cfg, artifact, archLabel, out); err != nil {
-				fmt.Fprintf(os.Stderr, "etch package (deb): %v\n", err)
-				return 1
+				return nil, fmt.Errorf("deb: %w", err)
 			}
 			outputs = append(outputs, out)
 		case "rpm":
 			rpmArchName, ok := RPMArch(archLabel)
 			if !ok {
-				fmt.Fprintf(os.Stderr, "etch package (rpm): unsupported RPM architecture %q\n", archLabel)
-				return 1
+				return nil, fmt.Errorf("unsupported RPM architecture %q", archLabel)
 			}
 			rpmName := fmt.Sprintf("%s-%s-%s.%s.rpm", slug, RPMVersion(ver), rpmRelease, rpmArchName)
 			out := filepath.Join(destDir, rpmName)
 			if err := BuildRPM(cfg, artifact, archLabel, out); err != nil {
-				fmt.Fprintf(os.Stderr, "etch package (rpm): %v\n", err)
-				return 1
+				return nil, fmt.Errorf("rpm: %w", err)
 			}
 			outputs = append(outputs, out)
 		case "zip":
 			zipName := fmt.Sprintf("%s-%s-%s.zip", slug, ver, archLabel)
 			out := filepath.Join(destDir, zipName)
 			if err := BuildZip(artifact, out); err != nil {
-				fmt.Fprintf(os.Stderr, "etch package (zip): %v\n", err)
-				return 1
+				return nil, fmt.Errorf("zip: %w", err)
 			}
 			outputs = append(outputs, out)
 		default:
-			fmt.Fprintf(os.Stderr, "etch package: unsupported format %q (supported: dmg, tar.gz, deb, rpm, zip)\n", f)
-			return 2
+			return nil, clierr.Usage(fmt.Sprintf("unsupported format %q (supported: dmg, tar.gz, deb, rpm, zip)", f))
 		}
 	}
 
-	if *checksums && len(outputs) > 0 {
+	if opts.Checksums && len(outputs) > 0 {
 		sumPath, err := WriteChecksums(destDir, outputs)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "etch package (checksums): %v\n", err)
-			return 1
+			return nil, fmt.Errorf("checksums: %w", err)
 		}
 		outputs = append(outputs, sumPath)
 	}
-	for _, p := range outputs {
-		fmt.Printf("packaged %s\n", p)
-	}
-	return 0
+	return outputs, nil
 }
 
 func parseFormats(raw, artifact string) []string {

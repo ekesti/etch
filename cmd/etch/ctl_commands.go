@@ -16,7 +16,7 @@ func newCtlCmd() *cobra.Command {
 		Use:                        "ctl",
 		GroupID:                    "dev",
 		Short:                      "Inspect and control a running Etch dev/probe session",
-		Long:                       "Connects to a running Etch app over its DevTools control socket. Protocol subcommands are generated directly from ctl.CommandCatalog().",
+		Long:                       "Inspect and control a running Etch app. Use the sessions command to find its control address.",
 		SuggestionsMinimumDistance: 2,
 		RunE:                       requireSubcommandRunE,
 		Example: strings.TrimSpace(`
@@ -73,25 +73,13 @@ func newCtlCmd() *cobra.Command {
 }
 
 func newCtlSpecCmd(spec ctl.CommandSpec) *cobra.Command {
+	// The command help lists each input action below the summary.
+	if spec.Name == ctl.CmdInput {
+		spec.Summary = "Send mouse and keyboard input or inspect the input log"
+	}
 	use := spec.Name
 	if spec.Usage != "" {
 		use += " " + spec.Usage
-	}
-
-	var longBuf strings.Builder
-	longBuf.WriteString(spec.Summary)
-	if len(spec.Subcommands) > 0 {
-		longBuf.WriteString("\n\nSubcommands:")
-		maxLen := 0
-		for _, sub := range spec.Subcommands {
-			if len(sub.Name) > maxLen {
-				maxLen = len(sub.Name)
-			}
-		}
-		for _, sub := range spec.Subcommands {
-			pad := strings.Repeat(" ", maxLen-len(sub.Name)+2)
-			fmt.Fprintf(&longBuf, "\n  %s%s%s", sub.Name, pad, sub.Summary)
-		}
 	}
 
 	subCmd := &cobra.Command{
@@ -99,7 +87,6 @@ func newCtlSpecCmd(spec ctl.CommandSpec) *cobra.Command {
 		Aliases:           spec.Aliases,
 		GroupID:           spec.Group,
 		Short:             spec.Summary,
-		Long:              longBuf.String(),
 		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: completeCtlVerbArgs(spec),
 		RunE: func(c *cobra.Command, args []string) error {
@@ -156,7 +143,7 @@ func bindCtlSpecFlags(cmd *cobra.Command, names []string) {
 		f.BoolP("interactive", "i", false, "open interactive tree navigator")
 	}
 	if slices.Contains(names, "flat") {
-		f.Bool("flat", false, "print tree without hierarchy indentation")
+		f.Bool("flat", false, "print a static tree even if -i is set")
 		f.Bool("no-interactive", false, "alias for --flat")
 		_ = f.MarkHidden("no-interactive")
 	}

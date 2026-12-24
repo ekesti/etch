@@ -3,8 +3,8 @@
 package d3d12
 
 import (
+	"fmt"
 	"image"
-	"log"
 	"runtime"
 	"sync/atomic"
 	"unsafe"
@@ -12,7 +12,10 @@ import (
 	"ekesti.dev/etch/internal/gfx/atlas"
 	"ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/gfx/scene"
+	"ekesti.dev/etch/internal/logging"
 )
+
+var log = logging.New("GPU").With("backend", "D3D12")
 
 var nextTexUID atomic.Uint64
 
@@ -245,7 +248,9 @@ func createTex2D(dev uintptr, srvPool, rtvPool *descPool, pf uint32, w, h int, f
 		uintptr(unsafe.Pointer(&desc)), uintptr(initState), uintptr(unsafe.Pointer(clearPtr)),
 		uintptr(unsafe.Pointer(&iidID3D12Resource)), uintptr(unsafe.Pointer(&res)),
 	); failed(hr) || res == 0 {
-		log.Printf("d3d12: CreateCommittedResource(tex2d %dx%d fmt=%d flags=%#x state=%#x shared=%v) failed: HRESULT %#08x", w, h, pf, flags, initState, shared, uint32(hr))
+		log.Error("CreateCommittedResource failed for a 2D texture",
+			"hresult", fmt.Sprintf("%#08x", uint32(hr)), "width", w, "height", h,
+			"format", pf, "flags", flags, "state", initState, "shared", shared)
 		return gpuTex{}
 	}
 	t := gpuTex{res: res, uid: nextTexUID.Add(1), w: w, h: h, fmt: pf, flags: flags, curState: initState, curLayout: initLayout}
@@ -261,7 +266,8 @@ func createTex2D(dev uintptr, srvPool, rtvPool *descPool, pf uint32, w, h int, f
 			*dst = idx
 			return true
 		}
-		log.Printf("d3d12: %s static descriptor pool exhausted while creating %dx%d texture", kind, w, h)
+		log.Error("static descriptor pool exhausted while creating a texture",
+			"pool", kind, "width", w, "height", h)
 		if t.sharedHandle != 0 {
 			procCloseHandle.Call(t.sharedHandle)
 		}

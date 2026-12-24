@@ -4,301 +4,237 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"ekesti.dev/etch/cmd/etch/internal/term"
+	"ekesti.dev/etch/internal/term"
 	"ekesti.dev/etch/internal/version"
 )
 
 type devUIStatus struct {
-	Pkg          string
-	CtlAddr      string
-	PID          int
-	LiveMode     bool
-	Building     bool
-	BuildErr     bool
-	Overlay      string
-	ProbeMask    string
-	Dark         bool
-	RTL          bool
-	MotionScale  float64
-	MotionPaused bool
-	Reloads      int
-	ReadyDur     time.Duration
+	Pkg, CtlAddr, Watching                               string
+	PID, Reloads                                         int
+	LiveMode, LiveDiff, Building, BuildErr               bool
+	Overlay, ProbeMask, Theme, Direction, Locale, Motion string
+	ReadyDur                                             time.Duration
 }
 
 type devTerminalUI struct {
-	mu      sync.Mutex
-	out     io.Writer
-	errOut  io.Writer
-	st      term.Styler
-	isTTY   bool
-	spinner bool
-	spinCh  chan struct{}
-	spinWg  sync.WaitGroup
+	mu           sync.Mutex // child output and complete supervisor messages share a terminal
+	out, errOut  io.Writer
+	st, errStyle term.Styler
 }
 
 func newDevTerminalUI(out, errOut io.Writer, noColor bool) *devTerminalUI {
-	if out == nil {
-		out = io.Discard
-	}
-	if errOut == nil {
-		errOut = io.Discard
-	}
-	tty := false
-	if f, ok := out.(*os.File); ok {
-		tty = term.IsTerminal(f)
-	}
 	return &devTerminalUI{
-		out:    out,
-		errOut: errOut,
-		st:     term.NewStyler(out, noColor),
-		isTTY:  tty,
+		out: out, errOut: errOut,
+		st:       term.NewStyler(out, noColor),
+		errStyle: term.NewStyler(errOut, noColor),
 	}
-}
-
-func (u *devTerminalUI) wrappedStdout() io.Writer {
-	return &uiLockedWriter{ui: u, w: u.out}
-}
-
-func (u *devTerminalUI) wrappedStderr() io.Writer {
-	return &uiLockedWriter{ui: u, w: u.errOut}
 }
 
 type uiLockedWriter struct {
-	ui *devTerminalUI
+	mu *sync.Mutex
 	w  io.Writer
 }
 
-func (lw *uiLockedWriter) Write(p []byte) (int, error) {
-	lw.ui.mu.Lock()
-	defer lw.ui.mu.Unlock()
-	if lw.ui.spinner && lw.ui.isTTY {
-		_, _ = io.WriteString(lw.ui.out, "\r\x1b[2K")
-	}
+func (lw uiLockedWriter) Write(p []byte) (int, error) {
+	lw.mu.Lock()
+	defer lw.mu.Unlock()
 	return lw.w.Write(p)
 }
 
-func (u *devTerminalUI) formatBanner(st devUIStatus) string {
-	s := u.st
-	var b strings.Builder
+func (u *devTerminalUI) stdout() io.Writer { return uiLockedWriter{&u.mu, u.out} }
+func (u *devTerminalUI) stderr() io.Writer { return uiLockedWriter{&u.mu, u.errOut} }
 
-	badge := s.BadgeCyan("ETCH v" + version.Version)
-	mode := s.Bold("dev mode")
-	if st.LiveMode {
-		mode = s.BoldCyan("live mode")
-	}
-	ready := ""
-	if st.ReadyDur > 0 {
-		ready = s.Dim("  ready in ") + s.BoldGreen(term.FormatDuration(st.ReadyDur))
-	}
-	fmt.Fprintf(&b, "\n  %s  %s%s\n\n", badge, mode, ready)
-
-	stateBadge := s.Green("running")
-	if st.Building {
-		stateBadge = s.Yellow("compiling")
-	} else if st.BuildErr {
-		stateBadge = s.Red("compile error (old build live)")
-	}
-	pidStr := s.Dim(fmt.Sprintf("(pid %d · %s)", st.PID, stateBadge))
-	if st.PID == 0 {
-		pidStr = s.Dim("(" + stateBadge + ")")
-	}
-	fmt.Fprintf(&b, "  %s  %-9s %s %s\n", s.Green("➜"), s.Bold("App:"), s.Cyan(st.Pkg), pidStr)
-	fmt.Fprintf(&b, "  %s  %-9s %s\n", s.Green("➜"), s.Bold("Control:"), s.Dim(st.CtlAddr))
-	if u.statusSummaryLine(st) != "" {
-		fmt.Fprintf(&b, "  %s  %-9s %s\n", s.Cyan("➜"), s.Bold("Status:"), u.statusSummaryLine(st))
-	}
-	fmt.Fprintf(&b, "  %s  %-9s %s\n\n", s.Magenta("➜"), s.Bold("Keys:"), u.keyHintsLine())
-	return b.String()
+var shortcuts = [][]struct{ key, label, action string }{
+	{
+		{"r", "reload", "Rebuild and reload the app"},
+		{"R", "cold reset", "Clear saved state and reload"},
+		{"c", "clear", "Clear the screen and show shortcuts"},
+		{"h", "help", "Show session details and help (also ?)"},
+		{"q", "quit", "Stop the app and exit"},
+	},
+	{
+		{"d", "theme", "Switch between light and dark"},
+		{"l", "direction", "Switch between LTR and RTL"},
+		{"L", "locale", "Cycle languages and pseudo-locales"},
+		{"m", "motion", "Cycle motion: 1×, 0.25×, paused"},
+		{"s", "step frame", "Pause and advance one frame (16.67ms)"},
+	},
+	{
+		{"o", "overlay", "Cycle GPU overlays"},
+		{"f", "reload diff", "Flash changed regions on reload (--live)"},
+		{"p", "probe", "Show frame and memory statistics"},
+	},
 }
 
-func (u *devTerminalUI) statusSummaryLine(st devUIStatus) string {
-	s := u.st
-	ovCol := s.Dim(st.Overlay)
-	if st.Overlay != "" && st.Overlay != "off" {
-		ovCol = s.BoldYellow(st.Overlay)
-	}
-	envTheme := "light"
-	if st.Dark {
-		envTheme = s.Magenta("dark")
-	} else {
-		envTheme = s.Dim("light")
-	}
-	envDir := "ltr"
-	if st.RTL {
-		envDir = s.Cyan("rtl")
-	} else {
-		envDir = s.Dim("ltr")
-	}
-	motStr := "1.0x"
-	if st.MotionPaused {
-		motStr = s.Yellow("paused")
-	} else if st.MotionScale > 0 && st.MotionScale != 1.0 {
-		motStr = s.Cyan(fmt.Sprintf("%.2gx", st.MotionScale))
-	} else {
-		motStr = s.Dim("1.0x")
-	}
-	return fmt.Sprintf("overlay %s · probe %s · %s %s · motion %s · reloads %s",
-		ovCol, s.Dim(st.ProbeMask), envTheme, envDir, motStr, s.Bold(fmt.Sprintf("%d", st.Reloads)))
-}
-
-func (u *devTerminalUI) keyHintsLine() string {
-	s := u.st
-	kv := func(k, label string) string {
-		return s.BoldCyan(k) + " " + s.Dim(label)
-	}
-	return strings.Join([]string{
-		kv("r", "reload"),
-		kv("R", "cold"),
-		kv("o", "overlay"),
-		kv("f", "diff"),
-		kv("d", "dark"),
-		kv("l", "rtl"),
-		kv("m", "motion"),
-		kv("s", "step"),
-		kv("p", "probe"),
-		kv("c", "clear"),
-		kv("h", "help"),
-		kv("q", "quit"),
-	}, s.Dim(" · "))
-}
-
-func (u *devTerminalUI) printBanner(st devUIStatus) {
-	u.mu.Lock()
-	if u.spinner && u.isTTY {
-		_, _ = io.WriteString(u.out, "\r\x1b[2K")
-	}
-	_, _ = io.WriteString(u.out, u.formatBanner(st))
-	u.mu.Unlock()
-}
-
-func (u *devTerminalUI) clearAndBanner(st devUIStatus) {
-	u.stopSpinner()
-	u.mu.Lock()
-	if u.isTTY {
-		_, _ = io.WriteString(u.out, "\x1b[2J\x1b[H")
-	}
-	_, _ = io.WriteString(u.out, u.formatBanner(st))
-	u.mu.Unlock()
-}
-
-func (u *devTerminalUI) startSpinner(label string) {
-	u.stopSpinner()
-	u.mu.Lock()
-	if !u.isTTY {
-		_, _ = fmt.Fprintf(u.out, "%s %s\n", u.timeStamp(), u.st.Yellow("compiling ")+u.st.Dim(label))
-		u.mu.Unlock()
-		return
-	}
-	u.spinner = true
-	stopCh := make(chan struct{})
-	u.spinCh = stopCh
-	u.spinWg.Add(1)
-	u.mu.Unlock()
-
-	frames := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-	go func() {
-		defer u.spinWg.Done()
-		tk := time.NewTicker(80 * time.Millisecond)
-		defer tk.Stop()
-		idx := 0
-		for {
-			u.mu.Lock()
-			if !u.spinner {
-				u.mu.Unlock()
-				return
-			}
-			_, _ = fmt.Fprintf(u.out, "\r\x1b[2K  %s %s %s", u.st.Cyan(frames[idx%len(frames)]), u.st.Yellow("compiling"), u.st.Dim(label))
-			u.mu.Unlock()
-			idx++
-			select {
-			case <-stopCh:
-				return
-			case <-tk.C:
-			}
+func (u *devTerminalUI) writeShortcuts(b *strings.Builder, cols int, live bool) {
+	var widths [5]int
+	for _, group := range shortcuts {
+		for i, item := range group {
+			widths[i] = max(widths[i], 2+len(item.label))
 		}
-	}()
-}
-
-func (u *devTerminalUI) stopSpinner() {
-	u.mu.Lock()
-	ch := u.spinCh
-	wasSpin := u.spinner
-	u.spinCh = nil
-	u.spinner = false
-	if wasSpin && u.isTTY {
-		_, _ = io.WriteString(u.out, "\r\x1b[2K")
 	}
-	u.mu.Unlock()
-	if ch != nil {
-		close(ch)
-		u.spinWg.Wait()
+	margin, gap := "      ", "   "
+	n, content := len(widths), 0
+	for _, w := range widths {
+		content += w
+	}
+	if len(margin)+content+(n-1)*len(gap) > cols {
+		margin, gap = "  ", "  "
+	}
+	if len(margin)+content+(n-1)*len(gap) > cols {
+		n = 3
+	}
+	for _, group := range shortcuts {
+		for chunk := range slices.Chunk(group, n) {
+			var items []string
+			for i, item := range chunk {
+				label := item.label
+				if item.key == "f" && !live {
+					label = "diff (live)"
+				}
+				text := u.st.Accent(item.key) + " " + u.st.Dim(label)
+				if i+1 < len(chunk) {
+					text = term.Pad(text, widths[i])
+				}
+				items = append(items, text)
+			}
+			fmt.Fprintln(b, term.Line(cols, margin, margin, gap, items...))
+		}
 	}
 }
 
-func (u *devTerminalUI) timeStamp() string {
-	return u.st.Dim(time.Now().Format("15:04:05"))
+func (u *devTerminalUI) printBanner(st devUIStatus, clear bool) {
+	var b strings.Builder
+	if f, ok := u.out.(*os.File); clear && ok && term.IsTerminal(f) && os.Getenv("TERM") != "dumb" {
+		b.WriteString("\x1b[2J\x1b[H")
+	}
+	cols := term.Columns(u.out)
+	s := u.st
+	dir, name := filepath.Split(st.Pkg)
+	mode := "dev"
+	if st.LiveMode {
+		mode = "live"
+	}
+	switch {
+	case st.Building:
+		mode += s.Dim(" · building")
+	case st.BuildErr:
+		mode += s.Failure(" · build failed")
+	case st.ReadyDur > 0:
+		mode += " in " + s.Success(term.Elapsed(st.ReadyDur))
+	}
+	fmt.Fprintln(&b)
+	fmt.Fprintln(&b, term.Line(cols, "  ", "      ", "   ", s.Title("etch")+s.Dim(" v"+version.Version), s.Dim(dir)+s.Bold(name), mode))
+	var details []string
+	if st.PID != 0 {
+		details = append(details, s.Dim(fmt.Sprintf("pid %d", st.PID)))
+	}
+	details = append(details, s.Dim("watching "+st.Watching), s.Dim("control "+st.CtlAddr))
+	fmt.Fprintln(&b, term.Line(cols, "      ", "      ", "   ", details...))
+	fmt.Fprintln(&b)
+	u.writeShortcuts(&b, cols, st.LiveMode)
+	fmt.Fprintln(&b)
+	io.WriteString(u.stdout(), b.String())
 }
 
-func (u *devTerminalUI) logSuccess(msg string) {
-	u.stopSpinner()
-	u.mu.Lock()
-	_, _ = fmt.Fprintf(u.out, "  %s %s %s\n", u.timeStamp(), u.st.BoldGreen("✓"), msg)
-	u.mu.Unlock()
+func (u *devTerminalUI) printHelp(st devUIStatus) {
+	var b strings.Builder
+	cols := term.Columns(u.out)
+	row := func(fields ...string) { fmt.Fprintln(&b, term.Line(cols, "      ", "      ", "   ", fields...)) }
+	fmt.Fprintln(&b)
+	title := "Dev session"
+	if st.LiveMode {
+		title = "Live session"
+	}
+	status := "No app running"
+	if st.PID > 0 {
+		status = fmt.Sprintf("pid %d", st.PID)
+	}
+	row(u.st.Bold(title), status, term.Count(st.Reloads, "reload"))
+	row(u.st.Dim("control ") + st.CtlAddr)
+	row(st.Theme, st.Direction, "locale "+st.Locale, "motion "+st.Motion)
+	tools := []string{"overlay " + st.Overlay, "probe " + st.ProbeMask}
+	if st.LiveMode {
+		tools = append(tools, "reload diff "+onOff(st.LiveDiff))
+	}
+	row(tools...)
+	for _, group := range shortcuts {
+		fmt.Fprintln(&b)
+		for _, item := range group {
+			fmt.Fprintln(&b, term.Line(cols, "      "+u.st.Accent(item.key)+"  ", "         ", " ", strings.Fields(item.action)...))
+		}
+	}
+	fmt.Fprintln(&b)
+	io.WriteString(u.stdout(), b.String())
 }
 
-func (u *devTerminalUI) logAction(tag, msg string) {
-	u.stopSpinner()
-	u.mu.Lock()
-	_, _ = fmt.Fprintf(u.out, "  %s %s %s %s\n", u.timeStamp(), u.st.Cyan("◆"), u.st.Bold(tag), msg)
-	u.mu.Unlock()
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
+func (u *devTerminalUI) info(msg string) {
+	fmt.Fprintln(u.stdout(), u.st.Timestamp(time.Now())+msg)
+}
+
+func (u *devTerminalUI) reloaded(trigger string, pid int, build, swap time.Duration, verbose bool) {
+	if trigger == "manual reload" {
+		trigger = "manual"
+	}
+	cols := term.Columns(u.out)
+	indent := eventIndent(cols)
+	msg := term.Line(cols, u.st.Timestamp(time.Now()), indent, " ", u.st.ReloadBadge(), trigger, u.st.Dim("("+term.Elapsed(build+swap)+")"))
+	if verbose {
+		msg += "\n" + u.st.Dim(term.Line(cols, indent, indent, "   ", term.Elapsed(build)+" build + "+term.Elapsed(swap)+" swap", fmt.Sprintf("pid %d", pid)))
+	}
+	fmt.Fprintln(u.stdout(), msg)
+}
+
+func eventIndent(cols int) string {
+	if cols < 53 {
+		return "    "
+	}
+	return "            "
+}
+
+func (u *devTerminalUI) patched(count int, files string, dur time.Duration) {
+	cols := term.Columns(u.out)
+	fmt.Fprintln(u.stdout(), term.Line(cols, u.st.Timestamp(time.Now()), eventIndent(cols), " ", "Patched "+term.Count(count, "value"), "in "+files+u.st.Dim(" ("+term.Elapsed(dur)+")")))
 }
 
 func (u *devTerminalUI) logWarn(msg string) {
-	u.stopSpinner()
-	u.mu.Lock()
-	_, _ = fmt.Fprintf(u.errOut, "  %s %s %s\n", u.timeStamp(), u.st.BoldYellow("!"), msg)
-	u.mu.Unlock()
+	s := u.errStyle
+	fmt.Fprintln(u.stderr(), s.Timestamp(time.Now())+s.Accent("Warning:"), msg)
 }
 
-func (u *devTerminalUI) logError(title, detail string) {
-	u.stopSpinner()
-	u.mu.Lock()
-	_, _ = fmt.Fprintf(u.errOut, "  %s %s %s\n", u.timeStamp(), u.st.BoldRed("✗"), u.st.Red(title))
-	if strings.TrimSpace(detail) != "" {
-		for _, ln := range strings.Split(strings.TrimRight(detail, "\n"), "\n") {
-			_, _ = fmt.Fprintf(u.errOut, "    %s\n", u.st.Dim(ln))
+func (u *devTerminalUI) logError(title, detail string, pid int) {
+	var b strings.Builder
+	s := u.errStyle
+	cols := term.Columns(u.errOut)
+	indent := eventIndent(cols)
+	fields := []string{s.Failure(title)}
+	if pid > 0 {
+		fields = append(fields, s.Dim(fmt.Sprintf("(pid %d still running)", pid)))
+	}
+	fmt.Fprintln(&b)
+	fmt.Fprintln(&b, term.Line(cols, s.Timestamp(time.Now()), indent, " ", fields...))
+	for line := range strings.Lines(strings.TrimSpace(detail)) {
+		line = strings.TrimRight(line, "\r\n")
+		if path, msg, ok := strings.Cut(line, ": "); ok && strings.Contains(path, ".go:") {
+			dir, file := filepath.Split(path)
+			fmt.Fprintln(&b, term.Line(cols, indent, indent, " ", s.Dim(dir)+s.Bold(file+":"), msg))
+		} else {
+			fmt.Fprintln(&b, indent+line)
 		}
 	}
-	u.mu.Unlock()
-}
-
-func (u *devTerminalUI) printHelp() {
-	s := u.st
-	u.stopSpinner()
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	fmt.Fprintf(u.out, "\n  %s\n", s.Bold("Etch Dev Mode Shortcuts"))
-	rows := [][2]string{
-		{"r", "State-preserving Build-Before-Swap reload"},
-		{"R", "Cold reset (clear session state vault and rebuild clean)"},
-		{"o", "Cycle GPU overlay (off → damage → clips → rebuilds → layout → hits → all)"},
-		{"f", "Toggle live reload changed-area flash overlay (--live)"},
-		{"d", "Toggle Light / Dark appearance override (env set)"},
-		{"l", "Toggle LTR / RTL layout direction override (env set)"},
-		{"L", "Cycle active locale across catalog languages & pseudo-locales"},
-		{"m", "Cycle motion speed (1.0x → 0.25x → paused → 1.0x)"},
-		{"s", "Single-step paused motion +16.67ms frame"},
-		{"p", "Print live 9-phase probe & memory summary"},
-		{"c", "Clear terminal and reprint status header"},
-		{"h", "Show this shortcut reference"},
-		{"q", "Stop child cleanly and exit dev mode"},
-	}
-	for _, rw := range rows {
-		fmt.Fprintf(u.out, "    %s  %s\n", s.BoldCyan(fmt.Sprintf("%-3s", rw[0])), rw[1])
-	}
-	fmt.Fprintln(u.out)
+	fmt.Fprintln(&b)
+	io.WriteString(u.stderr(), b.String())
 }

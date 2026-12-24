@@ -91,7 +91,7 @@ func TestStyledErrorAndTypoSuggestions(t *testing.T) {
 		t.Fatalf("etch bild exited %d, want 2", code)
 	}
 	stderr := errBuf.String()
-	for _, want := range []string{"\x1b[", "error:", `unknown command "bild"`, "Did you mean:", "build", "etch --help"} {
+	for _, want := range []string{"\x1b[", "Unknown command", `"bild"`, "Try ", "etch build"} {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("error output missing %q:\n%s", want, stderr)
 		}
@@ -224,16 +224,16 @@ func TestGeneratedCtlCommandsHelpAndLiveCompletion(t *testing.T) {
 	if code := executeCLI([]string{"ctl", "tre"}, &typoOut, &typoErr); code != 2 {
 		t.Fatalf("ctl tre exited %d, want 2", code)
 	}
-	if !strings.Contains(typoErr.String(), "unknown command") || !strings.Contains(typoErr.String(), "Did you mean:") || !strings.Contains(typoErr.String(), "tree") {
-		t.Fatalf("expected unknown command / Did you mean: tree, got:\n%s", typoErr.String())
+	if !strings.Contains(typoErr.String(), `Unknown command "tre"`) || !strings.Contains(typoErr.String(), "etch ctl tree") {
+		t.Fatalf("expected a runnable tree suggestion, got:\n%s", typoErr.String())
 	}
 
 	var i18nTypoOut, i18nTypoErr bytes.Buffer
 	if code := executeCLI([]string{"--no-color", "i18n", "chek"}, &i18nTypoOut, &i18nTypoErr); code != 2 {
 		t.Fatalf("i18n chek exited %d, want 2", code)
 	}
-	if !strings.Contains(i18nTypoErr.String(), "Did you mean:") || !strings.Contains(i18nTypoErr.String(), "check") {
-		t.Fatalf("expected Did you mean: check, got:\n%s", i18nTypoErr.String())
+	if !strings.Contains(i18nTypoErr.String(), "Try ") || !strings.Contains(i18nTypoErr.String(), "etch i18n check") {
+		t.Fatalf("expected a runnable check suggestion, got:\n%s", i18nTypoErr.String())
 	}
 
 	// 4. Live server completion probe returns runtime values and merges static fallbacks.
@@ -368,7 +368,7 @@ func TestGoToolInvocationFormatting(t *testing.T) {
 	if code := executeCLI([]string{"bild"}, &out, &errBuf); code != 2 {
 		t.Fatalf("typo exited %d, want 2", code)
 	}
-	if !strings.Contains(errBuf.String(), "Run 'go tool etch --help'") {
+	if !strings.Contains(errBuf.String(), "Try go tool etch build.") {
 		t.Fatalf("typo error hint missing go tool etch prefix:\n%s", errBuf.String())
 	}
 }
@@ -404,13 +404,60 @@ func TestKeygenAndSingleDashLongFlags(t *testing.T) {
 	}
 }
 
+func TestI18nOutputAndManifestDefaults(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("FORCE_COLOR", "1")
+	if err := os.Mkdir("strings", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range map[string]string{
+		"etch.json":       `{"i18n":{"dir":"strings","source":"ja","lookup":true}}`,
+		"strings/fr.json": `{"hello":"Bonjour"}`,
+	} {
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, stderr bytes.Buffer
+	if code := executeCLI([]string{"i18n", "gen", "--source", "fr", "--no-color"}, &out, &stderr); code != 0 || !strings.Contains(out.String(), "╱╱╱ Generated") || strings.Contains(out.String(), "\x1b") {
+		t.Fatalf("gen exited %d: %q %q", code, out.String(), stderr.String())
+	}
+	if data, err := os.ReadFile("strings/catalog_gen.go"); err != nil || !bytes.Contains(data, []byte("Lookup(")) {
+		t.Fatalf("missing lookup helpers: %v", err)
+	}
+	out.Reset()
+	if code := executeCLI([]string{"i18n", "check"}, &out, &stderr); code != 1 || out.Len() != 0 || !strings.Contains(stderr.String(), "Error:") || !strings.Contains(stderr.String(), "\x1b[") {
+		t.Fatalf("check exited %d: %q %q", code, out.String(), stderr.String())
+	}
+}
+
 func TestTraceCLIEndToEndOutFlags(t *testing.T) {
-	t.Setenv("NO_COLOR", "1")
 	dir := t.TempDir()
 	inPath := filepath.Join(dir, "trace.json")
 	traceJSON := `{"events":[{"offset_ns":0,"event":{"Kind":2,"X":12,"Y":34}},{"offset_ns":5000000,"event":{"Kind":3,"X":12,"Y":34}},{"offset_ns":9000000,"event":{"Kind":4,"X":12,"Y":34}}]}`
 	if err := os.WriteFile(inPath, []byte(traceJSON), 0o644); err != nil {
 		t.Fatal(err)
+	}
+
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("FORCE_COLOR", "1")
+	for _, sub := range []string{"export", "gen-test"} {
+		var out, stderr bytes.Buffer
+		if code := executeCLI([]string{"trace", sub, inPath}, &out, &stderr); code != 0 || stderr.Len() != 0 || bytes.ContainsAny(out.Bytes(), "\x1b╱") {
+			t.Fatalf("trace %s corrupted data stream: code=%d %q %q", sub, code, out.String(), stderr.String())
+		}
+		if sub == "export" {
+			var doc struct {
+				Events []map[string]any `json:"traceEvents"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &doc); err != nil || len(doc.Events) != 3 {
+				t.Fatalf("unexpected JSON: %v %s", err, out.String())
+			}
+		}
+		if sub == "gen-test" && !strings.Contains(out.String(), "package app_test") {
+			t.Fatalf("unexpected Go: %s", out.String())
+		}
 	}
 
 	// Both -o and --out must succeed through Cobra for trace export and trace gen-test.

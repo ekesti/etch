@@ -8,17 +8,25 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"ekesti.dev/etch/cmd/etch/internal/term"
+	"ekesti.dev/etch/internal/rt/probe/ctl"
+	"ekesti.dev/etch/internal/term"
 )
 
 func stylerFor(w io.Writer, cmd *cobra.Command) term.Styler {
-	noColor := false
-	if cmd != nil {
-		if f := cmd.Root().PersistentFlags().Lookup("no-color"); f != nil && f.Value != nil {
-			noColor = f.Value.String() == "true"
-		}
-	}
-	return term.NewStyler(w, noColor)
+	f := cmd.Root().PersistentFlags().Lookup("no-color")
+	return term.NewStyler(w, f != nil && f.Value.String() == "true")
+}
+
+func warningPrinter(cmd *cobra.Command) func(string) {
+	w := cmd.ErrOrStderr()
+	st := stylerFor(w, cmd)
+	return func(msg string) { fmt.Fprintln(w, st.Accent("Warning:"), msg) }
+}
+
+func result(cmd *cobra.Command, title string, details ...string) {
+	w := cmd.OutOrStdout()
+	st := stylerFor(w, cmd)
+	fmt.Fprintln(w, term.Line(term.Columns(w), "  ", "      ", "  ", append([]string{st.Title(title)}, details...)...))
 }
 
 func installStyledHelp(root *cobra.Command) {
@@ -31,226 +39,172 @@ func installStyledHelp(root *cobra.Command) {
 	})
 }
 
+type helpRow struct{ label, desc string }
+
 func renderHelp(w io.Writer, cmd *cobra.Command, fullHelp bool) {
 	st := stylerFor(w, cmd)
-
-	if fullHelp {
-		title := st.BoldCyan(displayCommandPath(cmd))
-		if !cmd.HasParent() && cmd.Version != "" {
-			title += " " + st.Dim("v"+cmd.Version)
-		}
-		fmt.Fprintln(w, title)
-		desc := strings.TrimSpace(cmd.Long)
-		if desc == "" {
-			desc = strings.TrimSpace(cmd.Short)
-		}
-		if desc != "" {
-			fmt.Fprintf(w, "%s\n", desc)
-		}
-		fmt.Fprintln(w)
-	}
-
-	// USAGE
-	fmt.Fprintln(w, st.BoldYellow("USAGE"))
-	if cmd.Runnable() && !cmd.HasAvailableSubCommands() {
-		fmt.Fprintf(w, "  %s\n", st.Bold(displayUseLine(cmd)))
-	}
-	if cmd.HasAvailableSubCommands() {
-		line := displayCommandPath(cmd) + " <command>"
-		if cmd.HasAvailableFlags() {
-			line += " [flags]"
-		}
-		fmt.Fprintf(w, "  %s\n", st.Bold(line))
-	}
-	if len(cmd.Aliases) > 0 {
-		fmt.Fprintf(w, "\n%s\n  %s\n", st.BoldYellow("ALIASES"), strings.Join(append([]string{cmd.Name()}, cmd.Aliases...), ", "))
-	}
-
-	// EXAMPLES
-	prefix := cliDisplayPrefix()
-	if fullHelp && strings.TrimSpace(cmd.Example) != "" {
-		fmt.Fprintf(w, "\n%s\n", st.BoldYellow("EXAMPLES"))
-		for _, line := range strings.Split(strings.TrimRight(cmd.Example, "\n"), "\n") {
-			trimmed := strings.TrimSpace(line)
-			switch {
-			case trimmed == "":
-				fmt.Fprintln(w)
-			case strings.HasPrefix(trimmed, "$ "):
-				cmdLine := rewriteExampleCommand(strings.TrimPrefix(trimmed, "$ "), prefix)
-				fmt.Fprintf(w, "  %s %s\n", st.Dim("$"), st.Cyan(cmdLine))
-			case strings.HasPrefix(trimmed, "#"):
-				fmt.Fprintf(w, "  %s\n", st.Dim(trimmed))
-			default:
-				fmt.Fprintf(w, "  %s\n", trimmed)
-			}
-		}
-	}
-
-	// SUBCOMMANDS (grouped then ungrouped)
-	if cmd.HasAvailableSubCommands() {
-		cmds := cmd.Commands()
-		grouped := make(map[string]bool)
-		for _, g := range cmd.Groups() {
-			var entries []cmdRow
-			for _, c := range cmds {
-				if c.GroupID == g.ID && c.IsAvailableCommand() {
-					entries = append(entries, cmdRow{name: c.Name(), desc: c.Short})
-					grouped[c.Name()] = true
-				}
-			}
-			if len(entries) > 0 {
-				renderCommandSection(w, st, strings.ToUpper(g.Title), entries)
-			}
-		}
-		var ungrouped []cmdRow
-		for _, c := range cmds {
-			if !grouped[c.Name()] && (c.IsAvailableCommand() || c.Name() == "help") {
-				ungrouped = append(ungrouped, cmdRow{name: c.Name(), desc: c.Short})
-			}
-		}
-		if len(ungrouped) > 0 {
-			header := "COMMANDS"
-			if len(cmd.Groups()) > 0 {
-				header = "ADDITIONAL COMMANDS"
-			}
-			renderCommandSection(w, st, header, ungrouped)
-		}
-	}
-
-	// FLAGS & GLOBAL FLAGS
-	localRows := collectFlagRows(cmd.LocalFlags())
-	if len(localRows) > 0 {
-		renderFlagSection(w, st, "FLAGS", localRows)
-	}
-	inheritedRows := collectFlagRows(cmd.InheritedFlags())
-	if len(inheritedRows) > 0 {
-		renderFlagSection(w, st, "GLOBAL FLAGS", inheritedRows)
-	}
-
-	if fullHelp && cmd.HasAvailableSubCommands() {
-		fmt.Fprintf(w, "\n%s\n", st.Dim(fmt.Sprintf("Run '%s <command> --help' for more information about a command.", displayCommandPath(cmd))))
-	}
-}
-
-type cmdRow struct {
-	name string
-	desc string
-}
-
-func renderCommandSection(w io.Writer, st term.Styler, header string, rows []cmdRow) {
-	maxW := 0
-	for _, r := range rows {
-		if len(r.name) > maxW {
-			maxW = len(r.name)
-		}
-	}
-	maxW = max(maxW, 12)
-	fmt.Fprintf(w, "\n%s\n", st.BoldYellow(header))
-	for _, r := range rows {
-		pad := strings.Repeat(" ", maxW-len(r.name)+2)
-		fmt.Fprintf(w, "  %s%s%s\n", st.BoldCyan(r.name), pad, r.desc)
-	}
-}
-
-type flagRow struct {
-	label   string
-	typeStr string
-	usage   string
-	defVal  string
-}
-
-func collectFlagRows(fs *pflag.FlagSet) []flagRow {
-	var rows []flagRow
-	fs.VisitAll(func(f *pflag.Flag) {
-		if f.Hidden {
+	cols := term.Columns(w)
+	section := func(title string) { fmt.Fprintf(w, "\n  %s\n", st.Bold(strings.ToUpper(title))) }
+	rows := func(title string, entries []helpRow, width int) {
+		if len(entries) == 0 {
 			return
 		}
-		var label string
-		if f.Shorthand != "" {
-			label = fmt.Sprintf("-%s, --%s", f.Shorthand, f.Name)
-		} else {
-			label = fmt.Sprintf("    --%s", f.Name)
+		section(title)
+		for _, r := range entries {
+			width = max(width, term.Width(r.label))
 		}
-		typeStr := ""
-		if ft := f.Value.Type(); ft != "bool" {
-			typeStr = "<" + ft + ">"
-		}
-		def := ""
-		if f.DefValue != "" && f.DefValue != "false" && f.DefValue != "[]" {
-			def = f.DefValue
-		}
-		rows = append(rows, flagRow{
-			label:   label,
-			typeStr: typeStr,
-			usage:   f.Usage,
-			defVal:  def,
-		})
-	})
-	return rows
-}
-
-func renderFlagSection(w io.Writer, st term.Styler, header string, rows []flagRow) {
-	maxW := 0
-	for _, r := range rows {
-		lw := len(r.label)
-		if r.typeStr != "" {
-			lw += 1 + len(r.typeStr)
-		}
-		if lw > maxW {
-			maxW = lw
+		for _, r := range entries {
+			prefix := "    " + term.Pad(r.label, width) + "  "
+			indent := strings.Repeat(" ", width+6)
+			if cols-len(indent) < 24 {
+				fmt.Fprintln(w, "    "+r.label)
+				prefix, indent = "      ", "      "
+			}
+			fmt.Fprintln(w, term.Line(cols, prefix, indent, " ", strings.Fields(r.desc)...))
 		}
 	}
-	fmt.Fprintf(w, "\n%s\n", st.BoldYellow(header))
-	for _, r := range rows {
-		sig := st.Green(r.label)
-		visLen := len(r.label)
-		if r.typeStr != "" {
-			sig += " " + st.Dim(r.typeStr)
-			visLen += 1 + len(r.typeStr)
+	if fullHelp {
+		title := st.Title(displayCommandPath(cmd))
+		if !cmd.HasParent() && cmd.Version != "" {
+			title += st.Dim(term.TruncateEnd(" v"+cmd.Version, cols-2-term.Width(title)))
 		}
-		pad := strings.Repeat(" ", maxW-visLen+2)
-		line := r.usage
-		if r.defVal != "" {
-			line += " " + st.Dim("(default "+r.defVal+")")
+		fmt.Fprintln(w, "  "+title)
+		desc := cmd.Long
+		if desc == "" {
+			desc = cmd.Short
 		}
-		fmt.Fprintf(w, "  %s%s%s\n", sig, pad, line)
+		for line := range strings.Lines(strings.TrimSpace(desc)) {
+			line = strings.TrimSuffix(line, "\n")
+			if line == "" {
+				fmt.Fprintln(w)
+				continue
+			}
+			if term.Width(line)+6 > cols {
+				line = term.Line(cols, "      ", "      ", " ", strings.Fields(line)...)
+			} else {
+				line = "      " + line
+			}
+			fmt.Fprintln(w, st.Dim(line))
+		}
+	}
+
+	section("Usage")
+	usage := displayUseLine(cmd)
+	if cmd.HasAvailableSubCommands() {
+		usage = displayCommandPath(cmd) + " <command>"
+		if cmd.HasAvailableFlags() {
+			usage += " [flags]"
+		}
+	}
+	if term.Width(usage)+4 > cols {
+		usage = strings.ReplaceAll(usage, "|", " | ")
+	}
+	fmt.Fprintln(w, term.Line(cols, "    ", "      ", " ", strings.Fields(usage)...))
+	if len(cmd.Aliases) > 0 {
+		section("Aliases")
+		fmt.Fprintln(w, "    "+strings.Join(append([]string{cmd.Name()}, cmd.Aliases...), ", "))
+	}
+
+	if cmd.HasAvailableSubCommands() {
+		groups := make(map[string][]helpRow)
+		width := 0
+		for _, c := range cmd.Commands() {
+			if c.IsAvailableCommand() || c.Name() == "help" {
+				width = max(width, term.Width(c.Name()))
+				groups[c.GroupID] = append(groups[c.GroupID], helpRow{st.Accent(c.Name()), c.Short})
+			}
+		}
+		for _, g := range cmd.Groups() {
+			rows(g.Title, groups[g.ID], width)
+		}
+		label := "Commands"
+		if len(cmd.Groups()) > 0 {
+			label = "Additional commands"
+		}
+		rows(label, groups[""], width)
+	} else if cmd.HasParent() && cmd.Parent().Name() == "ctl" {
+		// These verbs are parsed by the control protocol, not Cobra.
+		spec, _ := ctl.LookupSpec(cmd.Name())
+		var verbs []helpRow
+		for _, sub := range spec.Subcommands {
+			verbs = append(verbs, helpRow{st.Accent(sub.Name), sub.Summary})
+		}
+		rows("Subcommands", verbs, 0)
+	}
+	if fullHelp && cmd.Example != "" {
+		section("Examples")
+		for line := range strings.Lines(strings.TrimSpace(cmd.Example)) {
+			line = strings.TrimSpace(line)
+			switch {
+			case line == "":
+				fmt.Fprintln(w)
+			case strings.HasPrefix(line, "$ "):
+				cmdLine := rewriteExampleCommand(line[2:], cliDisplayPrefix())
+				fmt.Fprintln(w, term.Line(cols, "    "+st.Accent("$")+" ", "      ", " ", strings.Fields(cmdLine)...))
+			default:
+				fmt.Fprintln(w, st.Dim(term.Line(cols, "    ", "      ", " ", strings.Fields(line)...)))
+			}
+		}
+	}
+	flags := func(fs *pflag.FlagSet) []helpRow {
+		var entries []helpRow
+		fs.VisitAll(func(f *pflag.Flag) {
+			if f.Hidden {
+				return
+			}
+			label := "--" + f.Name
+			if f.Shorthand != "" {
+				label = "-" + f.Shorthand + ", " + label
+			}
+			label = st.Accent(label)
+			if ft := f.Value.Type(); ft != "bool" {
+				if ft == "stringSlice" {
+					ft = "string…"
+				}
+				label += st.Dim(" <" + ft + ">")
+			}
+			usage := f.Usage
+			if f.DefValue != "" && f.DefValue != "false" && f.DefValue != "[]" && f.DefValue != "default" {
+				usage += " " + st.Dim("(default "+f.DefValue+")")
+			}
+			entries = append(entries, helpRow{label, usage})
+		})
+		return entries
+	}
+	rows("Flags", flags(cmd.LocalFlags()), 0)
+	rows("Global flags", flags(cmd.InheritedFlags()), 0)
+	if fullHelp && cmd.HasAvailableSubCommands() {
+		fmt.Fprintln(w, "\n"+st.Dim(term.Line(cols, "  ", "  ", " ", "Run '"+displayCommandPath(cmd), "<command> --help'", "for details.")))
 	}
 }
 
 func renderCLIError(w io.Writer, root, target *cobra.Command, err error, noColor bool) {
 	st := term.NewStyler(w, noColor)
-	if ee, ok := err.(*exitError); ok {
-		if ee.printed {
-			return
-		}
-		fmt.Fprintf(w, "%s %s\n", st.BoldRed("error:"), ee.msg)
-		if target != nil {
-			fmt.Fprintf(w, "%s\n", st.Dim(fmt.Sprintf("hint: Run '%s --help' for usage.", displayCommandPath(target))))
-		}
+	if target == nil {
+		target = root
+	}
+	if ee, ok := err.(*exitError); ok && ee.printed {
 		return
 	}
-
-	msg := err.Error()
-	if before, _, hasCobraSugg := strings.Cut(msg, "\n\nDid you mean this?"); hasCobraSugg {
-		msg = strings.TrimSpace(before)
-	}
-	fmt.Fprintf(w, "%s %s\n", st.BoldRed("error:"), msg)
-
-	// Extract unknown command name and surface Cobra's typo suggestions cleanly.
-	cmd := target
-	if cmd == nil {
-		cmd = root
-	}
-	if strings.HasPrefix(msg, `unknown command "`) {
-		rest := strings.TrimPrefix(msg, `unknown command "`)
-		if unknown, _, ok := strings.Cut(rest, `"`); ok && unknown != "" {
-			if sugg := cmd.SuggestionsFor(unknown); len(sugg) > 0 {
-				fmt.Fprintf(w, "\n%s\n", st.BoldYellow("Did you mean:"))
-				for _, s := range sugg {
-					fmt.Fprintf(w, "  %s\n", st.BoldCyan(s))
+	msg, _, _ := strings.Cut(err.Error(), "\n\nDid you mean this?")
+	if rest, ok := strings.CutPrefix(msg, `unknown command "`); ok {
+		if unknown, _, found := strings.Cut(rest, `"`); found {
+			if names := target.SuggestionsFor(unknown); len(names) > 0 {
+				fields := []string{st.Failure("Unknown command") + fmt.Sprintf(" %q.", unknown)}
+				for i, name := range names {
+					prefix := "or "
+					if i == 0 {
+						prefix = " Try "
+					}
+					fields = append(fields, prefix+st.Bold(displayCommandPath(target)+" "+name))
 				}
+				fmt.Fprintln(w, term.Line(term.Columns(w)-1, "  ", "   ", " ", fields...)+".")
+				return
 			}
 		}
 	}
-	fmt.Fprintf(w, "%s\n", st.Dim(fmt.Sprintf("hint: Run '%s --help' for usage.", displayCommandPath(cmd))))
+	fmt.Fprintln(w, st.Failure("Error:"), msg)
+	if ee, ok := err.(*exitError); !ok || ee.code == 2 {
+		fmt.Fprintln(w, st.Dim("Run '"+displayCommandPath(target)+" --help' for usage."))
+	}
 }

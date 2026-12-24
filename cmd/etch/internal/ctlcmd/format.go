@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"ekesti.dev/etch/cmd/etch/internal/term"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
+	"ekesti.dev/etch/internal/term"
 )
 
 type ctlFormatOpts struct {
@@ -19,6 +19,45 @@ type ctlFormatOpts struct {
 	MaxChildren int
 	Filter      string
 	Width       int
+}
+
+func reportLabel(st term.Styler, label string) string {
+	return term.Pad(st.Dim(label+":"), 12)
+}
+
+func writeFields(b *strings.Builder, st term.Styler, width int, label string, fields ...string) {
+	prefix := "  " + reportLabel(st, label) + " "
+	indent := strings.Repeat(" ", term.Width(prefix))
+	b.WriteByte('\n')
+	b.WriteString(term.Line(width, prefix, indent, "  ", fields...))
+}
+
+func columnHeadings(st term.Styler, cells ...string) []string {
+	for i, cell := range cells {
+		cells[i] = st.Dim(cell)
+	}
+	return cells
+}
+
+// Measure the displayed rows, including the headings. Long IDs, wide glyphs and
+// styled values must all move the following column by the same number of cells.
+func writeColumns(b *strings.Builder, rows [][]string) {
+	if len(rows) == 0 {
+		return
+	}
+	widths := make([]int, len(rows[0])-1)
+	for _, row := range rows {
+		for i := range widths {
+			widths[i] = max(widths[i], term.Width(row[i]))
+		}
+	}
+	for _, row := range rows {
+		b.WriteString("\n  ")
+		for i, width := range widths {
+			b.WriteString(term.Pad(row[i], width+2))
+		}
+		b.WriteString(row[len(row)-1])
+	}
 }
 
 var probePhaseNames = [...]string{
@@ -45,20 +84,20 @@ var probeWakeNames = [...]string{
 func formatCtlResponse(sub string, data jsontext.Value, st term.Styler, opts ctlFormatOpts) string {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return st.Green("ok")
+		return st.Success("ok")
 	}
 
 	switch sub {
 	case "status":
-		if out := formatStatusHuman(trimmed, st); out != "" {
+		if out := formatStatusHuman(trimmed, st, opts.Width); out != "" {
 			return out
 		}
 	case "summary":
-		if out := FormatSummaryHuman(trimmed, st); out != "" {
+		if out := FormatSummaryHuman(trimmed, st, opts.Width); out != "" {
 			return out
 		}
 	case "memory":
-		if out := FormatMemoryHuman(trimmed, st); out != "" {
+		if out := FormatMemoryHuman(trimmed, st, opts.Width); out != "" {
 			return out
 		}
 	case "frames":
@@ -67,7 +106,7 @@ func formatCtlResponse(sub string, data jsontext.Value, st term.Styler, opts ctl
 		}
 	case ctl.CmdJank:
 		if hasJSONKey(trimmed, "threshold_ms") {
-			if out := formatJankBundleHuman(trimmed, st, opts.Limit); out != "" {
+			if out := formatJankBundleHuman(trimmed, st, opts); out != "" {
 				return out
 			}
 		} else if out := formatFramesHuman(trimmed, st, opts.Limit); out != "" {
@@ -102,7 +141,7 @@ func formatCtlResponse(sub string, data jsontext.Value, st term.Styler, opts ctl
 			return out
 		}
 	case ctl.CmdCapabilities:
-		if out := formatCapabilitiesHuman(trimmed, st); out != "" {
+		if out := formatCapabilitiesHuman(trimmed, st, opts.Width); out != "" {
 			return out
 		}
 	case ctl.CmdAudit:
@@ -122,11 +161,11 @@ func formatCtlResponse(sub string, data jsontext.Value, st term.Styler, opts ctl
 			return out
 		}
 	case ctl.CmdL1:
-		if out := formatL1Human(trimmed, st); out != "" {
+		if out := formatL1Human(trimmed, st, opts.Width); out != "" {
 			return out
 		}
 	case ctl.CmdXray:
-		if out := formatXrayHuman(trimmed, st); out != "" {
+		if out := formatXrayHuman(trimmed, st, opts.Width); out != "" {
 			return out
 		}
 	case ctl.CmdNode:
@@ -149,7 +188,7 @@ func formatCtlResponse(sub string, data jsontext.Value, st term.Styler, opts ctl
 		}
 	case ctl.CmdProbe, "mask", "overlay":
 		if hasJSONKey(trimmed, "mask_names", "frames") {
-			if out := formatStatusHuman(trimmed, st); out != "" {
+			if out := formatStatusHuman(trimmed, st, opts.Width); out != "" {
 				return out
 			}
 		}
@@ -179,7 +218,11 @@ func formatCtlResponse(sub string, data jsontext.Value, st term.Styler, opts ctl
 		}
 	}
 
-	return formatGenericJSONHuman(trimmed, st, opts.Limit)
+	out := formatGenericJSONHuman(trimmed, st, opts.Limit)
+	if sub == "raw" || sub == "" || (trimmed[0] != '{' && trimmed[0] != '[') {
+		return out
+	}
+	return st.Title(strings.ToUpper(sub[:1])+sub[1:]) + "\n" + out
 }
 
 func formatAuditAllOrSubHuman(data jsontext.Value, st term.Styler, limit int) string {
@@ -230,9 +273,9 @@ func formatCallsitesHuman(data jsontext.Value, st term.Styler) string {
 	}
 	state := st.Dim("disabled")
 	if cs.Enabled {
-		state = st.BoldGreen("enabled")
+		state = st.Success("enabled")
 	}
-	return fmt.Sprintf("%s %s", st.BoldCyan("Callsites:"), state)
+	return st.Title("Callsites") + "  " + state
 }
 
 type ctlStatusPayload struct {
@@ -266,85 +309,43 @@ type ctlStatusPayload struct {
 	Telemetry *ctl.RenderTelemetry `json:"telemetry,omitempty"`
 }
 
-func formatStatusHuman(data jsontext.Value, st term.Styler) string {
+func formatStatusHuman(data jsontext.Value, st term.Styler, width int) string {
 	var s ctlStatusPayload
 	if err := json.Unmarshal(data, &s); err != nil {
 		return ""
 	}
-	var b strings.Builder
-	b.WriteString(st.BoldCyan("Probe Status"))
-	b.WriteByte('\n')
-
-	overlayVal := s.Overlay
-	if overlayVal == "" {
-		overlayVal = "off"
+	if s.Overlay == "" {
+		s.Overlay = "off"
 	}
-	if overlayVal == "off" {
-		overlayVal = st.Dim("off")
-	} else {
-		overlayVal = st.BoldGreen(overlayVal)
+	if s.MaskNames == "" {
+		s.MaskNames = "none"
 	}
-	jankStr := st.Green("0")
-	if s.JankCount > 0 {
-		jankStr = st.BoldRed(fmt.Sprintf("%d", s.JankCount))
+	trigger := s.Trigger.State
+	if trigger == "" {
+		trigger = "idle"
 	}
-	maskNames := s.MaskNames
-	if maskNames == "" {
-		maskNames = "none"
-	}
-
-	fmt.Fprintf(&b, "  %-14s %s %s  %s %s  %s %s  %s %s\n",
-		st.Gray("counters:"),
-		st.Dim("epoch"), st.Bold(fmt.Sprintf("%d", s.Epoch)),
-		st.Dim("frames"), st.Bold(fmt.Sprintf("%d", s.Frames)),
-		st.Dim("wakeups"), fmt.Sprintf("%d", s.Wakeups),
-		st.Dim("jank"), jankStr,
-	)
-	fmt.Fprintf(&b, "  %-14s %d  %s %s\n",
-		st.Gray("rebuilds:"),
-		s.RootRebuild,
-		st.Dim("overlay:"),
-		overlayVal,
-	)
-	fmt.Fprintf(&b, "  %-14s %s %s  %s %v\n",
-		st.Gray("mask:"),
-		st.Cyan(maskNames),
-		st.Dim(fmt.Sprintf("(0x%02x)", s.Mask)),
-		st.Dim("storage:"), s.HasStorage,
-	)
-	if s.Runtime != nil {
-		fmt.Fprintf(&b, "  %-14s %s  %s %d\n",
-			st.Gray("runtime:"),
-			st.BoldGreen(s.Runtime.Backend),
-			st.Dim("surfaces:"), s.Runtime.Surfaces,
-		)
-	}
-	trigState := s.Trigger.State
-	if trigState == "" {
-		trigState = "idle"
-	}
-	trigStyled := st.Dim(trigState)
 	if s.Trigger.HasIncident {
-		trigStyled = st.BoldYellow(trigState + " (incident)")
+		trigger = st.Accent(trigger + " (incident)")
 	}
-	fmt.Fprintf(&b, "  %-14s %s  %s %s  %s %d  %s %v\n",
-		st.Gray("trigger:"),
-		trigStyled,
-		st.Dim("budget:"), term.FormatDuration(time.Duration(s.Trigger.BudgetNS)),
-		st.Dim("post:"), s.Trigger.PostFrames,
-		st.Dim("one-shot:"), s.Trigger.OneShot,
-	)
-	capState := st.Dim("inactive")
+	capture := st.Dim("inactive")
 	if s.Capture.Active {
-		capState = st.BoldGreen("active")
+		capture = st.Success("active")
 	}
-	fmt.Fprintf(&b, "  %-14s %s  %d/%d  %s %v",
-		st.Gray("capture:"),
-		capState,
-		s.Capture.Count, s.Capture.Capacity,
-		st.Dim("wrap:"), s.Capture.Wrap,
-	)
-	formatRenderTelemetryLines(&b, st, s.Telemetry)
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s  %s", st.Title("Probe Status"), st.Dim(fmt.Sprintf("epoch %d", s.Epoch)))
+	writeFields(&b, st, width, "activity", fmt.Sprintf("frames=%d", s.Frames), fmt.Sprintf("wakeups=%d", s.Wakeups),
+		fmt.Sprintf("rebuilds=%d", s.RootRebuild), "jank="+formatJankCount(st, s.JankCount))
+	writeFields(&b, st, width, "mask", s.MaskNames+st.Dim(fmt.Sprintf(" (0x%02x)", s.Mask)),
+		fmt.Sprintf("storage=%v", s.HasStorage), "overlay="+s.Overlay)
+	if s.Runtime != nil {
+		writeFields(&b, st, width, "runtime", s.Runtime.Backend, fmt.Sprintf("surfaces=%d", s.Runtime.Surfaces))
+	}
+	writeFields(&b, st, width, "trigger", trigger, "budget="+term.FormatDuration(time.Duration(s.Trigger.BudgetNS)),
+		fmt.Sprintf("post=%d", s.Trigger.PostFrames), fmt.Sprintf("one-shot=%v", s.Trigger.OneShot))
+	writeFields(&b, st, width, "capture", capture, fmt.Sprintf("%d/%d", s.Capture.Count, s.Capture.Capacity),
+		fmt.Sprintf("wrap=%v", s.Capture.Wrap))
+	formatRenderTelemetryLines(&b, st, width, s.Telemetry)
 	return b.String()
 }
 
@@ -375,53 +376,33 @@ type ctlSummaryPayload struct {
 	EffectiveFPS    float64         `json:"EffectiveFPS"`
 }
 
-func FormatSummaryHuman(data jsontext.Value, st term.Styler) string {
+func FormatSummaryHuman(data jsontext.Value, st term.Styler, width int) string {
 	var s ctlSummaryPayload
 	if err := json.Unmarshal(data, &s, ctl.JSONOptions()); err != nil {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString(st.BoldCyan("Probe Summary"))
-	fmt.Fprintf(&b, " %s\n", st.Dim(fmt.Sprintf("(epoch %d, buffered %d frames)", s.Epoch, s.Buffered)))
-
-	jankStr := st.Green(fmt.Sprintf("%d", s.JankCount))
-	if s.JankCount > 0 {
-		jankStr = st.BoldRed(fmt.Sprintf("%d", s.JankCount))
-	}
-	fmt.Fprintf(&b, "  %-12s frames=%s  wakeups=%d  root_rebuilds=%d  jank=%s\n",
-		st.Gray("activity:"),
-		st.Bold(fmt.Sprintf("%d", s.TotalFrames)),
-		s.Wakeups, s.RootRebuilds, jankStr,
-	)
-	fmt.Fprintf(&b, "  %-12s p50=%s  p95=%s  max=%s  %s=%s\n",
-		st.Gray("frame time:"),
-		st.BoldGreen(term.FormatDuration(s.TotalP50)),
-		colorDuration(st, s.TotalP95, 8*time.Millisecond, 16*time.Millisecond),
-		colorDuration(st, s.TotalMax, 12*time.Millisecond, 20*time.Millisecond),
-		st.Dim("avg_upload"), term.FormatBytes(s.AvgUploadBytes),
-	)
-	fmt.Fprintf(&b, "  %-12s full_damage=%d  cold_resume=%d  overlay_frames=%d",
-		st.Gray("pipeline:"),
-		s.FullDamageCnt, s.ColdResumeCnt, s.OverlayFrames,
-	)
+	b.WriteString(term.Line(width, "", "  ", "  ", st.Title("Probe Summary"), st.Dim(fmt.Sprintf("epoch %d, %s buffered", s.Epoch, term.Count(s.Buffered, "frame")))))
+	writeFields(&b, st, width, "activity", fmt.Sprintf("frames=%d", s.TotalFrames), fmt.Sprintf("wakeups=%d", s.Wakeups), fmt.Sprintf("root_rebuilds=%d", s.RootRebuilds), "jank="+formatJankCount(st, s.JankCount))
+	writeFields(&b, st, width, "frame time", "p50="+term.FormatDuration(s.TotalP50),
+		"p95="+colorDuration(st, s.TotalP95, 8*time.Millisecond, 16*time.Millisecond),
+		"max="+colorDuration(st, s.TotalMax, 12*time.Millisecond, 20*time.Millisecond),
+		"avg_upload="+term.FormatBytes(s.AvgUploadBytes))
+	writeFields(&b, st, width, "pipeline", fmt.Sprintf("full_damage=%d", s.FullDamageCnt), fmt.Sprintf("cold_resume=%d", s.ColdResumeCnt), fmt.Sprintf("overlay_frames=%d", s.OverlayFrames))
 	if s.ActiveIntervals > 0 {
 		missedPct := 100 * float64(s.MissedVSyncCnt) / float64(s.ActiveIntervals)
-		missedStr := st.Green(fmt.Sprintf("%d/%d (%.1f%%)", s.MissedVSyncCnt, s.ActiveIntervals, missedPct))
+		missed := fmt.Sprintf("%d/%d (%.1f%%)", s.MissedVSyncCnt, s.ActiveIntervals, missedPct)
 		if s.MissedVSyncCnt > 0 {
-			missedStr = st.BoldRed(fmt.Sprintf("%d/%d (%.1f%%)", s.MissedVSyncCnt, s.ActiveIntervals, missedPct))
+			missed = st.Accent(missed)
 		}
-		fmt.Fprintf(&b, "\n  %-12s fps=%.1f  dt_p50=%s  dt_p90=%s  dt_p95=%s  dt_max=%s  missed_vsync=%s",
-			st.Gray("cadence:"),
-			s.EffectiveFPS,
-			term.FormatDuration(s.DtP50),
-			colorDuration(st, s.DtP90, 9*time.Millisecond, 12*time.Millisecond),
-			colorDuration(st, s.DtP95, 10*time.Millisecond, 14*time.Millisecond),
-			colorDuration(st, s.DtMax, 12*time.Millisecond, 18*time.Millisecond),
-			missedStr,
-		)
+		writeFields(&b, st, width, "cadence", fmt.Sprintf("fps=%.1f", s.EffectiveFPS), "missed_vsync="+missed)
+		writeFields(&b, st, width, "frame delta", "p50="+term.FormatDuration(s.DtP50),
+			"p90="+colorDuration(st, s.DtP90, 9*time.Millisecond, 12*time.Millisecond),
+			"p95="+colorDuration(st, s.DtP95, 10*time.Millisecond, 14*time.Millisecond),
+			"max="+colorDuration(st, s.DtMax, 12*time.Millisecond, 18*time.Millisecond))
 	}
 
-	var phases []string
+	firstPhase := true
 	for i, name := range probePhaseNames {
 		var p95, mx time.Duration
 		if i < len(s.PhaseP95) {
@@ -433,22 +414,11 @@ func FormatSummaryHuman(data jsontext.Value, st term.Styler) string {
 		if p95 == 0 && mx == 0 {
 			continue
 		}
-		phases = append(phases, fmt.Sprintf("%-11s p95=%-8s max=%s",
-			st.Cyan(name),
-			term.FormatDuration(p95),
-			term.FormatDuration(mx),
-		))
-	}
-	if len(phases) > 0 {
-		b.WriteByte('\n')
-		b.WriteString(st.Gray("  phases:\n"))
-		for _, p := range phases {
-			fmt.Fprintf(&b, "    %s\n", p)
+		if firstPhase {
+			fmt.Fprintf(&b, "\n  %s", st.Dim("phases:"))
+			firstPhase = false
 		}
-		// trim trailing newline before wakes if needed
-		trimmed := strings.TrimSuffix(b.String(), "\n")
-		b.Reset()
-		b.WriteString(trimmed)
+		fmt.Fprintf(&b, "\n    %s p95=%s max=%s", term.Pad(name, 11), term.Pad(term.FormatDuration(p95), 8), term.FormatDuration(mx))
 	}
 
 	var wakes []string
@@ -458,14 +428,11 @@ func FormatSummaryHuman(data jsontext.Value, st term.Styler) string {
 		}
 	}
 	if len(wakes) > 0 {
-		fmt.Fprintf(&b, "\n  %-12s %s", st.Gray("wakes:"), strings.Join(wakes, "  "))
+		writeFields(&b, st, width, "wakes", wakes...)
 	}
 
 	if len(s.ClipTierMax) >= 4 {
-		fmt.Fprintf(&b, "\n  %-12s scissor=%d  sdf=%d  stencil=%d  a8=%d",
-			st.Gray("clip tiers:"),
-			s.ClipTierMax[0], s.ClipTierMax[1], s.ClipTierMax[2], s.ClipTierMax[3],
-		)
+		writeFields(&b, st, width, "clip tiers", fmt.Sprintf("scissor=%d", s.ClipTierMax[0]), fmt.Sprintf("sdf=%d", s.ClipTierMax[1]), fmt.Sprintf("stencil=%d", s.ClipTierMax[2]), fmt.Sprintf("a8=%d", s.ClipTierMax[3]))
 	}
 	return b.String()
 }
@@ -502,85 +469,71 @@ type ctlMemoryBundle struct {
 	Recent   []ctlMemSample `json:"recent"`
 }
 
-func FormatMemoryHuman(data jsontext.Value, st term.Styler) string {
+func FormatMemoryHuman(data jsontext.Value, st term.Styler, width int) string {
 	var m ctlMemoryBundle
 	if err := json.Unmarshal(data, &m); err != nil {
 		return ""
 	}
 	s := m.Snapshot
 	var b strings.Builder
-	b.WriteString(st.BoldCyan("Memory & Scene Residency"))
-	fmt.Fprintf(&b, " %s\n", st.Dim(fmt.Sprintf("(frame %d, tier %d)", s.Frame, s.ResidencyTier)))
-	fmt.Fprintf(&b, "  %-12s mask=%s  shape=%s  color=%s  images=%s  purgeable=%s\n",
-		st.Gray("gpu/atlas:"),
-		st.Bold(term.FormatBytes(s.AtlasMaskBytes)),
-		st.Bold(term.FormatBytes(s.AtlasShapeBytes)),
-		st.Bold(term.FormatBytes(s.AtlasColorBytes)),
-		term.FormatBytes(s.ImageCacheBytes),
-		term.FormatBytes(s.PurgeableBytes),
-	)
+	b.WriteString(term.Line(width, "", "  ", "  ", st.Title("Memory & Scene Residency"), st.Dim(fmt.Sprintf("frame %d, tier %d", s.Frame, s.ResidencyTier))))
+	writeFields(&b, st, width, "gpu/atlas", "mask="+term.FormatBytes(s.AtlasMaskBytes), "shape="+term.FormatBytes(s.AtlasShapeBytes), "color="+term.FormatBytes(s.AtlasColorBytes))
+	writeFields(&b, st, width, "cache", "images="+term.FormatBytes(s.ImageCacheBytes), "purgeable="+term.FormatBytes(s.PurgeableBytes))
 	if s.ArenaNodeCap > 0 || s.ArenaTextCap > 0 || s.ArenaBytes > 0 {
-		fmt.Fprintf(&b, "\n  %-12s nodes=%d/%d  texts_cap=%d  bytes=%s",
-			st.Gray("ui arena:"),
-			s.ArenaNodeLive, s.ArenaNodeCap, s.ArenaTextCap, term.FormatBytes(s.ArenaBytes),
-		)
+		writeFields(&b, st, width, "ui arena", fmt.Sprintf("nodes=%d/%d", s.ArenaNodeLive, s.ArenaNodeCap), fmt.Sprintf("texts_cap=%d", s.ArenaTextCap), "bytes="+term.FormatBytes(s.ArenaBytes))
 	}
 	if s.HasGoMemStats {
-		extra := ""
+		heap := []string{"heap_alloc=" + term.FormatBytes(s.HeapAlloc), "total_alloc=" + term.FormatBytes(s.TotalAlloc)}
 		if s.HeapSys > 0 {
-			extra += fmt.Sprintf("  heap_sys=%s", term.FormatBytes(s.HeapSys))
+			heap = append(heap, "heap_sys="+term.FormatBytes(s.HeapSys))
 		}
+		writeFields(&b, st, width, "go heap", heap...)
+		gc := []string{fmt.Sprintf("num_gc=%d", s.NumGC)}
 		if s.LastPauseNS > 0 {
-			extra += fmt.Sprintf("  last_pause=%s", term.FormatDuration(time.Duration(s.LastPauseNS)))
+			gc = append(gc, "last_pause="+term.FormatDuration(time.Duration(s.LastPauseNS)))
 		}
 		if s.GCCPUFraction > 0 {
-			extra += fmt.Sprintf("  gc_cpu=%.2f%%", s.GCCPUFraction*100)
+			gc = append(gc, fmt.Sprintf("gc_cpu=%.2f%%", s.GCCPUFraction*100))
 		}
-		fmt.Fprintf(&b, "\n  %-12s heap_alloc=%s  total_alloc=%s  num_gc=%d%s",
-			st.Gray("go heap:"),
-			st.BoldGreen(term.FormatBytes(s.HeapAlloc)),
-			term.FormatBytes(s.TotalAlloc),
-			s.NumGC,
-			extra,
-		)
+		writeFields(&b, st, width, "gc", gc...)
 	}
 	return b.String()
 }
 
 type ctlFramePayload struct {
-	Seq                uint64               `json:"Seq"`
-	Frame              uint64               `json:"Frame"`
-	Total              time.Duration        `json:"Total"`
-	FrameBudget        time.Duration        `json:"FrameBudget"`
-	Wake               uint8                `json:"Wake"`
-	WakeSource         string               `json:"wake_source"`
-	Flags              uint8                `json:"Flags"`
-	RebuiltScopes      uint32               `json:"RebuiltScopes"`
-	RootRebuild        bool                 `json:"RootRebuild"`
-	Skipped            bool                 `json:"Skipped"`
-	Draws              uint32               `json:"Draws"`
-	Instances          uint32               `json:"Instances"`
-	UploadedBytes      uint64               `json:"UploadedBytes"`
-	DamageRects        uint32               `json:"DamageRects"`
-	FullDamage         bool                 `json:"FullDamage"`
-	GCCycles           uint32               `json:"gc_cycles"`
-	GCPauseNS          uint64               `json:"gc_pause_ns"`
-	TextShapesCold     uint32               `json:"text_shapes_cold"`
-	GlyphsRasterized   uint32               `json:"glyphs_rasterized"`
-	LayoutNodesVisited uint32               `json:"layout_nodes_visited"`
-	ItemCount          uint32               `json:"item_count,omitempty"`
-	ParamCount         uint32               `json:"param_count,omitempty"`
-	TransformCount     uint32               `json:"transform_count,omitempty"`
-	ClipCount          uint32               `json:"clip_count,omitempty"`
-	GlyphRunCount      uint32               `json:"glyph_run_count,omitempty"`
-	ActiveChannels     uint32               `json:"active_channels,omitempty"`
+	Seq                     uint64               `json:"Seq"`
+	Frame                   uint64               `json:"Frame"`
+	Total                   time.Duration        `json:"Total"`
+	FrameBudget             time.Duration        `json:"FrameBudget"`
+	Wake                    uint8                `json:"Wake"`
+	WakeSource              string               `json:"wake_source"`
+	Flags                   uint8                `json:"Flags"`
+	RebuiltScopes           uint32               `json:"RebuiltScopes"`
+	RootRebuild             bool                 `json:"RootRebuild"`
+	Skipped                 bool                 `json:"Skipped"`
+	Draws                   uint32               `json:"Draws"`
+	Instances               uint32               `json:"Instances"`
+	UploadedBytes           uint64               `json:"UploadedBytes"`
+	DamageRects             uint32               `json:"DamageRects"`
+	FullDamage              bool                 `json:"FullDamage"`
+	GCCycles                uint32               `json:"gc_cycles"`
+	GCPauseNS               uint64               `json:"gc_pause_ns"`
+	TextShapesCold          uint32               `json:"text_shapes_cold"`
+	GlyphsRasterized        uint32               `json:"glyphs_rasterized"`
+	LayoutNodesVisited      uint32               `json:"layout_nodes_visited"`
+	ItemCount               uint32               `json:"item_count,omitempty"`
+	ParamCount              uint32               `json:"param_count,omitempty"`
+	TransformCount          uint32               `json:"transform_count,omitempty"`
+	ClipCount               uint32               `json:"clip_count,omitempty"`
+	GlyphRunCount           uint32               `json:"glyph_run_count,omitempty"`
+	ActiveChannels          uint32               `json:"active_channels,omitempty"`
 	ActiveInteractiveLeases uint32               `json:"active_interactive_leases,omitempty"`
-	BufferAgeHits      uint32               `json:"buffer_age_hits,omitempty"`
-	CullMode           uint8                `json:"cull_mode,omitempty"`
-	MemorylessDepth    uint8                `json:"memoryless_depth,omitempty"`
-	ScratchRTBytes     uint64               `json:"scratch_rt_bytes,omitempty"`
-	SnapshotBuildNS    int64                `json:"snapshot_build_ns,omitempty"`
-	Host               *ctl.HostFrameTiming `json:"host"`
+	BufferAgeHits           uint32               `json:"buffer_age_hits,omitempty"`
+	CullMode                uint8                `json:"cull_mode,omitempty"`
+	MemorylessDepth         uint8                `json:"memoryless_depth,omitempty"`
+	ScratchRTBytes          uint64               `json:"scratch_rt_bytes,omitempty"`
+	SnapshotBuildNS         int64                `json:"snapshot_build_ns,omitempty"`
+	Host                    *ctl.HostFrameTiming `json:"host"`
 }
 
 func formatFramesHuman(data jsontext.Value, st term.Styler, limit int) string {
@@ -589,19 +542,12 @@ func formatFramesHuman(data jsontext.Value, st term.Styler, limit int) string {
 		return ""
 	}
 	if len(frames) == 0 {
-		return st.Dim("no frame records in buffer")
+		return st.Title("Frames") + "  " + st.Dim("No frame records in buffer")
 	}
-	total := len(frames)
-	start := 0
-	if limit > 0 && total > limit {
-		start = total - limit
-	}
-	shown := frames[start:]
-
+	shown, total := sliceTrailing(frames, limit)
 	var b strings.Builder
-	b.WriteString(st.BoldCyan("Frames"))
-	fmt.Fprintf(&b, " %s\n", st.Dim(fmt.Sprintf("(%d recorded)", total)))
-	fmt.Fprintf(&b, "  %s\n", st.Gray("FRAME    SEQ    WAKE      TOTAL     DRAWS  INST   DMG   FLAGS"))
+	fmt.Fprintf(&b, "%s  %s", st.Title("Frames"), st.Dim(fmt.Sprintf("%d recorded", total)))
+	rows := [][]string{columnHeadings(st, "Frame", "Seq", "Wake", "Total", "Draws", "Inst", "Dmg", "Flags")}
 	for _, f := range shown {
 		wake := "unknown"
 		if int(f.Wake) < len(probeWakeNames) {
@@ -609,37 +555,37 @@ func formatFramesHuman(data jsontext.Value, st term.Styler, limit int) string {
 		}
 		var flags []string
 		if f.Flags&(1<<2) != 0 {
-			flags = append(flags, st.BoldRed("JANK"))
+			flags = append(flags, st.Accent("JANK"))
 		}
 		if f.Flags&(1<<0) != 0 {
-			flags = append(flags, st.Yellow("cold"))
+			flags = append(flags, "cold")
 		}
 		if f.Flags&(1<<1) != 0 {
-			flags = append(flags, st.Magenta("ovl"))
+			flags = append(flags, "ovl")
 		}
 		if f.RootRebuild {
-			flags = append(flags, st.Yellow("root"))
+			flags = append(flags, "root")
 		} else if f.RebuiltScopes > 0 {
-			flags = append(flags, st.Cyan(fmt.Sprintf("scopes:%d", f.RebuiltScopes)))
+			flags = append(flags, fmt.Sprintf("scopes:%d", f.RebuiltScopes))
 		}
 		if f.Skipped {
-			flags = append(flags, st.Red("skip"))
+			flags = append(flags, st.Accent("skip"))
 		}
 		if f.WakeSource != "" {
-			flags = append(flags, st.Blue("src:"+f.WakeSource))
+			flags = append(flags, "src:"+f.WakeSource)
 		}
 		if f.GCCycles > 0 || f.GCPauseNS > 0 {
-			flags = append(flags, st.Red(fmt.Sprintf("gc=%d/%s", f.GCCycles, term.FormatDuration(time.Duration(f.GCPauseNS)))))
+			flags = append(flags, fmt.Sprintf("gc=%d/%s", f.GCCycles, term.FormatDuration(time.Duration(f.GCPauseNS))))
 		}
 		if f.TextShapesCold > 0 || f.GlyphsRasterized > 0 {
-			flags = append(flags, st.Dim(fmt.Sprintf("txt=%d/gly=%d", f.TextShapesCold, f.GlyphsRasterized)))
+			flags = append(flags, fmt.Sprintf("txt=%d/gly=%d", f.TextShapesCold, f.GlyphsRasterized))
 		}
 		if f.ItemCount > 0 || f.ActiveChannels > 0 || f.ScratchRTBytes > 0 || f.BufferAgeHits > 0 {
 			cull := "cpu"
 			if f.CullMode != 0 {
 				cull = "gpu"
 			}
-			flags = append(flags, st.Cyan(fmt.Sprintf("items=%d,ch=%d,cull=%s,age=%d", f.ItemCount, f.ActiveChannels, cull, f.BufferAgeHits)))
+			flags = append(flags, fmt.Sprintf("items=%d,ch=%d,cull=%s,age=%d", f.ItemCount, f.ActiveChannels, cull, f.BufferAgeHits))
 		}
 		if f.Host != nil {
 			timing := fmt.Sprintf("%s/%s/%s",
@@ -657,26 +603,27 @@ func formatFramesHuman(data jsontext.Value, st term.Styler, limit int) string {
 			if f.Host.DevToolsContended {
 				hTag += "+dt"
 			}
-			flags = append(flags, st.Cyan(hTag))
+			flags = append(flags, hTag)
 		}
 		dmg := fmt.Sprintf("%d", f.DamageRects)
 		if f.FullDamage {
-			dmg = st.Yellow("FULL")
+			dmg = "FULL"
 		}
 		flagStr := st.Dim("-")
 		if len(flags) > 0 {
-			flagStr = strings.Join(flags, ",")
+			flagStr = strings.Join(flags, " ")
 		}
-		fmt.Fprintf(&b, "  %-7d  %-5d  %-8s  %-8s  %-5d  %-5d  %-4s  %s\n",
-			f.Frame, f.Seq, wake,
+		rows = append(rows, []string{
+			fmt.Sprint(f.Frame), fmt.Sprint(f.Seq), wake,
 			colorDuration(st, f.Total, 8*time.Millisecond, 16*time.Millisecond),
-			f.Draws, f.Instances, dmg, flagStr,
-		)
+			fmt.Sprint(f.Draws), fmt.Sprint(f.Instances), dmg, flagStr,
+		})
 	}
-	if start > 0 {
-		fmt.Fprintf(&b, "  %s", st.Dim(fmt.Sprintf("… showing latest %d of %d (use --limit 0 for all)", len(shown), total)))
+	writeColumns(&b, rows)
+	if len(shown) < total {
+		fmt.Fprintf(&b, "\n  %s", st.Dim(fmt.Sprintf("… showing latest %d of %d (use --limit 0 for all)", len(shown), total)))
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return b.String()
 }
 
 type ctlScopePayload struct {
@@ -695,19 +642,13 @@ func formatScopesHuman(data jsontext.Value, st term.Styler, limit int) string {
 		return ""
 	}
 	if len(scopes) == 0 {
-		return st.Dim("no scope rebuild attributions buffered")
+		return st.Title("Scope Rebuilds") + "  " + st.Dim("No rebuilds buffered")
 	}
 	reasons := [...]string{"dirty_scope", "env_change", "state_mutation", "structural_watch", "root_fallback"}
-	total := len(scopes)
-	start := 0
-	if limit > 0 && total > limit {
-		start = total - limit
-	}
-	shown := scopes[start:]
-
+	shown, total := sliceTrailing(scopes, limit)
 	var b strings.Builder
-	b.WriteString(st.BoldCyan("Scope Rebuilds"))
-	fmt.Fprintf(&b, " %s\n", st.Dim(fmt.Sprintf("(%d recorded)", total)))
+	fmt.Fprintf(&b, "%s  %s", st.Title("Scope Rebuilds"), st.Dim(fmt.Sprintf("%d recorded", total)))
+	var rows [][]string
 	for _, s := range shown {
 		reason := fmt.Sprintf("reason(%d)", s.Reason)
 		if int(s.Reason) < len(reasons) {
@@ -715,22 +656,21 @@ func formatScopesHuman(data jsontext.Value, st term.Styler, limit int) string {
 		}
 		extra := ""
 		if s.Label != "" {
-			extra += "  " + st.Cyan(s.Label)
+			extra += "  " + s.Label
 		}
 		if s.Trigger != "" {
-			extra += "  " + st.Blue("via="+s.Trigger)
+			extra += "  via=" + s.Trigger
 		}
 		if s.Callsite != "" {
 			extra += "  " + st.Dim(s.Callsite)
 		}
-		fmt.Fprintf(&b, "  frame %-6d seq %-5d scope %-4d %s%s\n",
-			s.Frame, s.Seq, s.ScopeID, st.Yellow(reason), extra,
-		)
+		rows = append(rows, []string{fmt.Sprintf("frame %d", s.Frame), fmt.Sprintf("seq %d", s.Seq), fmt.Sprintf("scope %d", s.ScopeID), reason + extra})
 	}
-	if start > 0 {
-		fmt.Fprintf(&b, "  %s", st.Dim(fmt.Sprintf("… showing latest %d of %d (use --limit 0 for all)", len(shown), total)))
+	writeColumns(&b, rows)
+	if len(shown) < total {
+		fmt.Fprintf(&b, "\n  %s", st.Dim(fmt.Sprintf("… showing latest %d of %d (use --limit 0 for all)", len(shown), total)))
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return b.String()
 }
 
 type ctlWindowPayload struct {
@@ -752,21 +692,21 @@ func formatWindowsHuman(data jsontext.Value, st term.Styler) string {
 		return ""
 	}
 	if len(wins) == 0 {
-		return st.Dim("no open windows")
+		return st.Title("Windows") + "  " + st.Dim("No open windows")
 	}
 	var b strings.Builder
-	b.WriteString(st.BoldCyan("Windows"))
-	b.WriteByte('\n')
+	b.WriteString(st.Title("Windows"))
+	var rows [][]string
 	for _, w := range wins {
 		var flags []string
 		if w.Focused {
-			flags = append(flags, st.Green("focused"))
+			flags = append(flags, st.Accent("focused"))
 		}
 		if w.Maximized {
-			flags = append(flags, st.Cyan("max"))
+			flags = append(flags, "max")
 		}
 		if w.FullScreen {
-			flags = append(flags, st.Magenta("fullscreen"))
+			flags = append(flags, "fullscreen")
 		}
 		flagStr := ""
 		if len(flags) > 0 {
@@ -776,11 +716,10 @@ func formatWindowsHuman(data jsontext.Value, st term.Styler) string {
 		if w.StateKey != "" {
 			keyStr = " " + st.Dim("("+w.StateKey+")")
 		}
-		fmt.Fprintf(&b, "  #%d  %s%s  %dx%d @ (%d,%d)%s\n",
-			w.ID, st.Bold(w.Title), keyStr, w.Width, w.Height, w.X, w.Y, flagStr,
-		)
+		rows = append(rows, []string{fmt.Sprintf("#%d", w.ID), w.Title + keyStr, fmt.Sprintf("%dx%d @ (%d,%d)%s", w.Width, w.Height, w.X, w.Y, flagStr)})
 	}
-	return strings.TrimRight(b.String(), "\n")
+	writeColumns(&b, rows)
+	return b.String()
 }
 
 func formatEnvHuman(data jsontext.Value, st term.Styler) string {
@@ -807,34 +746,34 @@ func formatI18nHuman(data jsontext.Value, st term.Styler) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString(st.BoldCyan("i18n & Locale"))
-	b.WriteByte('\n')
+	b.WriteString(st.Title("i18n & Locale"))
 	dir := "LTR"
 	if p.RightToLeft {
 		dir = "RTL"
 	}
-	fmt.Fprintf(&b, "  locale=%s  dir=%s", st.Bold(p.Locale), dir)
+	fmt.Fprintf(&b, "  %s  %s", p.Locale, dir)
 	if p.DevOverride != "" {
-		fmt.Fprintf(&b, "  dev_override=%s", st.Magenta(p.DevOverride))
+		fmt.Fprintf(&b, "  dev_override=%s", p.DevOverride)
 	}
 	if p.ChosenLocale != "" {
 		fmt.Fprintf(&b, "  chosen=%s", p.ChosenLocale)
 	}
 	if p.Pseudo {
-		fmt.Fprintf(&b, "  %s", st.Yellow("[pseudo]"))
+		fmt.Fprintf(&b, "  %s", st.Accent("[pseudo]"))
 	}
-	b.WriteByte('\n')
 	if len(p.SupportedLanguages) > 0 {
-		fmt.Fprintf(&b, "  supported: %s\n", strings.Join(p.SupportedLanguages, ", "))
+		fmt.Fprintf(&b, "\n  %s %s", reportLabel(st, "supported"), strings.Join(p.SupportedLanguages, ", "))
 	}
 	if len(p.PreferredLanguages) > 0 {
-		fmt.Fprintf(&b, "  preferred: %s\n", strings.Join(p.PreferredLanguages, ", "))
+		fmt.Fprintf(&b, "\n  %s %s", reportLabel(st, "preferred"), strings.Join(p.PreferredLanguages, ", "))
 	}
+	var rows [][]string
 	for _, cat := range p.Catalogs {
-		fmt.Fprintf(&b, "  catalog %-10s source=%s  messages=%d  langs=[%s]\n",
-			cat.Name, cat.Source, cat.Messages, strings.Join(cat.Languages, ", "))
+		rows = append(rows, []string{reportLabel(st, "catalog") + " " + cat.Name, "source=" + cat.Source,
+			fmt.Sprintf("messages=%d", cat.Messages), "langs=[" + strings.Join(cat.Languages, ", ") + "]"})
 	}
-	return strings.TrimRight(b.String(), "\n")
+	writeColumns(&b, rows)
+	return b.String()
 }
 
 func formatMotionHuman(data jsontext.Value, st term.Styler) string {
@@ -855,10 +794,10 @@ func formatKVTitle(title string, data jsontext.Value, st term.Styler) string {
 		return ""
 	}
 	if len(obj) == 0 {
-		return st.BoldCyan(title) + " " + st.Dim("(empty)")
+		return st.Title(title) + "  " + st.Dim("(empty)")
 	}
 	var b strings.Builder
-	b.WriteString(st.BoldCyan(title))
+	b.WriteString(st.Title(title))
 	b.WriteByte('\n')
 	writeKVMap(&b, obj, st, "  ")
 	return strings.TrimRight(b.String(), "\n")
@@ -890,7 +829,7 @@ func formatGenericJSONHuman(data jsontext.Value, st term.Styler, limit int) stri
 		for i, item := range shown {
 			switch obj := item.(type) {
 			case map[string]any:
-				fmt.Fprintf(&b, "%s\n", st.Gray(fmt.Sprintf("[%d]", i)))
+				fmt.Fprintf(&b, "%s\n", st.Dim(fmt.Sprintf("[%d]", i)))
 				writeKVMap(&b, obj, st, "  ")
 			default:
 				fmt.Fprintf(&b, "  • %s\n", formatScalar(item, st))
@@ -912,29 +851,27 @@ func writeKVMap(b *strings.Builder, m map[string]any, st term.Styler, indent str
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		val := m[k]
-		switch nested := val.(type) {
+		b.WriteString(indent + st.Dim(k+":"))
+		switch val := m[k].(type) {
 		case map[string]any:
-			if len(nested) == 0 {
-				fmt.Fprintf(b, "%s%s: %s\n", indent, st.Cyan(k), st.Dim("{}"))
+			if len(val) == 0 {
+				fmt.Fprintln(b, " {}")
 			} else {
-				fmt.Fprintf(b, "%s%s:\n", indent, st.Cyan(k))
-				writeKVMap(b, nested, st, indent+"  ")
+				b.WriteByte('\n')
+				writeKVMap(b, val, st, indent+"  ")
 			}
 		case []any:
-			if len(nested) == 0 {
-				fmt.Fprintf(b, "%s%s: %s\n", indent, st.Cyan(k), st.Dim("[]"))
-			} else if len(nested) <= 6 && isScalarSlice(nested) {
-				parts := make([]string, len(nested))
-				for i, item := range nested {
+			if len(val) <= 6 && isScalarSlice(val) {
+				parts := make([]string, len(val))
+				for i, item := range val {
 					parts[i] = formatScalar(item, st)
 				}
-				fmt.Fprintf(b, "%s%s: [%s]\n", indent, st.Cyan(k), strings.Join(parts, ", "))
+				fmt.Fprintf(b, " [%s]\n", strings.Join(parts, ", "))
 			} else {
-				fmt.Fprintf(b, "%s%s: %s\n", indent, st.Cyan(k), st.Dim(fmt.Sprintf("(%d items)", len(nested))))
+				fmt.Fprintf(b, " %s\n", st.Dim("("+term.Count(len(val), "item")+")"))
 			}
 		default:
-			fmt.Fprintf(b, "%s%s: %s\n", indent, st.Cyan(k), formatScalar(val, st))
+			fmt.Fprintf(b, " %s\n", formatScalar(val, st))
 		}
 	}
 }
@@ -953,16 +890,11 @@ func formatScalar(v any, st term.Styler) string {
 	switch x := v.(type) {
 	case nil:
 		return st.Dim("null")
-	case bool:
-		if x {
-			return st.Green("true")
-		}
-		return st.Red("false")
 	case float64:
 		if x == float64(int64(x)) {
-			return st.Yellow(fmt.Sprintf("%d", int64(x)))
+			return fmt.Sprint(int64(x))
 		}
-		return st.Yellow(fmt.Sprintf("%.3g", x))
+		return fmt.Sprintf("%.3g", x)
 	case string:
 		return term.TruncateEnd(x, 80)
 	default:
@@ -970,14 +902,21 @@ func formatScalar(v any, st term.Styler) string {
 	}
 }
 
+func formatJankCount(st term.Styler, count uint64) string {
+	if count > 0 {
+		return st.Accent(fmt.Sprint(count))
+	}
+	return "0"
+}
+
 func colorDuration(st term.Styler, d, warn, danger time.Duration) string {
 	txt := term.FormatDuration(d)
 	switch {
 	case danger > 0 && d >= danger:
-		return st.BoldRed(txt)
+		return st.Failure(txt)
 	case warn > 0 && d >= warn:
-		return st.Yellow(txt)
+		return st.Accent(txt)
 	default:
-		return st.Green(txt)
+		return txt
 	}
 }
