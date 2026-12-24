@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"unsafe"
@@ -152,8 +153,85 @@ func (e *pangoEngine) desc(style Style) uintptr {
 		l.descSetStyle(d, pangoStyleNormal)
 	}
 	l.descSetAbsoluteSize(d, float64(key.Size)*pangoScale)
+	e.fixTTCWeight(d, key.Weight)
 	e.descs[key] = d
 	return d
+}
+
+// Pango 1.58.2 mistakes a nonzero TTC face index (low 16 bits of FC_INDEX)
+// for a named instance (high 16 bits). HarfBuzz then shapes at the default
+// weight while FreeType draws at Fontconfig's wght. Only on a mismatch,
+// select Regular or Bold on the same face and set wght explicitly.
+func (e *pangoEngine) fixTTCWeight(d uintptr, weight int) {
+	l := &pangoLib
+	if l.descSetVariations == nil || l.fcPatternGetInteger == nil || l.fcPatternGetString == nil ||
+		l.fontGetHBFont == nil || l.hbFontGetDesignAxisCoords == nil {
+		return
+	}
+	base := 400
+	if weight >= 600 {
+		base = 700
+	}
+	var font uintptr
+	if weight != base {
+		font = l.fontMapLoadFont(e.fontMap, e.context, d)
+	}
+	// An explicit empty value clears any wght inherited from the base
+	// description when this font is used for a span.
+	l.descSetVariations(d, "")
+	if font == 0 {
+		return
+	}
+	defer gObjectUnref(font)
+	var pattern uintptr
+	l.gObjectGetPointer(font, "pattern", &pattern, 0)
+	var index int32
+	if pattern == 0 || l.fcPatternGetInteger(pattern, "index", 0, &index) != fcResultMatch || index <= 0 || index>>16 != 0 {
+		return
+	}
+	var vars, file *byte
+	if l.fcPatternGetString(pattern, "fontvariations", 0, &vars) != fcResultMatch ||
+		l.fcPatternGetString(pattern, "file", 0, &file) != fcResultMatch {
+		return
+	}
+	variation := cString(vars)
+	value, ok := strings.CutPrefix(variation, "wght=")
+	if !ok {
+		return
+	}
+	want, err := strconv.ParseFloat(value, 32)
+	actual, single := singleAxisCoord(font)
+	if err != nil || !single || actual == float32(want) {
+		return
+	}
+	l.descSetWeight(d, int32(base))
+	l.descSetVariations(d, variation)
+	if named := l.fontMapLoadFont(e.fontMap, e.context, d); named != 0 {
+		defer gObjectUnref(named)
+		var p uintptr
+		l.gObjectGetPointer(named, "pattern", &p, 0)
+		var namedIndex int32
+		var path *byte
+		got, single := singleAxisCoord(named)
+		if single && got == float32(want) && p != 0 &&
+			l.fcPatternGetInteger(p, "index", 0, &namedIndex) == fcResultMatch && namedIndex>>16 > 0 && namedIndex&0xffff == index &&
+			l.fcPatternGetString(p, "file", 0, &path) == fcResultMatch && cString(path) == cString(file) {
+			return
+		}
+	}
+	l.descSetWeight(d, int32(weight))
+	l.descSetVariations(d, "")
+}
+
+// Don't infer the position of wght in fonts with multiple axes.
+func singleAxisCoord(font uintptr) (float32, bool) {
+	if hb := pangoLib.fontGetHBFont(font); hb != 0 {
+		var n uint32
+		if coords := pangoLib.hbFontGetDesignAxisCoords(hb, &n); n == 1 && coords != nil {
+			return *coords, true
+		}
+	}
+	return 0, false
 }
 
 func (e *pangoEngine) font(style Style) *Font {

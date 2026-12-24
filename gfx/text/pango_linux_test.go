@@ -906,3 +906,50 @@ func TestPangoScaledFontOptionsAndSubpixelPlacement(t *testing.T) {
 		t.Errorf("restored Origin(10.49) = %v, want 10.5", got)
 	}
 }
+
+// The JP and SC faces of Noto Sans CJK share Latin glyphs. Only SC has
+// a nonzero face index, so JP is a reference for intermediate weights.
+func TestPangoVariableTTCFontWeights(t *testing.T) {
+	const sc, jp = "Noto Sans CJK SC", "Noto Sans CJK JP"
+	s := New()
+	defer s.Close()
+	s.SetUIFamily(sc)
+	l := &pangoLib
+	if pangoLoaded() != nil || l.fontGetHBFont == nil || l.hbFontGetDesignAxisCoords == nil || l.fcPatternGetString == nil {
+		t.Skip("no Pango variable font support")
+	}
+	variableFile := func(family string) string {
+		layout := s.Layout(Params{Text: "Stroke", Style: Style{Family: family, Size: 12, Weight: 400}})
+		font := layout.Lines[0].Glyphs[0].Font.native
+		var pat uintptr
+		l.gObjectGetPointer(font, "pattern", &pat, 0)
+		var file, name *byte
+		_, single := singleAxisCoord(font)
+		if !single || pat == 0 || l.fcPatternGetString(pat, "family", 0, &name) != fcResultMatch || cString(name) != family ||
+			l.fcPatternGetString(pat, "file", 0, &file) != fcResultMatch {
+			t.Skipf("needs variable %s", family)
+		}
+		return cString(file)
+	}
+	if variableFile(sc) != variableFile(jp) {
+		t.Skip("needs both faces in one collection")
+	}
+	for _, p := range []Params{
+		{Text: "Stroke", Style: Style{Size: 12, Weight: 600}},
+		{Text: "AVATAR", Style: Style{Size: 12, Weight: 450, LetterSpacing: 0.5}},
+		{Text: "office", Style: Style{Size: 12, Weight: 800, Features: "liga=0"}},
+		{Text: "Stroke Collections Stroke", Style: Style{Size: 12, Weight: 600}, Width: 80},
+		{Text: "Stroke", Style: Style{Size: 12, Weight: 400}, Spans: []Span{{End: 6, Weight: 600}}},
+		{Text: "Stroke Stroke Stroke", Style: Style{Size: 12, Weight: 600}, Spans: []Span{{End: 6, Weight: 400}, {End: 13, Weight: 550}}},
+	} {
+		got := s.Layout(p)
+		p.Style.Family = jp
+		want := s.Layout(p)
+		if !sameLayout(got, want) {
+			t.Errorf("%q weight %d spans %+v: SC and JP placement differs (widths %g and %g)", p.Text, p.Style.Weight, p.Spans, got.Width, want.Width)
+		}
+		if p.Text == "Stroke" && layoutInk(t, s, got) != layoutInk(t, s, want) {
+			t.Errorf("%q weight %d spans %+v: SC and JP raster coverage differs", p.Text, p.Style.Weight, p.Spans)
+		}
+	}
+}

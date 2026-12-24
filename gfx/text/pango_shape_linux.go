@@ -372,20 +372,8 @@ func (e *pangoEngine) attributes(style Style, spans []Span, text []rune, kept []
 		if b1 == b0 {
 			continue
 		}
-		if sp.Family != "" {
-			add(l.attrFamilyNew(pangoFamily(sp.Family, e.uiFamily, nil)), b0, b1)
-		}
-		if sp.Size > 0 {
-			add(l.attrSizeAbsoluteNew(int32(math.Round(float64(sp.Size)*pangoScale))), b0, b1)
-		}
-		if sp.Weight > 0 {
-			add(l.attrWeightNew(int32(min(sp.Weight, 999))), b0, b1)
-		}
-		switch sp.FontStyle {
-		case StyleItalic:
-			add(l.attrStyleNew(pangoStyleItalic), b0, b1)
-		case StyleNormal:
-			add(l.attrStyleNew(pangoStyleNormal), b0, b1)
+		if sp.Family != "" || sp.Size > 0 || sp.Weight > 0 || sp.FontStyle != StyleInherit {
+			add(l.attrFontDescNew(e.desc(sp.style(style))), b0, b1)
 		}
 		add(spacing(sp.LetterSpacing, sp.SpacingSet), b0, b1)
 		if sp.Features != "" {

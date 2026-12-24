@@ -137,6 +137,7 @@ var pangoLib struct {
 	fontGetHBFont             func(font uintptr) uintptr
 	hbNominalGlyph            func(font uintptr, r rune, glyph *uint32) int32
 	hbGlyphHAdvance           func(font uintptr, glyph uint32) int32
+	hbFontGetDesignAxisCoords func(font uintptr, length *uint32) *float32
 	metricsGetAscent          func(metrics uintptr) int32
 	metricsGetUnderlinePos    func(metrics uintptr) int32
 	metricsGetUnderlineThick  func(metrics uintptr) int32
@@ -156,7 +157,8 @@ var pangoLib struct {
 	descGetWeight             func(desc uintptr) int32
 	descGetStyle              func(desc uintptr) int32
 	descGetStretch            func(desc uintptr) int32
-	descGetVariations         func(desc uintptr) *byte // Pango 1.42
+	descGetVariations         func(desc uintptr) *byte              // Pango 1.42
+	descSetVariations         func(desc uintptr, variations string) // Pango 1.42
 	layoutNew                 func(context uintptr) uintptr
 	tabArrayNew               func(size, pixels int32) uintptr
 	tabArraySetTab            func(tabs uintptr, index, align, location int32)
@@ -166,9 +168,7 @@ var pangoLib struct {
 	attrLetterSpacingNew      func(spacing int32) uintptr
 	attrFontFeaturesNew       func(features string) uintptr // Pango 1.38
 	attrFamilyNew             func(family string) uintptr
-	attrSizeAbsoluteNew       func(size int32) uintptr
-	attrWeightNew             func(weight int32) uintptr
-	attrStyleNew              func(style int32) uintptr
+	attrFontDescNew           func(desc uintptr) uintptr
 	attrShapeNew              func(ink, logical *pangoRectangle) uintptr
 	attrLanguageNew           func(language uintptr) uintptr
 	attrAllowBreaksNew        func(allow int32) uintptr // Pango 1.44
@@ -176,13 +176,15 @@ var pangoLib struct {
 	languageGetDefault        func() uintptr
 	fontMapConfigChanged      func(fontMap uintptr)
 	fontMapSetConfig          func(fontMap, fcConfig uintptr)
+
 	cairoFontOptionsCreate       func() uintptr
 	cairoFontOptionsDestroy      func(options uintptr)
 	cairoFontOptionsAntialias    func(options uintptr, antialias int32)
 	cairoFontOptionsGetAntialias func(options uintptr) int32
 	cairoFontOptionsHintMets     func(options uintptr, hint int32)
-	cairoFontOptionsHintStyle func(options uintptr, style int32)
-	cairoFontOptionsSubpixel  func(options uintptr, order int32)
+	cairoFontOptionsHintStyle    func(options uintptr, style int32)
+	cairoFontOptionsSubpixel     func(options uintptr, order int32)
+
 	cairoScaledFontFace       func(font uintptr) uintptr
 	cairoFontFaceFromPattern  func(pattern uintptr) uintptr
 	cairoFontFaceDestroy      func(face uintptr)
@@ -207,6 +209,7 @@ var pangoLib struct {
 	fcConfigGetFonts          func(config uintptr, set int32) *fcFontSet
 	fcConfigParseFromMemory   func(config uintptr, xml string, complain int32) int32
 	fcPatternGetString        func(pattern uintptr, object string, n int32, out **byte) int32
+	fcPatternGetInteger       func(pattern uintptr, object string, n int32, out *int32) int32
 	fcPatternGetBool          func(pattern uintptr, object string, n int32, out *int32) int32
 	fcPatternCreate           func() uintptr
 	fcPatternDestroy          func(pattern uintptr)
@@ -357,9 +360,7 @@ func loadPango() error {
 	bind(pango, &l.attrListInsert, "pango_attr_list_insert")
 	bind(pango, &l.attrLetterSpacingNew, "pango_attr_letter_spacing_new")
 	bind(pango, &l.attrFamilyNew, "pango_attr_family_new")
-	bind(pango, &l.attrSizeAbsoluteNew, "pango_attr_size_new_absolute")
-	bind(pango, &l.attrWeightNew, "pango_attr_weight_new")
-	bind(pango, &l.attrStyleNew, "pango_attr_style_new")
+	bind(pango, &l.attrFontDescNew, "pango_attr_font_desc_new")
 	bind(pango, &l.attrShapeNew, "pango_attr_shape_new")
 	bind(pango, &l.attrLanguageNew, "pango_attr_language_new")
 	bind(pango, &l.languageFromString, "pango_language_from_string")
@@ -406,10 +407,12 @@ func loadPango() error {
 	bind(pango, &l.descGetStyle, "pango_font_description_get_style")
 	bind(pango, &l.descGetStretch, "pango_font_description_get_stretch")
 	bind(pango, &l.descGetVariations, "pango_font_description_get_variations")
+	bind(pango, &l.descSetVariations, "pango_font_description_set_variations")
 	bind(cairo, &l.cairoScaledFontTextExtent, "cairo_scaled_font_text_extents")
 	if hb, err := open("libharfbuzz.so.0"); err == nil {
 		bind(hb, &l.hbNominalGlyph, "hb_font_get_nominal_glyph")
 		bind(hb, &l.hbGlyphHAdvance, "hb_font_get_glyph_h_advance")
+		bind(hb, &l.hbFontGetDesignAxisCoords, "hb_font_get_var_coords_design")
 	}
 	if ft, err := open("libpangoft2-1.0.so.0"); err == nil {
 		bind(ft, &l.fontMapConfigChanged, "pango_fc_font_map_config_changed")
@@ -423,6 +426,7 @@ func loadPango() error {
 		bind(fc, &l.fcConfigGetFonts, "FcConfigGetFonts")
 		bind(fc, &l.fcConfigParseFromMemory, "FcConfigParseAndLoadFromMemory")
 		bind(fc, &l.fcPatternGetString, "FcPatternGetString")
+		bind(fc, &l.fcPatternGetInteger, "FcPatternGetInteger")
 		bind(fc, &l.fcPatternGetBool, "FcPatternGetBool")
 		bind(fc, &l.fcPatternCreate, "FcPatternCreate")
 		bind(fc, &l.fcPatternDestroy, "FcPatternDestroy")
