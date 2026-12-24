@@ -178,6 +178,7 @@ type Root struct {
 	dev                                                                                                                            *viewDevState
 	lastEmitClear                                                                                                                  [4]float32
 	lastUIFont                                                                                                                     string
+	lastFontRendering                                                                                                              input.FontRendering
 	glyphPathCache                                                                                                                 map[glyphPathKey][]text.PathSeg
 	glyphCurveCmds                                                                                                                 []svg.PathCmd
 	selRectScratch                                                                                                                 []text.Rect
@@ -715,13 +716,59 @@ func (v *Root) syncUIFont(font string, allowClear bool) bool {
 	text.Shared().SetUIFamily(font)
 	return true
 }
+
+// The desktop settings may arrive after the first frame. A zero value
+// leaves an unconfigured root alone but clears a previous preference.
+func (v *Root) syncFontRendering(fr input.FontRendering) bool {
+	if fr == v.lastFontRendering {
+		return false
+	}
+	v.lastFontRendering = fr
+	var aa text.Antialias
+	switch fr.Antialias {
+	case "none":
+		aa = text.AntialiasNone
+	case "gray":
+		aa = text.AntialiasGray
+	case "subpixel":
+		aa = text.AntialiasSubpixel
+	}
+	var hint text.Hinting
+	switch fr.Hinting {
+	case "none":
+		hint = text.HintingNone
+	case "slight":
+		hint = text.HintingSlight
+	case "medium":
+		hint = text.HintingMedium
+	case "full":
+		hint = text.HintingFull
+	}
+	var sub text.SubpixelOrder
+	switch fr.Subpixels {
+	case "rgb":
+		sub = text.SubpixelRGB
+	case "bgr":
+		sub = text.SubpixelBGR
+	case "vrgb":
+		sub = text.SubpixelVRGB
+	case "vbgr":
+		sub = text.SubpixelVBGR
+	}
+	v.textSys.SetFontRendering(aa, hint, sub)
+	text.Shared().SetFontRendering(aa, hint, sub)
+	return true
+}
+
 func (v *Root) onAttach() {
 	if v != nil && !v.detached.Load() {
 		if v.surf != nil {
 			if v.surf.HasConn() {
 				v.advanceClock(time.Since(v.baseTime))
 			}
-			v.syncUIFont(v.surf.Env().UIFont, false)
+			env := v.surf.Env()
+			v.syncUIFont(env.UIFont, false)
+			v.syncFontRendering(env.FontRendering)
 		}
 		v.rebuildFrame()
 		v.armTimerScheduler()
@@ -995,10 +1042,8 @@ func (v *Root) onEnvChanged(env input.Env, mask input.EnvMask) {
 	if v == nil || v.detached.Load() {
 		return
 	}
-	uiFontChanged := false
-	if mask&input.EnvUIFont != 0 {
-		uiFontChanged = v.syncUIFont(env.UIFont, true)
-	}
+	uiFontChanged := mask&input.EnvUIFont != 0 && v.syncUIFont(env.UIFont, true)
+	fontRenderingChanged := mask&input.EnvFontRendering != 0 && v.syncFontRendering(env.FontRendering)
 	if !v.builtOnce.Load() || mask == 0 {
 		return
 	}
@@ -1006,7 +1051,7 @@ func (v *Root) onEnvChanged(env input.Env, mask input.EnvMask) {
 	if v.notifyEnvScopes(mask) {
 		v.markBuildDirty()
 	}
-	if uiFontChanged {
+	if uiFontChanged || fontRenderingChanged {
 		v.invalidateTextCaches()
 		v.invalidateAllRetainedSegments()
 		v.nonLeafEmitDirty = true

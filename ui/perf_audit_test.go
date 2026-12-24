@@ -1,12 +1,15 @@
 package ui
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
 	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/gfx/gpu"
+	"ekesti.dev/etch/gfx/text"
 	"ekesti.dev/etch/internal/gpu/software"
+	"ekesti.dev/etch/internal/os/content"
 	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/rt"
 )
@@ -141,6 +144,59 @@ func TestOnEnvChangedScopedToReaders(t *testing.T) {
 	}
 	if envChildBuilds != 2 || !seenFocused {
 		t.Fatalf("onEnvChanged missed env-reading scope: env=%d focused=%v", envChildBuilds, seenFocused)
+	}
+}
+
+func TestDesktopFontRendering(t *testing.T) {
+	const w, h, dt = 240, 64, 16 * time.Millisecond
+	defer text.Shared().SetFontRendering(text.AntialiasDefault, text.HintingDefault, text.SubpixelDefault)
+	labels := func(c *Ctx) {
+		Col(c).Fill().Bg(Hex(0xffffff)).Body(func() {
+			Text(c, "Collections").FontSize(14).Fg(Hex(0))
+			Text(c, "Fixed box").FontSize(17).Fg(Hex(0)).Size(Px(160), Px(28))
+		})
+	}
+	sr := software.NewRenderer(w, h, 1)
+	defer sr.Destroy()
+	builds := 0
+	v := newHeadlessView(sr, w, h, 1, func(c *Ctx) {
+		Scope(c, func(c *Ctx) {
+			builds++
+			labels(c)
+		})
+	}, RootOpts{DisableTasks: true})
+	conn := &content.Conn{Env: input.Env{FontRendering: input.FontRendering{Antialias: "none", Hinting: "full"}}}
+	v.surf.AttachContent(conn)
+	defer conn.Detach()
+
+	// Compare each frame with a fresh view configured directly on its text
+	// system, so the expected pixels don't depend on the installed fonts.
+	var now time.Duration
+	check := func(aa text.Antialias, hint text.Hinting, sub text.SubpixelOrder) {
+		t.Helper()
+		now += dt
+		if rendered, err := v.stepFrame(dt, now); err != nil || !rendered {
+			t.Fatalf("desktop settings: rendered=%v err=%v", rendered, err)
+		}
+		ref := software.NewRenderer(w, h, 1)
+		defer ref.Destroy()
+		fresh := newHeadlessView(ref, w, h, 1, labels, RootOpts{DisableTasks: true})
+		defer fresh.Detach()
+		fresh.textSys.SetFontRendering(aa, hint, sub)
+		if rendered, err := fresh.stepFrame(dt, dt); err != nil || !rendered {
+			t.Fatalf("reference: rendered=%v err=%v", rendered, err)
+		}
+		if !bytes.Equal(sr.Pixels(), ref.Pixels()) {
+			t.Errorf("desktop settings differ from SetFontRendering(%v, %v, %v)", aa, hint, sub)
+		}
+	}
+	check(text.AntialiasNone, text.HintingFull, text.SubpixelDefault)
+	conn.EnvChanged(input.Env{FontRendering: input.FontRendering{Antialias: "gray", Hinting: "slight", Subpixels: "rgb"}}, input.EnvFontRendering)
+	check(text.AntialiasGray, text.HintingSlight, text.SubpixelRGB)
+	conn.EnvChanged(input.Env{}, input.EnvFontRendering)
+	check(text.AntialiasDefault, text.HintingDefault, text.SubpixelDefault)
+	if builds != 1 {
+		t.Fatalf("font rendering rebuilt a scope that did not read Env: %d builds", builds)
 	}
 }
 
