@@ -24,5 +24,7 @@ func main() {
 			log.Fatal(err)
 		}
 	})
-	log.Fatal(etch.App.Run())
+	if err := etch.App.Run(); err != nil {
+		log.Fatal(err)
+	}
 }
