@@ -16,8 +16,10 @@ type fakeNativeConn struct {
 	surf uintptr
 }
 
-func (c fakeNativeConn) RawDisplay() uintptr            { return c.disp }
-func (c fakeNativeConn) RawSurface(*wlx.Object) uintptr { return c.surf }
+var _ wlx.NativeHandles = fakeNativeConn{}
+
+func (c fakeNativeConn) RawDisplay() uintptr           { return c.disp }
+func (c fakeNativeConn) RawSurface(wlx.Object) uintptr { return c.surf }
 
 func TestLinuxWaylandEmbeddingContract(t *testing.T) {
 	fc := startFakeCompositor(t)
