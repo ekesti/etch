@@ -1,6 +1,8 @@
 package uitest
 
 import (
+	"context"
+	"image"
 	"slices"
 	"sync"
 
@@ -52,9 +54,13 @@ type mockEmbeddedView struct {
 	blurCalls    int
 	tabIntoCalls []bool
 	destroyed    bool
+	snapshotter  osinput.NativeViewSnapshotter
 }
 
-var _ osinput.EmbeddedView = (*mockEmbeddedView)(nil)
+var (
+	_ osinput.EmbeddedView         = (*mockEmbeddedView)(nil)
+	_ osinput.SnapshotEmbeddedView = (*mockEmbeddedView)(nil)
+)
 
 func (m *mockEmbeddedView) Focus() {
 	m.mu.Lock()
@@ -87,7 +93,17 @@ func (m *mockEmbeddedView) Close() {
 	m.mu.Lock()
 	m.destroyed = true
 	m.focused = false
+	m.snapshotter = nil
 	m.mu.Unlock()
+}
+
+func (m *mockEmbeddedView) Snapshotter() osinput.NativeViewSnapshotter {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.destroyed {
+		return nil
+	}
+	return m.snapshotter
 }
 
 // EnableNativeViews attaches a mock embedded-view host to tv via its Surface
@@ -322,6 +338,22 @@ func (v *MockNativeView) Close() error {
 		v.ev.Close()
 	}
 	return nil
+}
+
+// SetSnapshotter registers a synthetic snapshot callback for v used when
+// testing composited screenshots and Window.Capture headlessly. Passing nil
+// clears any previously registered snapshotter. Safe from any goroutine.
+func (v *MockNativeView) SetSnapshotter(fn func(context.Context) (image.Image, error)) {
+	if v == nil || v.ev == nil {
+		return
+	}
+	v.ev.mu.Lock()
+	if !v.ev.destroyed {
+		v.ev.snapshotter = fn
+	} else {
+		v.ev.snapshotter = nil
+	}
+	v.ev.mu.Unlock()
 }
 
 // Focused reports whether v currently holds simulated native keyboard focus.

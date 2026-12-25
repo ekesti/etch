@@ -369,21 +369,17 @@ func (w *Window) contentChanged() {
 
 // captureContent renders the Content into a PNG image.
 func (w *Window) captureContent() ([]byte, error) {
-	var (
-		width, height int
-		pix           []byte
-	)
-	ok := false
+	var captureFn func() (int, int, []byte)
 	onMain(func() {
-		if c := w.conn.Load(); c != nil && c.Capture != nil {
-			width, height, pix = c.Capture()
-			ok = true
+		if c := w.conn.Load(); c != nil {
+			captureFn = c.Capture
 		}
 	})
-	if !ok {
+	if captureFn == nil {
 		return nil, errDestroyed
 	}
-	if width == 0 || height == 0 {
+	width, height, pix := captureFn()
+	if width == 0 || height == 0 || len(pix) == 0 {
 		return nil, errors.New("etch: the window's content has no size")
 	}
 	img := &image.RGBA{Pix: pix, Stride: 4 * width, Rect: image.Rect(0, 0, width, height)}

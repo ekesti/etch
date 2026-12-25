@@ -433,6 +433,7 @@ func (s *Surface) AttachContent(conn *content.Conn) {
 	if s.onChangedHook != nil {
 		conn.Changed = s.onChangedHook
 	}
+	conn.Capture = s.captureContent
 	onDetach := s.onDetachHook
 	conn.Detach = func() {
 		s.stopResidencyTimer()

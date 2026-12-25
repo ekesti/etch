@@ -1,12 +1,28 @@
 package etch
 
 import (
+	"context"
+	"image"
 	"log"
+	"reflect"
 	"slices"
+	"sync"
 	"sync/atomic"
 
 	"ekesti.dev/etch/internal/os/content"
 	"ekesti.dev/etch/internal/os/driver"
+	osinput "ekesti.dev/etch/internal/os/input"
+)
+
+// NativeViewSnapshotter captures the current rendered contents of an embedded
+// NativeView as an image.Image so Window.Capture and `etch ctl screenshot` can
+// alpha-composite embedded platform views under Etch's punched-hole UI pixels.
+// Implementations must respect ctx cancellation.
+type NativeViewSnapshotter func(ctx context.Context) (image.Image, error)
+
+var (
+	viewSnapshotMu  sync.RWMutex
+	viewSnapshotMap map[osinput.EmbeddedView]NativeViewSnapshotter
 )
 
 // NativeView is a host-managed native platform view embedded under a window's
@@ -19,10 +35,13 @@ import (
 // io.Closer so ui.Use disposes it cleanly on unmount. All methods are safe to
 // call from any goroutine.
 type NativeView struct {
-	w         *Window
-	native    driver.EmbeddedView // main thread only; nil once destroyed
-	destroyed atomic.Bool
-	misplaced bool // main thread only; logs cross-window mismatch once
+	w           *Window
+	native      driver.EmbeddedView // main thread only; nil once destroyed
+	destroyed   atomic.Bool
+	misplaced   bool // main thread only; logs cross-window mismatch once
+	snapMu      sync.RWMutex
+	snapView    driver.EmbeddedView // mirrored under snapMu for goroutine-safe snapshotter binding
+	snapshotter NativeViewSnapshotter
 }
 
 // SupportsEmbeddedViews reports whether w's surface supports under-surface
@@ -85,7 +104,7 @@ func (w *Window) EmbedView(handle uintptr) (*NativeView, error) {
 			err = embedErr
 			return
 		}
-		nv = &NativeView{w: w, native: ev}
+		nv = &NativeView{w: w, native: ev, snapView: ev}
 		w.embeddedViews = append(w.embeddedViews, nv)
 		err = nil
 	}
@@ -164,11 +183,75 @@ func (v *NativeView) IsDestroyed() bool {
 	return v == nil || v.destroyed.Load() || (v.w != nil && v.w.IsDestroyed())
 }
 
+// SetSnapshotter registers an optional snapshot callback for v used by
+// Window.Capture and `etch ctl screenshot` to composite v's current visual
+// contents under Etch's punched-hole surface. Passing nil clears any previously
+// registered snapshotter. Safe to call from any goroutine.
+func (v *NativeView) SetSnapshotter(fn NativeViewSnapshotter) {
+	if v == nil {
+		return
+	}
+	v.snapMu.Lock()
+	ev := v.snapView
+	if v.destroyed.Load() {
+		ev = nil
+	}
+	if ev != nil {
+		v.snapshotter = fn
+	} else {
+		v.snapshotter = nil
+	}
+	v.snapMu.Unlock()
+	if ev == nil {
+		return
+	}
+	viewSnapshotMu.Lock()
+	if fn == nil {
+		delete(viewSnapshotMap, ev)
+	} else {
+		if viewSnapshotMap == nil {
+			viewSnapshotMap = make(map[osinput.EmbeddedView]NativeViewSnapshotter, 4)
+		}
+		viewSnapshotMap[ev] = fn
+	}
+	viewSnapshotMu.Unlock()
+}
+
+func embeddedViewSnapshotter(ev osinput.EmbeddedView) osinput.NativeViewSnapshotter {
+	if ev == nil {
+		return nil
+	}
+	viewSnapshotMu.RLock()
+	if len(viewSnapshotMap) == 0 {
+		viewSnapshotMu.RUnlock()
+		return nil
+	}
+	var fn NativeViewSnapshotter
+	if rt := reflect.TypeOf(ev); rt != nil && rt.Comparable() {
+		fn = viewSnapshotMap[ev]
+	}
+	viewSnapshotMu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	return osinput.NativeViewSnapshotter(fn)
+}
+
 // destroy closes the native embedded view and unregisters it from its host window.
 // Main thread only.
 func (v *NativeView) destroy() {
 	if v == nil || !v.destroyed.CompareAndSwap(false, true) {
 		return
+	}
+	v.snapMu.Lock()
+	snapEv := v.snapView
+	v.snapView = nil
+	v.snapshotter = nil
+	v.snapMu.Unlock()
+	if snapEv != nil {
+		viewSnapshotMu.Lock()
+		delete(viewSnapshotMap, snapEv)
+		viewSnapshotMu.Unlock()
 	}
 	if n := v.native; n != nil {
 		v.native = nil

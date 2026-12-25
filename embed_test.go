@@ -1,12 +1,24 @@
 package etch
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"ekesti.dev/etch/gfx/geom"
+	"ekesti.dev/etch/internal/gfx/scene"
+	"ekesti.dev/etch/internal/os/content"
 	"ekesti.dev/etch/internal/os/driver"
 	"ekesti.dev/etch/internal/os/host"
 	osinput "ekesti.dev/etch/internal/os/input"
+	"ekesti.dev/etch/internal/rt"
 )
 
 type stubViewDelegate struct {
@@ -215,5 +227,202 @@ func TestWindowEmbedViewUnsupportedAndWindowCloseCascade(t *testing.T) {
 	}
 	if _, ok := host.EmbeddedViewHandles(nvOS); ok {
 		t.Fatal("expected EmbeddedViewHandles false after OS-initiated window close")
+	}
+}
+
+func TestNativeViewSetSnapshotterConcurrencyAndCleanup(t *testing.T) {
+	ct := &hostTestContent{}
+	w, fw := testWindow(t, WindowOptions{Hidden: true, Content: Content{attach: ct.AttachContent}})
+	nv, err := w.EmbedView(0x42)
+	if err != nil {
+		t.Fatalf("EmbedView: %v", err)
+	}
+	ev := fw.FakeSurface().EmbeddedViews()[0]
+
+	if got := host.EmbeddedViewSnapshotter(ev); got != nil {
+		t.Fatal("expected nil snapshotter before SetSnapshotter")
+	}
+
+	// Nil receiver must be a no-op.
+	var nilNV *NativeView
+	nilNV.SetSnapshotter(func(context.Context) (image.Image, error) { return nil, nil })
+
+	// Concurrent SetSnapshotter + Resolve + nil clear must be race-free.
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 50 {
+				if i%2 == 0 {
+					nv.SetSnapshotter(func(context.Context) (image.Image, error) { return img, nil })
+				} else {
+					nv.SetSnapshotter(nil)
+				}
+				if fn := host.EmbeddedViewSnapshotter(ev); fn != nil {
+					_, _ = fn(context.Background())
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	nv.SetSnapshotter(func(context.Context) (image.Image, error) { return img, nil })
+	if fn := host.EmbeddedViewSnapshotter(ev); fn == nil {
+		t.Fatal("expected registered snapshotter via host.EmbeddedViewSnapshotter")
+	}
+
+	// Nil clears.
+	nv.SetSnapshotter(nil)
+	if fn := host.EmbeddedViewSnapshotter(ev); fn != nil {
+		t.Fatal("expected nil snapshotter after SetSnapshotter(nil)")
+	}
+
+	// Re-register then Close cleans up map entry, and post-Close SetSnapshotter is ignored.
+	nv.SetSnapshotter(func(context.Context) (image.Image, error) { return img, nil })
+	if err := nv.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if fn := host.EmbeddedViewSnapshotter(ev); fn != nil {
+		t.Fatal("expected snapshotter cleared after Close")
+	}
+	nv.SetSnapshotter(func(context.Context) (image.Image, error) { return img, nil })
+	if fn := host.EmbeddedViewSnapshotter(ev); fn != nil {
+		t.Fatal("expected SetSnapshotter on destroyed NativeView to be ignored")
+	}
+}
+
+func TestWindowCaptureCompositesNativeViewFromBackgroundAndMainThread(t *testing.T) {
+	var surf *rt.Surface
+	attach := func(conn *content.Conn) {
+		surf = rt.NewSurface(nil, 160, 120, 1)
+		surf.AttachContent(conn)
+	}
+	w, _ := testWindow(t, WindowOptions{
+		Width:   160,
+		Height:  120,
+		Hidden:  true,
+		Content: Content{attach: attach},
+	})
+	if surf == nil {
+		t.Fatal("expected rt.Surface attached")
+	}
+
+	nv, err := w.EmbedView(0x777)
+	if err != nil {
+		t.Fatalf("EmbedView: %v", err)
+	}
+
+	// Simulate an AppKit/Win32 snapshotter that dispatches work onto the main
+	// thread before delivering its image (must not deadlock even when Capture
+	// is invoked from the main thread!).
+	var snapCalls atomic.Int32
+	nv.SetSnapshotter(func(ctx context.Context) (image.Image, error) {
+		snapCalls.Add(1)
+		ch := make(chan image.Image, 1)
+		PostOnMain(func() {
+			img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+			for y := range 8 {
+				for x := range 8 {
+					img.SetNRGBA(x, y, color.NRGBA{R: 0, G: 220, B: 50, A: 255})
+				}
+			}
+			ch <- img
+		})
+		select {
+		case out := <-ch:
+			return out, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+
+	// Commit a scene with opaque blue chrome, punched hole + NativeView at
+	// (20,20,100,80), and a red overlay badge at (20,20,24,24), then step 1 frame.
+	onMain(func() {
+		ev := surf.ResolveEmbeddedView(nv)
+		if ev == nil {
+			t.Error("ResolveEmbeddedView returned nil")
+			return
+		}
+		enc := rt.NewEncoder()
+		txn := surf.BeginScene()
+		txn.Gen = 1
+		txn.LayoutWidth, txn.LayoutHeight, txn.Scale = 160, 120, 1
+		txn.Opaque = true
+		txn.ClearColor = [4]float32{0, 0, 0.75, 1}
+		txn.HasClearState = true
+		txn.FullReplace = true
+		txn.FullDamage = true
+		enc.BeginScene(txn, true)
+
+		enc.FillRect(geom.RectF{X: 0, Y: 0, W: 160, H: 120}, [4]float32{}, [4]float32{0, 0.1, 0.75, 1}, 0, scene.KindRect, scene.BucketUnified)
+		hole := geom.RectF{X: 20, Y: 20, W: 100, H: 80}
+		enc.PushLayer(scene.LayerOp{Kind: scene.LayerOpPush, Blend: scene.BlendDstIn, Opacity: 1, Bounds: hole})
+		enc.PopLayer()
+		enc.AddNativeView(rt.NativeViewDesc{
+			NodeID:        10,
+			NodeGen:       1,
+			View:          ev,
+			ContentBox:    hole,
+			StaticOpacity: 1,
+		})
+		enc.FillRect(geom.RectF{X: 20, Y: 20, W: 24, H: 24}, [4]float32{}, [4]float32{1, 0, 0, 1}, 0, scene.KindRect, scene.BucketUnified)
+
+		enc.CommitSegment(1, 0, 0, false, false, nil)
+		enc.EndScene()
+		surf.CommitScene(txn)
+		if _, err := surf.StepFrame(0, time.Millisecond); err != nil {
+			t.Errorf("StepFrame: %v", err)
+		}
+	})
+
+	verifyCapture := func(label string, pngBytes []byte) {
+		t.Helper()
+		img, err := png.Decode(bytes.NewReader(pngBytes))
+		if err != nil {
+			t.Fatalf("%s: png.Decode: %v", label, err)
+		}
+		if b := img.Bounds(); b.Dx() != 160 || b.Dy() != 120 {
+			t.Fatalf("%s: bounds = %v, want 160x120", label, b)
+		}
+		// Chrome outside hole is blue.
+		r, g, b, a := img.At(5, 5).RGBA()
+		if b>>8 < 180 || r>>8 > 10 || a>>8 != 255 {
+			t.Fatalf("%s: chrome(5,5) = (%d,%d,%d,%d), want blue", label, r>>8, g>>8, b>>8, a>>8)
+		}
+		// Inside punched hole is green from NativeView.SetSnapshotter.
+		r, g, b, a = img.At(80, 60).RGBA()
+		if g>>8 < 210 || r>>8 > 10 || a>>8 != 255 {
+			t.Fatalf("%s: native view(80,60) = (%d,%d,%d,%d), want green", label, r>>8, g>>8, b>>8, a>>8)
+		}
+		// Red floating overlay stays on top of the NativeView.
+		r, g, b, a = img.At(30, 30).RGBA()
+		if r>>8 < 245 || g>>8 > 10 || a>>8 != 255 {
+			t.Fatalf("%s: overlay(30,30) = (%d,%d,%d,%d), want red", label, r>>8, g>>8, b>>8, a>>8)
+		}
+	}
+
+	// 1. Background goroutine call to Window.Capture().
+	pngBg, err := w.Capture()
+	if err != nil {
+		t.Fatalf("Window.Capture (bg): %v", err)
+	}
+	verifyCapture("bg", pngBg)
+
+	// 2. Main-thread call to Window.Capture() with a Do()-dispatched snapshotter.
+	var pngMain []byte
+	var errMain error
+	onMain(func() {
+		pngMain, errMain = w.Capture()
+	})
+	if errMain != nil {
+		t.Fatalf("Window.Capture (main): %v", errMain)
+	}
+	verifyCapture("main", pngMain)
+
+	if snapCalls.Load() != 2 {
+		t.Fatalf("snapshotter calls = %d, want 2", snapCalls.Load())
 	}
 }

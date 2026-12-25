@@ -72,6 +72,7 @@ var (
 	ResolveEmbeddedView       func(handle any, conn *content.Conn) driver.EmbeddedView
 	EmbeddedViewHandles       func(handle any) (driver.EmbeddedViewHandles, bool)
 	SetEmbeddedViewDelegate   func(handle any, d driver.ViewInputDelegate) (driver.ViewInputHost, error)
+	EmbeddedViewSnapshotter   func(view input.EmbeddedView) input.NativeViewSnapshotter
 
 	// Testing hooks registered by package etch.
 	SetTestBackend func(driver.Backend)

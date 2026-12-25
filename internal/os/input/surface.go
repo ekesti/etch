@@ -1,6 +1,8 @@
 package input
 
 import (
+	"context"
+	"image"
 	"time"
 
 	"ekesti.dev/etch/sys/transfer"
@@ -25,6 +27,16 @@ type EmbeddedView interface {
 	TabInto(back bool)
 	// Close destroys or detaches the embedded view.
 	Close()
+}
+
+// NativeViewSnapshotter captures the current visual contents of an embedded
+// native view as an image.Image for composited screenshots and Window.Capture.
+type NativeViewSnapshotter func(ctx context.Context) (image.Image, error)
+
+// SnapshotEmbeddedView is an optional EmbeddedView extension for views
+// (such as test mocks) that supply a snapshotter directly without a host window.
+type SnapshotEmbeddedView interface {
+	Snapshotter() NativeViewSnapshotter
 }
 
 // DragSessionFormat carries an unguessable, process-local registry key.

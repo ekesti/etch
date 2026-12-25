@@ -440,6 +440,39 @@ func (s *Surface) syncPlacedViews() {
 	}
 }
 
+func (s *Surface) snapshotNativeViewTargets() []NativeViewSnapshotTarget {
+	if s == nil {
+		return nil
+	}
+	src := s.lastPlaced
+	if len(src) == 0 && len(s.placedScratch) > 0 {
+		src = s.placedScratch
+	}
+	if len(src) == 0 && s.curMeta != nil && len(s.curMeta.NativeViews) > 0 {
+		s.resolveNativeViews()
+		src = s.placedScratch
+	}
+	if len(src) == 0 {
+		return nil
+	}
+	var out []NativeViewSnapshotTarget
+	for _, p := range src {
+		if p.View == nil || p.Opacity <= 0 || p.Frame.W <= 0 || p.Frame.H <= 0 || p.Clip.W <= 0 || p.Clip.H <= 0 {
+			continue
+		}
+		fn := ResolveNativeViewSnapshotter(p.View)
+		if fn == nil {
+			continue
+		}
+		p.Covers = nil
+		out = append(out, NativeViewSnapshotTarget{
+			Placement:   p,
+			Snapshotter: fn,
+		})
+	}
+	return out
+}
+
 func (s *Surface) handleSurfaceRenew() {
 	s.rendererMu.Lock()
 	var cancelHost driver.IdleTimerHost
