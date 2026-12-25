@@ -197,4 +197,23 @@ func TestWindowEmbedViewUnsupportedAndWindowCloseCascade(t *testing.T) {
 	if _, err := w.EmbedView(0x100); !errors.Is(err, ErrWindowClosed) {
 		t.Fatalf("EmbedView on destroyed window = %v, want ErrWindowClosed", err)
 	}
+
+	// OS-initiated window close (entering WindowHandler.Closed directly) also
+	// destroys live embedded views.
+	ctOS := &hostTestContent{}
+	wOS, fwOS := testWindow(t, WindowOptions{Hidden: true, Content: Content{attach: ctOS.AttachContent}})
+	nvOS, err := wOS.EmbedView(0x200)
+	if err != nil {
+		t.Fatalf("EmbedView(OS close): %v", err)
+	}
+	evOS := fwOS.FakeSurface().EmbeddedViews()[0]
+	onMain(func() {
+		fwOS.Close()
+	})
+	if !nvOS.IsDestroyed() || !evOS.Closed() {
+		t.Fatalf("expected OS-initiated Closed() to destroy embedded view (destroyed=%v closed=%v)", nvOS.IsDestroyed(), evOS.Closed())
+	}
+	if _, ok := host.EmbeddedViewHandles(nvOS); ok {
+		t.Fatal("expected EmbeddedViewHandles false after OS-initiated window close")
+	}
 }
