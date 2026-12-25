@@ -185,6 +185,7 @@ type window struct {
 
 var (
 	_ driver.Window             = (*window)(nil)
+	_ driver.WaylandWindow      = (*window)(nil)
 	_ driver.InputRegionWindow  = (*window)(nil)
 	_ driver.Surface            = (*window)(nil)
 	_ driver.DamageHost         = (*window)(nil)
@@ -607,6 +608,18 @@ func (w *window) Handle() uintptr {
 		return nh.RawSurface(w.surface.Object)
 	}
 	return uintptr(w.surface.ID())
+}
+
+// WaylandHandles exposes raw wl_display* and wl_surface* handles for zero-copy
+// GPU/DMA-BUF interop without triggering surface initialization.
+func (w *window) WaylandHandles() (display, surface uintptr) {
+	if w.closed || w.surface.IsZero() {
+		return 0, 0
+	}
+	if nh, ok := w.b.conn.(wlx.NativeHandles); ok {
+		return nh.RawDisplay(), nh.RawSurface(w.surface.Object)
+	}
+	return 0, 0
 }
 
 func (w *window) Surface() driver.Surface {

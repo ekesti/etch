@@ -22,4 +22,7 @@ func TestLinuxGPUInteropDescriptors(t *testing.T) {
 			t.Fatalf("WithVulkanQueue off Linux = %v, want etch.ErrUnsupported", err)
 		}
 	}
+	if ctx, ok := WaylandHandles(nil); ok || ctx != (WaylandContext{}) {
+		t.Fatalf("WaylandHandles(nil) = (%+v, %v), want zero/false", ctx, ok)
+	}
 }
