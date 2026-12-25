@@ -291,6 +291,47 @@ func TestNativeViewSetSnapshotterConcurrencyAndCleanup(t *testing.T) {
 	if fn := host.EmbeddedViewSnapshotter(ev); fn != nil {
 		t.Fatal("expected SetSnapshotter on destroyed NativeView to be ignored")
 	}
+
+	// Stress concurrent SetSnapshotter(fn)/SetSnapshotter(nil) racing with Close()
+	// across many views to guarantee zero map leaks or lock-order races.
+	for i := range 32 {
+		nvR, err := w.EmbedView(uintptr(0x500 + i))
+		if err != nil {
+			t.Fatalf("EmbedView(%d): %v", i, err)
+		}
+		evs := fw.FakeSurface().EmbeddedViews()
+		evR := evs[len(evs)-1]
+
+		var rwg sync.WaitGroup
+		start := make(chan struct{})
+		for g := range 3 {
+			rwg.Add(1)
+			go func(worker int) {
+				defer rwg.Done()
+				<-start
+				for j := range 40 {
+					if (j+worker)%2 == 0 {
+						nvR.SetSnapshotter(func(context.Context) (image.Image, error) { return img, nil })
+					} else {
+						nvR.SetSnapshotter(nil)
+					}
+					_ = host.EmbeddedViewSnapshotter(evR)
+				}
+			}(g)
+		}
+		rwg.Add(1)
+		go func() {
+			defer rwg.Done()
+			<-start
+			_ = nvR.Close()
+		}()
+		close(start)
+		rwg.Wait()
+
+		if fn := host.EmbeddedViewSnapshotter(evR); fn != nil {
+			t.Fatalf("view %d leaked snapshotter in viewSnapshotMap after concurrent Close()", i)
+		}
+	}
 }
 
 func TestWindowCaptureCompositesNativeViewFromBackgroundAndMainThread(t *testing.T) {

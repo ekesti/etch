@@ -191,18 +191,16 @@ func (v *NativeView) SetSnapshotter(fn NativeViewSnapshotter) {
 	if v == nil {
 		return
 	}
+	// Strict lock order: v.snapMu -> viewSnapshotMu (matches destroy()).
 	v.snapMu.Lock()
+	defer v.snapMu.Unlock()
 	ev := v.snapView
-	if v.destroyed.Load() {
-		ev = nil
-	}
-	if ev != nil {
-		v.snapshotter = fn
-	} else {
+	if ev == nil || v.destroyed.Load() {
 		v.snapshotter = nil
+		return
 	}
-	v.snapMu.Unlock()
-	if ev == nil {
+	v.snapshotter = fn
+	if rt := reflect.TypeOf(ev); rt == nil || !rt.Comparable() {
 		return
 	}
 	viewSnapshotMu.Lock()
@@ -243,16 +241,19 @@ func (v *NativeView) destroy() {
 	if v == nil || !v.destroyed.CompareAndSwap(false, true) {
 		return
 	}
+	// Strict lock order: v.snapMu -> viewSnapshotMu (matches SetSnapshotter()).
 	v.snapMu.Lock()
 	snapEv := v.snapView
 	v.snapView = nil
 	v.snapshotter = nil
-	v.snapMu.Unlock()
 	if snapEv != nil {
-		viewSnapshotMu.Lock()
-		delete(viewSnapshotMap, snapEv)
-		viewSnapshotMu.Unlock()
+		if rt := reflect.TypeOf(snapEv); rt != nil && rt.Comparable() {
+			viewSnapshotMu.Lock()
+			delete(viewSnapshotMap, snapEv)
+			viewSnapshotMu.Unlock()
+		}
 	}
+	v.snapMu.Unlock()
 	if n := v.native; n != nil {
 		v.native = nil
 		n.Close()
