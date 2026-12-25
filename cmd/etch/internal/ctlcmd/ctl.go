@@ -198,7 +198,7 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "shot":
 		sub = ctl.CmdScreenshot
 		rest[0] = sub
-	case "click", "rclick", "dblclick", "hover", "type", "key", "scroll", "drag":
+	case "click", "rclick", "dblclick", "hover", "move", "type", "key", "scroll", "drag":
 		rest[0] = sub
 		rest = append([]string{ctl.CmdInput}, rest...)
 		sub = ctl.CmdInput
@@ -470,10 +470,65 @@ func buildCtlCommand(sub string, rest []string, opts ctlCLIOpts) (string, error)
 		}
 		return ctl.CmdL1, nil
 	case ctl.CmdXray:
-		if len(rest) > 1 {
-			return "", errors.New("usage: etch ctl xray")
+		if len(rest) == 1 {
+			return ctl.CmdXray, nil
 		}
-		return ctl.CmdXray, nil
+		op := strings.ToLower(rest[1])
+		switch op {
+		case "now", "last", "list", "clear", "arm":
+			if len(rest) > 2 {
+				return "", fmt.Errorf("usage: etch ctl xray %s", op)
+			}
+			return ctl.CmdXray + " " + op, nil
+		case "dump":
+			if len(rest) > 3 {
+				return "", errors.New("usage: etch ctl xray dump [id]")
+			}
+			if len(rest) == 3 {
+				if _, err := strconv.ParseUint(rest[2], 10, 64); err != nil {
+					return "", fmt.Errorf("invalid capture id %q (usage: etch ctl xray dump [id])", rest[2])
+				}
+				return ctl.CmdXray + " dump " + rest[2], nil
+			}
+			return ctl.CmdXray + " dump", nil
+		default:
+			return "", fmt.Errorf("unknown xray op %q (usage: etch ctl xray [now|last|list|dump [id]|clear|arm])", rest[1])
+		}
+	case ctl.CmdCapture:
+		if len(rest) == 1 {
+			return ctl.CmdCapture + " list", nil
+		}
+		op := strings.ToLower(rest[1])
+		switch op {
+		case "list", "snap", "exit":
+			if len(rest) > 2 {
+				return "", fmt.Errorf("usage: etch ctl capture %s", op)
+			}
+			return ctl.CmdCapture + " " + op, nil
+		case "scrub":
+			if len(rest) < 3 || len(rest) > 5 {
+				return "", errors.New("usage: etch ctl capture scrub <id|exit> [maxItems [maxSpans]]")
+			}
+			if strings.EqualFold(rest[2], "exit") || strings.EqualFold(rest[2], "off") {
+				return ctl.CmdCapture + " exit", nil
+			}
+			if _, err := strconv.ParseUint(rest[2], 10, 64); err != nil {
+				return "", fmt.Errorf("invalid capture id %q", rest[2])
+			}
+			for _, lim := range rest[3:] {
+				if _, err := strconv.Atoi(lim); err != nil {
+					return "", fmt.Errorf("invalid scrub limit %q", lim)
+				}
+			}
+			return ctl.CmdCapture + " scrub " + strings.Join(rest[2:], " "), nil
+		case "export":
+			if len(rest) != 3 || strings.TrimSpace(rest[2]) == "" {
+				return "", errors.New("usage: etch ctl capture export <path.etch-snap>")
+			}
+			return ctl.CmdCapture + " export " + rest[2], nil
+		default:
+			return "", fmt.Errorf("unknown capture op %q (usage: etch ctl capture [list|snap|scrub|exit|export])", rest[1])
+		}
 	case ctl.CmdAudit:
 		if len(rest) == 1 {
 			return ctl.CmdAudit + " all", nil
@@ -497,7 +552,7 @@ func buildCtlCommand(sub string, rest []string, opts ctlCLIOpts) (string, error)
 		}
 		op := strings.ToLower(rest[1])
 		switch op {
-		case "click", "rclick", "dblclick", "hover", "key", "scroll", "drag":
+		case "click", "rclick", "dblclick", "hover", "move", "key", "scroll", "drag":
 			if len(rest) < 3 {
 				return "", fmt.Errorf("usage: etch ctl input %s <args...>", op)
 			}

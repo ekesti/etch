@@ -91,6 +91,11 @@ func (x *XrayStore) ArmCapture() {
 	x.armed.Store(true)
 }
 
+// Armed reports whether the next rendered frame should be captured.
+func (x *XrayStore) Armed() bool {
+	return x != nil && x.armed.Load()
+}
+
 // UserCleared reports whether the user explicitly cleared captures and no new
 // capture has been recorded or armed since.
 func (x *XrayStore) UserCleared() bool {

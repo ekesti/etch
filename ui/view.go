@@ -784,6 +784,13 @@ func (v *Root) stepFrame(dt, now time.Duration) (bool, error) {
 	if v == nil || v.detached.Load() {
 		return false, nil
 	}
+	if v.surf != nil && !v.surf.HasConn() && v.dev != nil && v.dev.ctlAttached.Load() {
+		v.dev.headlessCtlMu.Lock()
+		defer v.dev.headlessCtlMu.Unlock()
+		if v.detached.Load() {
+			return false, nil
+		}
+	}
 	v.recordUIThread()
 	now = v.advanceClock(now)
 	prevClock := v.inFrameClock

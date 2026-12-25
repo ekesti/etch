@@ -1740,50 +1740,64 @@ func (s *Surface) renderCurrentTimed(measure bool) (compileDur, renderDur, prese
 		s.rendererMu.Unlock()
 		return 0, 0, 0, nil
 	}
+	scrubbing := s.dev != nil && s.dev.scrubActive
+	sc := &s.workScene
+	if scrubbing {
+		sc = &s.dev.scrubScene
+	}
 	age := s.renderer.BufferAge()
 	s.lastBufferAge = age
 	if age > 0 {
 		s.bufferAgeHits++
 	}
-	rects, areaFrac, _ := s.dirty.Resolve(age, s.dirtyRects[:0])
-	s.dirtyRects = rects
-	if s.dev != nil {
-		s.dev.mu.Lock()
-		s.dev.lastAreaFrac = areaFrac
-		s.dev.mu.Unlock()
+	var areaFrac float32 = 1
+	if !scrubbing {
+		var rects []geom.RectF
+		rects, areaFrac, _ = s.dirty.Resolve(age, s.dirtyRects[:0])
+		s.dirtyRects = rects
+		if s.dev != nil {
+			s.dev.mu.Lock()
+			s.dev.lastAreaFrac = areaFrac
+			s.dev.mu.Unlock()
+		}
+		sc.DirtyRects = append(sc.DirtyRects[:0], rects...)
+	} else {
+		sc.DirtyRects = nil
+		sc.FullPoolDirty = true
 	}
-	s.workScene.DirtyRects = append(s.workScene.DirtyRects[:0], rects...)
 	caps := s.renderer.Caps()
-	cull := SelectSceneCullMode(caps, &s.workScene, areaFrac, s.motionActive.Load())
+	cull := SelectSceneCullMode(caps, sc, areaFrac, s.motionActive.Load())
 	vp := geom.RectF{W: float64(s.width), H: float64(s.height)}
 	var t0 time.Time
 	if measure {
 		t0 = time.Now()
 	}
-	s.rdg.Compile(&s.workScene, caps, cull, vp, &s.plan)
+	s.rdg.Compile(sc, caps, cull, vp, &s.plan)
 	if measure {
 		compileDur = time.Since(t0)
 		t0 = time.Now()
 	}
 
-	if devR, ok := s.renderer.(interface{ SetDevItemToNode([]uint64) }); ok && s.curMeta != nil {
-		devR.SetDevItemToNode(s.curMeta.DevItemToNode)
+	if !scrubbing {
+		if devR, ok := s.renderer.(interface{ SetDevItemToNode([]uint64) }); ok && s.curMeta != nil {
+			devR.SetDevItemToNode(s.curMeta.DevItemToNode)
+		}
 	}
 	recoverDeviceLost := func(forceSoftware bool) (gpu.FrameStats, error) {
 		s.DeviceLostCount++
-		s.workScene.Patches = s.workScene.Patches[:0]
+		sc.Patches = sc.Patches[:0]
 		s.dirty.MarkFull()
-		s.workScene.FullPoolDirty = true
-		s.workScene.DirtyRects = s.workScene.DirtyRects[:0]
+		sc.FullPoolDirty = true
+		sc.DirtyRects = sc.DirtyRects[:0]
 		s.recreateHostRendererLocked(forceSoftware)
 		if s.renderer == nil {
 			return gpu.FrameStats{}, ErrDeviceLost
 		}
-		recCull := SelectSceneCullMode(s.renderer.Caps(), &s.workScene, 1.0, s.motionActive.Load())
-		s.rdg.Compile(&s.workScene, s.renderer.Caps(), recCull, vp, &s.plan)
-		return s.renderer.Render(&s.workScene, &s.plan, res)
+		recCull := SelectSceneCullMode(s.renderer.Caps(), sc, 1.0, s.motionActive.Load())
+		s.rdg.Compile(sc, s.renderer.Caps(), recCull, vp, &s.plan)
+		return s.renderer.Render(sc, &s.plan, res)
 	}
-	stats, err := s.renderer.Render(&s.workScene, &s.plan, res)
+	stats, err := s.renderer.Render(sc, &s.plan, res)
 	if err != nil {
 		if errors.Is(err, ErrDeviceLost) {
 			stats, err = recoverDeviceLost(false)
@@ -1824,7 +1838,12 @@ func (s *Surface) renderCurrentTimed(measure bool) (compileDur, renderDur, prese
 	if measure {
 		presentDur = time.Since(t0)
 	}
-	s.dirty.Commit()
+	if !scrubbing {
+		s.dirty.Commit()
+		if s.dev != nil && s.dev.xray != nil && s.dev.xray.Armed() {
+			s.dev.xray.MaybeCapture(s.FramesRendered+1, s.lastStepNow.Nanoseconds(), s.plan.CullMode, &s.workScene, s.workSceneDevNodes(), &s.plan, time.Now().UnixNano())
+		}
+	}
 	s.LastStats = stats
 	if !s.firstPresented {
 		s.firstPresented = true

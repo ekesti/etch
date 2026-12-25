@@ -81,10 +81,10 @@ func newDevToolsTestHarness(t *testing.T) *devtoolsTestHarness {
 					},
 				}
 				idleRes := ctl.AuditIdleResult{
-					Idle:              false,
-					ActiveChannels:    1,
+					Idle:                    false,
+					ActiveChannels:          1,
 					ActiveInteractiveLeases: 1,
-					PendingScopes:     2,
+					PendingScopes:           2,
 					Blockers: []ctl.IdleBlocker{
 						{Kind: "motion", ID: "dock-x", Detail: "v=12.4"},
 						{Kind: "scope", ID: "sidebar.list"},
@@ -872,22 +872,22 @@ func TestRenderTelemetryEndToEndCtlCommands(t *testing.T) {
 	rec := probe.NewRecorderMask(probe.MaskAll)
 	rec.SetJankBudget(5 * 1000 * 1000)
 	rec.Record(probe.FrameRecord{
-		Frame:             12,
-		Total:             9_000_000,
-		Draws:             4,
-		Instances:         18,
-		ItemCount:         18,
-		ParamCount:        6,
-		TransformCount:    3,
-		ClipCount:         2,
-		GlyphRunCount:     5,
-		ActiveChannels:    7,
+		Frame:                   12,
+		Total:                   9_000_000,
+		Draws:                   4,
+		Instances:               18,
+		ItemCount:               18,
+		ParamCount:              6,
+		TransformCount:          3,
+		ClipCount:               2,
+		GlyphRunCount:           5,
+		ActiveChannels:          7,
 		ActiveInteractiveLeases: 1,
-		BufferAgeHits:     11,
-		CullMode:          1,
-		MemorylessDepth:   2,
-		ScratchRTBytes:    8192,
-		SnapshotBuildNS:   320000,
+		BufferAgeHits:           11,
+		CullMode:                1,
+		MemorylessDepth:         2,
+		ScratchRTBytes:          8192,
+		SnapshotBuildNS:         320000,
 	})
 	srv, err := ctl.Listen("127.0.0.1:0", rec, ctl.Hooks{
 		Info: func() ctl.RuntimeInfo { return ctl.RuntimeInfo{Backend: "metal", Surfaces: 1} },
@@ -918,5 +918,42 @@ func TestRenderTelemetryEndToEndCtlCommands(t *testing.T) {
 		if args[0] == "frames" && (!strings.Contains(out, "items=18") || !strings.Contains(out, "ch=7") || !strings.Contains(out, "cull=gpu") || !strings.Contains(out, "age=11")) {
 			t.Fatalf("ctl frames missing telemetry tags:\n%s", out)
 		}
+	}
+}
+
+func TestCtlBuildCaptureXrayAndInputMoveCommands(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		sub  string
+		rest []string
+		want string
+	}{
+		{ctl.CmdCapture, []string{"capture"}, "capture list"},
+		{ctl.CmdCapture, []string{"capture", "snap"}, "capture snap"},
+		{ctl.CmdCapture, []string{"capture", "scrub", "2", "10", "3"}, "capture scrub 2 10 3"},
+		{ctl.CmdCapture, []string{"capture", "scrub", "exit"}, "capture exit"},
+		{ctl.CmdCapture, []string{"capture", "exit"}, "capture exit"},
+		{ctl.CmdCapture, []string{"capture", "export", "out.etch-snap"}, "capture export out.etch-snap"},
+		{ctl.CmdXray, []string{"xray"}, "xray"},
+		{ctl.CmdXray, []string{"xray", "now"}, "xray now"},
+		{ctl.CmdXray, []string{"xray", "dump", "3"}, "xray dump 3"},
+		{ctl.CmdInput, []string{"input", "move", "12", "34"}, "input move 12 34"},
+	}
+	for _, tc := range cases {
+		got, err := buildCtlCommand(tc.sub, tc.rest, ctlCLIOpts{})
+		if err != nil {
+			t.Fatalf("buildCtlCommand(%v): %v", tc.rest, err)
+		}
+		if got != tc.want {
+			t.Fatalf("buildCtlCommand(%v) = %q, want %q", tc.rest, got, tc.want)
+		}
+	}
+
+	plain := term.Styler{Enabled: false}
+	if out := formatCaptureHuman(jsontext.Value(`[{"capture_id":1,"frame_seq":7,"viewport":[800,600],"scale":2,"item_count":12,"span_count":2,"pass_count":1,"rdg_mode":"tbdr_memoryless"}]`), plain, 20); !strings.Contains(out, "Frame Captures") || !strings.Contains(out, "800x600@2x") {
+		t.Fatalf("unexpected capture list format:\n%s", out)
+	}
+	if out := formatXrayHuman(jsontext.Value(`{"capture_id":2,"frame_seq":9,"viewport":[640,480],"scale":1,"item_count":5,"span_count":1,"pass_count":1,"rdg_mode":"imr_l2_scratch"}`), plain); !strings.Contains(out, "Capture #2") || !strings.Contains(out, "frame=9") {
+		t.Fatalf("unexpected xray summary format:\n%s", out)
 	}
 }

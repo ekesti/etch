@@ -8,9 +8,9 @@ import (
 	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/gfx/scene"
+	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/rt/probe"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
-	"ekesti.dev/etch/internal/os/input"
 )
 
 // DevL1Bundle returns a live read-only inspection bundle of Surface, Pacer,
@@ -286,6 +286,7 @@ func (s *Surface) DevXrayBundle() ctl.XrayBundle {
 		DirtyArea:  areaFrac,
 		Passes:     passes,
 		SceneStore: s.sceneStoreStats(),
+		Atlas:      SnapshotAtlasStats(s.ResolvedResources()),
 		Telemetry:  s.collectTelemetry(),
 		Channels:   s.bank.inspectTracks(),
 	}

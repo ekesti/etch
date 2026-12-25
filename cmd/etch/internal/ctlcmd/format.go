@@ -129,6 +129,10 @@ func formatCtlResponse(sub string, data jsontext.Value, st term.Styler, opts ctl
 		if out := formatXrayHuman(trimmed, st); out != "" {
 			return out
 		}
+	case ctl.CmdCapture:
+		if out := formatCaptureHuman(trimmed, st, opts.Limit); out != "" {
+			return out
+		}
 	case ctl.CmdNode:
 		if hasJSONKey(trimmed, "active", "go_snippet") {
 			if out := formatNodeOverrideHuman(trimmed, st); out != "" {
@@ -548,39 +552,39 @@ func FormatMemoryHuman(data jsontext.Value, st term.Styler) string {
 }
 
 type ctlFramePayload struct {
-	Seq                uint64               `json:"Seq"`
-	Frame              uint64               `json:"Frame"`
-	Total              time.Duration        `json:"Total"`
-	FrameBudget        time.Duration        `json:"FrameBudget"`
-	Wake               uint8                `json:"Wake"`
-	WakeSource         string               `json:"wake_source"`
-	Flags              uint8                `json:"Flags"`
-	RebuiltScopes      uint32               `json:"RebuiltScopes"`
-	RootRebuild        bool                 `json:"RootRebuild"`
-	Skipped            bool                 `json:"Skipped"`
-	Draws              uint32               `json:"Draws"`
-	Instances          uint32               `json:"Instances"`
-	UploadedBytes      uint64               `json:"UploadedBytes"`
-	DamageRects        uint32               `json:"DamageRects"`
-	FullDamage         bool                 `json:"FullDamage"`
-	GCCycles           uint32               `json:"gc_cycles"`
-	GCPauseNS          uint64               `json:"gc_pause_ns"`
-	TextShapesCold     uint32               `json:"text_shapes_cold"`
-	GlyphsRasterized   uint32               `json:"glyphs_rasterized"`
-	LayoutNodesVisited uint32               `json:"layout_nodes_visited"`
-	ItemCount          uint32               `json:"item_count,omitempty"`
-	ParamCount         uint32               `json:"param_count,omitempty"`
-	TransformCount     uint32               `json:"transform_count,omitempty"`
-	ClipCount          uint32               `json:"clip_count,omitempty"`
-	GlyphRunCount      uint32               `json:"glyph_run_count,omitempty"`
-	ActiveChannels     uint32               `json:"active_channels,omitempty"`
+	Seq                     uint64               `json:"Seq"`
+	Frame                   uint64               `json:"Frame"`
+	Total                   time.Duration        `json:"Total"`
+	FrameBudget             time.Duration        `json:"FrameBudget"`
+	Wake                    uint8                `json:"Wake"`
+	WakeSource              string               `json:"wake_source"`
+	Flags                   uint8                `json:"Flags"`
+	RebuiltScopes           uint32               `json:"RebuiltScopes"`
+	RootRebuild             bool                 `json:"RootRebuild"`
+	Skipped                 bool                 `json:"Skipped"`
+	Draws                   uint32               `json:"Draws"`
+	Instances               uint32               `json:"Instances"`
+	UploadedBytes           uint64               `json:"UploadedBytes"`
+	DamageRects             uint32               `json:"DamageRects"`
+	FullDamage              bool                 `json:"FullDamage"`
+	GCCycles                uint32               `json:"gc_cycles"`
+	GCPauseNS               uint64               `json:"gc_pause_ns"`
+	TextShapesCold          uint32               `json:"text_shapes_cold"`
+	GlyphsRasterized        uint32               `json:"glyphs_rasterized"`
+	LayoutNodesVisited      uint32               `json:"layout_nodes_visited"`
+	ItemCount               uint32               `json:"item_count,omitempty"`
+	ParamCount              uint32               `json:"param_count,omitempty"`
+	TransformCount          uint32               `json:"transform_count,omitempty"`
+	ClipCount               uint32               `json:"clip_count,omitempty"`
+	GlyphRunCount           uint32               `json:"glyph_run_count,omitempty"`
+	ActiveChannels          uint32               `json:"active_channels,omitempty"`
 	ActiveInteractiveLeases uint32               `json:"active_interactive_leases,omitempty"`
-	BufferAgeHits      uint32               `json:"buffer_age_hits,omitempty"`
-	CullMode           uint8                `json:"cull_mode,omitempty"`
-	MemorylessDepth    uint8                `json:"memoryless_depth,omitempty"`
-	ScratchRTBytes     uint64               `json:"scratch_rt_bytes,omitempty"`
-	SnapshotBuildNS    int64                `json:"snapshot_build_ns,omitempty"`
-	Host               *ctl.HostFrameTiming `json:"host"`
+	BufferAgeHits           uint32               `json:"buffer_age_hits,omitempty"`
+	CullMode                uint8                `json:"cull_mode,omitempty"`
+	MemorylessDepth         uint8                `json:"memoryless_depth,omitempty"`
+	ScratchRTBytes          uint64               `json:"scratch_rt_bytes,omitempty"`
+	SnapshotBuildNS         int64                `json:"snapshot_build_ns,omitempty"`
+	Host                    *ctl.HostFrameTiming `json:"host"`
 }
 
 func formatFramesHuman(data jsontext.Value, st term.Styler, limit int) string {
