@@ -1333,6 +1333,9 @@ var legacyActions = []struct {
 }
 
 func registerAccessClass() {
+	if hasClass("EtchAccessibilityElement") {
+		return
+	}
 	b := func() *Backend { return theBackend }
 	allowed := map[string]driver.AccessActions{
 		"accessibilityPerformPress":     driver.ActionPress,

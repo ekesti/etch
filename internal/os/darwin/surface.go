@@ -101,22 +101,22 @@ type surface struct {
 	// a frame waits for the backend's queue (drawSoon), asked for while
 	// frameSeq == soonSeq, and drawn that the content's first frame
 	// reached the surface (FirstFrame).
-	deferred  bool
-	timing    bool
-	soon      bool
-	inFrame   bool
+	deferred     bool
+	timing       bool
+	soon         bool
+	inFrame      bool
 	drawn        bool
 	resized      bool
 	liveResizing bool
 	bg           driver.Color
 	hasBg        bool
 	lastFrame    time.Time
-	frameSeq  uint64
-	soonSeq   uint64
-	framePass uint64
-	cursor    driver.Cursor
-	inside    bool
-	swipe     swipeTrack
+	frameSeq     uint64
+	soonSeq      uint64
+	framePass    uint64
+	cursor       driver.Cursor
+	inside       bool
+	swipe        swipeTrack
 	// secondaryClick is set while the primary button is down for a secondary
 	// click: a Control-click, or a press of the secondary button that an event
 	// tap posted again as a primary one.
@@ -176,8 +176,9 @@ type surface struct {
 	overlayRoot  id
 	overlays     map[uint64]*darwinOverlay
 	// placed are where the content shows the window's embedded views under
-	// it (embed.go).
+	// it (embed.go). placedCovers is the flat scratch backing cloned Covers.
 	placed       []driver.ViewPlacement
+	placedCovers []driver.RectF
 	placedHeight float64
 	placedInit   bool
 
@@ -328,7 +329,7 @@ var contextSelectors = map[string]string{
 // applyCursor sets the content's cursor, unless the pointer is over an
 // embedded view.
 func (s *surface) applyCursor() {
-	if len(s.placed) > 0 {
+	if len(s.placed) > 0 && s.w != nil && s.w.win != 0 && s.view != 0 {
 		p := msgPoint(class("NSEvent"), sel("mouseLocation"))
 		inWindow := msgRectToRect(s.w.win, sel("convertRectFromScreen:"), NSRect{Origin: p})
 		local := msgPointFromView(s.view, sel("convertPoint:fromView:"), inWindow.Origin, 0)
@@ -836,6 +837,9 @@ func (b *Backend) surfaceOf(view id) *surface {
 }
 
 func registerSurfaceClass() {
+	if hasClass("EtchSurfaceView") {
+		return
+	}
 	registerDataDragClasses()
 	b := func() *Backend { return theBackend }
 	mouse := func(kind driver.SurfaceEventKind, button int) func(id, objc.SEL, id) {

@@ -124,7 +124,7 @@ type window struct {
 	maximized     bool
 	// auxiliary tells that SetVisibleOnAllWorkspaces made a window that
 	// cannot go full screen an auxiliary of full-screen Spaces, to undo.
-	auxiliary     bool
+	auxiliary           bool
 	closed              bool
 	sheet               bool
 	observingAppearance bool
@@ -1157,9 +1157,7 @@ func (w *window) Focus() {
 		return
 	}
 	if w.host != nil {
-		if win := w.hostWin(); win != 0 {
-			send(win, "makeFirstResponder:", uintptr(w.embeddedView))
-		}
+		w.focusEmbeddedView()
 		return
 	}
 	if w.opts.Flyout != nil {
@@ -1183,7 +1181,14 @@ func (w *window) Focus() {
 }
 
 func (w *window) Blur() {
-	if w.closed || w.win == 0 {
+	if w.closed {
+		return
+	}
+	if w.host != nil {
+		w.blurEmbeddedView()
+		return
+	}
+	if w.win == 0 {
 		return
 	}
 	send(w.win, "orderBack:", 0)
@@ -1750,18 +1755,40 @@ func (b *Backend) windowFor(delegate id) *window {
 }
 
 func registerWindowClasses() {
-	// Key view loop leaves an embedded view under native UI back to the surface.
-	selectKeyView := func(class string, back bool) func(id, objc.SEL, id) {
+	registerClipViewClass()
+	if hasClass("EtchWindow") {
+		return
+	}
+	// Key view loop leaves an embedded view under native UI back to the surface
+	// once focus exits the embedded view's internal key-view subtree.
+	selectKeyView := func(cls string, back bool) func(id, objc.SEL, id) {
 		return func(self id, cmd objc.SEL, view id) {
 			if w := embeddedViewOf(view); w != nil && w.host != nil {
-				w.tabOut(back)
-				return
+				if !w.hasNextInternalKeyView(view, back) {
+					w.tabOut(back)
+					return
+				}
 			}
-			sendSuper(self, class, cmd, uintptr(view))
+			sendSuper(self, cls, cmd, uintptr(view))
+		}
+	}
+	// Intercept mouse presses targeting embedded views (firing ViewPress before
+	// the native view runs mouseDown:) and suppress covered CursorUpdate events.
+	sendWindowEvent := func(cls string) func(id, objc.SEL, id) {
+		return func(self id, cmd objc.SEL, ev id) {
+			if theBackend != nil {
+				if w := theBackend.byNSWindow[self]; w != nil {
+					if w.handleEmbedWindowEvent(ev) || w.closed {
+						return
+					}
+				}
+			}
+			sendSuper(self, cls, cmd, uintptr(ev))
 		}
 	}
 	classDef("EtchWindow", "NSWindow", nil, []objc.MethodDef{
 		method("orderWindow:relativeTo:", orderWindowRelativeTo("EtchWindow")),
+		method("sendEvent:", sendWindowEvent("EtchWindow")),
 		method("canBecomeKeyWindow", func(self id, _ objc.SEL) bool { return true }),
 		method("canBecomeMainWindow", func(self id, _ objc.SEL) bool { return true }),
 		method("selectKeyViewFollowingView:", selectKeyView("EtchWindow", false)),
@@ -1778,6 +1805,7 @@ func registerWindowClasses() {
 	// activating the app, and is never the main window.
 	classDef("EtchPanel", "NSPanel", nil, []objc.MethodDef{
 		method("orderWindow:relativeTo:", orderWindowRelativeTo("EtchPanel")),
+		method("sendEvent:", sendWindowEvent("EtchPanel")),
 		method("canBecomeKeyWindow", func(self id, _ objc.SEL) bool { return true }),
 		method("canBecomeMainWindow", func(self id, _ objc.SEL) bool { return false }),
 		// NSPanel closes on an Escape its content leaves (cancelOperation:),
@@ -1792,6 +1820,7 @@ func registerWindowClasses() {
 	// A flyout's panel becomes the key window only when it takes the
 	// keyboard, and never the main window: its parent stays it.
 	classDef("EtchFlyout", "NSPanel", nil, []objc.MethodDef{
+		method("sendEvent:", sendWindowEvent("EtchFlyout")),
 		method("canBecomeKeyWindow", func(self id, _ objc.SEL) bool {
 			w := theBackend.byNSWindow[self]
 			return w != nil && w.flyout.Focusable

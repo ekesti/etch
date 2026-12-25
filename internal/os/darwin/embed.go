@@ -13,14 +13,28 @@ import (
 	"ekesti.dev/etch/internal/os/driver"
 )
 
-// An embedded view in a window of native UI (platform.ViewSurface.EmbedView)
-// is a child view hosted inside a clip view and pane under the surface,
+// An embedded view in a window of native UI (driver.ViewSurface.EmbedView)
+// is a child NSView hosted inside an EtchClipView and pane under the surface,
 // scaled and clipped to its content placement.
 
-// nsViewMinYMargin is NSViewMinYMargin, for addSubview:positioned:relativeTo:.
-const nsViewMinYMargin = 8
+const (
+	// nsViewMinYMargin is NSViewMinYMargin, keeping distance to the top edge of
+	// an unflipped superview during resize before the next PlaceViews runs.
+	nsViewMinYMargin = 8
+	// nsWindowBelow is NSWindowBelow, for addSubview:positioned:relativeTo:.
+	nsWindowBelow = ^uintptr(0)
 
-var _ driver.ViewSurface = (*surface)(nil)
+	nsEventTypeLeftMouseDown  = 1
+	nsEventTypeRightMouseDown = 3
+	nsEventTypeCursorUpdate   = 17
+	nsEventTypeOtherMouseDown = 25
+)
+
+var (
+	_ driver.ViewSurface        = (*surface)(nil)
+	_ driver.EmbeddedView       = (*window)(nil)
+	_ driver.NativeEmbeddedView = (*window)(nil)
+)
 
 // hostWin returns the live NSWindow hosting w: embedded views resolve this
 // dynamically from w.host.win so popover hosts whose NSWindow is created on
@@ -38,13 +52,28 @@ func (w *window) hostWin() id {
 	return w.win
 }
 
-// EmbedView puts a view of a native module under the surface, which places
-// and clips it alongside the UI.
+// NativeHandles returns the embedded NSView* and dynamically resolved host
+// NSWindow* (0 while detached, closed, or in a hidden popover).
+func (w *window) NativeHandles() driver.EmbeddedViewHandles {
+	if w == nil || w.closed || w.host == nil {
+		return driver.EmbeddedViewHandles{}
+	}
+	return driver.EmbeddedViewHandles{
+		NSView:   uintptr(w.embeddedView),
+		NSWindow: uintptr(w.hostWin()),
+	}
+}
+
+// EmbedView puts an NSView* of an external native module under the surface,
+// which places and clips it alongside the UI.
 func (s *surface) EmbedView(view uintptr) (driver.EmbeddedView, error) {
-	host := s.w
-	if host.closed {
+	if s == nil || s.w == nil || s.w.closed {
 		return nil, errors.New("darwin: the window is closed")
 	}
+	if view == 0 {
+		return nil, errors.New("darwin: nil native view")
+	}
+	host := s.w
 	v := &window{b: host.b, h: host.h, opts: &driver.WindowOptions{}, host: host, embeddedView: id(view)}
 	withPool(func() {
 		retain(v.embeddedView)
@@ -63,21 +92,84 @@ func (s *surface) EmbedView(view uintptr) (driver.EmbeddedView, error) {
 		send(host.view, "addSubview:positioned:relativeTo:", uintptr(v.clip), nsWindowBelow, uintptr(s.view))
 	})
 	host.embeddedViews = append(host.embeddedViews, v)
+	if host.popover != 0 && host.b != nil {
+		host.b.watchPopoverEmbedPresses()
+	}
 	return v, nil
 }
 
-// nsWindowBelow is NSWindowBelow, for addSubview:positioned:relativeTo:.
-const nsWindowBelow = ^uintptr(0)
+// clampOpacity clamps opacity into [0, 1], defaulting NaN/Inf to 1.
+func clampOpacity(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 1
+	}
+	return min(max(v, 0), 1)
+}
 
-func viewPlacementEqual(a, b driver.ViewPlacement) bool {
-	return a.View == b.View &&
-		a.Frame == b.Frame &&
-		a.Clip == b.Clip &&
-		a.Width == b.Width &&
-		a.Height == b.Height &&
-		a.Radii == b.Radii &&
-		a.Opacity == b.Opacity &&
-		slices.Equal(a.Covers, b.Covers)
+// clampCornerRadii sanitizes and CSS-scales corner radii [TL, TR, BR, BL] so
+// adjacent corners never exceed width or height.
+func clampCornerRadii(r [4]float64, width, height float64) [4]float64 {
+	for i := range r {
+		if math.IsNaN(r[i]) || math.IsInf(r[i], 0) || r[i] <= 0 {
+			r[i] = 0
+		}
+	}
+	if width <= 0 || height <= 0 {
+		return [4]float64{}
+	}
+	f := 1.0
+	if sum := r[0] + r[1]; sum > 0 && width/sum < f {
+		f = width / sum
+	}
+	if sum := r[1] + r[2]; sum > 0 && height/sum < f {
+		f = height / sum
+	}
+	if sum := r[2] + r[3]; sum > 0 && width/sum < f {
+		f = width / sum
+	}
+	if sum := r[3] + r[0]; sum > 0 && height/sum < f {
+		f = height / sum
+	}
+	if f < 1 {
+		for i := range r {
+			r[i] *= f
+		}
+	}
+	return r
+}
+
+// storePlaced copies views into s.placed using s.placedCovers as a reusable
+// contiguous backing buffer for Covers slices.
+func (s *surface) storePlaced(views []driver.ViewPlacement) {
+	if len(views) == 0 {
+		clear(s.placed)
+		s.placed = s.placed[:0]
+		s.placedCovers = s.placedCovers[:0]
+		return
+	}
+	totalCovers := 0
+	for i := range views {
+		totalCovers += len(views[i].Covers)
+	}
+	if cap(s.placedCovers) < totalCovers {
+		s.placedCovers = make([]driver.RectF, 0, totalCovers)
+	} else {
+		s.placedCovers = s.placedCovers[:0]
+	}
+	prevLen := len(s.placed)
+	s.placed = append(s.placed[:0], views...)
+	for i := range s.placed {
+		if n := len(s.placed[i].Covers); n > 0 {
+			start := len(s.placedCovers)
+			s.placedCovers = append(s.placedCovers, s.placed[i].Covers...)
+			s.placed[i].Covers = s.placedCovers[start : start+n]
+		} else {
+			s.placed[i].Covers = nil
+		}
+	}
+	if len(views) < prevLen {
+		clear(s.placed[len(views):prevLen])
+	}
 }
 
 // PlaceViews shows the window's embedded views where the content shows
@@ -94,24 +186,10 @@ func (s *surface) PlaceViews(views []driver.ViewPlacement) {
 	if host.view != 0 {
 		height = msgRect(host.view, sel("bounds")).Size.Height
 	}
-	if s.placedInit && len(s.placed) == len(views) && height == s.placedHeight && slices.EqualFunc(s.placed, views, viewPlacementEqual) {
+	if s.placedInit && height == s.placedHeight && driver.ViewPlacementsEqual(s.placed, views) {
 		return
 	}
-	if len(views) == 0 {
-		clear(s.placed)
-		s.placed = s.placed[:0]
-	} else {
-		prevLen := len(s.placed)
-		s.placed = append(s.placed[:0], views...)
-		for i := range s.placed {
-			if len(s.placed[i].Covers) > 0 {
-				s.placed[i].Covers = slices.Clone(s.placed[i].Covers)
-			}
-		}
-		if len(views) < prevLen {
-			clear(s.placed[len(views):prevLen])
-		}
-	}
+	s.storePlaced(views)
 	s.placedHeight = height
 	s.placedInit = true
 	if len(views) == 0 && len(host.embeddedViews) == 0 {
@@ -119,9 +197,18 @@ func (s *surface) PlaceViews(views []driver.ViewPlacement) {
 	}
 	shown := make([]*window, 0, len(views))
 	withPool(func() {
+		send(class("CATransaction"), "begin")
+		send(class("CATransaction"), "setDisableActions:", 1)
+		defer send(class("CATransaction"), "commit")
+
 		for _, p := range views {
 			v, ok := p.View.(*window)
 			if !ok || v.host != host || v.closed {
+				continue
+			}
+			c, f := p.Clip, p.Frame
+			pw, ph := p.Size()
+			if c.W <= 0 || c.H <= 0 || f.W <= 0 || f.H <= 0 || pw <= 0 || ph <= 0 {
 				continue
 			}
 			if send(v.embeddedView, "superview") != v.pane {
@@ -129,14 +216,12 @@ func (s *surface) PlaceViews(views []driver.ViewPlacement) {
 				// since: back to this one.
 				send(v.pane, "addSubview:", uintptr(v.embeddedView))
 			}
-			c, f := p.Clip, p.Frame
-			pw, ph := p.Size()
 			msgSetRect(v.clip, sel("setFrame:"), NSRect{Origin: NSPoint{c.X, height - c.Y - c.H}, Size: NSSize{c.W, c.H}})
 			msgSetRect(v.pane, sel("setFrame:"), NSRect{Origin: NSPoint{f.X - c.X, f.Y - c.Y}, Size: NSSize{f.W, f.H}})
 			msgSetSize(v.pane, sel("setBoundsSize:"), NSSize{pw, ph})
 			msgSetRect(v.embeddedView, sel("setFrame:"), NSRect{Size: NSSize{pw, ph}})
 			v.roundPane(p.Radii, pw, ph)
-			msgSetFloat(v.clip, sel("setAlphaValue:"), p.Opacity)
+			msgSetFloat(v.clip, sel("setAlphaValue:"), clampOpacity(p.Opacity))
 			if sendBool(v.clip, "isHidden") {
 				send(v.clip, "setHidden:", 0)
 			}
@@ -179,7 +264,17 @@ var (
 	cgPathRelease func(path uintptr)
 )
 
-// roundPane cuts the pane of the web view w, its bounds width by height,
+// backingScale returns the host surface's backing scale factor (defaulting to 1).
+func (w *window) backingScale() float64 {
+	if w != nil && w.host != nil && w.host.surface != nil {
+		if sc := w.host.surface.scale(); sc > 0 {
+			return sc
+		}
+	}
+	return 1
+}
+
+// roundPane cuts the pane of embedded view w, its bounds width by height,
 // to corners of radii, in its bounds' units, from the top-left clockwise,
 // as continuous as the content's when they are the same.
 func (w *window) roundPane(radii [4]float64, width, height float64) {
@@ -191,6 +286,7 @@ func (w *window) roundPane(radii [4]float64, width, height float64) {
 		symCGPathRelease = mustDlsym(libCG, "CGPathRelease")
 	})
 	layer := send(w.pane, "layer")
+	radii = clampCornerRadii(radii, width, height)
 	if radii == [4]float64{} || width <= 0 || height <= 0 {
 		msgSetFloat(layer, sel("setCornerRadius:"), 0)
 		w.unmask(layer)
@@ -206,7 +302,7 @@ func (w *window) roundPane(radii [4]float64, width, height float64) {
 	}
 	same, r := true, 0.0
 	for _, v := range radii {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		if v <= 0 {
 			continue
 		}
 		if r > 0 && v != r {
@@ -264,16 +360,48 @@ func (w *window) roundPane(radii [4]float64, width, height float64) {
 		cgPathArcTo(path, 0, p.X, p.Y, next.X, next.Y, rad)
 	}
 	cgPathClose(path)
+	scale := w.backingScale()
 	send(class("CATransaction"), "begin")
 	send(class("CATransaction"), "setDisableActions:", 1)
 	if w.mask == 0 {
 		w.mask = send(send(class("CAShapeLayer"), "alloc"), "init")
 		send(layer, "setMask:", uintptr(w.mask))
 	}
+	msgSetFloat(w.mask, sel("setContentsScale:"), scale)
 	msgSetRect(w.mask, sel("setFrame:"), b)
 	send(w.mask, "setPath:", path)
 	send(class("CATransaction"), "commit")
 	cgPathRelease(path)
+}
+
+// syncEmbeddedScale updates CAShapeLayer mask contentsScale on active embedded
+// views after a display backing scale transition (e.g. Retina <-> 1x).
+func (s *surface) syncEmbeddedScale() {
+	if s == nil || s.w == nil || len(s.w.embeddedViews) == 0 {
+		return
+	}
+	hasMask := false
+	for _, v := range s.w.embeddedViews {
+		if !v.closed && v.mask != 0 {
+			hasMask = true
+			break
+		}
+	}
+	if !hasMask {
+		return
+	}
+	scale := s.scale()
+	if scale <= 0 {
+		scale = 1
+	}
+	send(class("CATransaction"), "begin")
+	send(class("CATransaction"), "setDisableActions:", 1)
+	for _, v := range s.w.embeddedViews {
+		if !v.closed && v.mask != 0 {
+			msgSetFloat(v.mask, sel("setContentsScale:"), scale)
+		}
+	}
+	send(class("CATransaction"), "commit")
 }
 
 // unmask takes away the mask of the pane's layer.
@@ -285,28 +413,61 @@ func (w *window) unmask(layer id) {
 	}
 }
 
-// stackViews puts the clip views of the embedded views shown in the order
-// the content painted them, under the surface, unless they are.
+// stackViews enforces [w.effect (if present)] < shown[0..n-1].clip < s.view
+// inside s.w.view, preserving firstResponder across any subview reorder.
 func (s *surface) stackViews(shown []*window) {
-	if len(shown) < 2 {
+	if len(shown) == 0 || s.w == nil || s.w.view == 0 {
 		return
 	}
 	subviews := send(s.w.view, "subviews")
 	n := sendInt(subviews, "count")
+	effect := s.w.effect
+	effectIdx := -1
+	surfIdx := -1
+	firstClipIdx := -1
+	lastClipIdx := -1
 	at := 0
 	for i := range n {
-		if at < len(shown) && send(subviews, "objectAtIndex:", uintptr(i)) == shown[at].clip {
+		sub := send(subviews, "objectAtIndex:", uintptr(i))
+		if effect != 0 && sub == effect {
+			effectIdx = i
+		}
+		if sub == s.view {
+			surfIdx = i
+		}
+		if at < len(shown) && sub == shown[at].clip {
+			if firstClipIdx < 0 {
+				firstClipIdx = i
+			}
+			lastClipIdx = i
 			at++
 		}
 	}
-	if at == len(shown) {
+	inOrder := at == len(shown) &&
+		surfIdx >= 0 &&
+		lastClipIdx < surfIdx &&
+		(effect == 0 || (effectIdx >= 0 && effectIdx < firstClipIdx))
+	if inOrder {
 		return
 	}
-	// Moving a view out of its superview takes the keyboard from it: the
-	// first responder goes back to it.
+	// Moving a view out of its superview takes the keyboard from it: restore
+	// firstResponder afterward. If firstResponder is the window's field editor
+	// (e.g. an NSTextView editing an NSTextField), resolve its delegate NSView
+	// because detaching the superview ends editing and detaches the field editor.
 	var first id
 	if s.w.win != 0 {
 		first = send(s.w.win, "firstResponder")
+		if first != 0 && respondsTo(first, "isFieldEditor") && sendBool(first, "isFieldEditor") {
+			if del := send(first, "delegate"); del != 0 && sendBool(del, "isKindOfClass:", uintptr(class("NSView"))) {
+				first = del
+			}
+		}
+	}
+	if effect != 0 && (effectIdx < 0 || (surfIdx >= 0 && effectIdx > surfIdx) || (firstClipIdx >= 0 && effectIdx > firstClipIdx)) {
+		retain(effect)
+		send(effect, "removeFromSuperview")
+		send(s.w.view, "addSubview:positioned:relativeTo:", uintptr(effect), nsWindowBelow, 0)
+		release(effect)
 	}
 	for _, v := range shown {
 		retain(v.clip)
@@ -341,33 +502,149 @@ func (w *window) hasKeyboard() bool {
 		return false
 	}
 	r := send(win, "firstResponder")
-	return r != 0 && sendBool(r, "isKindOfClass:", uintptr(class("NSView"))) &&
-		sendBool(r, "isDescendantOf:", uintptr(w.embeddedView))
+	if r == 0 || !sendBool(r, "isKindOfClass:", uintptr(class("NSView"))) {
+		return false
+	}
+	return sendBool(r, "isDescendantOf:", uintptr(w.embeddedView)) ||
+		(w.clip != 0 && sendBool(r, "isDescendantOf:", uintptr(w.clip)))
+}
+
+// edgeFocusableDescendant returns the first (back=false) or last (back=true)
+// visible descendant of root that can take keyboard focus, or 0 if none exists.
+func edgeFocusableDescendant(root id, back bool) id {
+	if root == 0 {
+		return 0
+	}
+	if !back {
+		if next := send(root, "nextValidKeyView"); next != 0 && next != root && sendBool(next, "isDescendantOf:", uintptr(root)) {
+			return next
+		}
+	}
+	return walkFocusableDescendant(root, back, 0)
+}
+
+func walkFocusableDescendant(view id, back bool, depth int) id {
+	if view == 0 || depth > 32 {
+		return 0
+	}
+	subviews := send(view, "subviews")
+	n := sendInt(subviews, "count")
+	for i := range n {
+		idx := i
+		if back {
+			idx = n - 1 - i
+		}
+		sub := send(subviews, "objectAtIndex:", uintptr(idx))
+		if sub == 0 || sendBool(sub, "isHidden") {
+			continue
+		}
+		if back {
+			if found := walkFocusableDescendant(sub, true, depth+1); found != 0 {
+				return found
+			}
+			if sendBool(sub, "canBecomeKeyView") || sendBool(sub, "acceptsFirstResponder") {
+				return sub
+			}
+		} else {
+			if sendBool(sub, "canBecomeKeyView") || sendBool(sub, "acceptsFirstResponder") {
+				return sub
+			}
+			if found := walkFocusableDescendant(sub, false, depth+1); found != 0 {
+				return found
+			}
+		}
+	}
+	return 0
+}
+
+// focusEmbeddedView makes w.embeddedView first responder, falling back to its
+// first focusable descendant when w.embeddedView is a container NSView.
+func (w *window) focusEmbeddedView() {
+	win := w.hostWin()
+	if w.closed || win == 0 || w.embeddedView == 0 {
+		return
+	}
+	withPool(func() {
+		if sendBool(w.embeddedView, "acceptsFirstResponder") && sendBool(win, "makeFirstResponder:", uintptr(w.embeddedView)) {
+			return
+		}
+		if target := edgeFocusableDescendant(w.embeddedView, false); target != 0 {
+			if sendBool(win, "makeFirstResponder:", uintptr(target)) {
+				return
+			}
+		}
+		send(win, "makeFirstResponder:", uintptr(w.embeddedView))
+	})
+}
+
+// blurEmbeddedView returns keyboard focus from w back to its host surface when
+// w currently holds keyboard focus.
+func (w *window) blurEmbeddedView() {
+	if w.closed || w.host == nil || w.host.closed || w.host.surface == nil {
+		return
+	}
+	win := w.hostWin()
+	if win == 0 || !w.hasKeyboard() {
+		return
+	}
+	withPool(func() {
+		send(win, "makeFirstResponder:", uintptr(w.host.surface.view))
+	})
 }
 
 // TabInto gives the embedded view the keyboard as the window's key view loop
 // does.
 func (w *window) TabInto(back bool) {
 	win := w.hostWin()
-	s := w.host.surface
-	if w.closed || s == nil || win == 0 {
+	if w.closed || w.host == nil || w.host.surface == nil || win == 0 {
 		return
 	}
+	s := w.host.surface
 	withPool(func() {
+		if w.clip != 0 && sendBool(w.clip, "isHidden") {
+			return
+		}
+		target := w.embeddedView
+		if !sendBool(target, "canBecomeKeyView") && !sendBool(target, "acceptsFirstResponder") {
+			if d := edgeFocusableDescendant(target, back); d != 0 {
+				target = d
+			}
+		}
 		if back {
-			send(w.embeddedView, "setNextKeyView:", uintptr(s.view))
+			send(target, "setNextKeyView:", uintptr(s.view))
 			send(win, "selectKeyViewPrecedingView:", uintptr(s.view))
 		} else {
-			send(s.view, "setNextKeyView:", uintptr(w.embeddedView))
+			send(s.view, "setNextKeyView:", uintptr(target))
 			send(win, "selectKeyViewFollowingView:", uintptr(s.view))
 		}
 	})
 }
 
+// hasNextInternalKeyView reports whether AppKit's next/previous valid key view
+// from view remains inside w.embeddedView's subtree (supporting multi-subview
+// native AppKit containers without intercepting internal Tab navigation).
+func (w *window) hasNextInternalKeyView(view id, back bool) bool {
+	if w == nil || w.closed || w.embeddedView == 0 || w.host == nil || w.host.surface == nil {
+		return false
+	}
+	selName := "nextValidKeyView"
+	if back {
+		selName = "previousValidKeyView"
+	}
+	next := send(view, selName)
+	if next == 0 || next == view || next == w.host.surface.view {
+		return false
+	}
+	return sendBool(next, "isDescendantOf:", uintptr(w.embeddedView))
+}
+
 // tabOut gives the content the keyboard back as Tab leaves an embedded view.
 func (w *window) tabOut(back bool) {
+	if w == nil || w.host == nil || w.host.closed {
+		return
+	}
 	s := w.host.surface
-	if s == nil || w.host.closed {
+	if s == nil {
 		return
 	}
 	if win := w.hostWin(); win != 0 {
@@ -380,24 +657,161 @@ func (w *window) tabOut(back bool) {
 	s.send(ev)
 }
 
-// embeddedViewOf returns the embedded view that is view or holds it.
-func embeddedViewOf(view id) *window {
-	if view == 0 {
+// embeddedViewHolding returns the live embedded view of host w that owns view.
+func (w *window) embeddedViewHolding(view id) *window {
+	if w == nil || view == 0 {
 		return nil
 	}
-	for _, w := range theBackend.byNSWindow {
-		for _, v := range w.embeddedViews {
-			if sendBool(view, "isDescendantOf:", uintptr(v.embeddedView)) || view == v.clip || view == v.pane {
-				return v
-			}
+	for _, v := range w.embeddedViews {
+		if v.closed {
+			continue
+		}
+		if view == v.clip || view == v.pane || view == v.embeddedView ||
+			(v.embeddedView != 0 && sendBool(view, "isDescendantOf:", uintptr(v.embeddedView))) ||
+			(v.clip != 0 && sendBool(view, "isDescendantOf:", uintptr(v.clip))) {
+			return v
 		}
 	}
 	return nil
 }
 
+// embeddedViewOf returns the embedded view that is view or holds it.
+func embeddedViewOf(view id) *window {
+	if view == 0 || theBackend == nil {
+		return nil
+	}
+	for _, w := range theBackend.byNSWindow {
+		if v := w.embeddedViewHolding(view); v != nil {
+			return v
+		}
+	}
+	return nil
+}
+
+// embedPressButton maps an NSEvent mouse-down type/event to Etch's button index.
+func embedPressButton(typ int, ev id) int {
+	switch typ {
+	case nsEventTypeLeftMouseDown:
+		if eventMods(ev)&driver.ModCtrl != 0 || sendInt(ev, "buttonNumber") == 1 {
+			return 1
+		}
+		return 0
+	case nsEventTypeRightMouseDown:
+		return 1
+	case nsEventTypeOtherMouseDown:
+		return min(max(sendInt(ev, "buttonNumber"), 0), 2)
+	default:
+		return -1
+	}
+}
+
+// hitTestInClip runs AppKit hit-testing from the window's root frame view to
+// confirm the event targets clip (excluding traffic lights, titlebar controls,
+// window resize chrome, and Etch Covers intercepted by EtchSurfaceView).
+func (w *window) hitTestInClip(ev id, clip id) bool {
+	if clip == 0 || w.view == 0 {
+		return false
+	}
+	loc := msgPoint(ev, sel("locationInWindow"))
+	root := w.view
+	for p := send(root, "superview"); p != 0; p = send(root, "superview") {
+		root = p
+	}
+	hit := msgFloat2ID(root, sel("hitTest:"), loc.X, loc.Y)
+	return hit != 0 && sendBool(hit, "isDescendantOf:", uintptr(clip))
+}
+
+// handleEmbedWindowEvent inspects NSWindow events for embedded views:
+//   - Mouse-down targeting an uncovered embedded NSView fires driver.ViewPress
+//     before AppKit dispatches mouseDown: to the native view.
+//   - CursorUpdate events owned by a descendant of a covered embedded view are
+//     suppressed so covered native views cannot override Etch's popover cursor.
+func (w *window) handleEmbedWindowEvent(ev id) (suppress bool) {
+	if w == nil || w.closed || w.surface == nil || len(w.surface.placed) == 0 || ev == 0 {
+		return false
+	}
+	s := w.surface
+	typ := sendInt(ev, "type")
+	switch typ {
+	case nsEventTypeLeftMouseDown, nsEventTypeRightMouseDown, nsEventTypeOtherMouseDown:
+		x, y := s.location(ev)
+		v := s.viewAt(x, y)
+		if v == nil || !w.hitTestInClip(ev, v.clip) {
+			return false
+		}
+		btn := embedPressButton(typ, ev)
+		if btn < 0 {
+			return false
+		}
+		s.send(driver.SurfaceEvent{
+			Kind:   driver.ViewPress,
+			X:      x,
+			Y:      y,
+			Button: btn,
+			Mods:   eventMods(ev),
+			View:   v,
+		})
+		return false
+
+	case nsEventTypeCursorUpdate:
+		// trackingArea is valid for NSEventTypeCursorUpdate (never call on MouseMoved).
+		ta := send(ev, "trackingArea")
+		if ta == 0 {
+			return false
+		}
+		owner := send(ta, "owner")
+		if owner == 0 || !sendBool(owner, "isKindOfClass:", uintptr(class("NSView"))) {
+			return false
+		}
+		v := w.embeddedViewHolding(owner)
+		if v == nil {
+			return false
+		}
+		x, y := s.location(ev)
+		if s.viewAt(x, y) != v {
+			s.applyCursor()
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+// popoverEmbedMonitor handles ViewPress and covered CursorUpdate for embedded
+// views hosted inside NSPopover's private _NSPopoverWindow (lazily installed
+// only if a popover embeds a view, and strictly scoped to w.popover != 0 so
+// EtchWindow/EtchPanel/EtchFlyout sendEvent: never double-dispatches).
+var popoverEmbedMonitor id
+
+func (b *Backend) watchPopoverEmbedPresses() {
+	if popoverEmbedMonitor != 0 {
+		return
+	}
+	const mask = 1<<nsEventTypeLeftMouseDown |
+		1<<nsEventTypeRightMouseDown |
+		1<<nsEventTypeOtherMouseDown |
+		1<<nsEventTypeCursorUpdate
+	blk := newBlock(func(_ objc.Block, ev id) id {
+		win := send(ev, "window")
+		if win == 0 {
+			return ev
+		}
+		w := b.byNSWindow[win]
+		if w == nil || w.popover == 0 {
+			return ev
+		}
+		if w.handleEmbedWindowEvent(ev) || w.closed {
+			return 0
+		}
+		return ev
+	})
+	popoverEmbedMonitor = retain(send(class("NSEvent"), "addLocalMonitorForEventsMatchingMask:handler:", mask, uintptr(blk)))
+	blk.Release()
+}
+
 // closeEmbeddedView closes an embedded view: by Close, or as its window closes.
 func (w *window) closeEmbeddedView() {
-	if w.closed {
+	if w == nil || w.closed {
 		return
 	}
 	win := w.hostWin()
@@ -407,17 +821,30 @@ func (w *window) closeEmbeddedView() {
 		if hadKB && w.host != nil && w.host.surface != nil {
 			send(win, "makeFirstResponder:", uintptr(w.host.surface.view))
 		}
-		send(w.embeddedView, "removeFromSuperview")
-		send(w.clip, "removeFromSuperview")
+		if w.pane != 0 && w.mask != 0 {
+			if layer := send(w.pane, "layer"); layer != 0 {
+				send(layer, "setMask:", 0)
+			}
+		}
+		if w.embeddedView != 0 {
+			if w.pane == 0 || send(w.embeddedView, "superview") == w.pane {
+				send(w.embeddedView, "removeFromSuperview")
+			}
+		}
+		if w.clip != 0 {
+			send(w.clip, "removeFromSuperview")
+		}
 		release(w.embeddedView)
 		release(w.mask)
 		release(w.pane)
 		release(w.clip)
+		w.embeddedView, w.mask, w.pane, w.clip = 0, 0, 0, 0
 	})
-	h := w.host
-	h.embeddedViews = slices.DeleteFunc(h.embeddedViews, func(v *window) bool { return v == w })
-	if s := h.surface; s != nil {
-		s.placed = slices.DeleteFunc(s.placed, func(p driver.ViewPlacement) bool { return p.View == driver.EmbeddedView(w) })
+	if h := w.host; h != nil {
+		h.embeddedViews = slices.DeleteFunc(h.embeddedViews, func(v *window) bool { return v == w })
+		if s := h.surface; s != nil {
+			s.placed = slices.DeleteFunc(s.placed, func(p driver.ViewPlacement) bool { return p.View == driver.EmbeddedView(w) })
+		}
 	}
 }
 
@@ -439,7 +866,15 @@ func unhandledKey(clip, ev id) bool {
 	if k == driver.KeyTab {
 		return false
 	}
-	w.host.surface.send(driver.SurfaceEvent{Kind: driver.ViewKey, Key: k, PhysicalKey: physicalKey(ev), Mods: eventMods(ev), Repeat: sendBool(ev, "isARepeat"), View: w})
+	w.host.surface.send(driver.SurfaceEvent{
+		Kind:        driver.ViewKey,
+		Key:         k,
+		PhysicalKey: physicalKey(ev),
+		Code:        eventKeyCode(ev),
+		Mods:        eventMods(ev),
+		Repeat:      sendBool(ev, "isARepeat"),
+		View:        w,
+	})
 	return true
 }
 
@@ -450,15 +885,46 @@ func unhandledCommand(clip id, k driver.Key) bool {
 	if w == nil {
 		return false
 	}
-	w.host.surface.send(driver.SurfaceEvent{Kind: driver.ViewKey, Key: k, View: w})
+	var code driver.KeyCode
+	if k == driver.KeyEscape {
+		code = driver.CodeEscape
+	}
+	w.host.surface.send(driver.SurfaceEvent{
+		Kind:        driver.ViewKey,
+		Key:         k,
+		PhysicalKey: k,
+		Code:        code,
+		View:        w,
+	})
 	return true
 }
 
 // clipEmbeddedView returns the embedded view in clip or pane.
 func clipEmbeddedView(clip id) *window {
+	if clip == 0 || theBackend == nil {
+		return nil
+	}
 	for _, hw := range theBackend.byNSWindow {
 		for _, v := range hw.embeddedViews {
-			if v.clip == clip || v.pane == clip {
+			if !v.closed && (v.clip == clip || v.pane == clip) {
+				if v.host == nil || v.host.closed || v.host.surface == nil {
+					return nil
+				}
+				return v
+			}
+		}
+	}
+	return nil
+}
+
+// clipHostView returns the embedded view whose outer clip view is clip.
+func clipHostView(clip id) *window {
+	if clip == 0 || theBackend == nil {
+		return nil
+	}
+	for _, hw := range theBackend.byNSWindow {
+		for _, v := range hw.embeddedViews {
+			if !v.closed && v.clip == clip {
 				if v.host == nil || v.host.closed || v.host.surface == nil {
 					return nil
 				}
@@ -470,8 +936,24 @@ func clipEmbeddedView(clip id) *window {
 }
 
 func registerClipViewClass() {
+	if hasClass("EtchClipView") {
+		return
+	}
 	classDef("EtchClipView", "NSView", nil, []objc.MethodDef{
 		method("isFlipped", func(self id, _ objc.SEL) bool { return true }),
+		// Respect rounded corners and overlapping view z-order in hitTest: on
+		// the outer clip view so clicks outside rounded corners pass through to
+		// underlying views.
+		method("hitTest:", func(self id, cmd objc.SEL, p NSPoint) id {
+			if v := clipHostView(self); v != nil {
+				s := v.host.surface
+				local := msgPointFromView(s.view, sel("convertPoint:fromView:"), p, send(self, "superview"))
+				if s.viewAt(local.X, local.Y) != v {
+					return 0
+				}
+			}
+			return sendSuperPoint(self, "EtchClipView", cmd, p)
+		}),
 		method("keyDown:", func(self id, cmd objc.SEL, ev id) {
 			if !unhandledKey(self, ev) {
 				sendSuper(self, "EtchClipView", cmd, uintptr(ev))
