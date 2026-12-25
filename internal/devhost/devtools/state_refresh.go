@@ -3,6 +3,7 @@ package devtools
 import (
 	"encoding/json/v2"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -583,6 +584,16 @@ func (s *Store) refreshAuditParityData() error {
 func (s *Store) refreshVaultData() error {
 	cli := s.Client()
 	if cli == nil {
+		return nil
+	}
+	s.mu.RLock()
+	hasVault := s.Capabilities.StateVault || slices.Contains(s.Capabilities.Commands, ctl.CmdVault)
+	s.mu.RUnlock()
+	if !hasVault {
+		s.mu.Lock()
+		s.VaultKeys = nil
+		s.VaultBytes = 0
+		s.mu.Unlock()
 		return nil
 	}
 	var v struct {

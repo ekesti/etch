@@ -765,3 +765,22 @@ func jsonInt(v uint64) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+func TestDevToolsCLICommandAndNonLiveFlags(t *testing.T) {
+	t.Parallel()
+	run := func(args ...string) (int, string, string) {
+		var out, eb bytes.Buffer
+		code := executeCLI(args, &out, &eb)
+		return code, out.String(), eb.String()
+	}
+
+	if code, out, eb := run("dev", "--help"); code != 0 || !strings.Contains(out, "--devtools") {
+		t.Fatalf("etch dev --help missing --devtools: code=%d err=%q out=%s", code, eb, out)
+	}
+	if code, out, eb := run("devtools", "--help"); code != 0 || !strings.Contains(out, "--addr") {
+		t.Fatalf("etch devtools --help failed: code=%d err=%q out=%s", code, eb, out)
+	}
+	if code, out, eb := run("ctl", "capture", "--help"); code != 0 || !strings.Contains(out, "scrub") {
+		t.Fatalf("etch ctl capture --help failed: code=%d err=%q out=%s", code, eb, out)
+	}
+}

@@ -60,6 +60,7 @@ type supervisorConfig struct {
 	LiveMode         bool
 	LiveDiff         bool
 	NoTier0          bool
+	DevTools         bool
 	LiveHostAddr     string
 	I18nDir          string
 	I18nSource       string
@@ -156,8 +157,10 @@ type devSupervisor struct {
 	readyDur       time.Duration
 	buildErr       bool
 
-	mu    sync.Mutex
-	child *childProc
+	mu          sync.Mutex
+	child       *childProc
+	devToolsMu  sync.Mutex
+	devToolsCmd *exec.Cmd
 
 	buildCancelMu    sync.Mutex
 	buildCancel      context.CancelFunc
@@ -229,6 +232,7 @@ func parseDevConfig(args []string, wd string) (supervisorConfig, error) {
 	liveMode := fs.Bool("live", false, "use Always-Live Scene Host window (Process A + B)")
 	liveDiff := fs.Bool("live-diff", false, "flash changed UI regions across --live reloads")
 	noTier0 := fs.Bool("no-tier0", false, "disable Tier 0 instant literal hot-patching under --live")
+	devTools := fs.Bool("devtools", false, "attach visual DevTools workbench window in non-live dev mode")
 	replayTrace := fs.String("replay", "", "path to recorded trace JSON to replay on launch and reloads")
 
 	flagArgs, posArgs, dashArgs := reorderDevArgs(args)
@@ -272,25 +276,26 @@ func parseDevConfig(args []string, wd string) (supervisorConfig, error) {
 	}
 
 	return supervisorConfig{
-		WorkDir:     wd,
-		Pkg:         pkg,
-		WatchDirs:   watchDirs,
-		TokenFiles:  tokenFiles,
-		CtlAddr:     strings.TrimSpace(*ctlAddr),
-		ProbeMask:   strings.TrimSpace(*probeMask),
-		Overlay:     strings.TrimSpace(*overlay),
-		Interval:    *interval,
-		Tags:        strings.TrimSpace(*tags),
-		AppArgs:     appArgs,
-		ReloadState: !*noReloadState,
-		ReplayTrace: strings.TrimSpace(*replayTrace),
-		Interactive: term.IsTerminal(os.Stdin),
-		NoColor:     *noColor,
-		Stdout:      os.Stdout,
-		Stderr:      os.Stderr,
+		WorkDir:         wd,
+		Pkg:             pkg,
+		WatchDirs:       watchDirs,
+		TokenFiles:      tokenFiles,
+		CtlAddr:         strings.TrimSpace(*ctlAddr),
+		ProbeMask:       strings.TrimSpace(*probeMask),
+		Overlay:         strings.TrimSpace(*overlay),
+		Interval:        *interval,
+		Tags:            strings.TrimSpace(*tags),
+		AppArgs:         appArgs,
+		ReloadState:     !*noReloadState,
+		ReplayTrace:     strings.TrimSpace(*replayTrace),
+		Interactive:     term.IsTerminal(os.Stdin),
+		NoColor:         *noColor,
+		Stdout:          os.Stdout,
+		Stderr:          os.Stderr,
 		LiveMode:        *liveMode,
 		LiveDiff:        *liveDiff,
 		NoTier0:         *noTier0,
+		DevTools:        *devTools,
 		I18nDir:         i18nDir,
 		I18nSource:      i18nSource,
 		I18nLookup:      i18nLookup,
@@ -314,6 +319,9 @@ func Run(args []string) int {
 
 	if cfg.LiveMode {
 		return runLiveDevCmd(ctx, stop, cfg)
+	}
+	if cfg.DevTools {
+		return runNonLiveWithDevTools(ctx, stop, cfg)
 	}
 
 	sup, err := newDevSupervisor(cfg)
@@ -487,6 +495,7 @@ func (s *devSupervisor) Run(ctx context.Context) error {
 	cleanAddr := s.writeDiscoveryFiles()
 	defer cleanAddr()
 	defer s.stopChild()
+	defer s.stopDevToolsInspector()
 	defer s.waitInFlightBuild()
 	defer s.ui.stopSpinner()
 
@@ -731,6 +740,8 @@ func (s *devSupervisor) handleKeyCommand(ctx context.Context, cmd string) bool {
 		s.stepMotion()
 	case "p", "probe":
 		s.printProbeSummary()
+	case "i", "inspect", "devtools":
+		s.openDevToolsInspector()
 	case "c", "clear":
 		s.ui.clearAndBanner(s.statusSnapshot(false))
 	case "h", "?", "help":

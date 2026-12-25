@@ -320,6 +320,7 @@ func (u *devTerminalUI) printHelp() {
 		{"m", "Cycle motion speed (1.0x → 0.25x → paused)"},
 		{"s", "Single-step paused motion (+16.67ms)"},
 		{"p", "Print probe & memory summary"},
+		{"i", "Open visual DevTools workbench"},
 		{"c", "Clear screen"},
 		{"h", "Show shortcuts"},
 		{"q", "Quit"},
