@@ -26,8 +26,15 @@ const (
 
 	nsEventTypeLeftMouseDown  = 1
 	nsEventTypeRightMouseDown = 3
+	nsEventTypeMouseMoved     = 5
+	nsEventTypeMouseEntered   = 8
+	nsEventTypeMouseExited    = 9
 	nsEventTypeCursorUpdate   = 17
 	nsEventTypeOtherMouseDown = 25
+
+	// syntheticExitCoord places synthesized NSEventTypeMouseExited far outside
+	// the window so WKWebView and AppKit tracking areas clear :hover state.
+	syntheticExitCoord = -1e5
 )
 
 var (
@@ -239,6 +246,7 @@ func (s *surface) PlaceViews(views []driver.ViewPlacement) {
 		}
 		s.stackViews(shown)
 	})
+	s.syncEmbeddedHoverAfterPlace(shown)
 }
 
 var (
@@ -494,6 +502,110 @@ func (s *surface) viewAt(x, y float64) *window {
 	return nil
 }
 
+// placedBoxAt returns the topmost visible placed embedded view whose Clip or
+// Frame contains (x, y) in surface DIPs (even when covered by Covers or outside
+// rounded corners).
+func (s *surface) placedBoxAt(x, y float64) *window {
+	for i := len(s.placed) - 1; i >= 0; i-- {
+		p := &s.placed[i]
+		if p.Clip.W <= 0 || p.Clip.H <= 0 || p.Frame.W <= 0 || p.Frame.H <= 0 {
+			continue
+		}
+		if p.Clip.Contains(x, y) || p.Frame.Contains(x, y) {
+			if v, ok := p.View.(*window); ok && !v.closed {
+				return v
+			}
+		}
+	}
+	return nil
+}
+
+// leaveEmbeddedView clears v.pointerIn and delivers a single synthetic
+// NSEventTypeMouseExited far outside the view so WKWebView and AppKit tracking
+// areas immediately drop CSS :hover / hover highlights without re-entering
+// sendEvent:. When force is false, it is a no-op unless v.pointerIn was true.
+func (v *window) leaveEmbeddedView(ts float64, force bool) {
+	if v == nil || v.closed {
+		return
+	}
+	if !v.pointerIn && !force {
+		return
+	}
+	v.pointerIn = false
+	if v.embeddedView == 0 || v.sendingSyntheticExit {
+		return
+	}
+	win := v.hostWin()
+	if win == 0 {
+		return
+	}
+	host := v.host
+	v.sendingSyntheticExit = true
+	prevHostGuard := false
+	if host != nil {
+		prevHostGuard = host.inSyntheticExit
+		host.inSyntheticExit = true
+	}
+	defer func() {
+		v.sendingSyntheticExit = false
+		if host != nil {
+			host.inSyntheticExit = prevHostGuard
+		}
+	}()
+	if ts == 0 && symCACurrentMediaTime != 0 {
+		ts = caCurrentMediaTime()
+	}
+	withPool(func() {
+		winNum := sendInt(win, "windowNumber")
+		exitEv := msgEnterExitEvent(
+			class("NSEvent"),
+			sel("enterExitEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:trackingNumber:userData:"),
+			nsEventTypeMouseExited,
+			NSPoint{X: syntheticExitCoord, Y: syntheticExitCoord},
+			0,
+			ts,
+			winNum,
+			0,
+			0,
+			0,
+			0,
+		)
+		if exitEv != 0 {
+			send(v.embeddedView, "mouseExited:", uintptr(exitEv))
+		}
+	})
+}
+
+// syncEmbeddedHoverAfterPlace emits synthetic mouseExited: for any embedded
+// view that was hovered before PlaceViews and is now hidden or covered at the
+// last known pointer position (for example when a keyboard shortcut opens an
+// Etch popover over a stationary cursor).
+func (s *surface) syncEmbeddedHoverAfterPlace(shown []*window) {
+	host := s.w
+	if host == nil || host.closed || len(host.embeddedViews) == 0 {
+		return
+	}
+	var vActive *window
+	if s.hasPointer {
+		vActive = s.viewAt(s.pointerX, s.pointerY)
+	}
+	for i := 0; i < len(host.embeddedViews); i++ {
+		v := host.embeddedViews[i]
+		if v == nil || v.closed || !v.pointerIn {
+			continue
+		}
+		if !slices.Contains(shown, v) || (s.hasPointer && vActive != v) {
+			v.leaveEmbeddedView(0, false)
+			if host.closed {
+				return
+			}
+			if i >= len(host.embeddedViews) || host.embeddedViews[i] != v {
+				i--
+			}
+		}
+	}
+}
+
 // hasKeyboard reports whether the embedded view, or a view in it, is the first
 // responder of its window.
 func (w *window) hasKeyboard() bool {
@@ -705,40 +817,108 @@ func embedPressButton(typ int, ev id) int {
 	}
 }
 
-// hitTestInClip runs AppKit hit-testing from the window's root frame view to
-// confirm the event targets clip (excluding traffic lights, titlebar controls,
-// window resize chrome, and Etch Covers intercepted by EtchSurfaceView).
-func (w *window) hitTestInClip(ev id, clip id) bool {
-	if clip == 0 || w.view == 0 {
-		return false
+// eventTimestamp reads ev.timestamp when available (returning 0 otherwise so
+// leaveEmbeddedView falls back to CACurrentMediaTime).
+func eventTimestamp(ev id) float64 {
+	if ev != 0 && respondsTo(ev, "timestamp") {
+		return msgFloat(ev, sel("timestamp"))
+	}
+	return 0
+}
+
+// surfaceLocation converts ev's locationInWindow into surface DIPs (top-left
+// origin) using w.view (a plain unflipped NSView) so steady-state 120Hz
+// MouseMoved handling avoids purego reflection callbacks on EtchSurfaceView's
+// isFlipped override.
+func (w *window) surfaceLocation(ev id) (x, y float64, bounds NSSize) {
+	if w.view == 0 {
+		if w.surface != nil {
+			x, y = w.surface.location(ev)
+		}
+		return x, y, bounds
+	}
+	b := msgRect(w.view, sel("bounds"))
+	p := msgPointFromView(w.view, sel("convertPoint:fromView:"), msgPoint(ev, sel("locationInWindow")), 0)
+	return p.X, b.Size.Height - p.Y, b.Size
+}
+
+// hitTestRoot runs AppKit hit-testing from the window's root frame view at ev's
+// locationInWindow.
+func (w *window) hitTestRoot(ev id) id {
+	if w.view == 0 {
+		return 0
 	}
 	loc := msgPoint(ev, sel("locationInWindow"))
 	root := w.view
 	for p := send(root, "superview"); p != 0; p = send(root, "superview") {
 		root = p
 	}
-	hit := msgFloat2ID(root, sel("hitTest:"), loc.X, loc.Y)
+	return msgFloat2ID(root, sel("hitTest:"), loc.X, loc.Y)
+}
+
+// hitTestInClip runs AppKit hit-testing from the window's root frame view to
+// confirm the event targets clip (excluding traffic lights, titlebar controls,
+// window resize chrome, and Etch Covers intercepted by EtchSurfaceView).
+func (w *window) hitTestInClip(ev id, clip id) bool {
+	if clip == 0 {
+		return false
+	}
+	hit := w.hitTestRoot(ev)
 	return hit != 0 && sendBool(hit, "isDescendantOf:", uintptr(clip))
+}
+
+// hitTestIsSurface reports whether AppKit root hit-testing at ev resolves to
+// EtchSurfaceView (excluding traffic lights and window chrome).
+func (w *window) hitTestIsSurface(ev id) bool {
+	return w.surface != nil && w.surface.view != 0 && w.hitTestRoot(ev) == w.surface.view
+}
+
+// pointInSurface reports whether ev at surface DIPs (x, y) resolves to
+// EtchSurfaceView rather than window chrome (such as traffic lights in a
+// hidden-titlebar window). Avoids root hitTest: on steady-state moves outside
+// the titlebar strip so 120Hz hover isolation stays zero-allocation.
+func (w *window) pointInSurface(ev id, x, y float64, bounds NSSize) bool {
+	if x < 0 || y < 0 || x >= bounds.Width || y >= bounds.Height {
+		return false
+	}
+	if w.opts != nil && (w.hiddenTitleBar() || w.trafficLights != nil) {
+		limit := 80.0
+		if w.trafficLights != nil {
+			limit = max(limit, float64(w.trafficLights.Y)+40)
+		}
+		if y < limit {
+			return w.hitTestIsSurface(ev)
+		}
+	}
+	return w.surface != nil && w.surface.view != 0
 }
 
 // handleEmbedWindowEvent inspects NSWindow events for embedded views:
 //   - Mouse-down targeting an uncovered embedded NSView fires driver.ViewPress
 //     before AppKit dispatches mouseDown: to the native view.
+//   - MouseMoved / MouseEntered / MouseExited isolate covered embedded views
+//     from NSTrackingArea hover delivery: entering a Cover synthesizes a single
+//     NSEventTypeMouseExited at (-1e5, -1e5) and prevents covered moves/enters
+//     from reaching the underlying NSView while EtchSurfaceView keeps receiving
+//     normal PointerMove events.
 //   - CursorUpdate events owned by a descendant of a covered embedded view are
 //     suppressed so covered native views cannot override Etch's popover cursor.
 func (w *window) handleEmbedWindowEvent(ev id) (suppress bool) {
-	if w == nil || w.closed || w.surface == nil || len(w.surface.placed) == 0 || ev == 0 {
+	if w == nil || w.closed || w.inSyntheticExit || w.surface == nil || len(w.surface.placed) == 0 || ev == 0 {
 		return false
 	}
 	s := w.surface
 	typ := sendInt(ev, "type")
 	switch typ {
 	case nsEventTypeLeftMouseDown, nsEventTypeRightMouseDown, nsEventTypeOtherMouseDown:
-		x, y := s.location(ev)
+		x, y, _ := w.surfaceLocation(ev)
+		s.hasPointer = true
+		s.pointerX, s.pointerY = x, y
 		v := s.viewAt(x, y)
 		if v == nil || !w.hitTestInClip(ev, v.clip) {
 			return false
 		}
+		v.pointerIn = true
 		btn := embedPressButton(typ, ev)
 		if btn < 0 {
 			return false
@@ -751,6 +931,119 @@ func (w *window) handleEmbedWindowEvent(ev id) (suppress bool) {
 			Mods:   eventMods(ev),
 			View:   v,
 		})
+		return false
+
+	case nsEventTypeMouseMoved:
+		x, y, bounds := w.surfaceLocation(ev)
+		s.hasPointer = true
+		s.pointerX, s.pointerY = x, y
+		vActive := s.viewAt(x, y)
+		var ts float64
+		var haveTS bool
+		exitedAny := false
+		for i := 0; i < len(w.embeddedViews); i++ {
+			v := w.embeddedViews[i]
+			if v == nil || v.closed || !v.pointerIn || v == vActive {
+				continue
+			}
+			if !haveTS {
+				ts = eventTimestamp(ev)
+				haveTS = true
+			}
+			v.leaveEmbeddedView(ts, false)
+			exitedAny = true
+			if w.closed {
+				return true
+			}
+			if i >= len(w.embeddedViews) || w.embeddedViews[i] != v {
+				i--
+			}
+		}
+		if vActive != nil {
+			vActive.pointerIn = true
+			return false
+		}
+		if exitedAny && s.inside {
+			s.applyCursor()
+		}
+		if s.placedBoxAt(x, y) != nil && w.pointInSurface(ev, x, y, bounds) {
+			// Deliver PointerMove directly to EtchSurfaceView while suppressing
+			// NSWindow.sendEvent: so covered embedded views never receive
+			// mouseMoved: through their NSTrackingArea or firstResponder chain.
+			s.mouseAt(driver.PointerMove, ev, 0, x, y)
+			return true
+		}
+		return false
+
+	case nsEventTypeMouseEntered:
+		// trackingArea is valid for NSEventTypeMouseEntered.
+		ta := send(ev, "trackingArea")
+		if ta == 0 {
+			return false
+		}
+		owner := send(ta, "owner")
+		if owner == 0 || !sendBool(owner, "isKindOfClass:", uintptr(class("NSView"))) {
+			return false
+		}
+		vOwner := w.embeddedViewHolding(owner)
+		if vOwner == nil {
+			return false
+		}
+		x, y, _ := w.surfaceLocation(ev)
+		s.hasPointer = true
+		s.pointerX, s.pointerY = x, y
+		vActive := s.viewAt(x, y)
+		var ts float64
+		var haveTS bool
+		exitedOwner := false
+		for i := 0; i < len(w.embeddedViews); i++ {
+			v := w.embeddedViews[i]
+			if v == nil || v.closed || !v.pointerIn || v == vActive {
+				continue
+			}
+			if !haveTS {
+				ts = eventTimestamp(ev)
+				haveTS = true
+			}
+			v.leaveEmbeddedView(ts, false)
+			if v == vOwner {
+				exitedOwner = true
+			}
+			if w.closed {
+				return true
+			}
+			if i >= len(w.embeddedViews) || w.embeddedViews[i] != v {
+				i--
+			}
+		}
+		if vOwner != vActive {
+			if !exitedOwner && !vOwner.closed {
+				if !haveTS {
+					ts = eventTimestamp(ev)
+				}
+				vOwner.leaveEmbeddedView(ts, true)
+			}
+			if vActive != nil && !vActive.closed {
+				vActive.pointerIn = true
+			}
+			return true
+		}
+		vOwner.pointerIn = true
+		return false
+
+	case nsEventTypeMouseExited:
+		// trackingArea is valid for NSEventTypeMouseExited.
+		ta := send(ev, "trackingArea")
+		if ta == 0 {
+			return false
+		}
+		owner := send(ta, "owner")
+		if owner == 0 || !sendBool(owner, "isKindOfClass:", uintptr(class("NSView"))) {
+			return false
+		}
+		if vOwner := w.embeddedViewHolding(owner); vOwner != nil {
+			vOwner.pointerIn = false
+		}
 		return false
 
 	case nsEventTypeCursorUpdate:
@@ -767,7 +1060,7 @@ func (w *window) handleEmbedWindowEvent(ev id) (suppress bool) {
 		if v == nil {
 			return false
 		}
-		x, y := s.location(ev)
+		x, y, _ := w.surfaceLocation(ev)
 		if s.viewAt(x, y) != v {
 			s.applyCursor()
 			return true
@@ -777,10 +1070,11 @@ func (w *window) handleEmbedWindowEvent(ev id) (suppress bool) {
 	return false
 }
 
-// popoverEmbedMonitor handles ViewPress and covered CursorUpdate for embedded
-// views hosted inside NSPopover's private _NSPopoverWindow (lazily installed
-// only if a popover embeds a view, and strictly scoped to w.popover != 0 so
-// EtchWindow/EtchPanel/EtchFlyout sendEvent: never double-dispatches).
+// popoverEmbedMonitor handles ViewPress, Covers hover isolation, and covered
+// CursorUpdate for embedded views hosted inside NSPopover's private
+// _NSPopoverWindow (lazily installed only if a popover embeds a view, and
+// strictly scoped to w.popover != 0 so EtchWindow/EtchPanel/EtchFlyout
+// sendEvent: never double-dispatches).
 var popoverEmbedMonitor id
 
 func (b *Backend) watchPopoverEmbedPresses() {
@@ -789,14 +1083,21 @@ func (b *Backend) watchPopoverEmbedPresses() {
 	}
 	const mask = 1<<nsEventTypeLeftMouseDown |
 		1<<nsEventTypeRightMouseDown |
-		1<<nsEventTypeOtherMouseDown |
-		1<<nsEventTypeCursorUpdate
+		1<<nsEventTypeMouseMoved |
+		1<<nsEventTypeMouseEntered |
+		1<<nsEventTypeMouseExited |
+		1<<nsEventTypeCursorUpdate |
+		1<<nsEventTypeOtherMouseDown
 	blk := newBlock(func(_ objc.Block, ev id) id {
 		win := send(ev, "window")
 		if win == 0 {
 			return ev
 		}
-		w := b.byNSWindow[win]
+		cur := theBackend
+		if cur == nil {
+			cur = b
+		}
+		w := cur.byNSWindow[win]
 		if w == nil || w.popover == 0 {
 			return ev
 		}
@@ -816,6 +1117,7 @@ func (w *window) closeEmbeddedView() {
 	}
 	win := w.hostWin()
 	hadKB := win != 0 && w.hasKeyboard()
+	w.pointerIn = false
 	w.closed = true
 	withPool(func() {
 		if hadKB && w.host != nil && w.host.surface != nil {

@@ -63,34 +63,35 @@ var (
 	//c0:opt super
 	msgSuperPoint func(sup uintptr, sel objc.SEL, p NSPoint) id
 	//c0:opt super
-	msgSuperFloat    func(sup uintptr, sel objc.SEL) float64
-	msgPoint         func(obj id, sel objc.SEL) NSPoint
-	msgSetPoint      func(obj id, sel objc.SEL, p NSPoint)
-	msgPointToPoint  func(obj id, sel objc.SEL, p NSPoint) NSPoint
-	msgInitRect      func(obj id, sel objc.SEL, r NSRect) id
-	msgInitRectID    func(obj id, sel objc.SEL, r NSRect, a id) id
-	msgRectIDUint    func(obj id, sel objc.SEL, r NSRect, a id, n uint)
-	msgInitIDPoint   func(obj id, sel objc.SEL, a id, p NSPoint) id
-	msgInitWindow    func(obj id, sel objc.SEL, r NSRect, style uint, backing uint, deferFlag bool) id
-	msgColor         func(cls id, sel objc.SEL, r, g, b, a float64) id
-	msgOtherEvent    func(cls id, sel objc.SEL, typ uint, loc NSPoint, flags uint, ts float64, wn int, ctx id, subtype int16, d1, d2 int) id
-	msgPopUpMenu     func(menu id, sel objc.SEL, item id, loc NSPoint, view id) bool
-	msgNextEvent     func(app id, sel objc.SEL, mask uint64, until id, mode id, dequeue bool) id
-	msgPointFromView func(obj id, sel objc.SEL, p NSPoint, view id) NSPoint
-	msgDateSince     func(cls id, sel objc.SEL, seconds float64) id
-	msgFloatID       func(obj id, sel objc.SEL, v float64) id
-	msgFloat2ID      func(obj id, sel objc.SEL, a, b float64) id
-	msgFontFamily    func(obj id, sel objc.SEL, family id, traits uint, weight int, size float64) id
-	msgKeyEvent      func(cls id, sel objc.SEL, typ uint, loc NSPoint, flags uint, ts float64, wn int, ctx id, chars, charsIgnoring id, repeat bool, keyCode uint16) id
-	msgDrawImage     func(obj id, sel objc.SEL, dst, src NSRect, op uint, fraction float64)
-	msgInitBitmap    func(obj id, sel objc.SEL, planes uintptr, width, height, bitsPerSample, samplesPerPixel int, alpha, planar bool, colorSpace id, bytesPerRow, bitsPerPixel int) id
-	msgInitTextTab   func(obj id, sel objc.SEL, alignment uint, location float64, options id) id
-	msgInitMenuTrack func(obj id, sel objc.SEL, r NSRect, options uint, owner, info id) id
-	msgSetRateRange  func(obj id, sel objc.SEL, r caFrameRateRange)
-	msgTimer         func(cls id, sel objc.SEL, interval float64, target id, selector objc.SEL, info id, repeats bool) id
-	msgDraggingFrame func(obj id, sel objc.SEL, r NSRect, contents id)
-	msgRange         func(obj id, sel objc.SEL) nsRange
-	msgCheckSpelling func(obj id, sel objc.SEL, str id, start int, lang id, wrap bool, tag int, wordCount *int) nsRange
+	msgSuperFloat     func(sup uintptr, sel objc.SEL) float64
+	msgPoint          func(obj id, sel objc.SEL) NSPoint
+	msgSetPoint       func(obj id, sel objc.SEL, p NSPoint)
+	msgPointToPoint   func(obj id, sel objc.SEL, p NSPoint) NSPoint
+	msgInitRect       func(obj id, sel objc.SEL, r NSRect) id
+	msgInitRectID     func(obj id, sel objc.SEL, r NSRect, a id) id
+	msgRectIDUint     func(obj id, sel objc.SEL, r NSRect, a id, n uint)
+	msgInitIDPoint    func(obj id, sel objc.SEL, a id, p NSPoint) id
+	msgInitWindow     func(obj id, sel objc.SEL, r NSRect, style uint, backing uint, deferFlag bool) id
+	msgColor          func(cls id, sel objc.SEL, r, g, b, a float64) id
+	msgOtherEvent     func(cls id, sel objc.SEL, typ uint, loc NSPoint, flags uint, ts float64, wn int, ctx id, subtype int16, d1, d2 int) id
+	msgEnterExitEvent func(cls id, sel objc.SEL, typ uint, loc NSPoint, flags uint, ts float64, wn int, ctx id, eventNum, trackingNum int, userData uintptr) id
+	msgPopUpMenu      func(menu id, sel objc.SEL, item id, loc NSPoint, view id) bool
+	msgNextEvent      func(app id, sel objc.SEL, mask uint64, until id, mode id, dequeue bool) id
+	msgPointFromView  func(obj id, sel objc.SEL, p NSPoint, view id) NSPoint
+	msgDateSince      func(cls id, sel objc.SEL, seconds float64) id
+	msgFloatID        func(obj id, sel objc.SEL, v float64) id
+	msgFloat2ID       func(obj id, sel objc.SEL, a, b float64) id
+	msgFontFamily     func(obj id, sel objc.SEL, family id, traits uint, weight int, size float64) id
+	msgKeyEvent       func(cls id, sel objc.SEL, typ uint, loc NSPoint, flags uint, ts float64, wn int, ctx id, chars, charsIgnoring id, repeat bool, keyCode uint16) id
+	msgDrawImage      func(obj id, sel objc.SEL, dst, src NSRect, op uint, fraction float64)
+	msgInitBitmap     func(obj id, sel objc.SEL, planes uintptr, width, height, bitsPerSample, samplesPerPixel int, alpha, planar bool, colorSpace id, bytesPerRow, bitsPerPixel int) id
+	msgInitTextTab    func(obj id, sel objc.SEL, alignment uint, location float64, options id) id
+	msgInitMenuTrack  func(obj id, sel objc.SEL, r NSRect, options uint, owner, info id) id
+	msgSetRateRange   func(obj id, sel objc.SEL, r caFrameRateRange)
+	msgTimer          func(cls id, sel objc.SEL, interval float64, target id, selector objc.SEL, info id, repeats bool) id
+	msgDraggingFrame  func(obj id, sel objc.SEL, r NSRect, contents id)
+	msgRange          func(obj id, sel objc.SEL) nsRange
+	msgCheckSpelling  func(obj id, sel objc.SEL, str id, start int, lang id, wrap bool, tag int, wordCount *int) nsRange
 )
 
 //c0:c noreenter

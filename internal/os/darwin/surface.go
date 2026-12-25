@@ -177,10 +177,15 @@ type surface struct {
 	overlays     map[uint64]*darwinOverlay
 	// placed are where the content shows the window's embedded views under
 	// it (embed.go). placedCovers is the flat scratch backing cloned Covers.
+	// hasPointer/pointerX/pointerY track the last observed pointer position in
+	// surface DIPs so PlaceViews can un-hover views covered while stationary.
 	placed       []driver.ViewPlacement
 	placedCovers []driver.RectF
 	placedHeight float64
 	placedInit   bool
+	hasPointer   bool
+	pointerX     float64
+	pointerY     float64
 
 	idleTimer   id
 	idleTimerFn func()
@@ -611,6 +616,10 @@ func swipeBack(deltaX float64) (back, ok bool) {
 
 func (s *surface) mouse(kind driver.SurfaceEventKind, ev id, button int) {
 	x, y := s.location(ev)
+	s.mouseAt(kind, ev, button, x, y)
+}
+
+func (s *surface) mouseAt(kind driver.SurfaceEventKind, ev id, button int, x, y float64) {
 	pointer, pressure := mouseDevice(ev)
 	if kind == driver.PointerDown {
 		s.buttons |= 1 << uint(min(max(button, 0), 7))
@@ -1027,6 +1036,7 @@ func registerSurfaceClass() {
 		method("mouseExited:", func(self id, _ objc.SEL, ev id) {
 			if s := b().surfaceOf(self); s != nil {
 				s.inside = false
+				s.hasPointer = false
 				s.send(driver.SurfaceEvent{Kind: driver.PointerLeave})
 			}
 		}),

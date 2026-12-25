@@ -141,6 +141,12 @@ type window struct {
 	clip          id
 	pane          id
 	mask          id
+	// pointerIn tracks whether the pointer was last observed uncovered over
+	// this embedded view; sendingSyntheticExit and host inSyntheticExit guard
+	// synthetic mouseExited: delivery against re-entering sendEvent:.
+	pointerIn            bool
+	sendingSyntheticExit bool
+	inSyntheticExit      bool
 	// accessParent is the element of the content showing an embedded view.
 	accessParent id
 }

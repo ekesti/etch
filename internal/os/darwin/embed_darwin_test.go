@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"sync"
 	"testing"
 
@@ -30,10 +31,30 @@ var (
 	testCursorEvOnce sync.Once
 	testCursorEvMu   sync.Mutex
 	testCursorEvData = map[id]struct {
+		typ int
 		loc NSPoint
 		ta  id
+		ts  float64
+		win id
 	}{}
+
+	testHoverViewOnce sync.Once
+	testHoverMu       sync.Mutex
+	testHoverLogs     = map[id]*testHoverLog{}
 )
+
+type testHoverExit struct {
+	typ    int
+	winNum int
+	loc    NSPoint
+}
+
+type testHoverLog struct {
+	movedLocs  []NSPoint
+	enteredCnt int
+	exitedEvs  []testHoverExit
+	onExit     func()
+}
 
 type mainAbort struct{}
 
@@ -256,7 +277,12 @@ func registerTestCursorEventClass() {
 	testCursorEvOnce.Do(func() {
 		load()
 		classDef("EtchTestCursorEvent", "NSObject", nil, []objc.MethodDef{
-			method("type", func(self id, _ objc.SEL) int { return nsEventTypeCursorUpdate }),
+			method("type", func(self id, _ objc.SEL) int {
+				testCursorEvMu.Lock()
+				typ := testCursorEvData[self].typ
+				testCursorEvMu.Unlock()
+				return typ
+			}),
 			method("locationInWindow", func(self id, _ objc.SEL) NSPoint {
 				testCursorEvMu.Lock()
 				pt := testCursorEvData[self].loc
@@ -269,24 +295,96 @@ func registerTestCursorEventClass() {
 				testCursorEvMu.Unlock()
 				return ta
 			}),
+			method("window", func(self id, _ objc.SEL) id {
+				testCursorEvMu.Lock()
+				win := testCursorEvData[self].win
+				testCursorEvMu.Unlock()
+				return win
+			}),
 		})
 	})
 }
 
-func makeCursorUpdateEvent(loc NSPoint, trackingArea id) (id, func()) {
+func makeTrackingEvent(win id, typ int, loc NSPoint, trackingArea id) (id, func()) {
 	registerTestCursorEventClass()
 	ev := alloc("EtchTestCursorEvent")
 	testCursorEvMu.Lock()
 	testCursorEvData[ev] = struct {
+		typ int
 		loc NSPoint
 		ta  id
-	}{loc: loc, ta: trackingArea}
+		ts  float64
+		win id
+	}{typ: typ, loc: loc, ta: trackingArea, ts: 42.5, win: win}
 	testCursorEvMu.Unlock()
 	return ev, func() {
 		testCursorEvMu.Lock()
 		delete(testCursorEvData, ev)
 		testCursorEvMu.Unlock()
 		release(ev)
+	}
+}
+
+func makeCursorUpdateEvent(loc NSPoint, trackingArea id) (id, func()) {
+	return makeTrackingEvent(0, nsEventTypeCursorUpdate, loc, trackingArea)
+}
+
+func registerTestHoverViewClass() {
+	testHoverViewOnce.Do(func() {
+		load()
+		classDef("EtchTestHoverView", "NSView", nil, []objc.MethodDef{
+			method("acceptsFirstResponder", func(self id, _ objc.SEL) bool { return true }),
+			method("acceptsFirstMouse:", func(self id, _ objc.SEL, ev id) bool { return true }),
+			method("mouseMoved:", func(self id, _ objc.SEL, ev id) {
+				loc := msgPoint(ev, sel("locationInWindow"))
+				testHoverMu.Lock()
+				if lg := testHoverLogs[self]; lg != nil {
+					lg.movedLocs = append(lg.movedLocs, loc)
+				}
+				testHoverMu.Unlock()
+			}),
+			method("mouseEntered:", func(self id, _ objc.SEL, ev id) {
+				testHoverMu.Lock()
+				if lg := testHoverLogs[self]; lg != nil {
+					lg.enteredCnt++
+				}
+				testHoverMu.Unlock()
+			}),
+			method("mouseExited:", func(self id, _ objc.SEL, ev id) {
+				typ := sendInt(ev, "type")
+				winNum := sendInt(ev, "windowNumber")
+				loc := msgPoint(ev, sel("locationInWindow"))
+				var cb func()
+				testHoverMu.Lock()
+				if lg := testHoverLogs[self]; lg != nil {
+					lg.exitedEvs = append(lg.exitedEvs, testHoverExit{typ: typ, winNum: winNum, loc: loc})
+					cb = lg.onExit
+				}
+				testHoverMu.Unlock()
+				if cb != nil {
+					cb()
+				}
+			}),
+		})
+	})
+}
+
+func newTestHoverView(frame NSRect) (id, *testHoverLog, func()) {
+	registerTestHoverViewClass()
+	view := msgInitRect(send(class("EtchTestHoverView"), "alloc"), sel("initWithFrame:"), frame)
+	const opts = uint(0x01 | 0x02 | 0x80 | 0x200) // entered/exited, moved, active always, visible rect
+	ta := msgInitMenuTrack(send(class("NSTrackingArea"), "alloc"), sel("initWithRect:options:owner:userInfo:"), NSRect{}, opts, view, 0)
+	send(view, "addTrackingArea:", uintptr(ta))
+	release(ta)
+	lg := &testHoverLog{}
+	testHoverMu.Lock()
+	testHoverLogs[view] = lg
+	testHoverMu.Unlock()
+	return view, lg, func() {
+		testHoverMu.Lock()
+		delete(testHoverLogs, view)
+		testHoverMu.Unlock()
+		release(view)
 	}
 }
 
@@ -1216,6 +1314,19 @@ func TestLiveEmbedTrafficLightsExcludedAndAccessibilityGraft(t *testing.T) {
 				if w.hitTestInClip(btnEv, v.clip) {
 					t.Fatal("click on close traffic-light button falsely matched hitTestInClip")
 				}
+				// Moving over the close traffic light button when covered must NOT be
+				// suppressed as EtchSurfaceView, so traffic-light hover glyphs still work.
+				s.PlaceViews([]driver.ViewPlacement{{
+					View:    v,
+					Frame:   driver.RectF{X: 0, Y: 0, W: 400, H: 300},
+					Clip:    driver.RectF{X: 0, Y: 0, W: 400, H: 300},
+					Opacity: 1,
+					Covers:  []driver.RectF{{X: 0, Y: 0, W: 100, H: 60}},
+				}})
+				btnMoveEv := makeMouseEvent(w.win, nsEventTypeMouseMoved, centerInWin.Origin, 0, 0)
+				if w.handleEmbedWindowEvent(btnMoveEv) {
+					t.Fatal("MouseMoved over close traffic-light button was unexpectedly suppressed")
+				}
 			}
 
 			// Verify accessibility grafting: EtchClipView hides duplicate children,
@@ -1242,4 +1353,440 @@ func TestLiveEmbedTrafficLightsExcludedAndAccessibilityGraft(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestLiveEmbedCoversHoverIsolation(t *testing.T) {
+	_, w, s, h := newLiveEmbedWindow(t, nil)
+	runOnMain(t, func(t mainT) {
+		withPool(func() {
+			hv, lg, freeHV := newTestHoverView(NSRect{Size: NSSize{200, 160}})
+			defer freeHV()
+
+			child := msgInitRect(send(class("NSView"), "alloc"), sel("initWithFrame:"), NSRect{Origin: NSPoint{10, 10}, Size: NSSize{180, 140}})
+			defer release(child)
+			send(hv, "addSubview:", uintptr(child))
+			childTA := msgInitMenuTrack(
+				send(class("NSTrackingArea"), "alloc"),
+				sel("initWithRect:options:owner:userInfo:"),
+				NSRect{Size: NSSize{180, 140}}, 0x01|0x02|0x80, child, 0,
+			)
+			defer release(childTA)
+
+			ev, err := s.EmbedView(uintptr(hv))
+			if err != nil {
+				t.Fatalf("EmbedView: %v", err)
+			}
+			v := ev.(*window)
+
+			place := func(covers []driver.RectF) {
+				s.PlaceViews([]driver.ViewPlacement{{
+					View:    v,
+					Frame:   driver.RectF{X: 40, Y: 40, W: 200, H: 160},
+					Clip:    driver.RectF{X: 40, Y: 40, W: 200, H: 160},
+					Radii:   [4]float64{20, 20, 20, 20},
+					Opacity: 1,
+					Covers:  covers,
+				}})
+			}
+			coverRect := []driver.RectF{{X: 120, Y: 80, W: 80, H: 60}}
+			place(coverRect)
+
+			// Keep window offscreen and enable mouseMoved delivery to firstResponder
+			// so real AppKit sendEvent: dispatches mouseMoved: to hv when uncovered.
+			msgSetFloat(w.win, sel("setAlphaValue:"), 0)
+			msgSetPoint(w.win, sel("setFrameOrigin:"), NSPoint{X: -10000, Y: -10000})
+			send(w.win, "orderBack:", 0)
+			send(w.win, "setAcceptsMouseMovedEvents:", 1)
+			v.Focus()
+
+			ptUncovered := surfacePointToWindow(s, 80, 100)
+			ptUncovered2 := surfacePointToWindow(s, 90, 105)
+			ptCovered1 := surfacePointToWindow(s, 150, 100)
+			ptCovered2 := surfacePointToWindow(s, 165, 110)
+			ptCovered3 := surfacePointToWindow(s, 180, 120)
+			ptCorner := surfacePointToWindow(s, 42, 42)
+
+			countPointerMoves := func() int {
+				n := 0
+				for _, e := range h.events {
+					if e.Kind == driver.PointerMove {
+						n++
+					}
+				}
+				return n
+			}
+
+			// Verify surfaceLocation matches s.location without invoking Go callbacks.
+			moveUncov := makeMouseEvent(w.win, nsEventTypeMouseMoved, ptUncovered, 0, 0)
+			sx, sy := s.location(moveUncov)
+			wx, wy, _ := w.surfaceLocation(moveUncov)
+			if math.Abs(sx-wx) > 1e-6 || math.Abs(sy-wy) > 1e-6 {
+				t.Fatalf("surfaceLocation = (%v,%v), want s.location (%v,%v)", wx, wy, sx, sy)
+			}
+
+			// 1. Uncovered mouseMoved: reaches embedded NSView and sets pointerIn=true.
+			send(w.win, "sendEvent:", uintptr(moveUncov))
+			if !v.pointerIn {
+				t.Fatal("uncovered mouseMoved: did not set v.pointerIn=true")
+			}
+			if len(lg.movedLocs) == 0 {
+				t.Fatal("uncovered mouseMoved: did not reach embedded NSView")
+			}
+			if len(lg.exitedEvs) != 0 {
+				t.Fatalf("uncovered mouseMoved: unexpectedly synthesized %d mouseExited: events", len(lg.exitedEvs))
+			}
+
+			// 2. Moving onto a Cover triggers EXACTLY 1 synthetic mouseExited: at (-1e5, -1e5),
+			// blocks mouseMoved: from reaching the covered embedded view, and still delivers
+			// PointerMove to EtchSurfaceView for the popover!
+			h.events = nil
+			movedBeforeCover := len(lg.movedLocs)
+			moveCov1 := makeMouseEvent(w.win, nsEventTypeMouseMoved, ptCovered1, 0, 0)
+			send(w.win, "sendEvent:", uintptr(moveCov1))
+			if v.pointerIn {
+				t.Fatal("covered mouseMoved: left v.pointerIn=true")
+			}
+			if len(lg.exitedEvs) != 1 {
+				t.Fatalf("entering Cover emitted %d mouseExited: events, want 1", len(lg.exitedEvs))
+			}
+			wantWinNum := sendInt(w.win, "windowNumber")
+			if ex := lg.exitedEvs[0]; ex.typ != nsEventTypeMouseExited || ex.winNum != wantWinNum ||
+				math.Abs(ex.loc.X-syntheticExitCoord) > 1e-6 || math.Abs(ex.loc.Y-syntheticExitCoord) > 1e-6 {
+				t.Fatalf("synthetic mouseExited: = %+v, want type=%d winNum=%d loc=(%v,%v)", ex, nsEventTypeMouseExited, wantWinNum, syntheticExitCoord, syntheticExitCoord)
+			}
+			if len(lg.movedLocs) != movedBeforeCover {
+				t.Fatalf("covered mouseMoved: leaked to embedded NSView: moved count %d -> %d", movedBeforeCover, len(lg.movedLocs))
+			}
+			if gotMoves := countPointerMoves(); gotMoves != 1 {
+				t.Fatalf("Etch SurfaceEvent PointerMove count over Cover = %d (%+v), want 1", gotMoves, h.events)
+			}
+			if last := h.events[len(h.events)-1]; math.Abs(last.X-150) > 0.5 || math.Abs(last.Y-100) > 0.5 {
+				t.Fatalf("Etch PointerMove over Cover = (%v,%v), want ~(150,100)", last.X, last.Y)
+			}
+
+			// 3. Further moves inside Cover must NOT repeat synthetic mouseExited:, must NOT
+			// leak mouseMoved: to the embedded view, and MUST keep delivering PointerMove to Etch.
+			h.events = nil
+			moveCov2 := makeMouseEvent(w.win, nsEventTypeMouseMoved, ptCovered2, 0, 0)
+			moveCov3 := makeMouseEvent(w.win, nsEventTypeMouseMoved, ptCovered3, 0, 0)
+			send(w.win, "sendEvent:", uintptr(moveCov2))
+			send(w.win, "sendEvent:", uintptr(moveCov3))
+			if len(lg.exitedEvs) != 1 {
+				t.Fatalf("continued moves inside Cover repeated mouseExited: count=%d, want 1", len(lg.exitedEvs))
+			}
+			if len(lg.movedLocs) != movedBeforeCover {
+				t.Fatalf("continued covered moves leaked to embedded NSView: %d -> %d", movedBeforeCover, len(lg.movedLocs))
+			}
+			if gotMoves := countPointerMoves(); gotMoves != 2 {
+				t.Fatalf("Etch PointerMove count for 2 moves inside Cover = %d, want 2", gotMoves)
+			}
+
+			// 4. Covered MouseEntered targeting a descendant of v is suppressed (even through
+			// EtchWindow.sendEvent:) and synthesizes one mouseExited:; MouseEntered targeting
+			// EtchSurfaceView is NOT suppressed.
+			enterCovEv, freeEnterCov := makeTrackingEvent(w.win, nsEventTypeMouseEntered, ptCovered1, childTA)
+			defer freeEnterCov()
+			exitsBeforeEnter := len(lg.exitedEvs)
+			send(w.win, "sendEvent:", uintptr(enterCovEv))
+			if lg.enteredCnt != 0 {
+				t.Fatalf("covered MouseEntered was not suppressed: enteredCnt=%d", lg.enteredCnt)
+			}
+			if len(lg.exitedEvs) != exitsBeforeEnter+1 {
+				t.Fatalf("covered MouseEntered emitted %d exits, want 1", len(lg.exitedEvs)-exitsBeforeEnter)
+			}
+			if v.pointerIn {
+				t.Fatal("covered MouseEntered left v.pointerIn=true")
+			}
+
+			surfEnterEv, freeSurfEnter := makeTrackingEvent(w.win, nsEventTypeMouseEntered, ptCovered1, s.tracking)
+			defer freeSurfEnter()
+			if w.handleEmbedWindowEvent(surfEnterEv) {
+				t.Fatal("MouseEntered owned by EtchSurfaceView was unexpectedly suppressed")
+			}
+
+			// 5. Moving back off the Cover resumes normal mouseMoved: delivery and pointerIn=true.
+			movedBeforeResume := len(lg.movedLocs)
+			moveResume := makeMouseEvent(w.win, nsEventTypeMouseMoved, ptUncovered2, 0, 0)
+			send(w.win, "sendEvent:", uintptr(moveResume))
+			if !v.pointerIn {
+				t.Fatal("moving off Cover did not restore v.pointerIn=true")
+			}
+			if len(lg.movedLocs) <= movedBeforeResume {
+				t.Fatal("moving off Cover did not resume mouseMoved: delivery to embedded NSView")
+			}
+
+			// Moving into clipped-out rounded corner (42, 42) also triggers exactly 1 exit and
+			// delivers PointerMove to Etch.
+			h.events = nil
+			exitsBeforeCorner := len(lg.exitedEvs)
+			movedBeforeCorner := len(lg.movedLocs)
+			send(w.win, "sendEvent:", uintptr(makeMouseEvent(w.win, nsEventTypeMouseMoved, ptCorner, 0, 0)))
+			if v.pointerIn || len(lg.exitedEvs) != exitsBeforeCorner+1 || len(lg.movedLocs) != movedBeforeCorner {
+				t.Fatalf("rounded-corner cover transition: pointerIn=%v exits=%d (want %d) moved=%d (want %d)",
+					v.pointerIn, len(lg.exitedEvs), exitsBeforeCorner+1, len(lg.movedLocs), movedBeforeCorner)
+			}
+			if countPointerMoves() != 1 {
+				t.Fatalf("rounded-corner move did not deliver PointerMove to Etch: %+v", h.events)
+			}
+
+			// 6. Keyboard-opened Cover over stationary cursor immediately emits mouseExited: via PlaceViews!
+			send(w.win, "sendEvent:", uintptr(makeMouseEvent(w.win, nsEventTypeMouseMoved, ptUncovered, 0, 0)))
+			if !v.pointerIn {
+				t.Fatal("expected v.pointerIn=true before keyboard-opened Cover")
+			}
+			exitsBeforeKB := len(lg.exitedEvs)
+			place([]driver.RectF{{X: 60, Y: 70, W: 80, H: 80}}) // covers stationary (80, 100)
+			if v.pointerIn {
+				t.Fatal("keyboard-opened Cover via PlaceViews left v.pointerIn=true")
+			}
+			if len(lg.exitedEvs) != exitsBeforeKB+1 {
+				t.Fatalf("keyboard-opened Cover emitted %d mouseExited: events, want 1", len(lg.exitedEvs)-exitsBeforeKB)
+			}
+			if ex := lg.exitedEvs[len(lg.exitedEvs)-1]; ex.typ != nsEventTypeMouseExited || ex.loc.X != syntheticExitCoord || ex.loc.Y != syntheticExitCoord {
+				t.Fatalf("keyboard-opened Cover synthetic exit = %+v, want (-1e5,-1e5)", ex)
+			}
+			// Shifting the Cover while still covering (80, 100) must not emit a duplicate exit.
+			place([]driver.RectF{{X: 65, Y: 75, W: 80, H: 80}})
+			if len(lg.exitedEvs) != exitsBeforeKB+1 {
+				t.Fatalf("second PlaceViews while still covered emitted duplicate exit: %d", len(lg.exitedEvs)-exitsBeforeKB)
+			}
+
+			// 7. Hiding a hovered embedded view via PlaceViews(nil) emits exactly 1 mouseExited:.
+			place(nil)
+			send(w.win, "sendEvent:", uintptr(makeMouseEvent(w.win, nsEventTypeMouseMoved, ptUncovered, 0, 0)))
+			if !v.pointerIn {
+				t.Fatal("expected v.pointerIn=true before PlaceViews(nil)")
+			}
+			exitsBeforeHide := len(lg.exitedEvs)
+			s.PlaceViews(nil)
+			if v.pointerIn || len(lg.exitedEvs) != exitsBeforeHide+1 {
+				t.Fatalf("PlaceViews(nil) hide: pointerIn=%v exits=%d (want %d)", v.pointerIn, len(lg.exitedEvs), exitsBeforeHide+1)
+			}
+
+			// 8. Real MouseExited targeting descendant clears pointerIn so later hide does not re-emit.
+			place(nil)
+			enterUncovEv, freeEnterUncov := makeTrackingEvent(w.win, nsEventTypeMouseEntered, ptUncovered, childTA)
+			defer freeEnterUncov()
+			if w.handleEmbedWindowEvent(enterUncovEv) || !v.pointerIn {
+				t.Fatalf("uncovered MouseEntered: suppressed or pointerIn=%v", v.pointerIn)
+			}
+			exitRealEv, freeExitReal := makeTrackingEvent(w.win, nsEventTypeMouseExited, NSPoint{X: -10, Y: -10}, childTA)
+			defer freeExitReal()
+			if w.handleEmbedWindowEvent(exitRealEv) || v.pointerIn {
+				t.Fatalf("real MouseExited: suppressed or pointerIn=%v", v.pointerIn)
+			}
+			exitsAfterReal := len(lg.exitedEvs)
+			s.PlaceViews(nil)
+			if len(lg.exitedEvs) != exitsAfterReal {
+				t.Fatalf("PlaceViews(nil) after real MouseExited unexpectedly emitted synthetic exit")
+			}
+
+			// 9. Re-entrancy guard: mouseExited: callback re-entering sendEvent: and PlaceViews
+			// must not recurse or emit duplicate mouseExited:.
+			place(coverRect)
+			send(w.win, "sendEvent:", uintptr(makeMouseEvent(w.win, nsEventTypeMouseMoved, ptUncovered, 0, 0)))
+			if !v.pointerIn {
+				t.Fatal("expected v.pointerIn=true before re-entrancy check")
+			}
+			reentered := false
+			exitsBeforeReenter := len(lg.exitedEvs)
+			lg.onExit = func() {
+				if reentered {
+					return
+				}
+				reentered = true
+				send(w.win, "sendEvent:", uintptr(moveCov1))
+				place([]driver.RectF{{X: 120, Y: 80, W: 90, H: 60}})
+			}
+			send(w.win, "sendEvent:", uintptr(moveCov1))
+			lg.onExit = nil
+			if !reentered {
+				t.Fatal("re-entrancy test callback did not execute")
+			}
+			if v.pointerIn || w.inSyntheticExit || v.sendingSyntheticExit {
+				t.Fatalf("post-reentrancy flags dirty: pointerIn=%v inSyntheticExit=%v sendingSyntheticExit=%v",
+					v.pointerIn, w.inSyntheticExit, v.sendingSyntheticExit)
+			}
+			if len(lg.exitedEvs) != exitsBeforeReenter+1 {
+				t.Fatalf("re-entrant mouseExited: emitted %d exits, want 1", len(lg.exitedEvs)-exitsBeforeReenter)
+			}
+
+			// 10. Real NSEvent created via c0 msgEnterExitEvent (trackingArea == nil) is handled safely.
+			realSynEv := msgEnterExitEvent(
+				class("NSEvent"),
+				sel("enterExitEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:trackingNumber:userData:"),
+				nsEventTypeMouseEntered, ptCovered1, 0, 1.0, sendInt(w.win, "windowNumber"), 0, 0, 0, 0,
+			)
+			if realSynEv == 0 {
+				t.Fatal("c0 msgEnterExitEvent returned nil NSEvent")
+			}
+			if w.handleEmbedWindowEvent(realSynEv) {
+				t.Fatal("enterExitEvent without trackingArea should not be suppressed")
+			}
+
+			// 11. Overlapping embedded views: moving from bottom view onto top view emits 1 exit
+			// to bottom view and marks top view pointerIn=true.
+			hvTop, lgTop, freeTop := newTestHoverView(NSRect{Size: NSSize{120, 100}})
+			defer freeTop()
+			evTop, err := s.EmbedView(uintptr(hvTop))
+			if err != nil {
+				t.Fatalf("EmbedView top: %v", err)
+			}
+			vTop := evTop.(*window)
+			s.PlaceViews([]driver.ViewPlacement{
+				{View: v, Frame: driver.RectF{X: 20, Y: 20, W: 240, H: 200}, Clip: driver.RectF{X: 20, Y: 20, W: 240, H: 200}, Opacity: 1},
+				{View: vTop, Frame: driver.RectF{X: 120, Y: 80, W: 120, H: 100}, Clip: driver.RectF{X: 120, Y: 80, W: 120, H: 100}, Opacity: 1},
+			})
+			exitsBeforeOverlap := len(lg.exitedEvs)
+			send(w.win, "sendEvent:", uintptr(makeMouseEvent(w.win, nsEventTypeMouseMoved, ptUncovered, 0, 0)))
+			if !v.pointerIn || vTop.pointerIn {
+				t.Fatalf("overlap hover bottom: v.pointerIn=%v vTop.pointerIn=%v, want true/false", v.pointerIn, vTop.pointerIn)
+			}
+			send(w.win, "sendEvent:", uintptr(makeMouseEvent(w.win, nsEventTypeMouseMoved, ptCovered1, 0, 0)))
+			if v.pointerIn || !vTop.pointerIn {
+				t.Fatalf("overlap hover top: v.pointerIn=%v vTop.pointerIn=%v, want false/true", v.pointerIn, vTop.pointerIn)
+			}
+			if len(lg.exitedEvs) != exitsBeforeOverlap+1 || len(lgTop.exitedEvs) != 0 {
+				t.Fatalf("overlap exit counts: bottom=%d (want %d) top=%d (want 0)",
+					len(lg.exitedEvs), exitsBeforeOverlap+1, len(lgTop.exitedEvs))
+			}
+
+			// 12. Close clears pointerIn without emitting a spurious synthetic exit.
+			exitsBeforeClose := len(lgTop.exitedEvs)
+			vTop.Close()
+			if vTop.pointerIn || len(lgTop.exitedEvs) != exitsBeforeClose {
+				t.Fatalf("after Close: pointerIn=%v exits=%d (want %d)", vTop.pointerIn, len(lgTop.exitedEvs), exitsBeforeClose)
+			}
+
+			// 13. Steady-state MouseMoved (both uncovered and covered after initial transition)
+			// must allocate 0 bytes in Go.
+			place(coverRect)
+			h.onEvent = nil
+			origHandler := w.h
+			w.h = &noopSurfaceWindowHandler{}
+			defer func() { w.h = origHandler }()
+
+			// Warm both paths before measuring allocations.
+			w.handleEmbedWindowEvent(moveUncov)
+			w.handleEmbedWindowEvent(moveCov1)
+			w.handleEmbedWindowEvent(moveCov2)
+
+			allocsCovered := testing.AllocsPerRun(100, func() {
+				w.handleEmbedWindowEvent(moveCov2)
+			})
+			w.handleEmbedWindowEvent(moveUncov)
+			allocsUncovered := testing.AllocsPerRun(100, func() {
+				w.handleEmbedWindowEvent(moveUncov)
+			})
+			// Go's -race runtime intentionally drops 25% of sync.Pool puts inside c0/rt.
+			if !isRaceBuild() {
+				if allocsCovered != 0 {
+					t.Fatalf("steady-state covered handleEmbedWindowEvent allocs = %v, want 0", allocsCovered)
+				}
+				if allocsUncovered != 0 {
+					t.Fatalf("steady-state uncovered handleEmbedWindowEvent allocs = %v, want 0", allocsUncovered)
+				}
+			}
+		})
+	})
+}
+
+func isRaceBuild() bool {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range bi.Settings {
+			if s.Key == "-race" && s.Value == "true" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type noopSurfaceWindowHandler struct {
+	embedTestWindowHandler
+}
+
+func (noopSurfaceWindowHandler) SurfaceEvent(driver.SurfaceEvent) driver.EventOutcome {
+	return driver.OutcomeHandled
+}
+
+func TestLiveEmbedPanelAndFlyoutHoverIsolation(t *testing.T) {
+	cases := []struct {
+		name string
+		opts *driver.WindowOptions
+	}{
+		{
+			name: "EtchPanel",
+			opts: &driver.WindowOptions{
+				Title:          "PanelHover",
+				Width:          300,
+				Height:         200,
+				UseContentSize: true,
+				Panel:          true,
+				Surface:        true,
+			},
+		},
+		{
+			name: "EtchFlyout",
+			opts: &driver.WindowOptions{
+				Title:          "FlyoutHover",
+				Width:          300,
+				Height:         200,
+				UseContentSize: true,
+				Flyout:         &driver.Flyout{Focusable: true},
+				Surface:        true,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, w, s, h := newLiveEmbedWindow(t, tc.opts)
+			runOnMain(t, func(t mainT) {
+				withPool(func() {
+					hv, lg, freeHV := newTestHoverView(NSRect{Size: NSSize{200, 140}})
+					defer freeHV()
+					ev, err := s.EmbedView(uintptr(hv))
+					if err != nil {
+						t.Fatalf("EmbedView: %v", err)
+					}
+					v := ev.(*window)
+					s.PlaceViews([]driver.ViewPlacement{{
+						View:    v,
+						Frame:   driver.RectF{X: 20, Y: 20, W: 200, H: 140},
+						Clip:    driver.RectF{X: 20, Y: 20, W: 200, H: 140},
+						Opacity: 1,
+						Covers:  []driver.RectF{{X: 100, Y: 50, W: 80, H: 60}},
+					}})
+					msgSetFloat(w.win, sel("setAlphaValue:"), 0)
+					msgSetPoint(w.win, sel("setFrameOrigin:"), NSPoint{X: -10000, Y: -10000})
+					send(w.win, "orderBack:", 0)
+					send(w.win, "setAcceptsMouseMovedEvents:", 1)
+					v.Focus()
+
+					ptUncov := surfacePointToWindow(s, 50, 80)
+					ptCov := surfacePointToWindow(s, 130, 80)
+					send(w.win, "sendEvent:", uintptr(makeMouseEvent(w.win, nsEventTypeMouseMoved, ptUncov, 0, 0)))
+					if !v.pointerIn || len(lg.movedLocs) == 0 {
+						t.Fatalf("%s: uncovered mouseMoved failed: pointerIn=%v moved=%d", tc.name, v.pointerIn, len(lg.movedLocs))
+					}
+					h.events = nil
+					movedBefore := len(lg.movedLocs)
+					send(w.win, "sendEvent:", uintptr(makeMouseEvent(w.win, nsEventTypeMouseMoved, ptCov, 0, 0)))
+					if v.pointerIn || len(lg.exitedEvs) != 1 || len(lg.movedLocs) != movedBefore {
+						t.Fatalf("%s: covered move: pointerIn=%v exits=%d moved=%d (want %d)",
+							tc.name, v.pointerIn, len(lg.exitedEvs), len(lg.movedLocs), movedBefore)
+					}
+					gotMove := false
+					for _, e := range h.events {
+						if e.Kind == driver.PointerMove {
+							gotMove = true
+						}
+					}
+					if !gotMove {
+						t.Fatalf("%s: Etch did not receive PointerMove over Cover", tc.name)
+					}
+				})
+			})
+		})
+	}
 }
