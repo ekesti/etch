@@ -40,6 +40,7 @@ func (st *SceneStore) canPatchInPlace(seg *storeSeg, p *segPayload) bool {
 		len(p.AccessNodes) != int(seg.accessCount) ||
 		!slices.Equal(p.Anchors, seg.Anchors) ||
 		len(p.Viewports) != int(seg.vpCount) ||
+		len(p.NativeViews) > 0 || seg.nativeViewCount > 0 ||
 		seg.HasLayerOp || p.HasLayerOp {
 		return false
 	}

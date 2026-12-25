@@ -246,15 +246,15 @@ type Flyout interface {
 
 // FlyoutSpec configures a child OS flyout window opened via Surface.OpenFlyout.
 type FlyoutSpec struct {
-	Parent                    Flyout
-	Anchor                    [4]float64
-	Side, Align               uint8
-	Gap                       int
-	Material, FadeIn          bool
-	Radius                    float64
+	Parent                     Flyout
+	Anchor                     [4]float64
+	Side, Align                uint8
+	Gap                        int
+	Material, FadeIn           bool
+	Radius                     float64
 	Focusable, Popover, Shadow bool
-	MinWidth, MinHeight       int
-	MaxWidth, MaxHeight       int
+	MinWidth, MinHeight        int
+	MaxWidth, MaxHeight        int
 }
 
 // OpenFlyout opens a child OS flyout attached to this surface's window (or spec.Parent),
@@ -437,6 +437,7 @@ func (s *Surface) AttachContent(conn *content.Conn) {
 	conn.Detach = func() {
 		s.stopResidencyTimer()
 		s.stopSparseWakeTimer()
+		s.resetNativeViewState()
 		s.DetachDev()
 		if onDetach != nil {
 			onDetach()

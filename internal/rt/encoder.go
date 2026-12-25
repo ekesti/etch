@@ -983,7 +983,91 @@ func (e *Encoder) AddLayerGeo(opIdx uint32, xfIdx uint16, local geom.RectF) {
 	if !e.active() || xfIdx == 0 || local.W <= 0 || local.H <= 0 {
 		return
 	}
-	e.seg.LayerGeos = append(e.seg.LayerGeos, LayerGeo{OpIdx: opIdx, XFIdx: xfIdx, Local: local})
+	e.seg.LayerGeos = append(e.seg.LayerGeos, LayerGeo{OpIdx: opIdx, XFIdx: xfIdx, ClipIdx: scene.ClipNone, Local: local})
+}
+
+// AddClippedLayerGeo records layout-local bounds, active transform slot, and
+// active clip chain for a pushed LayerOp (such as Canvas.PunchHole) so L1
+// scroll and transform ticks reproject and clip the layer bounds cleanly.
+func (e *Encoder) AddClippedLayerGeo(opIdx uint32, xfIdx uint16, clipIdx int32, local geom.RectF) {
+	if !e.active() || local.W <= 0 || local.H <= 0 {
+		return
+	}
+	if xfIdx == 0 && clipIdx < 0 {
+		return
+	}
+	e.seg.LayerGeos = append(e.seg.LayerGeos, LayerGeo{OpIdx: opIdx, XFIdx: xfIdx, ClipIdx: clipIdx, Local: local})
+}
+
+// ProjectClipChain projects and intersects clipIdx and its ancestor clip chain
+// into surface DIPs using the encoder's active transform and clip tables.
+func (e *Encoder) ProjectClipChain(clipIdx int32) (geom.RectF, bool) {
+	if !e.active() || clipIdx < 0 {
+		return geom.RectF{}, false
+	}
+	var out geom.RectF
+	has := false
+	for ci, steps := clipIdx, 0; ci >= 0 && steps < 64; steps++ {
+		cn, ok := e.ClipAt(ci)
+		if !ok {
+			break
+		}
+		pr := geom.RectF{X: float64(cn.Rect[0]), Y: float64(cn.Rect[1]), W: float64(cn.Rect[2]), H: float64(cn.Rect[3])}
+		if cn.XFIdx != 0 {
+			if xf, okXF := e.TransformAt(uint16(cn.XFIdx)); okXF {
+				if proj, okP := scene.ProjectRectH(xf, pr); okP {
+					pr = proj
+				}
+			}
+		}
+		if !has {
+			out, has = pr, true
+		} else {
+			x0, y0 := max(out.X, pr.X), max(out.Y, pr.Y)
+			x1, y1 := min(out.X+out.W, pr.X+pr.W), min(out.Y+out.H, pr.Y+pr.H)
+			out = geom.RectF{X: x0, Y: y0, W: max(x1-x0, 0), H: max(y1-y0, 0)}
+		}
+		if cn.ParentIdx == ci {
+			break
+		}
+		ci = cn.ParentIdx
+	}
+	return out, has
+}
+
+// AddNativeView records an under-surface embedded native view in the active segment.
+func (e *Encoder) AddNativeView(desc NativeViewDesc) {
+	if !e.active() || desc.View == nil {
+		return
+	}
+	desc.XFIdx = e.curTransform
+	desc.ClipIdx = e.curClip
+	desc.HitEndIdx = len(e.seg.Hits)
+	desc.LayerOpCount = 0
+	for _, fr := range e.spanStack {
+		if fr.opKind != scene.LayerOpPush || fr.spanIdx < 0 {
+			continue
+		}
+		sp := e.spanPtr(uint32(fr.spanIdx))
+		if sp == nil || sp.LayerOpIdx < 0 || int(sp.LayerOpIdx) >= len(e.seg.LayerOps) {
+			continue
+		}
+		if int(desc.LayerOpCount) < len(desc.LayerOpIdx) {
+			desc.LayerOpIdx[desc.LayerOpCount] = sp.LayerOpIdx
+			desc.LayerOpCount++
+		} else {
+			desc.StaticOpacity *= e.seg.LayerOps[sp.LayerOpIdx].Opacity
+		}
+	}
+	e.seg.NativeViews = append(e.seg.NativeViews, desc)
+}
+
+// SegmentNativeViewCount returns the number of NativeViews encoded in the active segment.
+func (e *Encoder) SegmentNativeViewCount() int {
+	if !e.active() {
+		return 0
+	}
+	return len(e.seg.NativeViews)
 }
 
 func (e *Encoder) AddAccessNode(n input.AccessNode) {

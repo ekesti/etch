@@ -49,13 +49,13 @@ type ChannelBank struct {
 	xfStepGen           uint32
 	anyXFMutated        bool
 	scrollGestureActive bool
-	xfBindIdx        []int
-	xfAnimIdx        []int
-	xfHasInteractive []bool
-	xfAnimating      []bool
-	prevXFAnimating  []bool
-	previewMutated   []bool
-	lastAppliedXFs   []scene.TransformGPU
+	xfBindIdx           []int
+	xfAnimIdx           []int
+	xfHasInteractive    []bool
+	xfAnimating         []bool
+	prevXFAnimating     []bool
+	previewMutated      []bool
+	lastAppliedXFs      []scene.TransformGPU
 
 	interactiveBindByNode map[uint64]int
 	interactiveBindNext   []int
@@ -1749,12 +1749,70 @@ func (b *ChannelBank) expandEnclosingLayerBounds(work *scene.GPUScene, itemSlot 
 	return mutated, outDamage
 }
 
+func projectWorkClipChain(work *scene.GPUScene, clipIdx int32) (geom.RectF, bool) {
+	if clipIdx < 0 || int(clipIdx) >= len(work.Clips) {
+		return geom.RectF{}, false
+	}
+	var out geom.RectF
+	has := false
+	for ci, steps := clipIdx, 0; ci >= 0 && int(ci) < len(work.Clips) && steps < 64; steps++ {
+		cn := work.Clips[ci]
+		pr := geom.RectF{X: float64(cn.Rect[0]), Y: float64(cn.Rect[1]), W: float64(cn.Rect[2]), H: float64(cn.Rect[3])}
+		if cn.XFIdx != 0 && int(cn.XFIdx) < len(work.Transforms) {
+			if proj, okP := scene.ProjectRectH(work.Transforms[cn.XFIdx], pr); okP {
+				pr = proj
+			}
+		}
+		if !has {
+			out, has = pr, true
+		} else {
+			x0, y0 := max(out.X, pr.X), max(out.Y, pr.Y)
+			x1, y1 := min(out.X+out.W, pr.X+pr.W), min(out.Y+out.H, pr.Y+pr.H)
+			out = geom.RectF{X: x0, Y: y0, W: max(x1-x0, 0), H: max(y1-y0, 0)}
+		}
+		if cn.ParentIdx == ci {
+			break
+		}
+		ci = cn.ParentIdx
+	}
+	return out, has
+}
+
+func (b *ChannelBank) clipChainXFDirty(work *scene.GPUScene, clipIdx int32) bool {
+	for ci, steps := clipIdx, 0; ci >= 0 && int(ci) < len(work.Clips) && steps < 64; steps++ {
+		cn := work.Clips[ci]
+		if cn.XFIdx != 0 && b.isXFDirty(uint16(cn.XFIdx)) {
+			return true
+		}
+		if cn.ParentIdx == ci {
+			break
+		}
+		ci = cn.ParentIdx
+	}
+	return false
+}
+
 func (b *ChannelBank) reprojectLayerGeos(meta *SceneMeta, work *scene.GPUScene, grid *DirtyGrid, forceAll bool) (mutated int, damage geom.RectF) {
 	for _, lg := range meta.LayerGeos {
-		if (!forceAll && !b.isXFDirty(lg.XFIdx)) || lg.Local.W <= 0 || lg.Local.H <= 0 || int(lg.OpIdx) >= len(work.LayerOps) || int(lg.XFIdx) >= len(work.Transforms) {
+		if lg.Local.W <= 0 || lg.Local.H <= 0 || int(lg.OpIdx) >= len(work.LayerOps) || int(lg.XFIdx) >= len(work.Transforms) {
 			continue
 		}
-		if pr, ok := scene.ProjectRectH(work.Transforms[lg.XFIdx], lg.Local); ok {
+		if !forceAll && !b.isXFDirty(lg.XFIdx) && (lg.ClipIdx < 0 || !b.clipChainXFDirty(work, lg.ClipIdx)) {
+			continue
+		}
+		pr := lg.Local
+		ok := true
+		if lg.XFIdx != 0 {
+			pr, ok = scene.ProjectRectH(work.Transforms[lg.XFIdx], lg.Local)
+		}
+		if ok && lg.ClipIdx >= 0 {
+			if wc, okC := projectWorkClipChain(work, lg.ClipIdx); okC {
+				x0, y0 := max(pr.X, wc.X), max(pr.Y, wc.Y)
+				x1, y1 := min(pr.X+pr.W, wc.X+wc.W), min(pr.Y+pr.H, wc.Y+wc.H)
+				pr = geom.RectF{X: x0, Y: y0, W: max(x1-x0, 0), H: max(y1-y0, 0)}
+			}
+		}
+		if ok {
 			if op := &work.LayerOps[lg.OpIdx]; op != nil {
 				if anc := b.findAnimAncestorBaseLocked(lg.OpIdx); anc != nil && op.Kind == anc.kind && op.SpanIdx == anc.spanIdx {
 					anc.baseBounds = pr

@@ -14,16 +14,17 @@ import (
 
 // EnvOverride selectively overrides fields of the surface input.Env in tests.
 type EnvOverride struct {
-	Dark         *bool
-	RightToLeft  *bool
-	HighContrast *bool
-	ReduceMotion *bool
-	Active       *bool
-	Focused      *bool
-	Occluded     *bool
-	TitleBar     *ui.TitleBar
-	TextScale    *float64
-	Scale        *float64
+	Dark          *bool
+	RightToLeft   *bool
+	HighContrast  *bool
+	ReduceMotion  *bool
+	Active        *bool
+	Focused       *bool
+	Occluded      *bool
+	ShowsMaterial *bool
+	TitleBar      *ui.TitleBar
+	TextScale     *float64
+	Scale         *float64
 }
 
 type timedEvent struct {
@@ -428,6 +429,7 @@ func (tv *TestRoot) OverrideEnv(ov EnvOverride) {
 	applyEnvField(ov.Active, &h.override.Active, &env.Active, &mask, osinput.EnvActive)
 	applyEnvField(ov.Focused, &h.override.Focused, &env.Focused, &mask, osinput.EnvFocused)
 	applyEnvField(ov.Occluded, &h.override.Occluded, &env.Occluded, &mask, osinput.EnvOccluded)
+	applyEnvField(ov.ShowsMaterial, &h.override.ShowsMaterial, &env.ShowsMaterial, &mask, osinput.EnvVibrancy)
 	if ov.TitleBar != nil {
 		tb := *ov.TitleBar
 		h.override.TitleBar = &tb

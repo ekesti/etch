@@ -62,6 +62,11 @@ func (v *Root) freeSubtreeRec(id NodeID) {
 	if mask&sparseZOrderParent != 0 {
 		delete(v.zOrderParents, id)
 	}
+	if v.focused == v.liveHandle(id) {
+		if _, ev := v.nativeViewForNode(id); ev != nil {
+			ev.Blur()
+		}
+	}
 	v.cleanupNodeFocusReaders(id)
 	if containsNodeID(v.hoverChain, id) || containsNodeID(v.inputAuxState.layoutHoverChain, id) {
 		v.removeFromHoverChains(id, true)
@@ -196,6 +201,9 @@ func (v *Root) clearSparseBits(id NodeID, mask uint32) {
 	if mask&sparseMaterial != 0 {
 		delSparse(v.materials, id)
 	}
+	if mask&sparseNativeView != 0 {
+		delSparse(v.nativeViews, id)
+	}
 }
 
 func (v *Root) resetSparseForReuse(id NodeID, prevSparse uint32) {
@@ -235,6 +243,9 @@ func (v *Root) resetSparseForReuse(id NodeID, prevSparse uint32) {
 			g.cols, g.rows, g.autoCol, g.autoRow = g.cols[:0], g.rows[:0], Track{}, Track{}
 			v.grids[id] = g
 		}
+	}
+	if prevSparse&sparseNativeView != 0 {
+		delSparse(v.nativeViews, id)
 	}
 	v.hdr(id).SparseMask &= sparseZOrderParent
 }

@@ -58,87 +58,95 @@ type pendingFrameStep struct {
 // Surface is the L1 compositor owning ChannelBank, HitIndex, Router, DirtyGrid,
 // Pacer, Residency, RDGCompiler, SceneStore, and L0 gpu.Renderer.
 type Surface struct {
-	bank                                                             *ChannelBank
-	hitIdx                                                           *hit.Index
-	router                                                           *hit.Router
-	dirty                                                            DirtyGrid
-	pacerMu, residencyMu, rendererMu, resMu, sparseWakeMu            sync.Mutex // pacerMu: wake() may hit pacer directly when Conn.Post is nil
-	pacer                                                            pacing.Pacer
-	clockZero, residencyAnchorWall                                   time.Time
+	bank                                                                 *ChannelBank
+	hitIdx                                                               *hit.Index
+	router                                                               *hit.Router
+	dirty                                                                DirtyGrid
+	pacerMu, residencyMu, rendererMu, resMu, sparseWakeMu                sync.Mutex // pacerMu: wake() may hit pacer directly when Conn.Post is nil
+	pacer                                                                pacing.Pacer
+	clockZero, residencyAnchorWall                                       time.Time
 	lastPacerNow, scrollSnapUntil, residencyDeadline, residencyAnchorNow time.Duration
-	lastStepNow                                                      time.Duration
-	residency                                                        pacing.Residency
-	appliedResidency                                                 gpu.ResidencyTier
-	renderer, residencyRenderer                                      gpu.Renderer
-	ownedRenderer                                                    bool
-	residencyTimer, sparseWakeTimer                                  *time.Timer
-	residencyHostTimer                                               driver.IdleTimerHost
-	residencyGen, sparseWakeGen                                      uint64
-	rdg                                                              gpu.RDGCompiler
-	plan                                                             gpu.RDGPlan
-	access                                                           *AccessSync
-	connPtr                                                          atomic.Pointer[content.Conn]
-	store                                                            SceneStore
-	txnBuf                                                           SceneTxn
-	sceneMeta                                                        SceneMeta
-	curMeta                                                          *SceneMeta
-	workScene                                                        scene.GPUScene
-	dirtyRects                                                       []geom.RectF
-	vpNeeds, vpPending                                               []ViewportNeed
-	compScratch                                                      []scene.CompositorLayer
-	ovScratch                                                        []scene.DriverOverlayLayer
-	lastOvSynced                                                     []scene.DriverOverlayLayer
-	lastOvAnims                                                      []scene.OverlayAnim
-	lastPtrX, lastPtrY                                               float64
-	events                                                           []Event
-	eventSink                                                        func(Event)
-	viewportNeedSink                                                 func(ViewportNeed)
-	settledChans                                                     []ChannelID
-	hoverChainTmp                                                    []uint64
-	focusedNode                                                      uint64
-	focusedGen                                                       uint32
-	focusVisible                                                     bool
-	blurSavedFocusNode                                               uint64
-	blurSavedFocusGen                                                uint32
-	blurSavedFocusVisible                                            bool
-	hasBlurSavedFocus                                                bool
-	wakeFn                                                           atomic.Pointer[func()]
-	wakeDrawableFn, readyWakeFn, postWakeFn, postFrameNowFn          func()
-	onDetachHook, onAttachHook, onChangedHook                        func()
-	defFn                                                            func(text string, x, y float64, family string, size float64, weight int, italic bool) bool
-	onEnvHook                                                        func(input.Env, input.EnvMask)
-	onEventHook                                                      func(input.SurfaceEvent) input.EventOutcome
-	onFitHook                                                        func() bool
-	wakePosted, wakeDiscrete, frameNowPosted                         atomic.Bool
-	inReadyCall, syncReadyWake                                       atomic.Bool
-	wakeSeq, renderedWakeSeq, resourceEpoch                          atomic.Uint64
-	residencyFiredGen                                                atomic.Uint64
-	inStepFrame, residencyPosted, internalDragActive                 atomic.Bool
-	accessActive, hasConn, motionActive, resourceDirty               atomic.Bool
-	width, height, scale                                             float32
-	env                                                              input.Env
-	res                                                              gpu.Resources
-	lastCacheResEpochs                                               cacheResourceEpochs
-	cursor                                                           input.Cursor
-	textInput                                                        input.TextInputState
-	motionScale                                                      float64
-	motionStepPending, lastAccessFlush                               time.Duration
-	hasClockZero, residencyArmed, residencyDestroyed, hasLastStepNow bool
-	dirtyAccum, hasCommitted, hadCompSync, hadOvSync                 bool
-	lastPtrValid, nextFrameFollowUp, lastMotionHint                  bool
-	reducedMotion, motionPaused, accessBoundsDirty                   bool
-	dirtyRender, forceRender, firstPresented                         bool
-	hasAccessFlushed, pendingAccessFlush                             bool
-	lastBg                                                           driver.Color
-	hasLastBg                                                        bool
-	lastBufferAge, bufferAgeHits                                     uint32
-	FramesRendered, IdleSkips, DeviceLostCount                       uint64
-	LastStats                                                        gpu.FrameStats
-	dev                                                              *surfaceDevState
-	anchorIdx                                                        map[uint64]int
-	dropTargetByNode                                                 map[uint64]DropTargetDesc
-	dropTargetHitsBuf                                                []hit.Region
-	pendingStep                                                      pendingFrameStep
+	lastStepNow                                                          time.Duration
+	residency                                                            pacing.Residency
+	appliedResidency                                                     gpu.ResidencyTier
+	renderer, residencyRenderer                                          gpu.Renderer
+	ownedRenderer                                                        bool
+	residencyTimer, sparseWakeTimer                                      *time.Timer
+	residencyHostTimer                                                   driver.IdleTimerHost
+	residencyGen, sparseWakeGen                                          uint64
+	rdg                                                                  gpu.RDGCompiler
+	plan                                                                 gpu.RDGPlan
+	access                                                               *AccessSync
+	connPtr                                                              atomic.Pointer[content.Conn]
+	store                                                                SceneStore
+	txnBuf                                                               SceneTxn
+	sceneMeta                                                            SceneMeta
+	curMeta                                                              *SceneMeta
+	workScene                                                            scene.GPUScene
+	dirtyRects                                                           []geom.RectF
+	vpNeeds, vpPending                                                   []ViewportNeed
+	compScratch                                                          []scene.CompositorLayer
+	ovScratch                                                            []scene.DriverOverlayLayer
+	lastOvSynced                                                         []scene.DriverOverlayLayer
+	lastOvAnims                                                          []scene.OverlayAnim
+	lastPtrX, lastPtrY                                                   float64
+	events                                                               []Event
+	eventSink                                                            func(Event)
+	viewportNeedSink                                                     func(ViewportNeed)
+	settledChans                                                         []ChannelID
+	hoverChainTmp                                                        []uint64
+	focusedNode                                                          uint64
+	focusedGen                                                           uint32
+	focusVisible                                                         bool
+	blurSavedFocusNode                                                   uint64
+	blurSavedFocusGen                                                    uint32
+	blurSavedFocusVisible                                                bool
+	hasBlurSavedFocus                                                    bool
+	wakeFn                                                               atomic.Pointer[func()]
+	wakeDrawableFn, readyWakeFn, postWakeFn, postFrameNowFn              func()
+	onDetachHook, onAttachHook, onChangedHook                            func()
+	defFn                                                                func(text string, x, y float64, family string, size float64, weight int, italic bool) bool
+	onEnvHook                                                            func(input.Env, input.EnvMask)
+	onEventHook                                                          func(input.SurfaceEvent) input.EventOutcome
+	onFitHook                                                            func() bool
+	wakePosted, wakeDiscrete, frameNowPosted                             atomic.Bool
+	inReadyCall, syncReadyWake                                           atomic.Bool
+	wakeSeq, renderedWakeSeq, resourceEpoch                              atomic.Uint64
+	residencyFiredGen                                                    atomic.Uint64
+	inStepFrame, residencyPosted, internalDragActive                     atomic.Bool
+	accessActive, hasConn, motionActive, resourceDirty                   atomic.Bool
+	width, height, scale                                                 float32
+	env                                                                  input.Env
+	res                                                                  gpu.Resources
+	lastCacheResEpochs                                                   cacheResourceEpochs
+	cursor                                                               input.Cursor
+	textInput                                                            input.TextInputState
+	motionScale                                                          float64
+	motionStepPending, lastAccessFlush                                   time.Duration
+	hasClockZero, residencyArmed, residencyDestroyed, hasLastStepNow     bool
+	dirtyAccum, hasCommitted, hadCompSync, hadOvSync                     bool
+	lastPtrValid, nextFrameFollowUp, lastMotionHint                      bool
+	reducedMotion, motionPaused, accessBoundsDirty                       bool
+	dirtyRender, forceRender, firstPresented                             bool
+	hasAccessFlushed, pendingAccessFlush                                 bool
+	lastBg                                                               driver.Color
+	hasLastBg                                                            bool
+	lastOpaque, hasLastOpaque                                            bool
+	placedInit, hadPlacedViews                                           bool
+	placedScratch, lastPlaced                                            []driver.ViewPlacement
+	placedCoversScratch, lastPlacedCovers                                []driver.RectF
+	placedCoverSpans                                                     [][2]int
+	placedInertFlags                                                     []bool
+	nvTestHost                                                           *nativeViewTestHost
+	nvTestScratch                                                        []NativeViewPlacement
+	lastBufferAge, bufferAgeHits                                         uint32
+	FramesRendered, IdleSkips, DeviceLostCount                           uint64
+	LastStats                                                            gpu.FrameStats
+	dev                                                                  *surfaceDevState
+	anchorIdx                                                            map[uint64]int
+	dropTargetByNode                                                     map[uint64]DropTargetDesc
+	dropTargetHitsBuf                                                    []hit.Region
+	pendingStep                                                          pendingFrameStep
 }
 
 func physPixels(v, scale float32) int {
@@ -618,6 +626,7 @@ func (s *Surface) Destroy() {
 		cancelHost.CancelIdleTimer()
 	}
 	s.stopSparseWakeTimer()
+	s.resetNativeViewState()
 	s.DetachDev()
 	if oldOwned != nil {
 		oldOwned.Destroy()
@@ -1021,6 +1030,34 @@ func (s *Surface) HandleEvent(ev input.SurfaceEvent, now time.Duration) input.Ev
 			s.recordProbeInput(ev, evStart, out, 0, false, false, false, true)
 		}
 		return out
+	case input.SurfaceRenew:
+		s.handleSurfaceRenew()
+		if wantInput {
+			s.recordProbeInput(ev, evStart, input.OutcomeHandled, 0, false, false, false, false)
+		}
+		return input.OutcomeHandled
+	case input.ViewPress:
+		if ev.X == ev.X && ev.Y == ev.Y {
+			s.lastPtrX, s.lastPtrY, s.lastPtrValid = ev.X, ev.Y, true
+		}
+		res := s.router.HandleViewPress(ev.X, ev.Y, s.hitIdx, s.workScene.Transforms, s.workScene.Clips, s.DIPViewport())
+		if s.curMeta != nil && (res.HoverChanged || res.PressChanged) {
+			if s.syncInteractiveState() {
+				s.dirtyRender = true
+				s.wake()
+			}
+		}
+		s.pushEvent(Event{Kind: EventKindInput, Input: ev, RouterRes: res})
+		if wantInput {
+			s.recordProbeInput(ev, evStart, input.OutcomeHandled, res.Hit.NodeID, res.HoverChanged, res.PressChanged, false, true)
+		}
+		return input.OutcomeHandled
+	case input.ViewKey, input.ViewTabOut:
+		s.pushEvent(Event{Kind: EventKindInput, Input: ev})
+		if wantInput {
+			s.recordProbeInput(ev, evStart, input.OutcomeHandled, 0, false, false, false, true)
+		}
+		return input.OutcomeHandled
 	case input.KeyReleased, input.ModifiersChanged, input.RawKeyPressed, input.RawKeyReleased,
 		input.TextInput, input.TextComposition, input.AccessAction, input.SurfaceCommand, input.SurfaceCommandEnabled,
 		input.PointerZoom, input.TouchDown, input.TouchMove, input.TouchUp, input.TouchCancel:
@@ -1148,6 +1185,7 @@ func (s *Surface) noteScrollFrame(now time.Duration, phase input.ScrollPhase) {
 func (s *Surface) noteScrollFrameWithMomentum(now time.Duration, phase input.ScrollPhase, momentum bool) {
 	s.noteScrollFrameEvent(now, phase, momentum, false, false, false)
 }
+
 const (
 	// scrollSnapMomentumGrace keeps ChanScroll pixel snapping deferred across slow
 	// macOS trackpad momentum tail gaps (which often reach 90-180ms before
@@ -1534,6 +1572,8 @@ func (s *Surface) RenderFrame(now time.Duration) (rendered bool, err error) {
 			s.stopSparseWakeTimer()
 		}
 	}
+	s.resolveNativeViews()
+	s.syncSurfaceOpaqueBeforeRender()
 	s.rendererMu.Lock()
 	hasRenderer := s.renderer != nil
 	s.rendererMu.Unlock()
@@ -1802,6 +1842,8 @@ func (s *Surface) syncPlatformAndViewports(now time.Duration, scrollOrMotion boo
 			s.pushViewportNeed(n)
 		}
 	}
+	s.syncPlacedViews()
+	s.syncSurfaceOpaqueAfterPlace()
 	c := s.connPtr.Load()
 	if c == nil {
 		return

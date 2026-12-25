@@ -49,146 +49,147 @@ type Root struct {
 	visuals pagedTable[visualFacet]
 	caches  pagedTable[measureCacheSlot]
 	// Table 5: 256-slot paged free-list pools for text/interact + sparse feature maps.
-	textPool                                                                                                                       pagedTable[textNodeState]
-	textFree                                                                                                                       []uint32
-	interactPool                                                                                                                   pagedTable[interactNodeState]
-	interactFree                                                                                                                   []uint32
-	borders                                                                                                                        map[NodeID]Border
-	shadows                                                                                                                        map[NodeID][]Shadow
-	brushes                                                                                                                        map[NodeID]Brush
-	transforms                                                                                                                     map[NodeID]*transformNodeState
-	colorBinds                                                                                                                     map[NodeID]colorBindNode
-	hoverChannels                                                                                                                  map[NodeID]hoverChannelBind
-	filters                                                                                                                        map[NodeID]filterNodeState
-	grids                                                                                                                          map[NodeID]gridTracksState
-	customs                                                                                                                        map[NodeID]CustomLayout
-	draws                                                                                                                          map[NodeID]*drawNodeState
-	drawCanvas                                                                                                                     *Canvas
-	images                                                                                                                         map[NodeID]*imageNodeState
-	svgs                                                                                                                           map[NodeID]*svgNodeState
-	scrolls                                                                                                                        map[NodeID]*scrollNodeState
-	stickies                                                                                                                       map[NodeID]StickyOpts
-	stickyAncestors                                                                                                                map[NodeID]struct{}
-	floatParents                                                                                                                   map[NodeID]struct{}
-	cullExemptAncestors                                                                                                            map[NodeID]struct{}
-	accessEmittedGen                                                                                                               map[NodeID]uint32
-	accesses                                                                                                                       map[NodeID]Access
-	accessProviders                                                                                                                map[NodeID]AccessProvider
-	testIDs                                                                                                                        map[NodeID]string
-	accessRels                                                                                                                     map[NodeID]accessRelNode
-	portals                                                                                                                        map[NodeID]PortalOpts
-	anchors                                                                                                                        map[NodeID]anchorNodeState
-	textInputs                                                                                                                     map[NodeID]TextInputOpts
-	dragSources                                                                                                                    map[NodeID]DragSource
-	dropTargets                                                                                                                    map[NodeID]DropTarget
-	onLayouts                                                                                                                      map[NodeID]func(geom.RectF, geom.RectF)
-	anims                                                                                                                          map[NodeID]animNodeSpec
-	materials                                                                                                                      map[NodeID]Material
-	rootNode                                                                                                                       NodeID
-	builtOnce, detached, needsBuild, needsLayout, needsEmit, hasNextFrame, hasPendingDraws, hasPosts, hasDeferredScroll            atomic.Bool
-	uiThreadGID                                                                                                                    atomic.Uint64
-	inScopeBuild, inRebuildFrame, nonScopeLayoutDirty, hasFocusTraps, viewportResized, focusVisible, windowFocused, clockSynced    bool
-	replayingExt, deferringExtReplay                                                                                               bool
-	extDeferDirtyDepth                                                                                                             int
+	textPool                                                                                                                           pagedTable[textNodeState]
+	textFree                                                                                                                           []uint32
+	interactPool                                                                                                                       pagedTable[interactNodeState]
+	interactFree                                                                                                                       []uint32
+	borders                                                                                                                            map[NodeID]Border
+	shadows                                                                                                                            map[NodeID][]Shadow
+	brushes                                                                                                                            map[NodeID]Brush
+	transforms                                                                                                                         map[NodeID]*transformNodeState
+	colorBinds                                                                                                                         map[NodeID]colorBindNode
+	hoverChannels                                                                                                                      map[NodeID]hoverChannelBind
+	filters                                                                                                                            map[NodeID]filterNodeState
+	grids                                                                                                                              map[NodeID]gridTracksState
+	customs                                                                                                                            map[NodeID]CustomLayout
+	draws                                                                                                                              map[NodeID]*drawNodeState
+	drawCanvas                                                                                                                         *Canvas
+	images                                                                                                                             map[NodeID]*imageNodeState
+	svgs                                                                                                                               map[NodeID]*svgNodeState
+	scrolls                                                                                                                            map[NodeID]*scrollNodeState
+	stickies                                                                                                                           map[NodeID]StickyOpts
+	stickyAncestors                                                                                                                    map[NodeID]struct{}
+	floatParents                                                                                                                       map[NodeID]struct{}
+	cullExemptAncestors                                                                                                                map[NodeID]struct{}
+	accessEmittedGen                                                                                                                   map[NodeID]uint32
+	accesses                                                                                                                           map[NodeID]Access
+	accessProviders                                                                                                                    map[NodeID]AccessProvider
+	testIDs                                                                                                                            map[NodeID]string
+	accessRels                                                                                                                         map[NodeID]accessRelNode
+	portals                                                                                                                            map[NodeID]PortalOpts
+	anchors                                                                                                                            map[NodeID]anchorNodeState
+	textInputs                                                                                                                         map[NodeID]TextInputOpts
+	dragSources                                                                                                                        map[NodeID]DragSource
+	dropTargets                                                                                                                        map[NodeID]DropTarget
+	onLayouts                                                                                                                          map[NodeID]func(geom.RectF, geom.RectF)
+	anims                                                                                                                              map[NodeID]animNodeSpec
+	materials                                                                                                                          map[NodeID]Material
+	nativeViews                                                                                                                        map[NodeID]*nativeViewNodeState
+	rootNode                                                                                                                           NodeID
+	builtOnce, detached, needsBuild, needsLayout, needsEmit, hasNextFrame, hasPendingDraws, hasPosts, hasDeferredScroll                atomic.Bool
+	uiThreadGID                                                                                                                        atomic.Uint64
+	inScopeBuild, inRebuildFrame, nonScopeLayoutDirty, hasFocusTraps, viewportResized, focusVisible, windowFocused, clockSynced        bool
+	replayingExt, deferringExtReplay                                                                                                   bool
+	extDeferDirtyDepth                                                                                                                 int
 	hoverChainDirty, hasPointerPos, suppressNextTextInput, hasSuppressTextInputAt, imeActive, hitOrderDirty, lastShortcutCaptureActive bool
 	suppressNextTextInputAt                                                                                                            time.Duration
-	hasLastTextInput, inFrameClock, nextFrameRoot, hasEmittedOnce, lastEmitAccess, lastEmitOpaque, pendingFullDamage               bool
-	orderEmitDirty, nonLeafEmitDirty, deferClipActive, hasLastFit, hadInputSinceBuild, curBuildHadInputOrResize                    bool
-	portalStackDirty, portalStackSynced, hasSyncedUIFont                                                                           bool
-	scopes                                                                                                                         []scopeSlot
-	freeScopes, asyncDirtyScopes, dirtyScopes, rebuiltScopes, scopeRunBuf, viewportScopes, scaleScopes, envScopes, nextFrameScopes []scopeID
-	asyncDirtySet                                                                                                                  map[scopeID]struct{}
-	freeNodes, onLayoutNodes, customChildScratch, onLayoutScratch, hoverChain                                                      []NodeID
-	pressedChain                                                                                                                   []liveNode
-	shortcutCaptureNodes, focusTrapNodes, layoutHoverNodes, dropTargetNodes, dirtySegNodes                                         []NodeID
-	liveNodes, liveScopes, layoutScratchHint, shortcutCapCount, layoutHoverCount, pointerZoomCount, eventDepth, activeTaskCount    int
-	portalStackLastMapLen                                                                                                          int
-	dirtyMu, timersMu, nextFrameMu, drivenMu, taskMu, postMu, shaderAssetsMu                                                       sync.Mutex
-	shaderAssets                                                                                                                   map[shaderAssetKey]igpu.MaterialHandle
-	nowNS, activeTasks, lastFrameNS                                                                                                atomic.Int64
-	buildDepth                                                                                                                     atomic.Int32
-	seenKeyPool                                                                                                                    []map[NodeKey]NodeID
-	layoutChildScratch                                                                                                             []layoutChildItem
-	layoutLineScratch                                                                                                              []wrapLineItem
-	gridTrackScratch                                                                                                               []gridTrackState
-	gridItemScratch                                                                                                                []gridItemState
-	gridOccScratch                                                                                                                 []uint64
-	glyphInputScratch                                                                                                              []scene.GlyphPosInput
-	lastResizeVP, lastEmitVP                                                                                                       geom.RectF
-	lastResizeScale, lastTextScale, lastPointerX, lastPointerY, downPointerX, downPointerY, lastEmitScale                          float32
-	deferWinTop, deferWinBot, deferWinLeft, deferWinRight                                                                          float32
-	baseTime                                                                                                                       time.Time
-	hostClockOffset                                                                                                                time.Duration
-	frameSeq, snapGen, onLayoutGen, dragSeq, timerGen, wakeResetSeq, taskNextID, lastSentCurveVer, lastAtlasRepackEpoch            uint64
-	portalStackSyncSeq, portalStackSyncs                                                                                           uint64
-	lastSentCurveCompact                                                                                                           uint64
-	lastSentCurveLens                                                                                                              [4]int
-	childScopeCounter                                                                                                              uint64
-	layoutGen, portalSeq, svgEmitCount                                                                                             uint32
-	intrCacheGen                                                                                                                   uint32
-	intrCache                                                                                                                      map[intrCacheKey][2]float32
-	focused, imeNode, osDropTarget                                                                                                 liveNode
-	deferScrollNode                                                                                                                NodeID
-	focus                                                                                                                          focusOrderIndex
-	focusReaders                                                                                                                   map[NodeID][]scopeID
-	focusWithinReaders                                                                                                             map[NodeID][]scopeID
-	globalFocusReaders                                                                                                             []scopeID
-	trapStack                                                                                                                      []focusTrapEntry
-	portalStack                                                                                                                    []portalEntry
-	pendingFocus                                                                                                                   pendingFocusReq
-	pendingScrolls                                                                                                                 []pendingScrollIntoReq
-	imeComp                                                                                                                        input.InputComposition
-	lastTextInput                                                                                                                  input.TextInputState
-	outsidePress                                                                                                                   map[NodeID]func(*InputEvent)
-	shortcuts                                                                                                                      []*shortcutEntry
-	dragChX, dragChY                                                                                                               rt.ChannelID
-	zOrderParents                                                                                                                  map[NodeID]uint32
-	inputAuxState                                                                                                                  viewInputAux
-	dispatchL2Out                                                                                                                  input.EventOutcome
-	dispatchHasL2Out                                                                                                               bool
-	lastDropFormats                                                                                                                []transfer.Format
-	eventScratch                                                                                                                   []InputEvent
-	pendingDrag                                                                                                                    pendingDragReq
-	activeDrag                                                                                                                     activeDragSession
-	imeClient                                                                                                                      *viewTextInputClient
-	settleScopes                                                                                                                   map[rt.ChannelID]settleScopeEntry
-	settleCallbacks                                                                                                                map[rt.ChannelID][]*settleObserver
-	pendingSettles, pendingSettlesScratch                                                                                          []*settleObserver
-	pendingSettleArms                                                                                                              []rt.ChannelID
-	floatChanExprs                                                                                                                 []floatExpr
-	colorExprs                                                                                                                     []colorExprSlot
-	colorExprMap                                                                                                                   map[colorExprKey]uint32
-	colorExprFree                                                                                                                  []uint32
-	colorExprNextSweep                                                                                                             int
-	lastInteractive                                                                                                                map[NodeID]lastInteractiveEntry
-	timerHeap                                                                                                                      []*scheduledTimerSlot
-	osTimer                                                                                                                        *time.Timer
-	drivenChans                                                                                                                    []drivenChanEntry
-	pendingDraws, flushDrawsScratch                                                                                                []pendingDraw
-	taskCtx                                                                                                                        context.Context
-	taskCancel                                                                                                                     context.CancelFunc
-	taskActiveRecs                                                                                                                 map[uint64]*devTaskRecord
-	taskIdleCh                                                                                                                     chan struct{}
-	postQueue                                                                                                                      []func()
-	onLayoutMemos                                                                                                                  map[NodeID]onLayoutMemo
-	extAttaches                                                                                                                    map[NodeID]*extNodeAttach
-	presenceBases                                                                                                                  map[NodeID]presenceBaseState
-	svgCurveTbl                                                                                                                    *scene.CurveTable
-	devParamUnsub                                                                                                                  func()
-	dev                                                                                                                            *viewDevState
-	lastEmitClear                                                                                                                  [4]float32
-	lastUIFont                                                                                                                     string
-	lastFontRendering                                                                                                              input.FontRendering
-	glyphPathCache                                                                                                                 map[glyphPathKey][]text.PathSeg
-	glyphCurveCmds                                                                                                                 []svg.PathCmd
-	selRectScratch                                                                                                                 []text.Rect
-	textDefaultFgSlots                                                                                                             []uint32
-	docInlineScratch                                                                                                               []docEmitLine
-	pendingEmitDamage                                                                                                              []geom.RectF
-	nextSegID                                                                                                                      rt.SegmentID
-	chromeSegIDs, deletedSegIDs                                                                                                    []rt.SegmentID
-	lastFitW, lastFitH                                                                                                             float64
-	dispatchScope                                                                                                                  scopeID
+	hasLastTextInput, inFrameClock, nextFrameRoot, hasEmittedOnce, lastEmitAccess, lastEmitOpaque, pendingFullDamage                   bool
+	orderEmitDirty, nonLeafEmitDirty, deferClipActive, hasLastFit, hadInputSinceBuild, curBuildHadInputOrResize                        bool
+	portalStackDirty, portalStackSynced, hasSyncedUIFont                                                                               bool
+	scopes                                                                                                                             []scopeSlot
+	freeScopes, asyncDirtyScopes, dirtyScopes, rebuiltScopes, scopeRunBuf, viewportScopes, scaleScopes, envScopes, nextFrameScopes     []scopeID
+	asyncDirtySet                                                                                                                      map[scopeID]struct{}
+	freeNodes, onLayoutNodes, customChildScratch, onLayoutScratch, hoverChain                                                          []NodeID
+	pressedChain                                                                                                                       []liveNode
+	shortcutCaptureNodes, focusTrapNodes, layoutHoverNodes, dropTargetNodes, dirtySegNodes                                             []NodeID
+	liveNodes, liveScopes, layoutScratchHint, shortcutCapCount, layoutHoverCount, pointerZoomCount, eventDepth, activeTaskCount        int
+	portalStackLastMapLen                                                                                                              int
+	dirtyMu, timersMu, nextFrameMu, drivenMu, taskMu, postMu, shaderAssetsMu                                                           sync.Mutex
+	shaderAssets                                                                                                                       map[shaderAssetKey]igpu.MaterialHandle
+	nowNS, activeTasks, lastFrameNS                                                                                                    atomic.Int64
+	buildDepth                                                                                                                         atomic.Int32
+	seenKeyPool                                                                                                                        []map[NodeKey]NodeID
+	layoutChildScratch                                                                                                                 []layoutChildItem
+	layoutLineScratch                                                                                                                  []wrapLineItem
+	gridTrackScratch                                                                                                                   []gridTrackState
+	gridItemScratch                                                                                                                    []gridItemState
+	gridOccScratch                                                                                                                     []uint64
+	glyphInputScratch                                                                                                                  []scene.GlyphPosInput
+	lastResizeVP, lastEmitVP                                                                                                           geom.RectF
+	lastResizeScale, lastTextScale, lastPointerX, lastPointerY, downPointerX, downPointerY, lastEmitScale                              float32
+	deferWinTop, deferWinBot, deferWinLeft, deferWinRight                                                                              float32
+	baseTime                                                                                                                           time.Time
+	hostClockOffset                                                                                                                    time.Duration
+	frameSeq, snapGen, onLayoutGen, dragSeq, timerGen, wakeResetSeq, taskNextID, lastSentCurveVer, lastAtlasRepackEpoch                uint64
+	portalStackSyncSeq, portalStackSyncs                                                                                               uint64
+	lastSentCurveCompact                                                                                                               uint64
+	lastSentCurveLens                                                                                                                  [4]int
+	childScopeCounter                                                                                                                  uint64
+	layoutGen, portalSeq, svgEmitCount                                                                                                 uint32
+	intrCacheGen                                                                                                                       uint32
+	intrCache                                                                                                                          map[intrCacheKey][2]float32
+	focused, imeNode, osDropTarget                                                                                                     liveNode
+	deferScrollNode                                                                                                                    NodeID
+	focus                                                                                                                              focusOrderIndex
+	focusReaders                                                                                                                       map[NodeID][]scopeID
+	focusWithinReaders                                                                                                                 map[NodeID][]scopeID
+	globalFocusReaders                                                                                                                 []scopeID
+	trapStack                                                                                                                          []focusTrapEntry
+	portalStack                                                                                                                        []portalEntry
+	pendingFocus                                                                                                                       pendingFocusReq
+	pendingScrolls                                                                                                                     []pendingScrollIntoReq
+	imeComp                                                                                                                            input.InputComposition
+	lastTextInput                                                                                                                      input.TextInputState
+	outsidePress                                                                                                                       map[NodeID]func(*InputEvent)
+	shortcuts                                                                                                                          []*shortcutEntry
+	dragChX, dragChY                                                                                                                   rt.ChannelID
+	zOrderParents                                                                                                                      map[NodeID]uint32
+	inputAuxState                                                                                                                      viewInputAux
+	dispatchL2Out                                                                                                                      input.EventOutcome
+	dispatchHasL2Out                                                                                                                   bool
+	lastDropFormats                                                                                                                    []transfer.Format
+	eventScratch                                                                                                                       []InputEvent
+	pendingDrag                                                                                                                        pendingDragReq
+	activeDrag                                                                                                                         activeDragSession
+	imeClient                                                                                                                          *viewTextInputClient
+	settleScopes                                                                                                                       map[rt.ChannelID]settleScopeEntry
+	settleCallbacks                                                                                                                    map[rt.ChannelID][]*settleObserver
+	pendingSettles, pendingSettlesScratch                                                                                              []*settleObserver
+	pendingSettleArms                                                                                                                  []rt.ChannelID
+	floatChanExprs                                                                                                                     []floatExpr
+	colorExprs                                                                                                                         []colorExprSlot
+	colorExprMap                                                                                                                       map[colorExprKey]uint32
+	colorExprFree                                                                                                                      []uint32
+	colorExprNextSweep                                                                                                                 int
+	lastInteractive                                                                                                                    map[NodeID]lastInteractiveEntry
+	timerHeap                                                                                                                          []*scheduledTimerSlot
+	osTimer                                                                                                                            *time.Timer
+	drivenChans                                                                                                                        []drivenChanEntry
+	pendingDraws, flushDrawsScratch                                                                                                    []pendingDraw
+	taskCtx                                                                                                                            context.Context
+	taskCancel                                                                                                                         context.CancelFunc
+	taskActiveRecs                                                                                                                     map[uint64]*devTaskRecord
+	taskIdleCh                                                                                                                         chan struct{}
+	postQueue                                                                                                                          []func()
+	onLayoutMemos                                                                                                                      map[NodeID]onLayoutMemo
+	extAttaches                                                                                                                        map[NodeID]*extNodeAttach
+	presenceBases                                                                                                                      map[NodeID]presenceBaseState
+	svgCurveTbl                                                                                                                        *scene.CurveTable
+	devParamUnsub                                                                                                                      func()
+	dev                                                                                                                                *viewDevState
+	lastEmitClear                                                                                                                      [4]float32
+	lastUIFont                                                                                                                         string
+	lastFontRendering                                                                                                                  input.FontRendering
+	glyphPathCache                                                                                                                     map[glyphPathKey][]text.PathSeg
+	glyphCurveCmds                                                                                                                     []svg.PathCmd
+	selRectScratch                                                                                                                     []text.Rect
+	textDefaultFgSlots                                                                                                                 []uint32
+	docInlineScratch                                                                                                                   []docEmitLine
+	pendingEmitDamage                                                                                                                  []geom.RectF
+	nextSegID                                                                                                                          rt.SegmentID
+	chromeSegIDs, deletedSegIDs                                                                                                        []rt.SegmentID
+	lastFitW, lastFitH                                                                                                                 float64
+	dispatchScope                                                                                                                      scopeID
 }
 
 type glyphPathKey struct {
@@ -208,17 +209,17 @@ type drivenChanEntry struct {
 
 // Ctx is passed synchronously during UI scope execution.
 type Ctx struct {
-	v                 *Root
-	curScope          scopeID
-	curParent         NodeID
-	forceRebuild      bool
-	buildFrames       []buildFrame
-	oldSibScratch     []NodeID
-	stashSibScratch   []NodeID
-	reusedChecks      []reusedVisCheck
-	keyCachePool      []map[NodeKey]int
-	ctxStack          []contextEntry
-	curScopeCtxBase   int
+	v                *Root
+	curScope         scopeID
+	curParent        NodeID
+	forceRebuild     bool
+	buildFrames      []buildFrame
+	oldSibScratch    []NodeID
+	stashSibScratch  []NodeID
+	reusedChecks     []reusedVisCheck
+	keyCachePool     []map[NodeKey]int
+	ctxStack         []contextEntry
+	curScopeCtxBase  int
 	scratchGen       uint32
 	colorScratch     []colorExpr
 	floatScratch     []floatExpr
@@ -895,7 +896,7 @@ func (v *Root) dispatchEvent(ev input.SurfaceEvent) input.EventOutcome {
 		return input.OutcomeIgnored
 	}
 	switch ev.Kind {
-	case input.PointerMove, input.PointerDown:
+	case input.PointerMove, input.PointerDown, input.ViewPress:
 		v.lastPointerX, v.lastPointerY, v.hasPointerPos = float32(ev.X), float32(ev.Y), true
 	case input.PointerLeave, input.SurfaceBlur:
 		v.hasPointerPos = false
@@ -913,6 +914,7 @@ func (v *Root) dispatchEvent(ev input.SurfaceEvent) input.EventOutcome {
 		switch ev.Kind {
 		case input.KeyPressed, input.SurfaceCommand, input.SurfaceCommandEnabled,
 			input.PointerLookUp, input.PointerScroll, input.PointerZoom,
+			input.ViewPress, input.ViewKey, input.ViewTabOut,
 			input.DataDragOver, input.DataDrop, input.FileDragOver, input.FileDrop:
 			return l2Out
 		}
@@ -1028,6 +1030,7 @@ func (v *Root) Detach() {
 	v.colorExprFree = nil
 	v.colorExprNextSweep = 0
 	clear(v.lastInteractive)
+	clear(v.nativeViews)
 }
 
 func (v *Root) onHostChanged() {
@@ -1068,6 +1071,9 @@ func (v *Root) onEnvChanged(env input.Env, mask input.EnvMask) {
 	}
 	if mask&input.EnvAccessibility != 0 {
 		v.orderEmitDirty = true
+		v.markEmitDirty()
+	}
+	if mask&input.EnvVibrancy != 0 {
 		v.markEmitDirty()
 	}
 }

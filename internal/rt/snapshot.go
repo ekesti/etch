@@ -373,9 +373,30 @@ type AccessGeo struct {
 }
 
 type LayerGeo struct {
-	OpIdx uint32
-	XFIdx uint16
-	Local geom.RectF
+	OpIdx   uint32
+	XFIdx   uint16
+	ClipIdx int32 // -1 = none
+	Local   geom.RectF
+}
+
+const maxNativeViewLayerOps = 8
+
+// NativeViewDesc describes an embedded native platform view emitted by L2 into a segment.
+// L1 projects its live Frame, Clip, Radii, Opacity, and Covers every frame with zero L2 rebuilds.
+type NativeViewDesc struct {
+	NodeID        uint64
+	NodeGen       uint32
+	View          input.EmbeddedView
+	ContentBox    geom.RectF
+	InnerRadii    [4]float32
+	XFIdx         uint16
+	ClipIdx       int32
+	LayerOpCount  uint8
+	LayerOpIdx    [maxNativeViewLayerOps]int32
+	StaticOpacity float32
+	ZOrder        int32
+	HitEndIdx     int
+	Inert         bool
 }
 
 type OverlayGeo struct {
@@ -386,25 +407,26 @@ type OverlayGeo struct {
 
 // SceneMeta holds live L1 non-GPU scene metadata materialized by SceneStore alongside Surface.workScene.
 type SceneMeta struct {
-	SnapGen        uint64
-	Opaque         bool
-	TransformNodes []TransformNode
-	Hits           []hit.Region
-	DropTargets    []DropTargetDesc
-	ChannelBinds   []ChannelBind
-	AnimNodes      []AnimNode
-	AccessNodes    []input.AccessNode
-	AccessGeos     []AccessGeo
+	SnapGen         uint64
+	Opaque          bool
+	TransformNodes  []TransformNode
+	Hits            []hit.Region
+	DropTargets     []DropTargetDesc
+	ChannelBinds    []ChannelBind
+	AnimNodes       []AnimNode
+	AccessNodes     []input.AccessNode
+	AccessGeos      []AccessGeo
 	LayerGeos       []LayerGeo
 	OverlayGeos     []OverlayGeo
+	NativeViews     []NativeViewDesc
 	CompositorClips []int32
-	AccessFocus    uint64
-	FocusedNode    uint64
-	FocusedGen     uint32
-	FocusVisible   bool
-	DriverOverlays []scene.DriverOverlayLayer
-	Viewports      []ViewportWindow
-	DevItemToNode  []uint64
+	AccessFocus     uint64
+	FocusedNode     uint64
+	FocusedGen      uint32
+	FocusVisible    bool
+	DriverOverlays  []scene.DriverOverlayLayer
+	Viewports       []ViewportWindow
+	DevItemToNode   []uint64
 }
 
 // Reset clears metadata slices while retaining backing capacities.
@@ -416,6 +438,8 @@ func (m *SceneMeta) Reset() {
 	m.FocusedNode, m.FocusedGen, m.FocusVisible = 0, 0, false
 	m.TransformNodes, m.Hits, m.DropTargets = m.TransformNodes[:0], m.Hits[:0], m.DropTargets[:0]
 	m.ChannelBinds, m.AnimNodes, m.AccessNodes, m.AccessGeos = m.ChannelBinds[:0], m.AnimNodes[:0], m.AccessNodes[:0], m.AccessGeos[:0]
+	clear(m.NativeViews)
+	m.NativeViews = m.NativeViews[:0]
 	m.LayerGeos, m.OverlayGeos, m.CompositorClips, m.DriverOverlays = m.LayerGeos[:0], m.OverlayGeos[:0], m.CompositorClips[:0], m.DriverOverlays[:0]
 	m.Viewports, m.DevItemToNode = m.Viewports[:0], m.DevItemToNode[:0]
 }

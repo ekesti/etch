@@ -321,6 +321,11 @@ func (v *Root) selfFocusSpec(id NodeID) (focusable bool, tabIndex int) {
 	if hdr.Flags&nodeFlagDisabled != 0 {
 		return false, 0
 	}
+	if hdr.SparseMask&sparseNativeView != 0 {
+		if nv := v.nativeViews[id]; nv != nil && (nv.handle == nil || nv.handle.IsDestroyed()) {
+			return false, 0
+		}
+	}
 	focusable = hdr.HitFlags&uint16(hit.FlagFocusable) != 0 ||
 		(hdr.Flags&nodeFlagTextInput != 0 && (v.textInputs[id].Client != nil || v.textInputs[id].NoInputMethod))
 	if in := v.nodeInteractIf(id); in != nil {
@@ -434,7 +439,20 @@ func (v *Root) flushPendingFocus() {
 	v.focusKey(req.key, req.opts)
 }
 
+type focusTransferMode uint8
+
+const (
+	focusTransferDirect focusTransferMode = iota
+	focusTransferTabFwd
+	focusTransferTabBack
+	focusTransferPassive
+)
+
 func (v *Root) setFocusedNode(next NodeID, opts FocusOpts, visible bool) bool {
+	return v.setFocusedNodeWithMode(next, opts, visible, focusTransferDirect)
+}
+
+func (v *Root) setFocusedNodeWithMode(next NodeID, opts FocusOpts, visible bool, mode focusTransferMode) bool {
 	v.syncTrapStack(false)
 	if next != 0 {
 		v.realizeDeferredAncestors(next)
@@ -444,13 +462,29 @@ func (v *Root) setFocusedNode(next NodeID, opts FocusOpts, visible bool) bool {
 	}
 	prev, prevVis := v.focused, v.focusVisible
 	nextLive := v.liveHandle(next)
+	_, nextEV := v.nativeViewForNode(next)
 	if prev == nextLive && (next == 0 || prevVis == visible) {
 		if next != 0 && !opts.PreventScroll {
 			v.execScrollIntoViewID(next, ScrollIntoOpts{Margin: EdgeAll(8)})
 		}
+		if nextEV != nil && mode != focusTransferPassive {
+			switch mode {
+			case focusTransferTabFwd:
+				nextEV.TabInto(false)
+			case focusTransferTabBack:
+				nextEV.TabInto(true)
+			default:
+				nextEV.Focus()
+			}
+			return true
+		}
 		return false
 	}
 	prevAlive := v.isLive(prev)
+	var prevEV interface{ Blur() }
+	if prevAlive && prev != nextLive {
+		_, prevEV = v.nativeViewForNode(prev.id)
+	}
 	v.focused, v.focusVisible = nextLive, next != 0 && visible
 	if prev != nextLive {
 		v.suppressNextTextInput = false
@@ -463,6 +497,9 @@ func (v *Root) setFocusedNode(next NodeID, opts FocusOpts, visible bool) bool {
 	v.notifyFocusTransition(prevNotifyID, next)
 	if v.surf != nil {
 		v.surf.SetFocusState(uint64(nextLive.id), nextLive.gen, v.focusVisible)
+	}
+	if prevEV != nil && nextEV == nil {
+		prevEV.Blur()
 	}
 	if prevAlive && prev != nextLive {
 		if in := v.nodeInteractIf(prev.id); in != nil {
@@ -483,6 +520,16 @@ func (v *Root) setFocusedNode(next NodeID, opts FocusOpts, visible bool) bool {
 					fn(v.focusVisible)
 				}
 			}
+		}
+	}
+	if nextEV != nil && v.focused == nextLive && mode != focusTransferPassive {
+		switch mode {
+		case focusTransferTabFwd:
+			nextEV.TabInto(false)
+		case focusTransferTabBack:
+			nextEV.TabInto(true)
+		default:
+			nextEV.Focus()
 		}
 	}
 	if v.focused == nextLive {
@@ -627,7 +674,11 @@ func (v *Root) handleTabNavigation(reverse bool) bool {
 	if nextID == 0 {
 		return false
 	}
-	return v.setFocusedNode(nextID, FocusOpts{}, true)
+	mode := focusTransferTabFwd
+	if reverse {
+		mode = focusTransferTabBack
+	}
+	return v.setFocusedNodeWithMode(nextID, FocusOpts{}, true, mode)
 }
 
 func (v *Root) reconcileFocusState() {

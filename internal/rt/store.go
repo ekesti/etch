@@ -66,12 +66,14 @@ type segPayload struct {
 	AccessNodes    []input.AccessNode
 	AccessGeos     []AccessGeo
 	LayerGeos      []LayerGeo
+	NativeViews    []NativeViewDesc
 	Anchors        []scene.AnchorDesc
 	Viewports      []ViewportWindow
 	DevItemToNode  []uint64
 }
 
 func (p *segPayload) reset() {
+	clear(p.NativeViews)
 	*p = segPayload{
 		BaseClip:       scene.ClipNone,
 		Items:          p.Items[:0],
@@ -94,6 +96,7 @@ func (p *segPayload) reset() {
 		AccessNodes:    p.AccessNodes[:0],
 		AccessGeos:     p.AccessGeos[:0],
 		LayerGeos:      p.LayerGeos[:0],
+		NativeViews:    p.NativeViews[:0],
 		Anchors:        p.Anchors[:0],
 		Viewports:      p.Viewports[:0],
 		DevItemToNode:  p.DevItemToNode[:0],
@@ -111,6 +114,7 @@ func (p *segPayload) hasContent() bool {
 		len(p.ChannelBinds) > 0 ||
 		len(p.AnimNodes) > 0 ||
 		len(p.AccessNodes) > 0 ||
+		len(p.NativeViews) > 0 ||
 		len(p.Viewports) > 0
 }
 
@@ -285,38 +289,40 @@ type storeSeg struct {
 	animEnd         uint32
 	accessEnd       uint32
 	layerGeoEnd     uint32
+	nativeViewEnd   uint32
 	vpEnd           uint32
 	devNodeEnd      uint32
 
 	// Live pool coordinates in materialized SceneMeta / GPUScene.
-	itemStart, itemCap       uint32
-	layerOpOff               uint32
-	glyphStartPool           uint32
-	glyphCap                 uint32
-	paramStartPool           uint32
-	paramCap                 uint32
-	brushStartPool           uint32
-	brushCap                 uint32
-	stopStartPool            uint32
-	stopCap                  uint32
-	globalBaseXF             uint16
-	globalBaseClip           int32
-	xfOff                    uint16
-	clipOff                  int32
-	hitStart, hitCount       uint32
-	dropStart, dropCount     uint32
-	bindStart, bindCount     uint32
-	animStart, animCount     uint32
-	accessStart, accessCount uint32
-	vpStart, vpCount         uint32
-	needsHeadroom            bool
-	itemsChanged             bool
-	glyphsChanged            bool
-	paramsChanged            bool
-	inNewOrder               bool
-	tailMoved                bool
-	sharedMoved              bool
-	wasInOrderBefore         bool
+	itemStart, itemCap               uint32
+	layerOpOff                       uint32
+	glyphStartPool                   uint32
+	glyphCap                         uint32
+	paramStartPool                   uint32
+	paramCap                         uint32
+	brushStartPool                   uint32
+	brushCap                         uint32
+	stopStartPool                    uint32
+	stopCap                          uint32
+	globalBaseXF                     uint16
+	globalBaseClip                   int32
+	xfOff                            uint16
+	clipOff                          int32
+	hitStart, hitCount               uint32
+	dropStart, dropCount             uint32
+	bindStart, bindCount             uint32
+	animStart, animCount             uint32
+	accessStart, accessCount         uint32
+	nativeViewStart, nativeViewCount uint32
+	vpStart, vpCount                 uint32
+	needsHeadroom                    bool
+	itemsChanged                     bool
+	glyphsChanged                    bool
+	paramsChanged                    bool
+	inNewOrder                       bool
+	tailMoved                        bool
+	sharedMoved                      bool
+	wasInOrderBefore                 bool
 }
 
 // takePayload transfers p into s in O(1) by swapping payload contents and returning
@@ -354,9 +360,9 @@ type SceneStore struct {
 	curveTableEpoch   uint64
 	curveCompactEpoch uint64
 	hasCurveTable     bool
-	compositorLayers []scene.CompositorLayer
-	compositorClips  []int32
-	overlayLayers    []scene.OverlayLayer
+	compositorLayers  []scene.CompositorLayer
+	compositorClips   []int32
+	overlayLayers     []scene.OverlayLayer
 	overlayGeos       []OverlayGeo
 	driverOverlays    []scene.DriverOverlayLayer
 	layoutW           float32
