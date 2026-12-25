@@ -297,9 +297,9 @@ func TestNoExportedInternalTypeLeaks(t *testing.T) {
 			}
 			return nil
 		})
-			if err != nil {
-				t.Fatalf("walk %s: %v", tier, err)
-			}
+		if err != nil {
+			t.Fatalf("walk %s: %v", tier, err)
+		}
 	}
 	// Also ensure example *_test.go files do not reach into internal/* or native/*.
 	_ = filepath.WalkDir("examples", func(p string, d fs.DirEntry, walkErr error) error {
@@ -326,7 +326,7 @@ func TestNoExportedInternalTypeLeaks(t *testing.T) {
 
 func isAllowedRootEtchImporter(relPkg string) bool {
 	switch relPkg {
-	case "ui", "sys/dialog", "sys/menu", "sys/shell", "native/macos", "native/windows":
+	case "ui", "sys/dialog", "sys/menu", "sys/shell", "native/macos", "native/windows", "native/linux":
 		return true
 	}
 	return hasPkgPrefix(relPkg, "internal/devhost") || hasPkgPrefix(relPkg, "examples")

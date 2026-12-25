@@ -18,6 +18,9 @@ var FrameEpoch = time.Now()
 type EmbeddedView interface {
 	// Focus gives the embedded view the keyboard.
 	Focus()
+	// Blur returns keyboard focus from the embedded view back to its host
+	// surface if this view currently holds focus. No-op when unfocused or closed.
+	Blur()
 	// TabInto gives the embedded view the keyboard as Tab does.
 	TabInto(back bool)
 	// Close destroys or detaches the embedded view.

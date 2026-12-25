@@ -184,6 +184,7 @@ func TestAccessDeltaOrdersAndTestIDActions(t *testing.T) {
 type testEmbeddedView struct{ tag int }
 
 func (*testEmbeddedView) Focus()       {}
+func (*testEmbeddedView) Blur()        {}
 func (*testEmbeddedView) TabInto(bool) {}
 func (*testEmbeddedView) Close()       {}
 

@@ -69,6 +69,9 @@ var (
 	WindowThumbButtons        func(win any) []driver.ThumbButton
 	SetWindowActiveAppearance func(win any, active bool)
 	PopupMenuForSurface       func(surf any, menu any, x, y float64, dispatch func(func())) bool
+	ResolveEmbeddedView       func(handle any, conn *content.Conn) driver.EmbeddedView
+	EmbeddedViewHandles       func(handle any) (driver.EmbeddedViewHandles, bool)
+	SetEmbeddedViewDelegate   func(handle any, d driver.ViewInputDelegate) (driver.ViewInputHost, error)
 
 	// Testing hooks registered by package etch.
 	SetTestBackend func(driver.Backend)

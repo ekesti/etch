@@ -85,6 +85,9 @@ func init() {
 	host.WindowThumbButtons = windowThumbButtons
 	host.SetWindowActiveAppearance = setWindowActiveAppearance
 	host.PopupMenuForSurface = popupMenuForSurface
+	host.ResolveEmbeddedView = resolveEmbeddedView
+	host.EmbeddedViewHandles = embeddedViewHandles
+	host.SetEmbeddedViewDelegate = setEmbeddedViewDelegate
 	host.WindowNative = func(win any) driver.Window {
 		if w, ok := win.(*Window); ok && w != nil {
 			return w.native
