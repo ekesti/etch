@@ -12,13 +12,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"ekesti.dev/etch/internal/gfx/atlas"
 	"ekesti.dev/etch/gfx/geom"
-	"ekesti.dev/etch/internal/gfx/gpu"
-	"ekesti.dev/etch/internal/gfx/scene"
 	"ekesti.dev/etch/internal/devhost/devtools"
 	"ekesti.dev/etch/internal/devhost/proto"
+	"ekesti.dev/etch/internal/gfx/atlas"
+	"ekesti.dev/etch/internal/gfx/gpu"
+	"ekesti.dev/etch/internal/gfx/scene"
 	"ekesti.dev/etch/internal/os/driver"
+	"ekesti.dev/etch/internal/rt"
 	"ekesti.dev/etch/internal/rt/probe"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
 )
@@ -80,59 +81,59 @@ type Host struct {
 	clientMu      sync.Mutex
 	nextClientGen uint64
 	client        *clientConn
-	syncMu       sync.Mutex
-	nextSyncID   uint64
-	pendingSync  map[uint64]chan proto.SyncReply
-	textInputMu  sync.Mutex
-	winTextInput map[uint32]bool
+	syncMu        sync.Mutex
+	nextSyncID    uint64
+	pendingSync   map[uint64]chan proto.SyncReply
+	textInputMu   sync.Mutex
+	winTextInput  map[uint32]bool
 
 	// Main-thread-owned window, GPU, scene, overlay & mount state (ZERO locks held over OS/GPU/UI).
-	wins                  map[uint32]driver.Window
-	winMetrics            map[uint32]proto.WindowMetrics
-	winDropFmts           map[uint32][]byte
-	childRenderers        map[uint32]*childRendState
-	activeShouldClose     map[uint32]bool
-	childPkt              proto.FramePacket
-	childPlan             gpu.RDGPlan
-	childPix              []byte
-	childBGRA             []byte
-	nextWinID             uint32
-	winCreated            bool
-	standbyCreated        bool
-	firstSent             bool
-	renderer              gpu.Renderer
-	hasCachedCaps         bool
-	cachedCaps            gpu.Caps
-	rdg                   gpu.RDGCompiler
-	rdgPlan               gpu.RDGPlan
-	res                   gpu.Resources
-	curPkt                proto.FramePacket
-	hasPkt                bool
-	lastRenderedClientGen uint64
-	genOffset             uint64
-	lastPix               []byte
-	bgraScratch           []byte
-	lastStride            int
-	lastW                 int
-	lastH                 int
-	lastScale             float32
-	bufferAgeCount        uint32
-	lastFrameAtNS         int64
-	scrubActive           bool
-	scrubCaptureID        uint64
-	scrubMaxItem          int
-	scrubMaxSpan          int
-	scrubPkt              proto.FramePacket
-	scrubScene            scene.GPUScene
-	overlay               *Overlay
-	overlayTex            gpu.TextureHandle
-	lastOverlayDesc       gpu.ExternalTextureDesc
-	overlayPixBuf         []byte
-	compositeScene        scene.GPUScene
-	compItems             []scene.Item
-	compBounds            []scene.CullBounds
-	compTransforms        []scene.TransformGPU
-	compSpans             []scene.SpanDesc
+	wins                    map[uint32]driver.Window
+	winMetrics              map[uint32]proto.WindowMetrics
+	winDropFmts             map[uint32][]byte
+	childRenderers          map[uint32]*childRendState
+	activeShouldClose       map[uint32]bool
+	childPkt                proto.FramePacket
+	childPlan               gpu.RDGPlan
+	childPix                []byte
+	childBGRA               []byte
+	nextWinID               uint32
+	winCreated              bool
+	standbyCreated          bool
+	firstSent               bool
+	renderer                gpu.Renderer
+	hasCachedCaps           bool
+	cachedCaps              gpu.Caps
+	rdg                     gpu.RDGCompiler
+	rdgPlan                 gpu.RDGPlan
+	res                     gpu.Resources
+	curPkt                  proto.FramePacket
+	hasPkt                  bool
+	lastRenderedClientGen   uint64
+	genOffset               uint64
+	lastPix                 []byte
+	bgraScratch             []byte
+	lastStride              int
+	lastW                   int
+	lastH                   int
+	lastScale               float32
+	bufferAgeCount          uint32
+	lastFrameAtNS           int64
+	scrubActive             bool
+	scrubCaptureID          uint64
+	scrubMaxItem            int
+	scrubMaxSpan            int
+	scrubPkt                proto.FramePacket
+	scrubScene              scene.GPUScene
+	overlay                 *Overlay
+	overlayTex              gpu.TextureHandle
+	lastOverlayDesc         gpu.ExternalTextureDesc
+	overlayPixBuf           []byte
+	compositeScene          scene.GPUScene
+	compItems               []scene.Item
+	compBounds              []scene.CullBounds
+	compTransforms          []scene.TransformGPU
+	compSpans               []scene.SpanDesc
 	compDirtyRects          []geom.RectF
 	compDirtyItemRange      []scene.PoolRange
 	compDirtyTransformRange []scene.PoolRange
@@ -150,14 +151,14 @@ type Host struct {
 	pendingOvBounds         []geom.RectF
 	forceFullAfterScrub     bool
 
-	menuMu   sync.RWMutex
-	appMenu  *driver.Menu
-	winMenus map[uint32]*driver.Menu
-	ovBoundsCursor        int
-	overlayRenderQ        atomic.Bool
-	overlayAnimTimer      *time.Timer
-	mount                 *mountManager
-	picker                *HostPicker
+	menuMu           sync.RWMutex
+	appMenu          *driver.Menu
+	winMenus         map[uint32]*driver.Menu
+	ovBoundsCursor   int
+	overlayRenderQ   atomic.Bool
+	overlayAnimTimer *time.Timer
+	mount            *mountManager
+	picker           *HostPicker
 
 	// Leaf-only lock for .etch-snap ring buffer.
 	snapMu       sync.Mutex
@@ -167,9 +168,9 @@ type Host struct {
 	snapMaxBytes int64
 
 	// Pipelining / reload / diagnostic atomics.
-	diffEnabled          atomic.Bool
-	hotPatching          atomic.Bool
-	needReset            atomic.Bool
+	diffEnabled             atomic.Bool
+	hotPatching             atomic.Bool
+	needReset               atomic.Bool
 	hasAppFrame             atomic.Bool
 	clientReqFrame          atomic.Bool
 	pendingFrames           atomic.Int32
@@ -180,15 +181,15 @@ type Host struct {
 	deferredRetryTimer      *time.Timer
 	deferredRetryGen        uint64
 	lastBufferAge           atomic.Uint32
-	lastPresentNS        atomic.Int64
-	lastCullMode         atomic.Uint32
-	lastRDGMode          atomic.Uint32
-	lastScratchBytes     atomic.Uint32
-	lastSeenJankSeq      atomic.Uint64
-	lastSeenJankTotal    atomic.Uint64
-	unrenderedOverwrites atomic.Uint64
-	drawableDeferrals    atomic.Uint64
-	renderErrors         atomic.Uint64
+	lastPresentNS           atomic.Int64
+	lastCullMode            atomic.Uint32
+	lastRDGMode             atomic.Uint32
+	lastScratchBytes        atomic.Uint32
+	lastSeenJankSeq         atomic.Uint64
+	lastSeenJankTotal       atomic.Uint64
+	unrenderedOverwrites    atomic.Uint64
+	drawableDeferrals       atomic.Uint64
+	renderErrors            atomic.Uint64
 
 	statusMu     sync.Mutex
 	statusState  string
@@ -336,19 +337,19 @@ func New(cfg Config) (*Host, error) {
 
 	rec := probe.NewRecorderMask(probe.MaskAll)
 	h := &Host{
-		cfg:          cfg,
-		ln:           ln,
-		addr:         addr,
-		shm:          shm,
-		vault:        NewStateVault(0, 0),
-		rec:          rec,
-		xray:         newXrayStore(),
-		nowFn:        time.Now,
-		backendReady: make(chan struct{}),
-		quitCh:       make(chan struct{}),
-		runDone:      make(chan struct{}),
-		snapMax:      cfg.MaxSnapFrames,
-		snapMaxBytes: cfg.MaxSnapBytes,
+		cfg:               cfg,
+		ln:                ln,
+		addr:              addr,
+		shm:               shm,
+		vault:             NewStateVault(0, 0),
+		rec:               rec,
+		xray:              newXrayStore(),
+		nowFn:             time.Now,
+		backendReady:      make(chan struct{}),
+		quitCh:            make(chan struct{}),
+		runDone:           make(chan struct{}),
+		snapMax:           cfg.MaxSnapFrames,
+		snapMaxBytes:      cfg.MaxSnapBytes,
 		pendingSync:       make(map[uint64]chan proto.SyncReply),
 		wins:              make(map[uint32]driver.Window),
 		winMetrics:        make(map[uint32]proto.WindowMetrics),
@@ -356,9 +357,9 @@ func New(cfg Config) (*Host, error) {
 		activeShouldClose: make(map[uint32]bool),
 		postWake:          make(chan struct{}, 1),
 		nextWinID:         1,
-		scrubMaxItem: -1,
-		scrubMaxSpan: -1,
-		res:          newHostResources(),
+		scrubMaxItem:      -1,
+		scrubMaxSpan:      -1,
+		res:               newHostResources(),
 	}
 	h.mount = newMountManager(h)
 	h.picker = NewHostPicker(
@@ -1072,56 +1073,14 @@ func (h *Host) cleanupTransport() {
 }
 
 func (h *Host) cloneResourcesOnMain() gpu.Resources {
-	out := gpu.Resources{
-		Images:     h.res.Images.Clone(),
-		Textures:   h.res.Textures.CloneCPU(),
-		MaskAtlas:  h.res.MaskAtlas.CloneSnapshots(),
-		ShapeAtlas: h.res.ShapeAtlas.CloneSnapshots(),
-		ColorAtlas: h.res.ColorAtlas.CloneSnapshots(),
-	}
-	return out
+	return rt.CloneResourcesForOffscreen(h.res)
 }
 
 func (h *Host) snapshotAtlasStatsOnMain() *ctl.AtlasStats {
 	if h == nil {
 		return nil
 	}
-	type tier struct {
-		name string
-		pa   *atlas.PagedAtlas
-	}
-	tiers := [3]tier{
-		{name: "mask", pa: h.res.MaskAtlas},
-		{name: "shape", pa: h.res.ShapeAtlas},
-		{name: "color", pa: h.res.ColorAtlas},
-	}
-	out := &ctl.AtlasStats{
-		Kinds: make([]ctl.AtlasKindStats, 0, len(tiers)),
-	}
-	for _, t := range tiers {
-		if t.pa == nil {
-			continue
-		}
-		st := t.pa.Stats()
-		out.Kinds = append(out.Kinds, ctl.AtlasKindStats{
-			Kind:         t.name,
-			Pages:        st.Pages,
-			ActivePages:  st.ActivePages,
-			PinnedPages:  st.PinnedPages,
-			UsedArea:     st.UsedArea,
-			TotalArea:    st.TotalArea,
-			BackingBytes: st.BackingBytes,
-		})
-		if st.BackingBytes > 0 {
-			out.TotalBytes += uint64(st.BackingBytes)
-		}
-	}
-	if h.res.Images != nil {
-		out.ImageCount = h.res.Images.Len()
-		out.ImageBytes = h.res.Images.UsedBytes()
-		out.TotalBytes += out.ImageBytes
-	}
-	return out
+	return rt.SnapshotAtlasStats(h.res)
 }
 
 func (h *Host) syncOverlayAnimTimerOnMain() {
@@ -1179,46 +1138,7 @@ func (h *Host) scheduleOverlayComposite() {
 }
 
 func (h *Host) sliceSceneForScrub(dst, src *scene.GPUScene, maxItems, maxSpans int) {
-	if dst == nil || src == nil {
-		return
-	}
-	*dst = *src
-	if maxItems >= 0 && maxItems < len(src.Items) {
-		dst.Items = src.Items[:maxItems]
-		if maxItems < len(src.Bounds) {
-			dst.Bounds = src.Bounds[:maxItems]
-		}
-		n := uint32(maxItems)
-		clipped := make([]scene.SpanDesc, 0, len(src.Spans))
-		for i, sp := range src.Spans {
-			if maxSpans >= 0 && i >= maxSpans {
-				break
-			}
-			if sp.FirstItem >= n {
-				break
-			}
-			if sp.FirstItem+sp.ItemCount > n {
-				sp.ItemCount = n - sp.FirstItem
-			}
-			clipped = append(clipped, sp)
-		}
-		dst.Spans = clipped
-	} else if maxSpans >= 0 && maxSpans < len(src.Spans) {
-		dst.Spans = src.Spans[:maxSpans]
-		if maxSpans == 0 {
-			dst.Items = src.Items[:0]
-			dst.Bounds = src.Bounds[:0]
-		} else {
-			last := src.Spans[maxSpans-1]
-			end := min(int(last.FirstItem+last.ItemCount), len(src.Items))
-			dst.Items = src.Items[:end]
-			if end < len(src.Bounds) {
-				dst.Bounds = src.Bounds[:end]
-			}
-		}
-	}
-	dst.DirtyRects = nil
-	dst.FullPoolDirty = true
+	rt.SliceSceneForScrub(dst, src, maxItems, maxSpans)
 }
 
 // SetScrubState freezes presentation on captured frame captureID sliced to maxItems/maxSpans (-1 for all).
