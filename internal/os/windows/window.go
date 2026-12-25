@@ -33,11 +33,11 @@ type window struct {
 	buttonsTheme           string      // "light" or "dark" for the controls (SetWindowButtonsTheme), "" as the app
 	topEdge                uintptr     // the window over the top resize border of one without a caption (topedge.go), or 0
 	noRedirect             bool        // no redirection bitmap, for a material behind the surface
-	fullScreen      bool
-	fullByApp       bool // the app asked for the full screen
-	reframing       bool // SetFullScreen is changing the frame
-	fittingWorkArea bool // fitWorkArea re-entrancy guard inside WM_SIZE
-	showMaximized   bool // on the first show (WindowOptions.Maximized)
+	fullScreen             bool
+	fullByApp              bool // the app asked for the full screen
+	reframing              bool // SetFullScreen is changing the frame
+	fittingWorkArea        bool // fitWorkArea re-entrancy guard inside WM_SIZE
+	showMaximized          bool // on the first show (WindowOptions.Maximized)
 	skipTaskbar            bool
 	progress               struct {
 		state string
@@ -61,7 +61,7 @@ type window struct {
 	placing *rect
 	// surface shows the content Etch draws.
 	surface *surface
-	saved struct {
+	saved   struct {
 		stripped  uintptr
 		placement windowPlacement
 	}
@@ -115,14 +115,14 @@ type window struct {
 }
 
 const (
-	wmSizing           = 0x0214
-	wmEnterSizeMove    = 0x0231
-	wmExitSizeMove     = 0x0232
-	timerSizeMove      = 8
-	abmGetState        = 4
+	wmSizing            = 0x0214
+	wmEnterSizeMove     = 0x0231
+	wmExitSizeMove      = 0x0232
+	timerSizeMove       = 8
+	abmGetState         = 4
 	abmGetAutohideBarEx = 11
-	absAutohide        = 1
-	abeBottom          = 3
+	absAutohide         = 1
+	abeBottom           = 3
 )
 
 func (b *Backend) NewWindow(o *driver.WindowOptions, h driver.WindowHandler) (driver.Window, error) {
@@ -570,6 +570,7 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 				kind = driver.SurfaceShown
 			}
 			w.surface.send(driver.SurfaceEvent{Kind: kind})
+			w.surface.syncEmbedVisibility()
 		}
 		return 0, false
 	case wmMove:
@@ -787,6 +788,7 @@ func (w *window) sized(kind uintptr) {
 			ev.Kind = driver.SurfaceHidden
 		}
 		s.send(ev)
+		s.syncEmbedVisibility()
 	}
 	w.h.Resized()
 }
@@ -1122,6 +1124,9 @@ func (w *window) cleanup() {
 	}
 	if w.opts != nil && w.opts.Modal && w.parent != nil && !w.parent.closed && !w.parent.hasModal() {
 		procEnableWindow.Call(w.parent.hwnd, 1)
+	}
+	if w.surface != nil {
+		w.surface.closeEmbeddedViews()
 	}
 	if w.caption != nil {
 		w.caption.forget()

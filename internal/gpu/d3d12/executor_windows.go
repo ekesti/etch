@@ -23,6 +23,8 @@ var (
 const (
 	slotDCompDevCommit           = 3
 	slotDCompDevCheckDeviceState = 26
+	slotDCompTgtSetRoot          = 3
+	slotDCompVisSetContent       = 15
 )
 
 func (r *Renderer) checkDCompState() error {
@@ -1364,7 +1366,7 @@ func (r *Renderer) encodeExportPass(target *gpuTex, p *gpu.RDGPass, td gpu.RDGTa
 			Rect:      [4]float32{0, 0, float32(ert.tex.w), float32(ert.tex.h)},
 			AtlasRect: [4]float32{float32(ex - offX), float32(ey - offY), float32(ert.tex.w), float32(ert.tex.h)},
 			VPW:       float32(ert.tex.w), VPH: float32(ert.tex.h), Alpha: 1,
-			ScratchW:  srcValidW, ScratchH: srcValidH,
+			ScratchW: srcValidW, ScratchH: srcValidH,
 		}
 		va, ok := r.writeCBV(slot, unsafe.Pointer(&gop), unsafe.Sizeof(gop))
 		texGPU := uint64(0)
@@ -1891,7 +1893,7 @@ func (r *Renderer) captureCustomBackdrop(targetTex, mainTarget *gpuTex, activeSc
 				Rect:      [4]float32{0, 0, float32(bw), float32(bh)},
 				AtlasRect: [4]float32{u0 * vw, v0 * vh, uW * vw, vH * vh},
 				VPW:       float32(bw), VPH: float32(bh), Alpha: 1,
-				ScratchW:  vw, ScratchH: vh,
+				ScratchW: vw, ScratchH: vh,
 			}
 			va, ok := r.writeCBV(slot, unsafe.Pointer(&gop), unsafe.Sizeof(gop))
 			texGPU := uint64(0)
@@ -1927,7 +1929,7 @@ func (r *Renderer) captureCustomBackdrop(targetTex, mainTarget *gpuTex, activeSc
 			Rect:      [4]float32{0, 0, float32(bw), float32(bh)},
 			AtlasRect: [4]float32{float32(lx), float32(ly), float32(bw), float32(bh)},
 			VPW:       float32(bw), VPH: float32(bh), Alpha: 1,
-			ScratchW:  validW, ScratchH: validH,
+			ScratchW: validW, ScratchH: validH,
 		}
 		va, ok := r.writeCBV(slot, unsafe.Pointer(&gop), unsafe.Sizeof(gop))
 		texGPU := uint64(0)

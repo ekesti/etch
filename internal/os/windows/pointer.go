@@ -221,6 +221,9 @@ func (s *surface) fingerMessage(m uint32, wp uintptr, x, y, pressure float64, cw
 // StartDrag makes the system's move, which a tap, pressing only as the
 // finger lifts, could not start.
 func (s *surface) leavesFinger(x, y float64) bool {
+	if v := s.embedViewAt(x, y); v != nil && v.delegate != nil {
+		return true
+	}
 	return s.send(driver.SurfaceEvent{Kind: driver.DragRegionAt, X: x, Y: y}).Consumed()
 }
 

@@ -26,16 +26,16 @@ const surfaceClass = "EtchSurface"
 var (
 	imm32 = systemDLL("imm32.dll")
 
-	procSetCapture            = user32.NewProc("SetCapture")
-	procSetCursor             = user32.NewProc("SetCursor")
-	procBeginPaint            = user32.NewProc("BeginPaint")
-	procEndPaint              = user32.NewProc("EndPaint")
-	procRedrawWindow          = user32.NewProc("RedrawWindow")
-	procSystemParametersInfoW = user32.NewProc("SystemParametersInfoW")
-	procGetDoubleClickTime    = user32.NewProc("GetDoubleClickTime")
-	procGetMessageTime        = user32.NewProc("GetMessageTime")
-	procGetSystemMetrics      = user32.NewProc("GetSystemMetrics")
-	procSetDIBitsToDevice     = gdi32.NewProc("SetDIBitsToDevice")
+	procSetCapture                   = user32.NewProc("SetCapture")
+	procSetCursor                    = user32.NewProc("SetCursor")
+	procBeginPaint                   = user32.NewProc("BeginPaint")
+	procEndPaint                     = user32.NewProc("EndPaint")
+	procRedrawWindow                 = user32.NewProc("RedrawWindow")
+	procSystemParametersInfoW        = user32.NewProc("SystemParametersInfoW")
+	procGetDoubleClickTime           = user32.NewProc("GetDoubleClickTime")
+	procGetMessageTime               = user32.NewProc("GetMessageTime")
+	procGetSystemMetrics             = user32.NewProc("GetSystemMetrics")
+	procSetDIBitsToDevice            = gdi32.NewProc("SetDIBitsToDevice")
 	procImmGetContext                = imm32.NewProc("ImmGetContext")
 	procImmReleaseContext            = imm32.NewProc("ImmReleaseContext")
 	procImmGetCompositionStrW        = imm32.NewProc("ImmGetCompositionStringW")
@@ -68,17 +68,17 @@ var (
 		r, _, _ := procImmGetCompositionStrW.Call(himc, which, uintptr(buf), size)
 		return r
 	}
-	clearDeadKeyStateFn = clearDeadKeyState
-	surfaceClassRegistered           bool
-	surfaceCursors                   = map[driver.Cursor]uintptr{}
-	surfaceWheelLines                = 0
-	surfaceWheelLinesPage            = false
-	surfaceWheelLinesQueried         = false
-	surfaceWheelChars                = 0
-	surfaceWheelCharsPage            = false
-	surfaceWheelCharsQueried         = false
-	altGrLayoutsMu                   sync.Mutex
-	altGrLayouts                     = map[uintptr]bool{}
+	clearDeadKeyStateFn      = clearDeadKeyState
+	surfaceClassRegistered   bool
+	surfaceCursors           = map[driver.Cursor]uintptr{}
+	surfaceWheelLines        = 0
+	surfaceWheelLinesPage    = false
+	surfaceWheelLinesQueried = false
+	surfaceWheelChars        = 0
+	surfaceWheelCharsPage    = false
+	surfaceWheelCharsQueried = false
+	altGrLayoutsMu           sync.Mutex
+	altGrLayouts             = map[uintptr]bool{}
 )
 
 const (
@@ -181,18 +181,18 @@ type surface struct {
 	paintDC uintptr
 	// now tells that a frame draws at once: one a resize draws, or one
 	// FrameNow draws for a frame left to draw (platform.PacedSurface).
-	now      bool
+	now bool
 	// resizing is true while WM_SIZE / WM_DPICHANGED is delivering SurfaceResize
 	// immediately before drawNow(), suppressing redundant RequestFrame calls.
 	resizing bool
 	tracking bool
 	buttons  int
 	// pressure is the last WM_POINTER message's (mouseDevice).
-	pressure    float64
-	clicks      driver.ClickCounter
-	pressClicks [3]int // click count from PointerDown, echoed on matching PointerUp
-	cursor      driver.Cursor
-	high        uint16 // a high surrogate of WM_CHAR waiting for its pair
+	pressure         float64
+	clicks           driver.ClickCounter
+	pressClicks      [3]int // click count from PointerDown, echoed on matching PointerUp
+	cursor           driver.Cursor
+	high             uint16 // a high surrogate of WM_CHAR waiting for its pair
 	ime              bool
 	imePlaced        bool
 	imeDPI           int
@@ -249,6 +249,21 @@ type surface struct {
 	// shows.
 	comp    *compositor
 	overlay *winOverlayHost
+
+	// Embedded under-surface native views hosted via a non-topmost
+	// DirectComposition target (embed.go).
+	embed             *embedLayer
+	embeddedViews     []*embeddedView
+	embedPlaced       []driver.ViewPlacement
+	embedCoversBuf    []driver.RectF
+	embedPlacedInit   bool
+	embedPlacedDPI    int
+	embedPlacedVis    bool
+	embedStacked      []*embeddedView
+	embedShownScratch []*embeddedView
+	embedHover        *embeddedView
+	embedCapture      *embeddedView
+	embedNeedsRecover bool
 	// gdiFailed tells that SetDIBitsToDevice refused a frame, which was
 	// logged once.
 	gdiFailed bool
@@ -365,8 +380,8 @@ func (s *surface) Native() driver.SurfaceNative {
 }
 
 // viaComposition reports whether the frames show through DirectComposition,
-// in a window without a redirection bitmap.
-func (s *surface) viaComposition() bool { return s.w != nil && s.w.noRedirect }
+// in a window without a redirection bitmap or one hosting embedded views.
+func (s *surface) viaComposition() bool { return s.w != nil && (s.w.noRedirect || s.embed != nil) }
 
 // ShowsMaterial reports whether the window shows its material behind the
 // content: it has one, no redirection bitmap to cover it, and DWM draws
@@ -403,6 +418,9 @@ func (s *surface) Caps() driver.HostCaps {
 	}
 	if s.ShowsMaterial() {
 		caps |= driver.CapVibrancy
+	}
+	if s.supportsEmbeddedViews() {
+		caps |= driver.CapEmbeddedViews
 	}
 	return caps
 }
@@ -553,11 +571,11 @@ func (s *surface) unpainted() bool {
 // once timerUncloak fires, uncloakAfter later, which needs the main thread
 // to be idle meanwhile: drawing a frame never lets it fire.
 const (
-	dwmwaCloak     = 13 // DWMWA_CLOAK
-	timerUncloak       = 3 // the surface's timer that shows a window still cloaked
-	timerScrollEnd     = 7 // ends a precision touchpad scroll gesture after idle
-	timerIdleResidency = 9 // one-shot surface idle residency timer on the Win32 loop
-	scrollEndDelay = 120 * time.Millisecond
+	dwmwaCloak         = 13 // DWMWA_CLOAK
+	timerUncloak       = 3  // the surface's timer that shows a window still cloaked
+	timerScrollEnd     = 7  // ends a precision touchpad scroll gesture after idle
+	timerIdleResidency = 9  // one-shot surface idle residency timer on the Win32 loop
+	scrollEndDelay     = 120 * time.Millisecond
 )
 
 var uncloakAfter = time.Second
@@ -933,7 +951,7 @@ func (s *surface) SetCursor(c driver.Cursor) {
 	if s.overlay != nil {
 		overlayHwnd = s.overlay.hwnd
 	}
-	if cursorOwnedBySurface(s.hwnd, captured, overlayHwnd, underPoint, inClient) {
+	if cursorOwnedBySurface(s.hwnd, captured, overlayHwnd, underPoint, inClient) && !s.embedCursorActive() {
 		procSetCursor.Call(cursorHandle(c))
 	}
 }
@@ -1325,6 +1343,12 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		s.ateUp = 0
 		return 0, true
 	}
+	if s.forwardEmbedMouse(m, wp, lp) {
+		if m == wmXButtonDown || m == wmXButtonDblClk || m == wmXButtonUp {
+			return 1, true
+		}
+		return 0, true
+	}
 	if m == wmTimer && wp == timerUncloak {
 		procKillTimer.Call(hwnd, timerUncloak)
 		s.uncloak()
@@ -1434,6 +1458,7 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		return 0, true
 	case wmMouseLeave:
 		s.tracking = false
+		s.embedMouseLeave()
 		if c := s.w.caption; c != nil && c.snap != 0 && cursorOver(c.snap) {
 			// Over the maximize button the content draws, whose window
 			// gives the content the pointer's moves.
@@ -1536,6 +1561,9 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		// release. OLE's drag loop takes it too (StartDataDrag), and
 		// the drag's end ends the press. The capture is gone already:
 		// releasing it would take another window's.
+		if lp != hwnd {
+			s.embedCapture = nil
+		}
 		if s.buttons != 0 && lp != hwnd && s.dragSource == nil {
 			s.cancelPress()
 		}
@@ -1620,6 +1648,9 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		return 0, true
 	case wmSetCursor:
 		if loword(lp) == htClient {
+			if s.embedCursor() {
+				return 1, true
+			}
 			procSetCursor.Call(cursorHandle(s.cursor))
 			return 1, true
 		}
@@ -1824,6 +1855,7 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		s.CancelIdleTimer()
 		s.cancelScroll(hwnd)
 		s.CancelDataDrag()
+		s.closeEmbeddedViews()
 		s.destroyAccess()
 		s.revokeFileDrops()
 		s.destroyOverlays()
