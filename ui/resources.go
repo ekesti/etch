@@ -100,9 +100,14 @@ func validateExternalTextureDesc(desc *gpu.ExternalTextureDesc) error {
 	if desc.Width <= 0 || desc.Height <= 0 {
 		return fmt.Errorf("ui: invalid texture dimensions %dx%d", desc.Width, desc.Height)
 	}
-	if desc.Kind == gpu.ExternalHandleSoftwareBuffer {
+	switch desc.Kind {
+	case gpu.ExternalHandleSoftwareBuffer:
 		if _, ok := igpu.CPUPlanes(desc); !ok {
 			return fmt.Errorf("ui: software texture buffer too small for %dx%d %s", desc.Width, desc.Height, desc.Format)
+		}
+	case gpu.ExternalHandleDMABuf:
+		if _, err := igpu.DMABufPlanes(desc); err != nil {
+			return fmt.Errorf("ui: invalid DMA-BUF texture descriptor for %dx%d %s: %w", desc.Width, desc.Height, desc.Format, err)
 		}
 	}
 	return nil

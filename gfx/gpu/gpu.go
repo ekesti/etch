@@ -469,10 +469,10 @@ func (k ExternalHandleKind) String() string {
 // ExternalTextureDesc describes an externally produced or exported texture
 // (native GPU handle, DMA-BUF/DXGI/IOSurface handle, or CPU buffer fallback).
 type ExternalTextureDesc struct {
-	Kind          ExternalHandleKind
-	Width         int
-	Height        int
-	Format        TextureFormat
+	Kind        ExternalHandleKind
+	Width       int
+	Height      int
+	Format      TextureFormat
 	ColorSpace  YCbCrColorSpace
 	Range       YCbCrRange
 	BackendHint BackendKind
@@ -481,6 +481,8 @@ type ExternalTextureDesc struct {
 	Handle         uintptr
 	AuxHandle      uintptr
 	FD             int32
+	PlaneFDs       [4]int32 // optional per-plane DMA-BUF FDs when HasPlaneFDs is true; otherwise all planes use FD
+	HasPlaneFDs    bool     // selects PlaneFDs[i] per plane instead of shared FD (disambiguates FD 0)
 	PlaneCount     int
 	Strides        [4]uint32
 	Offsets        [4]uint32

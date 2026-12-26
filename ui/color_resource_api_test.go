@@ -71,6 +71,54 @@ func TestResourceErrorsAndUploadImagePremul(t *testing.T) {
 		t.Fatal("expected error for short software texture buffer")
 	}
 
+	// DMA-BUF descriptor validation (single-plane legacy, NV12/I420 single-FD & per-plane FDs).
+	dmaReleased := 0
+	if _, err := v.RegisterTexture(gpu.ExternalTextureDesc{
+		Kind: gpu.ExternalHandleDMABuf, Width: 16, Height: 16, Format: gpu.TexFormatRGBA8Premul,
+		FD: -1, OnRelease: func() { dmaReleased++ },
+	}); err == nil {
+		t.Fatal("expected error for negative DMA-BUF FD")
+	}
+	if _, err := v.RegisterTexture(gpu.ExternalTextureDesc{
+		Kind: gpu.ExternalHandleDMABuf, Width: 16, Height: 16, Format: gpu.TexFormatNV12,
+		FD: 3, PlaneCount: 1, Strides: [4]uint32{16, 16}, OnRelease: func() { dmaReleased++ },
+	}); err == nil {
+		t.Fatal("expected error for NV12 DMA-BUF with PlaneCount=1")
+	}
+	if _, err := v.RegisterTexture(gpu.ExternalTextureDesc{
+		Kind: gpu.ExternalHandleDMABuf, Width: 16, Height: 16, Format: gpu.TexFormatI420,
+		HasPlaneFDs: true, PlaneFDs: [4]int32{3, 4, -1, -1}, Strides: [4]uint32{16, 8, 8},
+		OnRelease: func() { dmaReleased++ },
+	}); err == nil {
+		t.Fatal("expected error for I420 DMA-BUF with invalid PlaneFDs[2]")
+	}
+	if dmaReleased != 3 {
+		t.Fatalf("DMA-BUF validation failure OnRelease called %d times, want 3", dmaReleased)
+	}
+	thLegacy, err := v.RegisterTexture(gpu.ExternalTextureDesc{
+		Kind: gpu.ExternalHandleDMABuf, Width: 16, Height: 16, Format: gpu.TexFormatBGRA8Premul, FD: 5,
+	})
+	if err != nil || !thLegacy.Valid() {
+		t.Fatalf("legacy single-plane DMA-BUF RegisterTexture failed: %v", err)
+	}
+	thNV12, err := v.UpdateTexture(thLegacy, gpu.ExternalTextureDesc{
+		Kind: gpu.ExternalHandleDMABuf, Width: 19, Height: 11, Format: gpu.TexFormatNV12,
+		FD: 5, PlaneCount: 2, Strides: [4]uint32{32, 32}, Offsets: [4]uint32{0, 32 * 11},
+		DRMModifier: 0, HasDRMModifier: true,
+	})
+	if err != nil || !thNV12.Valid() {
+		t.Fatalf("NV12 single-FD DMA-BUF UpdateTexture failed: %v", err)
+	}
+	thI420, err := v.UpdateTexture(thNV12, gpu.ExternalTextureDesc{
+		Kind: gpu.ExternalHandleDMABuf, Width: 19, Height: 11, Format: gpu.TexFormatI420,
+		HasPlaneFDs: true, PlaneFDs: [4]int32{5, 6, 7, -1}, PlaneCount: 3,
+		Strides: [4]uint32{32, 16, 16},
+	})
+	if err != nil || !thI420.Valid() {
+		t.Fatalf("I420 per-plane FD DMA-BUF UpdateTexture failed: %v", err)
+	}
+	v.DeleteTexture(thI420)
+
 	// Stale handle Update returns error.
 	mat, err := v.RegisterMaterial(gpu.MaterialDesc{Name: "a"})
 	if err != nil || !mat.Valid() {

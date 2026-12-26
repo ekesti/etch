@@ -1,6 +1,7 @@
 package gpu
 
 import (
+	"fmt"
 	"math"
 	"sort"
 	"sync"
@@ -66,6 +67,87 @@ func CPUPlanes(d *ExternalTextureDesc) (l CPUPlaneLayout, ok bool) {
 		l.YStride = max(d.CPUStride, rowBytes)
 		return l, need(d.CPUPixels, l.YStride, rowBytes, d.Height)
 	}
+}
+
+// DMABufPlane describes one validated plane of an ExternalHandleDMABuf descriptor.
+type DMABufPlane struct {
+	FD     int32
+	Width  int
+	Height int
+	Offset uint32
+	Stride uint32
+	BPP    int // bytes per pixel/sample element for this plane (RGBA/BGRA=4, Y/U/V=1, NV12 UV=2)
+}
+
+// DMABufPlaneLayout is the validated plane geometry of an ExternalHandleDMABuf descriptor.
+type DMABufPlaneLayout struct {
+	Count  int
+	Planes [3]DMABufPlane
+}
+
+// DMABufPlanes resolves per-plane FDs, dimensions, offsets, and strides for an
+// ExternalHandleDMABuf descriptor and validates PlaneCount, FDs, and Strides.
+// Existing single-plane callers that omit PlaneCount and Strides without an
+// explicit DRM modifier remain valid.
+func DMABufPlanes(d *ExternalTextureDesc) (DMABufPlaneLayout, error) {
+	var l DMABufPlaneLayout
+	if d == nil || d.Width <= 0 || d.Height <= 0 {
+		return l, fmt.Errorf("invalid dimensions")
+	}
+	var dims [3][3]int // [plane]{w, h, bpp}
+	switch d.Format {
+	case TexFormatRGBA8Premul, TexFormatBGRA8Premul:
+		l.Count = 1
+		dims[0] = [3]int{d.Width, d.Height, 4}
+	case TexFormatNV12:
+		l.Count = 2
+		cw, ch := ChromaSize420(d.Width, d.Height)
+		dims[0] = [3]int{d.Width, d.Height, 1}
+		dims[1] = [3]int{cw, ch, 2}
+	case TexFormatI420:
+		l.Count = 3
+		cw, ch := ChromaSize420(d.Width, d.Height)
+		dims[0] = [3]int{d.Width, d.Height, 1}
+		dims[1] = [3]int{cw, ch, 1}
+		dims[2] = [3]int{cw, ch, 1}
+	default:
+		return l, fmt.Errorf("unsupported DMA-BUF format %s", d.Format)
+	}
+	if d.PlaneCount != 0 && d.PlaneCount != l.Count {
+		return DMABufPlaneLayout{}, fmt.Errorf("plane count %d does not match %s (%d planes)", d.PlaneCount, d.Format, l.Count)
+	}
+	explicitMod := d.HasDRMModifier || d.DRMModifier != 0
+	for i := range l.Count {
+		fd := d.FD
+		if d.HasPlaneFDs {
+			fd = d.PlaneFDs[i]
+		}
+		if fd < 0 {
+			return DMABufPlaneLayout{}, fmt.Errorf("plane %d has invalid DMA-BUF fd %d", i, fd)
+		}
+		pw, ph, bpp := dims[i][0], dims[i][1], dims[i][2]
+		if uint64(pw) > math.MaxUint32/uint64(bpp) {
+			return DMABufPlaneLayout{}, fmt.Errorf("plane %d row bytes overflow for width %d", i, pw)
+		}
+		minStride := uint32(pw * bpp)
+		stride := d.Strides[i]
+		if stride == 0 {
+			if explicitMod || l.Count > 1 {
+				return DMABufPlaneLayout{}, fmt.Errorf("plane %d missing stride (minimum %d)", i, minStride)
+			}
+		} else if stride < minStride {
+			return DMABufPlaneLayout{}, fmt.Errorf("plane %d stride %d < minimum row bytes %d", i, stride, minStride)
+		}
+		l.Planes[i] = DMABufPlane{
+			FD:     fd,
+			Width:  pw,
+			Height: ph,
+			Offset: d.Offsets[i],
+			Stride: stride,
+			BPP:    bpp,
+		}
+	}
+	return l, nil
 }
 
 // TextureEntry is a thread-safe snapshot of a live TextureRegistry slot.
