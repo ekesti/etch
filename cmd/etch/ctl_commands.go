@@ -9,6 +9,7 @@ import (
 
 	"ekesti.dev/etch/cmd/etch/internal/ctlcmd"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
+	"ekesti.dev/etch/internal/term"
 )
 
 func newCtlCmd() *cobra.Command {
@@ -16,7 +17,7 @@ func newCtlCmd() *cobra.Command {
 		Use:                        "ctl",
 		GroupID:                    "dev",
 		Short:                      "Inspect and control a running Etch dev/probe session",
-		Long:                       "Connects to a running Etch app over its DevTools control socket. Protocol subcommands are generated directly from ctl.CommandCatalog().",
+		Long:                       "Inspect and control a running Etch app. Use the sessions command to find its control address.",
 		SuggestionsMinimumDistance: 2,
 		RunE:                       requireSubcommandRunE,
 		Example: strings.TrimSpace(`
@@ -55,17 +56,11 @@ func newCtlCmd() *cobra.Command {
 
 	// Hidden top-level shortcuts supported by ctlcmd for muscle memory.
 	for _, shortcut := range []string{"click", "rclick", "dblclick", "hover", "move", "type", "key", "scroll", "drag", "when"} {
-		sc := shortcut
 		cmd.AddCommand(&cobra.Command{
-			Use:                sc,
+			Use:                shortcut,
 			Hidden:             true,
 			DisableFlagParsing: true,
-			RunE: func(c *cobra.Command, args []string) error {
-				fwd := forwardCtlPersistentFlags(c)
-				fwd = append(fwd, sc)
-				fwd = append(fwd, args...)
-				return runSubprocessExit(ctlcmd.RunIO(fwd, c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr()))
-			},
+			RunE:               runCtlCommand,
 		})
 	}
 
@@ -73,25 +68,13 @@ func newCtlCmd() *cobra.Command {
 }
 
 func newCtlSpecCmd(spec ctl.CommandSpec) *cobra.Command {
+	// The command help lists each input action below the summary.
+	if spec.Name == ctl.CmdInput {
+		spec.Summary = "Send mouse and keyboard input or inspect the input log"
+	}
 	use := spec.Name
 	if spec.Usage != "" {
 		use += " " + spec.Usage
-	}
-
-	var longBuf strings.Builder
-	longBuf.WriteString(spec.Summary)
-	if len(spec.Subcommands) > 0 {
-		longBuf.WriteString("\n\nSubcommands:")
-		maxLen := 0
-		for _, sub := range spec.Subcommands {
-			if len(sub.Name) > maxLen {
-				maxLen = len(sub.Name)
-			}
-		}
-		for _, sub := range spec.Subcommands {
-			pad := strings.Repeat(" ", maxLen-len(sub.Name)+2)
-			fmt.Fprintf(&longBuf, "\n  %s%s%s", sub.Name, pad, sub.Summary)
-		}
 	}
 
 	subCmd := &cobra.Command{
@@ -99,16 +82,9 @@ func newCtlSpecCmd(spec ctl.CommandSpec) *cobra.Command {
 		Aliases:           spec.Aliases,
 		GroupID:           spec.Group,
 		Short:             spec.Summary,
-		Long:              longBuf.String(),
 		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: completeCtlVerbArgs(spec),
-		RunE: func(c *cobra.Command, args []string) error {
-			fwd := forwardCtlPersistentFlags(c)
-			fwd = append(fwd, spec.Name)
-			fwd = append(fwd, args...)
-			fwd = append(fwd, forwardChangedFlags(c, ctlSpecForwardFlags(spec.Flags)...)...)
-			return runSubprocessExit(ctlcmd.RunIO(fwd, c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr()))
-		},
+		RunE:              runCtlCommand,
 	}
 
 	bindCtlSpecFlags(subCmd, spec.Flags)
@@ -144,19 +120,22 @@ func ctlSpecForwardFlags(names []string) []string {
 func bindCtlSpecFlags(cmd *cobra.Command, names []string) {
 	f := cmd.Flags()
 	if slices.Contains(names, "filter") {
-		f.String("filter", "", "filter tree nodes by substring")
+		f.String("filter", "", "filter nodes by substring")
 	}
+	// -1 means omitted internally; only nonnegative limits are valid CLI input.
 	if slices.Contains(names, "depth") {
-		f.Int("depth", -1, "max UI tree depth (-1 = auto)")
+		f.Int("depth", -1, "maximum tree depth (omit for auto, 0 for unlimited)")
+		f.Lookup("depth").DefValue = ""
 	}
 	if slices.Contains(names, "max-children") {
-		f.Int("max-children", -1, "max children per node in tree output")
+		f.Int("max-children", -1, "children per node (omit for auto, 0 for unlimited)")
+		f.Lookup("max-children").DefValue = ""
 	}
 	if slices.Contains(names, "interactive") {
-		f.BoolP("interactive", "i", false, "open interactive tree navigator")
+		f.BoolP("interactive", "i", false, "open the interactive tree navigator")
 	}
 	if slices.Contains(names, "flat") {
-		f.Bool("flat", false, "print tree without hierarchy indentation")
+		f.Bool("flat", false, "print a static tree even if -i is set")
 		f.Bool("no-interactive", false, "alias for --flat")
 		_ = f.MarkHidden("no-interactive")
 	}
@@ -275,11 +254,7 @@ func newCtlSessionsCmd() *cobra.Command {
 		GroupID: "util",
 		Short:   "List discovered active Etch dev/probe sessions",
 		Args:    cobra.NoArgs,
-		RunE: func(c *cobra.Command, args []string) error {
-			fwd := forwardCtlPersistentFlags(c)
-			fwd = append(fwd, "sessions")
-			return runSubprocessExit(ctlcmd.RunIO(fwd, c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr()))
-		},
+		RunE:    runCtlCommand,
 	}
 }
 
@@ -289,18 +264,31 @@ func newCtlRawCmd() *cobra.Command {
 		GroupID:           "util",
 		Short:             "Send raw protocol command and arguments verbatim",
 		ValidArgsFunction: completeCtlRawArgs,
-		RunE: func(c *cobra.Command, args []string) error {
-			fwd := forwardCtlPersistentFlags(c)
-			fwd = append(fwd, "raw")
-			fwd = append(fwd, args...)
-			return runSubprocessExit(ctlcmd.RunIO(fwd, c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr()))
-		},
+		RunE:              runCtlCommand,
 	}
 	// Stop flag parsing at the first positional <command> so flags belonging
 	// to the raw protocol command itself are preserved verbatim while still
 	// honoring ctl's persistent --addr/--json/--timeout flags before it.
 	cmd.Flags().SetInterspersed(false)
 	return cmd
+}
+
+func runCtlCommand(cmd *cobra.Command, args []string) error {
+	fwd := append(forwardCtlPersistentFlags(cmd), cmd.Name())
+	fwd = append(fwd, args...)
+	if spec, ok := ctl.LookupSpec(cmd.Name()); ok {
+		fwd = append(fwd, forwardChangedFlags(cmd, ctlSpecForwardFlags(spec.Flags)...)...)
+	}
+	// A shortcut or a flag after a protocol verb can bypass Cobra's flag parser.
+	showHelp := func(name string, st term.Styler) {
+		target := findSub(cmd.Parent(), name)
+		target.InitDefaultHelpFlag()
+		renderHelp(cmd.OutOrStdout(), st, target, true)
+	}
+	if code := ctlcmd.Run(fwd, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), showHelp); code != 0 {
+		return &exitError{code: code, printed: true}
+	}
+	return nil
 }
 
 func forwardCtlPersistentFlags(cmd *cobra.Command) []string {

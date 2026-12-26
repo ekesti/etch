@@ -21,7 +21,7 @@ func newCompletionCmd(root *cobra.Command) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:                   "completion [bash|zsh|fish|powershell]",
 		GroupID:               "tools",
-		Short:                 "Generate dynamic shell completion script (uses etch __complete)",
+		Short:                 "Generate a shell completion script",
 		DisableFlagsInUseLine: true,
 		ValidArgs:             []string{"bash", "zsh", "fish", "powershell"},
 		Args:                  cobra.MatchAll(cobra.ExactArgs(1), cobra.OnlyValidArgs),

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
-	"log"
 	"strings"
 	"sync"
 	"unsafe"
@@ -14,7 +13,11 @@ import (
 	c0rt "ekesti.dev/c0/rt"
 	"github.com/ebitengine/purego"
 	"github.com/go-text/typesetting/segmenter"
+
+	"ekesti.dev/etch/internal/gfx/textbridge"
 )
+
+var log = textbridge.NewLogger("Pango")
 
 // Pango lays out paragraphs: fontconfig finds the fonts and the fallbacks
 // for what a font lacks, HarfBuzz shapes, and Pango breaks lines. Cairo
@@ -28,7 +31,7 @@ func (e *pangoEngine) concurrentRaster() bool { return false }
 func newEngine() engine {
 	e, err := newPango()
 	if err != nil {
-		log.Printf("etch: %v: text will not show", err)
+		log.Error("text will not be displayed", "error", err)
 		return &stubEngine{}
 	}
 	return e

@@ -1,7 +1,6 @@
 package i18ncmd
 
 import (
-	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -256,27 +255,6 @@ func TestCompiledCatalog(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go test generated catalog failed: %v\n%s", err, out)
-	}
-}
-
-func TestApplyI18nConfigFromManifest(t *testing.T) {
-	tmp := t.TempDir()
-	t.Chdir(tmp)
-	if err := os.WriteFile(filepath.Join(tmp, "etch.json"), []byte(`{"i18n":{"dir":"strings","source":"ja","lookup":true}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	fs := flag.NewFlagSet("gen", flag.ContinueOnError)
-	dir := fs.String("dir", "locales", "")
-	source := fs.String("source", "en", "")
-	lookup := fs.Bool("lookup", false, "")
-	if err := fs.Parse([]string{"-source", "fr"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := applyI18nConfig(fs, dir, source, lookup); err != nil {
-		t.Fatal(err)
-	}
-	if *dir != "strings" || *source != "fr" || !*lookup {
-		t.Fatalf("got dir=%q source=%q lookup=%v, want strings/fr/true", *dir, *source, *lookup)
 	}
 }
 

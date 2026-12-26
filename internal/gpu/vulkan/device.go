@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -18,7 +17,10 @@ import (
 	"weak"
 
 	"ekesti.dev/etch/internal/gfx/gpu"
+	"ekesti.dev/etch/internal/logging"
 )
+
+var log = logging.New("GPU").With("backend", "Vulkan")
 
 type (
 	DeviceOptions struct{ Validation bool }
@@ -254,7 +256,11 @@ func vkDebugMessengerCallback(sev, _ vkFlags, cbData *vkDebugUtilsMessengerCallb
 			devAny.(*Device).validationErrs.Add(1)
 		}
 		if cbData != nil {
-			log.Printf("vulkan validation: %s", goStringPtr(cbData.PMessage))
+			report := log.Warn
+			if sev&vkDebugUtilsMessageSeverityErrorBitEXT != 0 {
+				report = log.Error
+			}
+			report("validation", "error", goStringPtr(cbData.PMessage))
 		}
 	}
 	return vkFalse

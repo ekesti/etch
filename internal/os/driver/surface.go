@@ -1,13 +1,16 @@
 package driver
 
 import (
-	"ekesti.dev/etch/gfx/geom"
-	"ekesti.dev/etch/internal/os/input"
-	"log"
 	"os"
 	"strings"
 	"time"
+
+	"ekesti.dev/etch/gfx/geom"
+	"ekesti.dev/etch/internal/logging"
+	"ekesti.dev/etch/internal/os/input"
 )
+
+var log = logging.New("Display")
 
 // MonotonicNow returns a monotonic duration since process startup for frame
 // pacing and SurfaceFrame timestamps.
@@ -27,7 +30,7 @@ func ParsePacingSetting(v string) bool {
 	case "1", "true", "on", "yes":
 		return true
 	}
-	log.Printf("etch: ETCH_UNCAPPED=%q is neither 1 nor 0: frames stay paced by the display", v)
+	log.Warn("invalid ETCH_UNCAPPED setting; frames stay paced by the display", "value", v)
 	return false
 }
 

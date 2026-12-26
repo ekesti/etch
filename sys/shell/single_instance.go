@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,8 +16,11 @@ import (
 	"sync"
 	"time"
 
+	"ekesti.dev/etch/internal/logging"
 	"ekesti.dev/etch/internal/os/host"
 )
+
+var log = logging.New("Shell")
 
 var singleInstance struct {
 	sync.Mutex
@@ -92,7 +94,7 @@ func RequestSingleInstanceLock() (bool, error) {
 			fn()
 		}
 		if !said && time.Since(start) > singleInstanceWait {
-			log.Printf("etch: waiting for the other instance of %s to exit (RequestSingleInstanceLock)", host.AppName())
+			log.Info("waiting for the other instance to exit", "app", host.AppName())
 			said = true
 		}
 		if singleInstanceTimeout > 0 && time.Since(start) >= singleInstanceTimeout {

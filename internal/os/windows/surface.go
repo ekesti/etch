@@ -4,7 +4,6 @@ package windows
 
 import (
 	"encoding/binary"
-	"log"
 	"math"
 	"math/bits"
 	"sync"
@@ -916,7 +915,7 @@ func (s *surface) blitGDI(pix []byte, stride, width, height int) {
 		uintptr(unsafe.Pointer(&pix[0])), uintptr(unsafe.Pointer(&bi)), 0)
 	if lines == 0 && !s.gdiFailed {
 		s.gdiFailed = true
-		log.Printf("etch: native UI shows nothing: SetDIBitsToDevice drew no lines of a %dx%d frame", width, height)
+		log.Error("SetDIBitsToDevice drew no lines; the frame is blank", "width", width, "height", height)
 	}
 }
 

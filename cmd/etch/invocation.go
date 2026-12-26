@@ -46,10 +46,6 @@ func displayCommandPath(cmd *cobra.Command) string {
 	return replaceRootName(cmd.CommandPath(), cliDisplayPrefix())
 }
 
-func displayUseLine(cmd *cobra.Command) string {
-	return replaceRootName(cmd.UseLine(), cliDisplayPrefix())
-}
-
 func replaceRootName(s, prefix string) string {
 	if prefix == "" || prefix == "etch" {
 		return s
@@ -64,15 +60,10 @@ func replaceRootName(s, prefix string) string {
 }
 
 func rewriteExampleCommand(cmdLine, prefix string) string {
-	if prefix == "" || prefix == "etch" {
-		return cmdLine
+	// Only rewrite the command after any leading environment assignments.
+	// Shell helpers and explicit `go tool etch` examples are already complete.
+	if word, rest, ok := strings.Cut(cmdLine, " "); ok && strings.Contains(word, "=") {
+		return word + " " + rewriteExampleCommand(rest, prefix)
 	}
-	if cmdLine == "etch" || strings.HasPrefix(cmdLine, "etch ") {
-		return prefix + cmdLine[len("etch"):]
-	}
-	// Handle examples with leading env assignments, e.g. `ETCH_FOO=bar etch notarize ...`.
-	if idx := strings.Index(cmdLine, " etch "); idx >= 0 {
-		return cmdLine[:idx+1] + prefix + cmdLine[idx+1+len("etch"):]
-	}
-	return cmdLine
+	return replaceRootName(cmdLine, prefix)
 }

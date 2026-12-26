@@ -7,12 +7,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"ekesti.dev/etch/internal/term"
 )
 
 const (
@@ -86,27 +87,18 @@ func Generate(opts Options) (Result, error) {
 }
 
 // WriteSummary writes a human-readable summary and etch.json snippet to w.
-func WriteSummary(w io.Writer, res Result) {
-	fmt.Fprintf(w, "Wrote %s (0600) and %s (0644)\n", res.PrivateKeyPath, res.PublicKeyPath)
-	fmt.Fprintf(w, "Key ID: %s\n", res.KeyID)
-	fmt.Fprintf(w, "Add to etch.json:\n\n  \"updates\": {\n    \"publicKey\": %q,\n    \"feedUrl\": \"https://updates.example.com/app\",\n    \"url\": \"https://dl.example.com/app\"\n  }\n", res.PublicKey)
-}
-
-// Run executes `etch keygen` from raw flag arguments.
-func Run(args []string) int {
-	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
-	out := fs.String("o", DefaultDir(), "directory to write the keys to")
-	force := fs.Bool("force", false, "overwrite existing keys")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	res, err := Generate(Options{OutDir: *out, Force: *force})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "etch keygen: %v\n", err)
-		return 1
-	}
-	WriteSummary(os.Stdout, res)
-	return 0
+func WriteSummary(w io.Writer, st term.Styler, res Result) {
+	cols := term.Columns(w)
+	fmt.Fprintln(w, term.Line(cols, "  ", "    ", "  ", st.Title("Generated keys"), st.Dim("Key ID: ")+st.Accent(res.KeyID)))
+	fmt.Fprintln(w, term.Line(cols, "    ", "      ", "  ", st.Dim("Private (0600)"), st.Bold(res.PrivateKeyPath)))
+	fmt.Fprintln(w, term.Line(cols, "    ", "      ", "  ", st.Dim("Public  (0644)"), st.Bold(res.PublicKeyPath)))
+	fmt.Fprintf(w, "\n  Add to %s:\n\n", st.Bold("etch.json"))
+	fmt.Fprintf(w, `    "updates": {
+      "publicKey": %q,
+      "feedUrl": "https://updates.example.com/app",
+      "url": "https://dl.example.com/app"
+    }
+`, res.PublicKey)
 }
 
 func pathExists(p string) bool {

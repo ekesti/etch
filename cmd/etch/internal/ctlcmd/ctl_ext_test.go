@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"ekesti.dev/etch/cmd/etch/internal/term"
 	"ekesti.dev/etch/internal/rt/probe"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
+	"ekesti.dev/etch/internal/term"
 )
 
 func TestParseCLIChainStepAndRuleBuild(t *testing.T) {
@@ -98,7 +98,7 @@ func TestCtlCLIExtEndToEndScreenshotChainAndWhenWait(t *testing.T) {
 	// 1. `etch ctl screenshot -o ...`
 	shotPath := filepath.Join(dir, "direct.png")
 	var out, errBuf bytes.Buffer
-	code := runWithIO([]string{"--addr", srv.Addr(), "--no-color", "shot", "-o", shotPath}, strings.NewReader(""), &out, &errBuf)
+	code := Run([]string{"--addr", srv.Addr(), "--no-color", "shot", "-o", shotPath}, nil, &out, &errBuf, nil)
 	if code != 0 {
 		t.Fatalf("shot exit=%d stderr=%q stdout=%q", code, errBuf.String(), out.String())
 	}
@@ -110,10 +110,10 @@ func TestCtlCLIExtEndToEndScreenshotChainAndWhenWait(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	chainShot := filepath.Join(dir, "chained.png")
-	code = runWithIO([]string{
+	code = Run([]string{
 		"--addr", srv.Addr(), "--no-color",
 		"chain", "ping", "if:prev.pong == true => screenshot -o " + chainShot,
-	}, strings.NewReader(""), &out, &errBuf)
+	}, nil, &out, &errBuf, nil)
 	if code != 0 {
 		t.Fatalf("chain exit=%d stderr=%q stdout=%q", code, errBuf.String(), out.String())
 	}
@@ -129,10 +129,10 @@ func TestCtlCLIExtEndToEndScreenshotChainAndWhenWait(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	whenShot := filepath.Join(dir, "jank-{frame}.png")
-	code = runWithIO([]string{
+	code = Run([]string{
 		"--addr", srv.Addr(), "--no-color",
 		"when", "frame.jank", "--once", "--do", "screenshot -o " + whenShot, "--wait", "3s",
-	}, strings.NewReader(""), &out, &errBuf)
+	}, nil, &out, &errBuf, nil)
 	if code != 0 {
 		t.Fatalf("when --wait exit=%d stderr=%q stdout=%q", code, errBuf.String(), out.String())
 	}

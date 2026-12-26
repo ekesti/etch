@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"ekesti.dev/etch/internal/term"
 )
 
 func TestGenerateCreatesValidEd25519Keypair(t *testing.T) {
@@ -59,6 +61,19 @@ func TestGenerateCreatesValidEd25519Keypair(t *testing.T) {
 		}
 	}
 
+	for _, st := range []term.Styler{{}, {Enabled: true}} {
+		var buf bytes.Buffer
+		WriteSummary(&buf, st, res)
+		if bytes.Contains(buf.Bytes(), bytes.TrimSpace(privRaw)) {
+			t.Fatal("summary exposed the private key")
+		}
+		for _, want := range []string{st.Title("Generated keys"), res.KeyID, res.PrivateKeyPath, res.PublicKeyPath, "etch.json", `"publicKey": "` + res.PublicKey + `"`} {
+			if !strings.Contains(buf.String(), want) {
+				t.Fatalf("summary missing %q:\n%s", want, buf.String())
+			}
+		}
+	}
+
 	// Refuses overwrite without Force.
 	if _, err := Generate(Options{OutDir: dir}); err == nil {
 		t.Fatal("expected error when keys already exist without Force")
@@ -71,11 +86,5 @@ func TestGenerateCreatesValidEd25519Keypair(t *testing.T) {
 	}
 	if res2.PublicKey == res.PublicKey {
 		t.Fatal("expected new keypair when Force=true")
-	}
-
-	var buf bytes.Buffer
-	WriteSummary(&buf, res2)
-	if !strings.Contains(buf.String(), `"publicKey": "`+res2.PublicKey+`"`) || !strings.Contains(buf.String(), "etch.json") {
-		t.Fatalf("unexpected summary:\n%s", buf.String())
 	}
 }

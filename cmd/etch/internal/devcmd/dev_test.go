@@ -17,6 +17,8 @@ import (
 	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/rt/probe"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
+	"ekesti.dev/etch/internal/term"
+	"ekesti.dev/etch/internal/version"
 )
 
 type safeBuffer struct {
@@ -259,6 +261,7 @@ func main() {
 		Pkg:         ".",
 		WatchDirs:   []string{dir},
 		TokenFiles:  []string{tokFile},
+		NoColor:     true,
 		CtlAddr:     ctlAddr,
 		ProbeMask:   "default",
 		Interval:    30 * time.Millisecond,
@@ -354,6 +357,12 @@ func main() {
 	if sup.ChildPID() != pid1 {
 		t.Fatalf("expected child PID to stay %d on compile error, got %d", pid1, sup.ChildPID())
 	}
+	if got := errBuf.String(); !strings.Contains(got, fmt.Sprintf("Build failed (pid %d still running)", pid1)) || !strings.Contains(got, "main.go:") {
+		t.Fatalf("expected compiler diagnostic and retained PID: %s", got)
+	}
+	if got := outBuf.String(); !strings.Contains(got, "Patched 1 value in ") || strings.Contains(got, "[reload]") {
+		t.Fatalf("a token patch and failed build are not reloads: %s", got)
+	}
 	cStillAlive, err := ctl.Dial(ctlAddr)
 	if err != nil {
 		t.Fatalf("child ctl unreachable during compile error: %v", err)
@@ -378,6 +387,9 @@ func main() {
 		t.Fatalf("expected new PID after swap, got pid2=%d (pid1=%d)", pid2, pid1)
 	}
 
+	if got := outBuf.String(); strings.Count(got, "[reload]") != 1 || !strings.Contains(got, "[reload] main.go (") || strings.ContainsAny(got, "\r\x1b") {
+		t.Fatalf("expected one append-only reload result with filename: %q", got)
+	}
 	var restored struct {
 		Build   string `json:"build"`
 		Counter int    `json:"counter"`
@@ -466,63 +478,66 @@ func TestParseDevConfigFlagOrdering(t *testing.T) {
 
 func TestDevTUIStatusFormatting(t *testing.T) {
 	t.Parallel()
-	ui := newDevTerminalUI(&bytes.Buffer{}, &bytes.Buffer{}, true)
-
-	// Default idle status omits the Status row and shows only concise key hints.
-	cleanBanner := ui.formatBanner(devUIStatus{
-		Pkg:         "./cmd/app",
-		CtlAddr:     "/tmp/etch-dev.sock",
-		PID:         1001,
-		LiveMode:    true,
-		Overlay:     "off",
-		ProbeMask:   "default",
-		MotionScale: 1.0,
-		ReadyDur:    820 * time.Millisecond,
-	})
-	for _, want := range []string{"etch v", "live", "ready in 820.00ms", "App", "./cmd/app", "pid 1001", "Control", "/tmp/etch-dev.sock", "press r reload · h help · q quit"} {
-		if !strings.Contains(cleanBanner, want) {
-			t.Fatalf("clean banner missing %q:\n%s", want, cleanBanner)
-		}
+	var out bytes.Buffer
+	s := &devSupervisor{
+		cfg: supervisorConfig{Pkg: "./examples/dash", WorkDir: "/project", WatchDirs: []string{"/project"}, CtlAddr: "private.sock", PublicCtlAddr: "public.sock", LiveMode: true, Overlay: "damage", ProbeMask: "frames"},
+		ui:  newDevTerminalUI(&out, &out, true), child: &childProc{pid: 4242},
+		darkOverride: true, reloads: 2, readyDur: 350 * time.Millisecond,
 	}
-	if strings.Contains(cleanBanner, "Status") {
-		t.Fatalf("clean default banner should omit Status row:\n%s", cleanBanner)
-	}
-
-	// Non-default overrides surface concisely in the Status row.
-	banner := ui.formatBanner(devUIStatus{
-		Pkg:         "./examples/dash",
-		CtlAddr:     "127.0.0.1:41999",
-		PID:         4242,
-		Building:    false,
-		Overlay:     "damage",
-		ProbeMask:   "frames",
-		Dark:        true,
-		MotionScale: 1.0,
-		Reloads:     2,
-		ReadyDur:    350 * time.Millisecond,
-	})
-	for _, want := range []string{"etch v", "dev", "App", "./examples/dash", "pid 4242", "Control", "Status", "overlay damage", "probe frames", "dark", "2 reloads"} {
+	s.handleKeyCommand(t.Context(), "c")
+	banner := out.String()
+	for _, want := range []string{
+		"\n  etch ╱╱╱ " + version.String(), "./examples/dash", "live in 350ms",
+		"\n  pid 4242", "watching ./", "control public.sock",
+		"\n  r reload", "R cold reset", "c clear", "h help", "q quit",
+		"\n  d theme", "l direction", "L locale", "m motion", "s step frame",
+		"\n  o overlay", "f reload diff", "p probe",
+	} {
 		if !strings.Contains(banner, want) {
 			t.Fatalf("banner missing %q:\n%s", want, banner)
 		}
 	}
-
-	errBanner := ui.formatBanner(devUIStatus{
-		Pkg:      ".",
-		BuildErr: true,
-	})
-	if !strings.Contains(errBanner, "compile error (old build live)") {
-		t.Fatalf("expected compile error badge in banner:\n%s", errBanner)
+	if strings.Contains(banner, "private.sock") || strings.ContainsAny(banner, "\r\x1b") {
+		t.Fatalf("unexpected private address or control code: %q", banner)
 	}
+	out.Reset()
+	s.handleKeyCommand(t.Context(), "h")
+	for _, want := range []string{"2 reloads", "dark", "overlay damage", "probe frames", "locale system", "reload diff off"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("help missing %q: %s", want, out.String())
+		}
+	}
+}
 
-	// Child app output streams line-by-line with a quiet gutter prefix.
-	var appBuf bytes.Buffer
-	appUI := newDevTerminalUI(&appBuf, &appBuf, true)
-	w := appUI.wrappedStdout()
+func TestDevChildOutput(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	w := &uiAppWriter{w: &out, prefix: "  │ "}
 	_, _ = w.Write([]byte("line one\npart"))
 	_, _ = w.Write([]byte(" two\n"))
-	if got, want := appBuf.String(), "  │ line one\n  │ part two\n"; got != want {
+	if got, want := out.String(), "  │ line one\n  │ part two\n"; got != want {
 		t.Fatalf("app writer output = %q, want %q", got, want)
+	}
+
+	out.Reset()
+	_, stderr := newDevTerminalUI(&out, &out, true).childOutput()
+	const record = "{\"level\":\"WARN\"}\n"
+	_, _ = stderr.Write([]byte(record))
+	if out.String() != record {
+		t.Fatalf("redirected stderr = %q, want %q", out.String(), record)
+	}
+}
+
+func TestDevShortcutWrapping(t *testing.T) {
+	for _, cols := range []int{40, 48, 64, 80} {
+		var b strings.Builder
+		u := devTerminalUI{st: term.Styler{Enabled: true}}
+		u.writeShortcuts(&b, cols, true)
+		for line := range strings.Lines(b.String()) {
+			if term.Width(line) > cols {
+				t.Errorf("%d columns: %q", cols, line)
+			}
+		}
 	}
 }
 

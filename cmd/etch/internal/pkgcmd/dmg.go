@@ -25,6 +25,7 @@ type DMGOptions struct {
 	SignIdentity string
 	Notarize     bool
 	NotaryOpts   signcmd.NotarizeOptions
+	Warn         func(string)
 }
 
 var dmgFilesystems = []string{"HFS+", "APFS"}
@@ -158,6 +159,7 @@ func BuildDMG(opts DMGOptions) (string, error) {
 			Artifact: outPath,
 			Identity: opts.SignIdentity,
 			NoVerify: true,
+			Warn:     opts.Warn,
 		}); err != nil {
 			return "", err
 		}

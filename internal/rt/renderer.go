@@ -2,7 +2,6 @@ package rt
 
 import (
 	"fmt"
-	"log"
 	"os"
 	"runtime"
 	"strings"
@@ -13,8 +12,11 @@ import (
 	"ekesti.dev/etch/internal/gpu/metal"
 	"ekesti.dev/etch/internal/gpu/software"
 	"ekesti.dev/etch/internal/gpu/vulkan"
+	"ekesti.dev/etch/internal/logging"
 	"ekesti.dev/etch/internal/os/driver"
 )
+
+var log = logging.New("GPU")
 
 func init() {
 	if os.Getenv("ETCH_NO_GPU_PREWARM") == "1" || testing.Testing() {
@@ -142,7 +144,7 @@ func NewHostRenderer(pref string, surf driver.Surface, pxW, pxH int, scale float
 		}
 	}
 	if len(errs) > 0 && hasNativeRenderHandle(rh.Native()) {
-		log.Printf("etch: GPU host renderer unavailable (%s); falling back to software renderer", strings.Join(errs, "; "))
+		log.Warn("hardware renderer unavailable; using software rendering", "error", strings.Join(errs, "; "))
 	}
 	return fallbackSW()
 }

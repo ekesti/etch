@@ -73,6 +73,29 @@ ph.gpu.warn --> diag.w_gpu#w color=blue style=dashed
 @step "4. GPU Parity & Live Probes" focus=[ph.cmp, ph.gpu, ph.ax, diag.w_gpu] wires=[ph.cmp->ph.gpu, ph.gpu->ph.ax, ph.gpu.warn->diag.w_gpu] caption="L0 render & present feed audit parity (GPU vs Software) alongside live jank, xray, and pixel probes."
 ```
 
+## Runtime logging
+
+Etch writes runtime diagnostics to stderr. Each line starts with the local time and a subsystem label, for example:
+
+```text
+  15:04:15  GPU warning: repeated device loss; using software rendering
+```
+
+Set `ETCH_LOG` to `debug`, `info`, `warn`, `error` or `off`. The default is `info`. For example, `ETCH_LOG=warn go tool etch dev --live` shows runtime warnings and errors without hiding build results or changing your app's logs.
+
+To send Etch diagnostics to your own `log/slog` handler, call `etch.SetLogger` before starting the app:
+
+```go
+logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{
+    Level: slog.LevelWarn,
+}))
+etch.SetLogger(logger)
+```
+
+The handler controls filtering and formatting instead of `ETCH_LOG`. Each record has a `subsystem` attribute such as `gpu`, `text` or `updater`. Set `AddSource: true` in `slog.HandlerOptions` to include the file and line where Etch logged the event.
+
+You can replace the logger while the app is running. `etch.SetLogger(nil)` restores the default stderr output. Etch leaves `slog.Default()` and the standard `log` package unchanged.
+
 ## Choosing a Diagnostic Surface
 
 | Need | Surface | When Active |

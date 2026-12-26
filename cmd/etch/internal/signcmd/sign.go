@@ -6,7 +6,6 @@ package signcmd
 import (
 	"encoding/binary"
 	"errors"
-	"flag"
 	"fmt"
 	"io/fs"
 	"os"
@@ -36,47 +35,7 @@ type Options struct {
 	WindowsCertPassword string
 	WindowsTimestampURL string
 	ConfigPath          string
-}
-
-// Run executes `etch sign`.
-func Run(args []string) int {
-	fsFlag := flag.NewFlagSet("sign", flag.ContinueOnError)
-	identity := fsFlag.String("identity", "", `signing identity (default $ETCH_APPLE_SIGN_IDENTITY, macos.signingIdentity, or "-" ad-hoc on macOS)`)
-	ent := fsFlag.String("entitlements", "", "macOS entitlements plist path (default from etch.json)")
-	verifyOnly := fsFlag.Bool("verify", false, "verify existing signature without re-signing")
-	noVerify := fsFlag.Bool("no-verify", false, "skip strict verification after signing")
-	winCert := fsFlag.String("cert", "", "Windows code signing certificate (.pfx, default $ETCH_WINDOWS_CERT)")
-	winPass := fsFlag.String("cert-password", "", "Windows certificate password (default $ETCH_WINDOWS_CERT_PASSWORD)")
-	winTS := fsFlag.String("timestamp-url", "", "RFC 3161 timestamp server URL")
-	cfgPath := fsFlag.String("config", "", "path to etch.json")
-	if err := fsFlag.Parse(args); err != nil {
-		return 2
-	}
-	if fsFlag.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "etch sign: missing artifact path (usage: etch sign [flags] <artifact>)")
-		return 2
-	}
-	opts := Options{
-		Artifact:            fsFlag.Arg(0),
-		Identity:            strings.TrimSpace(*identity),
-		Entitlements:        strings.TrimSpace(*ent),
-		VerifyOnly:          *verifyOnly,
-		NoVerify:            *noVerify,
-		WindowsCert:         strings.TrimSpace(*winCert),
-		WindowsCertPassword: *winPass,
-		WindowsTimestampURL: strings.TrimSpace(*winTS),
-		ConfigPath:          strings.TrimSpace(*cfgPath),
-	}
-	if err := Sign(opts); err != nil {
-		fmt.Fprintf(os.Stderr, "etch sign: %v\n", err)
-		return 1
-	}
-	if opts.VerifyOnly {
-		fmt.Printf("verified %s\n", opts.Artifact)
-	} else {
-		fmt.Printf("signed %s\n", opts.Artifact)
-	}
-	return 0
+	Warn                func(string)
 }
 
 // Sign signs (or verifies when VerifyOnly is true) a built artifact.
@@ -155,14 +114,14 @@ func Sign(opts Options) error {
 		for _, item := range nested {
 			helperEnt := lookupHelperEntitlement(resDir, item, helpers)
 			args := buildCodesignArgs(item, identity, helperEnt, false)
-			if out, cerr := runCodesignWithPatience(filepath.Base(item), identity, args...); cerr != nil {
+			if out, cerr := runCodesignWithPatience(filepath.Base(item), identity, opts.Warn, args...); cerr != nil {
 				return fmt.Errorf("codesign nested %s: %w\n%s", item, cerr, strings.TrimSpace(string(out)))
 			}
 		}
 	}
 
 	args := buildCodesignArgsForArtifact(opts.Artifact, identity, entitlements, false, !isContainerArtifact)
-	if out, cerr := runCodesignWithPatience(filepath.Base(opts.Artifact), identity, args...); cerr != nil {
+	if out, cerr := runCodesignWithPatience(filepath.Base(opts.Artifact), identity, opts.Warn, args...); cerr != nil {
 		return fmt.Errorf("codesign %s: %w\n%s", opts.Artifact, cerr, strings.TrimSpace(string(out)))
 	}
 
@@ -233,9 +192,9 @@ func buildCodesignArgsForArtifact(path, identity, entitlements string, deep, run
 	return append(args, path)
 }
 
-func runCodesignWithPatience(what, identity string, args ...string) ([]byte, error) {
+func runCodesignWithPatience(what, identity string, warn func(string), args ...string) ([]byte, error) {
 	cmd := exec.Command("codesign", args...)
-	if identity == "-" {
+	if identity == "-" || warn == nil {
 		return cmd.CombinedOutput()
 	}
 	done := make(chan struct{})
@@ -245,9 +204,8 @@ func runCodesignWithPatience(what, identity string, args ...string) ([]byte, err
 		select {
 		case <-done:
 		case <-codesignWait():
-			fmt.Fprintf(os.Stderr,
-				"etch sign: codesign is still signing %s after %.0fs; it may be waiting on a keychain dialog. Run 'security unlock-keychain' / 'security set-key-partition-list' for non-interactive signing.\n",
-				what, codesignPatience.Seconds())
+			warn(fmt.Sprintf("codesign is still signing %s after %.0fs; it may be waiting on a keychain dialog. Run 'security unlock-keychain' / 'security set-key-partition-list' for non-interactive signing.",
+				what, codesignPatience.Seconds()))
 		}
 	}()
 	out, err := cmd.CombinedOutput()

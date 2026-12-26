@@ -1,7 +1,6 @@
 package tracecmd
 
 import (
-	"bytes"
 	"encoding/json/v2"
 	"go/parser"
 	"go/token"
@@ -48,35 +47,21 @@ func TestTraceExportPerfettoAndGenUITest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify both -o and --out work on export.
-	for _, flagName := range []string{"-o", "--out"} {
-		perfettoPath := filepath.Join(dir, "out-"+strings.TrimLeft(flagName, "-")+".perfetto.json")
-		var stdout, stderr bytes.Buffer
-		if code := runWithIO([]string{"export", inPath, flagName, perfettoPath}, &stdout, &stderr); code != 0 {
-			t.Fatalf("export %s exit=%d stderr=%s", flagName, code, stderr.String())
-		}
-		pBytes, err := os.ReadFile(perfettoPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var doc struct {
-			TraceEvents []perfettoEvent `json:"traceEvents"`
-		}
-		if err := json.Unmarshal(pBytes, &doc); err != nil {
-			t.Fatalf("unmarshal perfetto: %v", err)
-		}
-		if len(doc.TraceEvents) != 11 || doc.TraceEvents[0].Name != "PointerMove" || doc.TraceEvents[10].Ph != "X" || doc.TraceEvents[10].Dur != 4000 {
-			t.Fatalf("unexpected perfetto events (want 10 input + 1 X frame slice): %+v", doc.TraceEvents)
-		}
+	pBytes, err := Export(inPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// Verify both -o and --out work on gen-test.
+	var doc struct {
+		TraceEvents []perfettoEvent `json:"traceEvents"`
+	}
+	if err := json.Unmarshal(pBytes, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.TraceEvents) != 11 || doc.TraceEvents[0].Name != "PointerMove" || doc.TraceEvents[10].Ph != "X" || doc.TraceEvents[10].Dur != 4000 {
+		t.Fatalf("unexpected perfetto events (want 10 input + 1 X frame slice): %+v", doc.TraceEvents)
+	}
 	goOut := filepath.Join(dir, "replay_test.go")
-	var stdout, stderr bytes.Buffer
-	if code := runWithIO([]string{"gen-test", "--out", goOut, "-pkg", "demo_test", "--", inPath}, &stdout, &stderr); code != 0 {
-		t.Fatalf("gen-test --out exit=%d stderr=%s", code, stderr.String())
-	}
-	src, err := os.ReadFile(goOut)
+	src, err := GenTest(inPath, "demo_test", "replayTrace")
 	if err != nil {
 		t.Fatal(err)
 	}

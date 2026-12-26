@@ -405,7 +405,7 @@ func writeUpdateArtifacts(cfg *appconfig.Config, opts Options, stage, target str
 			return nil, fmt.Errorf("updates: %w", err)
 		}
 		if len(keys) == 0 {
-			fmt.Fprintf(os.Stderr, "etch build: warning: not signing update for %s: set ETCH_UPDATER_PRIVATE_KEY, --update-key, or updates.privateKey\n", target)
+			opts.Warn(fmt.Sprintf("not signing update for %s: set ETCH_UPDATER_PRIVATE_KEY, --update-key, or updates.privateKey", target))
 		} else {
 			ring, _, _ = effectiveKeyring(cfg.Updates)
 		}
@@ -504,7 +504,7 @@ func writeUpdateArtifacts(cfg *appconfig.Config, opts Options, stage, target str
 
 	var history []update.Archive
 	if n := cfg.Updates.DeltasCount(); n > 0 {
-		deltas, prevHist, err := writeDeltas(cfg, keys[0], ring, stage, target, channel, entries, &m, n, prevManifest, prevManifestURL)
+		deltas, prevHist, err := writeDeltas(cfg, keys[0], ring, stage, target, channel, entries, &m, n, prevManifest, prevManifestURL, opts.Warn)
 		if err != nil {
 			return nil, err
 		}
@@ -588,6 +588,7 @@ func writeDeltas(
 	n int,
 	prevManifest *update.Manifest,
 	prevManifestURL string,
+	warn func(string),
 ) ([]string, []update.Archive, error) {
 	get := func(ctx context.Context, u string) (*http.Response, error) {
 		return updateGetContext(ctx, u, 0)
@@ -632,7 +633,7 @@ func writeDeltas(
 		d, err := buildSingleDelta(get, key, ring, base, filepath.Join(work, strconv.Itoa(i)), deltaPath, cfg.Version, newDir, newEntries)
 		switch {
 		case err != nil:
-			fmt.Fprintf(os.Stderr, "etch build: warning: no delta from %s for %s: %v\n", base.Version, target, err)
+			warn(fmt.Sprintf("no delta from %s for %s: %v", base.Version, target, err))
 			continue
 		case d.Size >= m.Artifact.Size:
 			_ = os.Remove(deltaPath)

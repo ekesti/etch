@@ -1,6 +1,10 @@
 package rt
 
 import (
+	"bytes"
+	"encoding/json/v2"
+	"errors"
+	"log/slog"
 	"reflect"
 	"runtime"
 	"testing"
@@ -9,6 +13,7 @@ import (
 	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/gfx/scene"
+	"ekesti.dev/etch/internal/logging"
 	"ekesti.dev/etch/internal/os/content"
 	"ekesti.dev/etch/internal/os/driver"
 )
@@ -153,6 +158,29 @@ func (f *fakeRecreatingSurface) PresentPixels(pix []byte, st, w, h int) {
 	f.host.PresentPixels(pix, st, w, h)
 }
 func (f *fakeRecreatingSurface) NewGPURenderer() gpu.Renderer { return f.factory() }
+
+func TestFirstFrameFallbackWarnsOnce(t *testing.T) {
+	var out bytes.Buffer
+	logging.SetLogger(slog.New(slog.NewJSONHandler(&out, nil)))
+	t.Cleanup(func() { logging.SetLogger(nil) })
+
+	window := &fakeRecreatingSurface{host: fakeSoftwareHost{w: 64, h: 64, scale: 1}}
+	failure := errors.New("swapchain unavailable")
+	surf := NewSurface(&mockDeviceLostRenderer{backend: gpu.BackendD3D12, renderErr: failure}, 64, 64, 1)
+	defer surf.Destroy()
+	surf.AttachConn(&content.Conn{Surface: window})
+	testCommitSurface(surf, 1, 1, 64, 64, 1, [4]float32{0, 0, 0, 1}, true, nil)
+	if rendered, err := surf.StepFrame(16*time.Millisecond, 16*time.Millisecond); err != nil || !rendered || len(window.host.lastPix) == 0 {
+		t.Fatalf("software fallback: rendered=%v, err=%v, pixels=%d", rendered, err, len(window.host.lastPix))
+	}
+	var record map[string]any
+	if err := json.Unmarshal(out.Bytes(), &record); err != nil {
+		t.Fatalf("expected one fallback warning, got %q: %v", out.String(), err)
+	}
+	if record["level"] != "WARN" || record["subsystem"] != "gpu" || record["error"] != failure.Error() {
+		t.Errorf("unexpected fallback warning: %v", record)
+	}
+}
 
 func TestSurfaceDeviceLostRecreatesHostRendererAndFallsBackToSoftware(t *testing.T) {
 	var order []string

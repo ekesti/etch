@@ -16,7 +16,7 @@ Pin `cmd/etch` as a project-scoped Go tool in `go.mod` so local shells, `//go:ge
 
 ```bash [install.sh]
 go get -tool ekesti.dev/etch/cmd/etch
-go tool etch version # etch v0.10.0 (darwin/arm64) — or tagged module version
+go tool etch version # Show the Etch version and host platform
 ```
 
 ::callout
@@ -39,6 +39,8 @@ go tool etch [global-flags] <command> [command-flags] [args...]
 | `--version`, `-v` | — | Print `etch v<version>` and exit. |
 | `--help`, `-h` | — | Print styled help for any command or subcommand. |
 
+Human output uses color on terminals. `--no-color` and `NO_COLOR` take precedence over `CLICOLOR_FORCE` and `FORCE_COLOR`. Without forced color, redirected output and `TERM=dumb` use plain text. JSON, trace data, generated Go code and shell completions never include styling.
+
 - **Single-dash long flags:** `cmd/etch` normalizes Go-style single-dash long flags (e.g. `-platform`, `-version`, `-skip-notarize`) to POSIX double-dash flags whenever the flag name matches a registered long flag on the resolved command or its persistent ancestors (stops at `--`).
 - **Exit codes:** **`0`** success · **`1`** runtime, build, signing, notarization, or control-plane error · **`2`** CLI usage / unknown flag error.
 
@@ -57,7 +59,7 @@ go tool etch [global-flags] <command> [command-flags] [args...]
 | **Build & Release** | [`notarize`](#etch-notarize) | Submit macOS `.app`/`.dmg`/`.pkg`/`.zip` via `xcrun notarytool` and staple via `xcrun stapler`. |
 | **Build & Release** | [`package`](#etch-package) | Package built bundles/executables into `.dmg`, `.tar.gz`, `.deb`, or `.zip` + optional `SHA256SUMS`. |
 | **Tooling** | [`i18n`](#etch-i18n) | Compile, sync, validate, and extract `locales/*.json` ICU catalogs (`gen`, `sync`, `check`, `extract`). |
-| **Tooling** | [`version`](#etch-version) | Print `etch v<version> (<goos>/<goarch>)`. |
+| **Tooling** | [`version`](#etch-version) | Print `etch v<version> <os>/<arch>` or use `--json` for scripts. |
 | **Tooling** | [`completion`](#etch-completion) | Generate dynamic shell completion scripts (`bash`, `zsh`, `fish`, `powershell`). |
 
 ::callout
@@ -184,6 +186,11 @@ go tool etch dev [flags] [package] [-- app-args...]
 | `--live-diff` (`bool`) | `false` | Flash added/modified/removed regions for `1.8s` after each `--live` reload. |
 | `--no-tier0` (`bool`) | `false` | Disable Tier 0 AST scalar literal hot-patching under `--live`. |
 | `--replay` (`string`) | `""` | Trace JSON replayed on launch and after every reload. |
+| `--verbose` (`bool`) | `false` | Show code generation details, separate build and swap times, and each new PID. |
+
+The startup header shows the app, mode, startup time, PID, watch directories, `control` address and shortcuts. Use the `control` address with `etch ctl --addr`, including in `--live` mode. On a terminal, `│` marks output from the app. Redirected app output has no prefix.
+
+Each save appends a result to the terminal. A green `reload` label (`[reload]` in plain text) means the new process started. A `Patched` line means the running process accepted the change without restarting. If a build fails, the compiler output appears below the error and the previous app keeps running. Only :kbd[c] clears the screen. Press :kbd[h] for the current settings and a description of each key.
 
 ### Interactive Terminal Shortcuts
 
@@ -511,7 +518,15 @@ Connects to a running dev/probe session over local Unix socket or loopback TCP J
 
 ## `etch version`
 
-Prints `etch v<version> (<goos>/<goarch>)`, preferring the tagged Go module version from `runtime/debug.ReadBuildInfo()` over the local development fallback (`0.10.0`).
+`etch version` prints one line: `etch v<version> <os>/<arch>`. Use `etch --version` for just `etch v<version>`.
+
+For scripts, `etch version --json` prints a single JSON object without terminal styling. The `version` field omits the leading `v`:
+
+```json
+{"version":"1.0.0-alpha.6","os":"linux","arch":"amd64"}
+```
+
+These commands and the `etch dev` header use the Etch module version from Go build information. Pseudo-versions display a short revision after `+`. If the module version is unavailable, Etch uses its built-in version.
 
 ## `etch completion`
 
@@ -563,6 +578,7 @@ There is **no** `ETCH_BACKEND` or `ETCH_SOFTWARE` environment variable for deskt
 
 | Variable | Values | Behavior |
 | :--- | :--- | :--- |
+| `ETCH_LOG` | `debug`, `info` (default), `warn`, `error`, `off` | Minimum level for [runtime diagnostics](/reference/tooling/diagnostics#runtime-logging) on stderr. Does not filter CLI output or application logs. |
 | `ETCH_DEV` | `1` | Marks dev mode (set by `etch dev`); enables reload handover, dev hooks, and disables `sys/updater` auto-checks. |
 | `ETCH_DEV_CTL` | socket / `127.0.0.1:PORT` | Primary control-plane address (takes precedence over `ETCH_PROBE_ADDR`). |
 | `ETCH_PROBE_ADDR` | socket / `127.0.0.1:PORT` | Standalone opt-in loopback/Unix control server (`0` goroutines / `0 B` when unset). |

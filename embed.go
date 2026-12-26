@@ -3,16 +3,18 @@ package etch
 import (
 	"context"
 	"image"
-	"log"
 	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
 
+	"ekesti.dev/etch/internal/logging"
 	"ekesti.dev/etch/internal/os/content"
 	"ekesti.dev/etch/internal/os/driver"
 	osinput "ekesti.dev/etch/internal/os/input"
 )
+
+var embedLog = logging.New("Etch")
 
 // NativeViewSnapshotter captures the current rendered contents of an embedded
 // NativeView as an image.Image so Window.Capture and `etch ctl screenshot` can
@@ -283,7 +285,8 @@ func (v *NativeView) surfaceView(conn *content.Conn) driver.EmbeddedView {
 	if conn.Window != nil && conn.Window.ID() != v.w.id {
 		if !v.misplaced {
 			v.misplaced = true
-			log.Printf("etch: the content of window %d attempted to mount a NativeView owned by window %d", conn.Window.ID(), v.w.id)
+			embedLog.Warn("attempted to mount NativeView owned by another window",
+				"window", conn.Window.ID(), "owner", v.w.id)
 		}
 		return nil
 	}

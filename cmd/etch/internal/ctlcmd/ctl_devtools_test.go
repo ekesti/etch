@@ -13,9 +13,9 @@ import (
 	"sync"
 	"testing"
 
-	"ekesti.dev/etch/cmd/etch/internal/term"
 	"ekesti.dev/etch/internal/rt/probe"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
+	"ekesti.dev/etch/internal/term"
 )
 
 type devtoolsTestHarness struct {
@@ -395,7 +395,7 @@ func newDevToolsTestHarness(t *testing.T) *devtoolsTestHarness {
 func runCLIForTest(addr string, args ...string) (int, string, string) {
 	var out, errBuf bytes.Buffer
 	full := append([]string{"--addr", addr}, args...)
-	code := runWithIO(full, strings.NewReader(""), &out, &errBuf)
+	code := Run(full, nil, &out, &errBuf, nil)
 	return code, out.String(), errBuf.String()
 }
 
@@ -576,37 +576,66 @@ func TestDevToolsCLIJSONAndFormattedOutput(t *testing.T) {
 		if cerr != nil || !resp.OK {
 			t.Fatalf("command %q failed: err=%v resp=%+v", tc.cmdLine, cerr, resp)
 		}
-		colored := formatCtlResponse(tc.sub, resp.Data, colorSt, ctlFormatOpts{Limit: 20})
+		opts := ctlFormatOpts{Limit: 20, Width: 80}
+		colored := formatCtlResponse(tc.sub, resp.Data, colorSt, opts)
 		if !strings.Contains(colored, "\x1b[") || !strings.Contains(colored, tc.want) {
 			t.Fatalf("expected ANSI-colored %q output for %q, got:\n%q", tc.want, tc.cmdLine, colored)
 		}
-		plain := formatCtlResponse(tc.sub, resp.Data, plainSt, ctlFormatOpts{Limit: 20})
-		if strings.Contains(plain, "\x1b[") || !strings.Contains(plain, tc.want) {
-			t.Fatalf("expected plain %q output without ANSI escapes for %q, got:\n%q", tc.want, tc.cmdLine, plain)
+		plain := formatCtlResponse(tc.sub, resp.Data, plainSt, opts)
+		if !strings.HasPrefix(plain, tc.want) || ansiStyle.ReplaceAllString(colored, "") != plain {
+			t.Fatalf("expected the same layout with or without color for %q:\n%s\n%s", tc.cmdLine, plain, colored)
 		}
 	}
 }
 
-func TestDevToolsCLIValidationAndHelp(t *testing.T) {
+func TestCtlColorAndRawProtocols(t *testing.T) {
+	t.Setenv("FORCE_COLOR", "1")
+	t.Setenv("NO_COLOR", "")
+	srv, err := ctl.ListenWithOptions("127.0.0.1:0", nil, ctl.ServerOptions{
+		DisableGlobals: true,
+		Commands: map[string]ctl.RawCommandHandler{
+			"tree": func(_ []string, _ string) (any, error) { return []ctlTreeNode{{ID: 1, Kind: "Root"}}, nil },
+			"echo": func(_ []string, raw string) (any, error) { return raw, nil },
+			"fail": func(_ []string, _ string) (any, error) { return nil, fmt.Errorf("no target") },
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	addr := srv.Addr()
+	code, colored, stderr := runCLIForTest(addr, "ping")
+	if code != 0 || stderr != "" || !ansiStyle.MatchString(colored) {
+		t.Fatalf("forced color: exit=%d stdout=%q stderr=%q", code, colored, stderr)
+	}
+	code, out, stderr := runCLIForTest(addr, "--no-color", "ping")
+	if code != 0 || stderr != "" || out != ansiStyle.ReplaceAllString(colored, "") {
+		t.Fatalf("--no-color: exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+	code, out, stderr = runCLIForTest(addr, "--no-color", "tree", "-i")
+	if code != 0 || !strings.Contains(out, "Root #1") || !strings.HasPrefix(stderr, "Warning:") || strings.Contains(out+stderr, "\x1b[") {
+		t.Fatalf("non-TTY tree: exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+	code, out, stderr = runCLIForTest(addr, "--json", "raw", "echo", "--help", "--no-color", "--limit", "3")
+	if code != 0 || stderr != "" || out != `{"ok":true,"data":"--help --no-color --limit 3"}`+"\n" {
+		t.Fatalf("raw JSON: exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+	code, out, stderr = runCLIForTest(addr, "--json", "raw", "fail")
+	if code != 1 || out != "" || stderr != `{"ok":false,"error":"no target"}`+"\n" {
+		t.Fatalf("JSON failure: exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+	code, out, stderr = runCLIForTest(addr, "raw", "fail")
+	if code != 1 || out != "" || !ansiStyle.MatchString(stderr) || ansiStyle.ReplaceAllString(stderr, "") != "Error: no target\n" {
+		t.Fatalf("human failure: exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+	code, out, stderr = runCLIForTest(addr, "--no-color", "raw", "fail")
+	if code != 1 || out != "" || stderr != "Error: no target\n" {
+		t.Fatalf("plain failure: exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+}
+
+func TestDevToolsCLIValidation(t *testing.T) {
 	t.Parallel()
-	var out, errBuf bytes.Buffer
-	code := runWithIO([]string{"--help"}, strings.NewReader(""), &out, &errBuf)
-	if code != 0 {
-		t.Fatalf("expected --help exit 0, got %d", code)
-	}
-	help := out.String()
-	for _, cmd := range []string{
-		ctl.CmdCapabilities,
-		ctl.CmdAudit,
-		ctl.CmdInput,
-		ctl.CmdNode,
-		ctl.CmdVault,
-		ctl.CmdMount,
-	} {
-		if !strings.Contains(help, cmd) {
-			t.Fatalf("expected help text to include %q, got:\n%s", cmd, help)
-		}
-	}
 
 	badCases := [][]string{
 		{"capabilities", "extra"},
@@ -627,7 +656,7 @@ func TestDevToolsCLIValidationAndHelp(t *testing.T) {
 	}
 	for _, args := range badCases {
 		var o, e bytes.Buffer
-		c := runWithIO(args, strings.NewReader(""), &o, &e)
+		c := Run(args, nil, &o, &e, nil)
 		if c != 2 {
 			t.Fatalf("expected exit code 2 for %v, got %d (err=%q)", args, c, e.String())
 		}
@@ -644,13 +673,13 @@ func TestDevToolsFormattersEdgeCases(t *testing.T) {
 	if out := formatAuditIdleHuman(jsontext.Value(`{"idle":true,"active_channels":0,"pending_scopes":0}`), plain); !strings.Contains(out, "IDLE") {
 		t.Fatalf("unexpected idle audit-idle output: %s", out)
 	}
-	if out := formatL1Human(jsontext.Value(`{"surface":{"frame_seq":7},"pacer":{"frames":7},"probe":{"total_frames":7},"telemetry":{"item_count":10,"param_count":4,"transform_count":2,"clip_count":1,"glyph_run_count":3,"active_channels":5,"active_interactive_leases":2,"buffer_age_hits":6,"cull_mode":1,"memoryless_depth":2,"scratch_rt_bytes":4096,"snapshot_build_ns":250000}}`), plain); !strings.Contains(out, "items=10") || !strings.Contains(out, "cull=gpu") || !strings.Contains(out, "active_ch=5") {
+	if out := formatL1Human(jsontext.Value(`{"surface":{"frame_seq":7},"pacer":{"frames":7},"probe":{"total_frames":7},"telemetry":{"item_count":10,"param_count":4,"transform_count":2,"clip_count":1,"glyph_run_count":3,"active_channels":5,"active_interactive_leases":2,"buffer_age_hits":6,"cull_mode":1,"memoryless_depth":2,"scratch_rt_bytes":4096,"snapshot_build_ns":250000}}`), plain, 80); !strings.Contains(out, "items=10") || !strings.Contains(out, "cull=gpu") || !strings.Contains(out, "active_ch=5") {
 		t.Fatalf("unexpected L1 telemetry output: %s", out)
 	}
-	if out := formatXrayHuman(jsontext.Value(`{"backend":"metal","surfaces":1,"telemetry":{"item_count":8,"param_count":3,"transform_count":2,"clip_count":1,"glyph_run_count":1,"active_channels":2,"active_interactive_leases":1,"buffer_age_hits":3,"cull_mode":0,"memoryless_depth":1,"scratch_rt_bytes":2048,"snapshot_build_ns":120000}}`), plain); !strings.Contains(out, "Scene X-Ray") || !strings.Contains(out, "items=8") {
+	if out := formatXrayHuman(jsontext.Value(`{"backend":"metal","surfaces":1,"telemetry":{"item_count":8,"param_count":3,"transform_count":2,"clip_count":1,"glyph_run_count":1,"active_channels":2,"active_interactive_leases":1,"buffer_age_hits":3,"cull_mode":0,"memoryless_depth":1,"scratch_rt_bytes":2048,"snapshot_build_ns":120000}}`), plain, 80); !strings.Contains(out, "Scene X-Ray") || !strings.Contains(out, "items=8") {
 		t.Fatalf("unexpected Xray telemetry output: %s", out)
 	}
-	if out := formatTasksHuman(jsontext.Value(`{"active_count":1,"canceling_count":1,"leak_suspects":1,"total_started":3,"total_completed":1,"total_canceled":1,"total_restarts":1,"active":[{"id":3,"scope_id":4,"node_id":9,"test_id":"feed","key":"page=2","status":"canceling","cancel_reason":"unmount","age_ms":900,"drain_ms":650,"leak_suspect":true}]}`), plain, 20); !strings.Contains(out, "LEAK SUSPECTS") || !strings.Contains(out, "page=2") {
+	if out := formatTasksHuman(jsontext.Value(`{"active_count":1,"canceling_count":1,"leak_suspects":1,"total_started":3,"total_completed":1,"total_canceled":1,"total_restarts":1,"active":[{"id":3,"scope_id":4,"node_id":9,"test_id":"feed","key":"page=2","status":"canceling","cancel_reason":"unmount","age_ms":900,"drain_ms":650,"leak_suspect":true}]}`), plain, 20); !strings.Contains(out, "1 leak suspect") || !strings.Contains(out, "page=2") {
 		t.Fatalf("unexpected tasks human output: %s", out)
 	}
 	if out := formatTasksHuman(jsontext.Value(`{"active_count":0,"total_started":0,"total_completed":0,"total_canceled":0,"total_restarts":0}`), plain, 20); !strings.Contains(out, "no active ui.Task goroutines") {
@@ -729,25 +758,20 @@ func TestCtlCallsitesTreeDisplayAndTraceStopReplayFile(t *testing.T) {
 
 	addr := srv.Addr()
 	code, out, errOut := runCLIForTest(addr, ctl.CmdCallsites, "on")
-	if code != 0 || errOut != "" || !strings.Contains(out, "Callsites:") || !strings.Contains(out, "enabled") {
+	if code != 0 || errOut != "" || !strings.Contains(out, "Callsites") || !strings.Contains(out, "enabled") {
 		t.Fatalf("callsites on failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 
 	// Render callsite in human tree output.
-	treeLine := formatTreeNodeLine(ctlTreeNode{
-		ID:       7,
-		Kind:     "Box",
-		Visible:  true,
-		Callsite: "app/main.go:42",
-	}, term.NewStyler(io.Discard, true), false, 120)
-	if !strings.Contains(treeLine, "@app/main.go:42") {
-		t.Fatalf("formatTreeNodeLine missing callsite: %q", treeLine)
+	tree := formatTreeHuman([]ctlTreeNode{{ID: 7, Kind: "Box", Visible: true, Callsite: "app/main.go:42"}}, term.Styler{}, ctlFormatOpts{Width: 120})
+	if !strings.Contains(tree, "@app/main.go:42") {
+		t.Fatalf("tree missing callsite: %q", tree)
 	}
 
 	// trace stop -o <file> and trace replay <file>
 	tracePath := filepath.Join(t.TempDir(), "recorded.json")
 	code, out, errOut = runCLIForTest(addr, "trace", "stop", "-o", tracePath)
-	if code != 0 || errOut != "" || !strings.Contains(out, "wrote trace:") {
+	if code != 0 || errOut != "" || !strings.Contains(out, "Wrote trace") {
 		t.Fatalf("trace stop -o failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 	raw, err := os.ReadFile(tracePath)
@@ -785,14 +809,14 @@ func TestCtlV2SessionsDiagAndDidYouMean(t *testing.T) {
 	}
 
 	var out, errBuf bytes.Buffer
-	if code := runWithIO([]string{"sessions"}, strings.NewReader(""), &out, &errBuf); code != 0 || !strings.Contains(out.String(), "./examples/showcase") {
+	if code := Run([]string{"sessions"}, nil, &out, &errBuf, nil); code != 0 || !strings.Contains(out.String(), "./examples/showcase") {
 		t.Fatalf("sessions command failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 
 	// Empty --addr discovers single global session even from different CWD!
 	out.Reset()
 	errBuf.Reset()
-	if code := runWithIO([]string{"--json", ctl.CmdDiag}, strings.NewReader(""), &out, &errBuf); code != 0 {
+	if code := Run([]string{"--json", ctl.CmdDiag}, nil, &out, &errBuf, nil); code != 0 {
 		t.Fatalf("diag --json failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 	var diagResp struct {
@@ -805,7 +829,7 @@ func TestCtlV2SessionsDiagAndDidYouMean(t *testing.T) {
 
 	out.Reset()
 	errBuf.Reset()
-	if code := runWithIO([]string{ctl.CmdDiag}, strings.NewReader(""), &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Layout Audit") || !strings.Contains(out.String(), "Jank Bundle") {
+	if code := Run([]string{ctl.CmdDiag}, nil, &out, &errBuf, nil); code != 0 || !strings.Contains(out.String(), "Layout Audit") || !strings.Contains(out.String(), "Jank Bundle") {
 		t.Fatalf("diag human failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 
@@ -840,7 +864,7 @@ func TestCtlV2SessionsDiagAndDidYouMean(t *testing.T) {
 
 	// Verify summary phase labels align 1:1 with probe.Phase[0..7] (including "compile" at index 4).
 	sumJSON := jsontext.Value(`{"Epoch":1,"TotalFrames":10,"Buffered":10,"PhaseP95":[0,0,0,0,500000,1000000,2000000,300000],"PhaseMax":[0,0,0,0,600000,1500000,2500000,400000]}`)
-	sumOut := FormatSummaryHuman(sumJSON, term.NewStyler(io.Discard, true))
+	sumOut := FormatSummaryHuman(sumJSON, term.NewStyler(io.Discard, true), 80)
 	for _, want := range []string{"compile", "gpu-encode", "gpu-present", "access"} {
 		if !strings.Contains(sumOut, want) {
 			t.Fatalf("FormatSummaryHuman missing phase %q in:\n%s", want, sumOut)
@@ -953,7 +977,7 @@ func TestCtlBuildCaptureXrayAndInputMoveCommands(t *testing.T) {
 	if out := formatCaptureHuman(jsontext.Value(`[{"capture_id":1,"frame_seq":7,"viewport":[800,600],"scale":2,"item_count":12,"span_count":2,"pass_count":1,"rdg_mode":"tbdr_memoryless"}]`), plain, 20); !strings.Contains(out, "Frame Captures") || !strings.Contains(out, "800x600@2x") {
 		t.Fatalf("unexpected capture list format:\n%s", out)
 	}
-	if out := formatXrayHuman(jsontext.Value(`{"capture_id":2,"frame_seq":9,"viewport":[640,480],"scale":1,"item_count":5,"span_count":1,"pass_count":1,"rdg_mode":"imr_l2_scratch"}`), plain); !strings.Contains(out, "Capture #2") || !strings.Contains(out, "frame=9") {
+	if out := formatXrayHuman(jsontext.Value(`{"capture_id":2,"frame_seq":9,"viewport":[640,480],"scale":1,"item_count":5,"span_count":1,"pass_count":1,"rdg_mode":"imr_l2_scratch"}`), plain, 80); !strings.Contains(out, "Capture #2") || !strings.Contains(out, "frame=9") {
 		t.Fatalf("unexpected xray summary format:\n%s", out)
 	}
 }

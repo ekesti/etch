@@ -1,7 +1,6 @@
 package buildcmd
 
 import (
-	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -46,95 +45,9 @@ type Options struct {
 	SkipDMG       bool
 	SkipInstaller bool
 	UpdateKey     string
+	Warn          func(string)
 
 	outIsDir bool
-}
-
-// Run executes the `etch build` CLI subcommand.
-func Run(args []string) int {
-	fs := flag.NewFlagSet("build", flag.ContinueOnError)
-	out := fs.String("o", "", "output binary, bundle path, or directory")
-	tags := fs.String("tags", "", "build tags forwarded to go build")
-	ldflags := fs.String("ldflags", "", "additional ldflags")
-	strip := fs.Bool("strip", true, "strip DWARF/symbol tables (-s -w)")
-	bundle := fs.Bool("bundle", false, "package output for target OS (.app on macOS, .exe + resources on Windows, .AppDir on Linux)")
-	appName := fs.String("name", "", "application display/bundle name (default from etch.json or directory)")
-	bundleID := fs.String("id", "", "bundle identifier (default from etch.json or com.ekesti.etch.app)")
-	version := fs.String("version", "", "bundle short version string (default from etch.json or 0.1.0)")
-	icon := fs.String("icon", "", "application icon (.png, .icns, .ico, .svg, or .icon)")
-	console := fs.Bool("console", false, "keep Windows console subsystem instead of -H=windowsgui")
-	schemes := fs.String("url-scheme", "", "comma-separated custom URL schemes to register in bundle metadata")
-	platform := fs.String("platform", "", "comma-separated target platforms GOOS/GOARCH (e.g. darwin/arm64,darwin/amd64 or darwin/universal)")
-	cfgPath := fs.String("config", "", "path to etch.json (default <workdir>/etch.json)")
-	noI18n := fs.Bool("no-i18n", false, "skip automatic i18n catalog compilation before building")
-	noShaders := fs.Bool("no-shaders", false, "skip automatic *.etch.wgsl AOT shader compilation before building")
-	skipSign := fs.Bool("skip-sign", false, "skip code signing and notarization")
-	release := fs.Bool("release", false, "build full release deliverables (installers, signed update archives, deltas, manifests, SHA256SUMS)")
-	sign := fs.String("sign", "", `macOS signing identity (default $ETCH_APPLE_SIGN_IDENTITY, macos.signingIdentity, or "-" ad-hoc)`)
-	notarize := fs.Bool("notarize", false, "notarize macOS .app and .dmg with Apple notary service")
-	skipNotarize := fs.Bool("skip-notarize", false, "skip notarization even when macos.notarize is configured")
-	skipDMG := fs.Bool("skip-dmg", false, "skip macOS .dmg creation in release mode")
-	skipInstaller := fs.Bool("skip-installer", false, "skip Windows NSIS installer creation in release mode")
-	updateKey := fs.String("update-key", "", "Ed25519 update private key or key file path (overrides $ETCH_UPDATER_PRIVATE_KEY)")
-
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	pkg := ""
-	if fs.NArg() > 0 {
-		pkg = fs.Arg(0)
-	}
-	wd, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "etch build: getwd: %v\n", err)
-		return 1
-	}
-
-	var schemeList []string
-	if raw := strings.TrimSpace(*schemes); raw != "" {
-		for _, part := range strings.Split(raw, ",") {
-			if s := strings.TrimSpace(part); s != "" {
-				schemeList = append(schemeList, s)
-			}
-		}
-	}
-
-	opts := Options{
-		WorkDir:       wd,
-		ConfigPath:    strings.TrimSpace(*cfgPath),
-		Pkg:           pkg,
-		Out:           strings.TrimSpace(*out),
-		Tags:          strings.TrimSpace(*tags),
-		LDFlags:       strings.TrimSpace(*ldflags),
-		Strip:         *strip,
-		Bundle:        *bundle,
-		AppName:       strings.TrimSpace(*appName),
-		BundleID:      strings.TrimSpace(*bundleID),
-		Version:       strings.TrimSpace(*version),
-		Platform:      strings.TrimSpace(*platform),
-		Icon:          strings.TrimSpace(*icon),
-		Console:       *console,
-		URLSchemes:    schemeList,
-		NoI18n:        *noI18n,
-		NoShaders:     *noShaders,
-		SkipSign:      *skipSign,
-		Release:       *release,
-		Sign:          strings.TrimSpace(*sign),
-		Notarize:      *notarize,
-		SkipNotarize:  *skipNotarize,
-		SkipDMG:       *skipDMG,
-		SkipInstaller: *skipInstaller,
-		UpdateKey:     strings.TrimSpace(*updateKey),
-	}
-	res, err := ExecuteAll(opts)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "etch build: %v\n", err)
-		return 1
-	}
-	for _, a := range res.Artifacts {
-		fmt.Printf("built %s\n", a)
-	}
-	return 0
 }
 
 func loadManifest(opts Options) (*appconfig.Config, error) {
@@ -201,6 +114,9 @@ func Execute(opts Options) (string, error) {
 // ExecuteAll runs a configured Etch build (single target, multi-target, or full
 // release packaging) and returns all built artifacts.
 func ExecuteAll(opts Options) (*Result, error) {
+	if opts.Warn == nil {
+		opts.Warn = func(string) {}
+	}
 	if opts.WorkDir == "" {
 		wd, err := os.Getwd()
 		if err != nil {
@@ -343,7 +259,7 @@ func ExecuteAll(opts Options) (*Result, error) {
 			case "linux":
 				outPath, err = buildLinuxAppDir(targetOpts, cfg, name, ldflags)
 			default:
-				return nil, fmt.Errorf("etch build --bundle: unsupported target OS %q (supported: darwin, windows, linux)", t.goos)
+				return nil, fmt.Errorf("--bundle: unsupported target OS %q (supported: darwin, windows, linux)", t.goos)
 			}
 			if err != nil {
 				return nil, err
@@ -460,7 +376,7 @@ func buildDarwinAppBundle(opts Options, cfg *appconfig.Config, name, ldflags str
 			Icon:             opts.Icon,
 			MacOSIcon:        opts.MacOSIcon,
 			MinSystemVersion: minVer,
-			Warn:             func(m string) { fmt.Fprintf(os.Stderr, "etch build: warning: %s\n", m) },
+			Warn:             opts.Warn,
 		})
 		if ierr != nil {
 			return "", ierr
@@ -659,11 +575,11 @@ func replacePath(src, dst string) error {
 
 func validateBundleName(name string) error {
 	if strings.TrimSpace(name) == "" {
-		return fmt.Errorf("etch build: bundle name must not be empty")
+		return fmt.Errorf("bundle name must not be empty")
 	}
 	for _, r := range name {
 		if r == '/' || r == '\\' || r < 0x20 || r == 0x7f {
-			return fmt.Errorf("etch build: invalid bundle name %q", name)
+			return fmt.Errorf("invalid bundle name %q", name)
 		}
 	}
 	return nil

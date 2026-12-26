@@ -4,7 +4,6 @@ package windows
 
 import (
 	"errors"
-	"log"
 	"time"
 	"unsafe"
 
@@ -185,7 +184,7 @@ func (b *Backend) composition() *composition {
 		b.compFails++
 		delay := min(time.Duration(1<<min(b.compFails-1, 5))*50*time.Millisecond, 2*time.Second)
 		b.compRetry = now.Add(delay)
-		log.Printf("etch: DirectComposition init failed: %v", err)
+		log.Warn("DirectComposition initialization failed; retrying", "delay", delay, "error", err)
 		b.scheduleCompose(delay)
 		return nil
 	}
@@ -202,7 +201,7 @@ func (b *Backend) loseComposition(err error) {
 		return
 	}
 	if err != nil {
-		log.Printf("etch: DirectComposition reset: %v", err)
+		log.Warn("resetting DirectComposition", "error", err)
 	}
 	for _, c := range b.captions {
 		if c != nil {

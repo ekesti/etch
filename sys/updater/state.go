@@ -2,9 +2,10 @@ package updater
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 )
@@ -23,6 +24,18 @@ func (c *Client) statePath() string {
 	return filepath.Join(c.cacheDir(), "state.json")
 }
 
+// JSON errors can quote state keys, which contain the full feed URL.
+func stateErrorAttr(err error) slog.Attr {
+	switch e := err.(type) {
+	case *json.SemanticError:
+		return slog.Int64("byte_offset", e.ByteOffset)
+	case *jsontext.SyntacticError:
+		return slog.Int64("byte_offset", e.ByteOffset)
+	default:
+		return slog.Attr{}
+	}
+}
+
 func (c *Client) loadStateLocked() {
 	if c.stateLoaded {
 		return
@@ -34,7 +47,7 @@ func (c *Client) loadStateLocked() {
 	}
 	var st persistedState
 	if err := json.Unmarshal(data, &st); err != nil {
-		log.Printf("updater: ignoring corrupt state file %s: %v", c.statePath(), err)
+		log.Warn("ignoring corrupt state file", "path", c.statePath(), stateErrorAttr(err))
 		return
 	}
 	c.state = st
@@ -91,7 +104,6 @@ func (c *Client) checkAndRecordState(key string, seq uint64, etag string, raw []
 	}
 	c.state.Entries[key] = entry
 	if err := c.saveStateLocked(); err != nil {
-		log.Printf("updater: failed to persist update state %s: %v", c.statePath(), err)
 		return fmt.Errorf("updater: persisting update state: %w", err)
 	}
 	return nil

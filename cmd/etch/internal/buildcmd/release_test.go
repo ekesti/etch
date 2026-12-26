@@ -295,6 +295,7 @@ func TestReleaseBuildMultiPlatformAndDeltaSequence(t *testing.T) {
 	mustWrite("etch.json", []byte(manifestJSON))
 
 	// 4. Build v1.0.0 across darwin/arm64, linux/amd64, and windows/amd64.
+	var warnings []string
 	res1, err := ExecuteAll(Options{
 		WorkDir:       proj,
 		Release:       true,
@@ -302,16 +303,20 @@ func TestReleaseBuildMultiPlatformAndDeltaSequence(t *testing.T) {
 		Version:       "v1.0.0",
 		NoI18n:        true,
 		NoShaders:     true,
-		SkipDMG:       true,
+		SkipDMG:       runtime.GOOS == "darwin",
 		SkipNotarize:  true,
 		SkipInstaller: true,
 		UpdateKey:     keyRes.PrivateKeyPath,
+		Warn:          func(msg string) { warnings = append(warnings, msg) },
 	})
 	if err != nil {
 		t.Fatalf("ExecuteAll v1.0.0 failed: %v", err)
 	}
 	if len(res1.Artifacts) == 0 {
 		t.Fatal("expected release artifacts")
+	}
+	if runtime.GOOS != "darwin" && (len(warnings) != 1 || !strings.Contains(warnings[0], ".dmg for darwin-arm64")) {
+		t.Fatalf("expected a warning about the skipped disk image, got %q", warnings)
 	}
 
 	// Verify darwin-arm64 outputs & signed manifest.

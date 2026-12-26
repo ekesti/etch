@@ -78,14 +78,16 @@ func formatBuildVersion(raw string) string {
 	//   0.0.0-20261223192210-cfa4d292b0b5            -> <Version>+cfa4d29
 	//   1.0.0-alpha.6.0.20261223192210-cfa4d292b0b5  -> 1.0.0-alpha.6+cfa4d29
 	//   1.0.1-0.20261223192210-cfa4d292b0b5          -> 1.0.1+cfa4d29
-	if base, hash, ok := splitPseudoVersion(v); ok {
+	core, metadata, _ := strings.Cut(v, "+")
+	if base, hash, ok := splitPseudoVersion(core); ok {
 		if base == "" || base == "0.0.0" {
 			base = Version
 		}
-		if len(hash) > 7 {
-			hash = hash[:7]
+		short := base + "+" + hash[:7]
+		if metadata != "" {
+			short += "." + metadata
 		}
-		return base + "+" + hash
+		return short
 	}
 	return v
 }
