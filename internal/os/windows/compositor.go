@@ -218,6 +218,9 @@ func (b *Backend) loseComposition(err error) {
 		if s != nil && s.overlay != nil {
 			s.overlay.freeDeviceResources()
 		}
+		if s != nil && s.embed != nil && !s.embed.isValid() {
+			s.invalidateEmbedLayer()
+		}
 	}
 	if b.comp != nil {
 		if b.comp.core != nil {
@@ -262,6 +265,12 @@ func (b *Backend) recompose() {
 		procKillTimer.Call(hwnd, timerCompose)
 	}
 	b.composeAt = time.Time{}
+	anyEmbedFailed := false
+	for _, s := range b.surfaces {
+		if s != nil && s.embedNeedsRecover && !s.recoverEmbedLayer() {
+			anyEmbedFailed = true
+		}
+	}
 	dev := b.composition()
 	if dev == nil {
 		if b.composeAt.IsZero() && !b.compRetry.IsZero() {
@@ -270,10 +279,12 @@ func (b *Backend) recompose() {
 				delay = 16 * time.Millisecond
 			}
 			b.scheduleCompose(delay)
+		} else if anyEmbedFailed && b.composeAt.IsZero() {
+			b.scheduleCompose(50 * time.Millisecond)
 		}
 		return
 	}
-	anyFailed := false
+	anyFailed := anyEmbedFailed
 	for hwnd, c := range b.captions {
 		if b.comp != dev || (dev.core != nil && dev.core.IsLost()) {
 			break

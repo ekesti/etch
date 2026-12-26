@@ -1,6 +1,8 @@
 package input
 
 import (
+	"context"
+	"image"
 	"time"
 
 	"ekesti.dev/etch/sys/transfer"
@@ -18,10 +20,23 @@ var FrameEpoch = time.Now()
 type EmbeddedView interface {
 	// Focus gives the embedded view the keyboard.
 	Focus()
+	// Blur returns keyboard focus from the embedded view back to its host
+	// surface if this view currently holds focus. No-op when unfocused or closed.
+	Blur()
 	// TabInto gives the embedded view the keyboard as Tab does.
 	TabInto(back bool)
 	// Close destroys or detaches the embedded view.
 	Close()
+}
+
+// NativeViewSnapshotter captures the current visual contents of an embedded
+// native view as an image.Image for composited screenshots and Window.Capture.
+type NativeViewSnapshotter func(ctx context.Context) (image.Image, error)
+
+// SnapshotEmbeddedView is an optional EmbeddedView extension for views
+// (such as test mocks) that supply a snapshotter directly without a host window.
+type SnapshotEmbeddedView interface {
+	Snapshotter() NativeViewSnapshotter
 }
 
 // DragSessionFormat carries an unguessable, process-local registry key.

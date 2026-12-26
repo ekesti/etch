@@ -40,7 +40,7 @@ func newDevCmd() *cobra.Command {
 			var fwd []string
 			fwd = append(fwd, forwardChangedFlags(cmd,
 				"watch", "watch-tokens", "addr", "probe", "overlay", "interval",
-				"tags", "args", "no-reload-state", "live", "live-diff", "no-tier0", "replay", "verbose",
+				"tags", "args", "no-reload-state", "live", "live-diff", "no-tier0", "devtools", "replay", "verbose",
 			)...)
 			if f := cmd.Root().PersistentFlags().Lookup("no-color"); f != nil && f.Changed && f.Value.String() == "true" {
 				fwd = append(fwd, "--no-color")
@@ -70,7 +70,33 @@ func newDevCmd() *cobra.Command {
 	f.Bool("verbose", false, "show code generation, build and swap times, and new PIDs")
 	f.Bool("live-diff", false, "flash changed UI regions across --live reloads")
 	f.Bool("no-tier0", false, "rebuild instead of patching literals in --live mode")
+	f.Bool("devtools", false, "attach visual DevTools workbench window in non-live dev mode")
 	f.String("replay", "", "path to recorded trace JSON to replay on launch and reloads")
+	return cmd
+}
+
+func newDevToolsCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "devtools [flags]",
+		GroupID: "dev",
+		Short:   "Open the visual DevTools Workbench attached to a running Etch app",
+		Long:    "Attaches the visual Etch DevTools Workbench window directly to any running non-live `etch dev` or `ETCH_PROBE_ADDR` control socket.",
+		Args:    cobra.NoArgs,
+		Example: strings.TrimSpace(`
+  $ etch devtools
+  $ etch devtools --addr 127.0.0.1:6061
+`),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			fwd := forwardChangedFlags(cmd, "addr", "title", "width", "height", "interval")
+			return commandError(devcmd.RunDevTools(fwd, cmd.OutOrStdout(), cmd.ErrOrStderr()))
+		},
+	}
+	f := cmd.Flags()
+	f.String("addr", "", "control socket/address (auto-discovered if omitted)")
+	f.String("title", "Etch DevTools", "DevTools window title")
+	f.Int("width", 520, "initial window width in DIPs")
+	f.Int("height", 760, "initial window height in DIPs")
+	f.Duration("interval", 500*time.Millisecond, "live refresh interval")
 	return cmd
 }
 

@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"ekesti.dev/etch/gfx/geom"
+	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/rt"
 	"ekesti.dev/etch/internal/rt/probe"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
-	"ekesti.dev/etch/internal/os/input"
 )
 
 func TestUIDevCtlAndOverrides(t *testing.T) {
@@ -142,6 +142,26 @@ func TestUIDevCtlAndOverrides(t *testing.T) {
 	var auditRes ctl.AuditAllResult
 	if err := cl.DoJSON("audit all", &auditRes); err != nil {
 		t.Fatalf("ctl audit all: %v", err)
+	}
+	if auditRes.Layout == nil || auditRes.Idle == nil || auditRes.Parity == nil {
+		t.Fatalf("expected audit all to populate layout, idle, and parity: %+v", auditRes)
+	}
+	if !auditRes.Parity.OK {
+		t.Fatalf("expected audit parity OK in audit all, got %+v", auditRes.Parity)
+	}
+	var shotRes ctl.ScreenshotResult
+	if err := cl.DoJSON(fmt.Sprintf("screenshot --node %d --pad 4 --inline", cardID), &shotRes); err != nil {
+		t.Fatalf("ctl screenshot --node: %v", err)
+	}
+	if shotRes.NodeID != uint64(cardID) || shotRes.Width <= 0 || shotRes.Height <= 0 || shotRes.PNGBase64 == "" {
+		t.Fatalf("unexpected non-live screenshot --node result: %+v", shotRes)
+	}
+	var moveRes ctl.InputActionResult
+	if err := cl.DoJSON("input move 50 50", &moveRes); err != nil {
+		t.Fatalf("ctl input move: %v", err)
+	}
+	if moveRes.Action != "move" || moveRes.Events != 1 {
+		t.Fatalf("unexpected input move result: %+v", moveRes)
 	}
 	var tasksRes ctl.TasksResult
 	if err := cl.DoJSON("tasks --limit 1", &tasksRes); err != nil {

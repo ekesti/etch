@@ -191,7 +191,20 @@ var canonicalCommandCatalog = []CommandSpec{
 		Flags:   []string{"filter", "depth", "max-children", "interactive", "flat"},
 	},
 	{Name: CmdL1, Group: "ui", Summary: "Inspect L1 Surface, ChannelBank, RDG, and probe snapshot"},
-	{Name: CmdXray, Group: "ui", Summary: "Inspect live GPU scene pools, ChannelBank, and RDG telemetry"},
+	{
+		Name:    CmdXray,
+		Group:   "ui",
+		Summary: "Inspect live GPU scene pools, ChannelBank, RDG telemetry, or frame captures",
+		Usage:   "[now|last|list|dump [id]|clear|arm]",
+		Subcommands: []SubSpec{
+			{Name: "now", Summary: "Capture the current GPU frame immediately"},
+			{Name: "last", Summary: "Show the latest captured frame summary"},
+			{Name: "list", Summary: "List recorded frame captures"},
+			{Name: "dump", Summary: "Dump passes, spans, and primitives of a capture", Args: []string{"<id>"}},
+			{Name: "clear", Summary: "Clear recorded frame captures"},
+			{Name: "arm", Summary: "Arm capture of the next rendered frame"},
+		},
+	},
 	{Name: CmdPixel, Group: "ui", Summary: "Explain pixel RGBA, GPUScene primitive stack, and node hit", Usage: "<x> <y>"},
 	{Name: CmdFocus, Group: "ui", Summary: "Inspect active text/keyboard focus & IME state"},
 	{Name: "pick", Group: "ui", Summary: "Hit-pick UI element at (x, y) and highlight", Usage: "<x> <y>"},
@@ -242,14 +255,15 @@ var canonicalCommandCatalog = []CommandSpec{
 	{
 		Name:    CmdInput,
 		Group:   "input",
-		Summary: "Inject click/rclick/dblclick/hover/type/key/scroll/drag or inspect input log",
-		Usage:   "<click|rclick|dblclick|hover|type|key|scroll|drag|log> [args...]",
+		Summary: "Inject click/rclick/dblclick/hover/move/type/key/scroll/drag or inspect input log",
+		Usage:   "<click|rclick|dblclick|hover|move|type|key|scroll|drag|log> [args...]",
 		Flags:   []string{"limit"},
 		Subcommands: []SubSpec{
 			{Name: "click", Summary: "Click at coordinates (x y) or selector (--node/--test-id/--text)"},
 			{Name: "rclick", Summary: "Right-click at coordinates or selector"},
 			{Name: "dblclick", Summary: "Double-click at coordinates or selector"},
 			{Name: "hover", Summary: "Move pointer to coordinates or selector"},
+			{Name: "move", Summary: "Alias for hover: move pointer to coordinates or selector"},
 			{Name: "type", Summary: "Type literal text"},
 			{Name: "key", Summary: "Send key press / chord (supports primary/cmd/ctrl/shift/alt)"},
 			{Name: "scroll", Summary: "Scroll wheel delta (<dx> <dy> [--at x,y|--node|--test-id|--text] or <x> <y> <dx> <dy>)"},
@@ -320,6 +334,19 @@ var canonicalCommandCatalog = []CommandSpec{
 		Aliases: []string{"shot"},
 		Usage:   "[out.png]",
 		Flags:   []string{"out", "node", "pad", "crop", "crop-px", "backend", "scale", "inline"},
+	},
+	{
+		Name:    CmdCapture,
+		Group:   "capture",
+		Summary: "Capture, list, scrub, or export L0 GPU frame snapshots",
+		Usage:   "[list|snap|scrub <id> [maxItems [maxSpans]]|exit|export <path>]",
+		Subcommands: []SubSpec{
+			{Name: "list", Summary: "List recorded L0 frame captures"},
+			{Name: "snap", Summary: "Capture the current frame into the ring buffer"},
+			{Name: "scrub", Summary: "Freeze presentation at capture <id> sliced to [maxItems [maxSpans]]"},
+			{Name: "exit", Summary: "Exit frame scrub mode and resume live presentation"},
+			{Name: "export", Summary: "Export recorded snap bundle to <path.etch-snap>"},
+		},
 	},
 	{
 		Name:    CmdChain,
@@ -799,6 +826,24 @@ func lookupDynamicJank(limit int) (JankBundleResult, bool) {
 		}
 	}
 	return JankBundleResult{}, false
+}
+
+func applyDynamicEnrichJank(jb *JankBundleResult) {
+	if jb == nil {
+		return
+	}
+	for _, h := range regHookList.snapshotRev() {
+		if h.EnrichJank != nil {
+			h.EnrichJank(jb)
+		}
+	}
+}
+
+func hasRegisteredCommand(cmd string) bool {
+	regMu.RLock()
+	has := len(regCommands[cmd]) > 0
+	regMu.RUnlock()
+	return has
 }
 
 func lookupDynamicWarnings() (DevWarningsResult, bool) {

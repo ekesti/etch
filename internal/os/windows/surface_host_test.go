@@ -12,44 +12,71 @@ import (
 
 func TestSurfaceCaps(t *testing.T) {
 	origBuild := windowsBuild
-	t.Cleanup(func() { windowsBuild = origBuild })
+	origEmbedAvail := embedDCompAvailable
+	t.Cleanup(func() {
+		windowsBuild = origBuild
+		embedDCompAvailable = origEmbedAvail
+	})
 
 	for _, tc := range []struct {
 		name       string
 		build      uint32
 		noRedirect bool
+		hasEmbed   bool
+		dcompAvail bool
 		vibrancy   string
 		want       driver.HostCaps
 	}{
 		{
-			name:  "redirected",
-			build: 26100,
-			want:  driver.CapRefreshWait | driver.CapImmediateFrames,
+			name:       "redirected_dcomp_available",
+			build:      26100,
+			dcompAvail: true,
+			want:       driver.CapRefreshWait | driver.CapImmediateFrames | driver.CapEmbeddedViews,
+		},
+		{
+			name:       "redirected_dcomp_unavailable",
+			build:      26100,
+			dcompAvail: false,
+			want:       driver.CapRefreshWait | driver.CapImmediateFrames,
+		},
+		{
+			name:       "redirected_with_embedded_view",
+			build:      26100,
+			hasEmbed:   true,
+			dcompAvail: true,
+			want:       driver.CapRefreshWait | driver.CapImmediateFrames | driver.CapDirectComposition | driver.CapEmbeddedViews,
 		},
 		{
 			name:       "direct_composition_no_material",
 			build:      26100,
 			noRedirect: true,
-			want:       driver.CapRefreshWait | driver.CapImmediateFrames | driver.CapDirectComposition,
+			dcompAvail: true,
+			want:       driver.CapRefreshWait | driver.CapImmediateFrames | driver.CapDirectComposition | driver.CapEmbeddedViews,
 		},
 		{
 			name:       "direct_composition_vibrancy_win10",
 			build:      19045,
 			noRedirect: true,
+			dcompAvail: true,
 			vibrancy:   "mica",
-			want:       driver.CapRefreshWait | driver.CapImmediateFrames | driver.CapDirectComposition,
+			want:       driver.CapRefreshWait | driver.CapImmediateFrames | driver.CapDirectComposition | driver.CapEmbeddedViews,
 		},
 		{
 			name:       "direct_composition_vibrancy_win11",
 			build:      22621,
 			noRedirect: true,
+			dcompAvail: true,
 			vibrancy:   "mica",
-			want:       driver.CapRefreshWait | driver.CapImmediateFrames | driver.CapDirectComposition | driver.CapVibrancy,
+			want:       driver.CapRefreshWait | driver.CapImmediateFrames | driver.CapDirectComposition | driver.CapVibrancy | driver.CapEmbeddedViews,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			windowsBuild = func() uint32 { return tc.build }
+			embedDCompAvailable = func() bool { return tc.dcompAvail }
 			s := &surface{w: &window{noRedirect: tc.noRedirect, vibrancy: tc.vibrancy}}
+			if tc.hasEmbed {
+				s.embed = &embedLayer{}
+			}
 			if got := s.Caps(); got != tc.want {
 				t.Fatalf("Caps() = %#x, want %#x", got, tc.want)
 			}

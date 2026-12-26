@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"ekesti.dev/etch/internal/term"
@@ -16,6 +17,7 @@ import (
 var (
 	logger     atomic.Pointer[slog.Logger]
 	noColor    atomic.Bool
+	stderrMu   sync.Mutex
 	singleLine = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "\x1b", `\x1b`)
 )
 
@@ -85,7 +87,9 @@ func (h *handler) Handle(ctx context.Context, r slog.Record) error {
 			return true
 		})
 		r = slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
-		r.AddAttrs(slog.GroupAttrs(h.name, attrs...))
+		if len(attrs) > 0 {
+			r.AddAttrs(slog.GroupAttrs(h.name, attrs...))
+		}
 		h = h.parent
 	}
 	if target != nil {
@@ -148,7 +152,9 @@ func (h *handler) writeStderr(r slog.Record) error {
 	if !r.Time.IsZero() {
 		label = st.Timestamp(r.Time) + label
 	}
+	stderrMu.Lock()
 	_, err := fmt.Fprintln(os.Stderr, label, msg)
+	stderrMu.Unlock()
 	return err
 }
 

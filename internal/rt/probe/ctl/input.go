@@ -85,7 +85,7 @@ func ExecuteInputCommand(args []string, rawArgs string, deps InputExecDeps) (any
 	opArgs := tokens[1:]
 
 	switch op {
-	case "click", "rclick", "dblclick", "hover":
+	case "click", "rclick", "dblclick", "hover", "move":
 		x, y, match, err := resolvePointOrSelector(op, opArgs, deps.Nodes)
 		if err != nil {
 			return nil, err
@@ -97,7 +97,7 @@ func ExecuteInputCommand(args []string, rawArgs string, deps InputExecDeps) (any
 		evs := []driver.SurfaceEvent{
 			{Kind: input.PointerMove, X: x, Y: y, Timestamp: nextTS(time.Millisecond)},
 		}
-		if op != "hover" {
+		if op != "hover" && op != "move" {
 			evs = append(evs,
 				driver.SurfaceEvent{Kind: input.PointerDown, X: x, Y: y, Button: btn, Buttons: 1 << btn, Clicks: 1, Timestamp: nextTS(time.Millisecond)},
 				driver.SurfaceEvent{Kind: input.PointerUp, X: x, Y: y, Button: btn, Clicks: 1, Timestamp: nextTS(time.Millisecond)},

@@ -105,6 +105,7 @@ func (h *windowHandler) Closed() {
 		w.stateTimer = nil
 	}
 	w.cancelDataDrag()
+	w.destroyEmbeddedViews()
 	w.detachContent()
 
 	windows.Lock()

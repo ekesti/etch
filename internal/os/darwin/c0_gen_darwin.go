@@ -406,6 +406,29 @@ func init() {
 			return _c0_ret
 		}
 	}
+	msgEnterExitEvent = func(cls id, sel objc.SEL, typ uint, loc NSPoint, flags uint, ts float64, wn int, ctx id, eventNum int, trackingNum int, userData uintptr) id {
+		if runtime.GOARCH == "arm64" {
+			_c0_hf := c0rt.Acquire()
+			_c0_bp := unsafe.Pointer(&_c0_hf.Buf[0])
+			c0rt.WriteU64(_c0_bp, 0, 8, uint64(userData))
+			_c0_hf.Frame = c0rt.Frame{Fn: uintptr(msgSendAddr), GP: [8]uintptr{uintptr(cls), uintptr(sel), uintptr(typ), uintptr(flags), uintptr(wn), uintptr(ctx), uintptr(eventNum), uintptr(trackingNum)}, FP: [8]uint64{c0rt.ReadU64(unsafe.Pointer(&loc), 0, 8), c0rt.ReadU64(unsafe.Pointer(&loc), 8, 8), math.Float64bits(ts)}, Stack: _c0_bp, StackSz: 8}
+			_c0_hf.Exec()
+			_c0_ret := id(_c0_hf.GR[0])
+			c0rt.Release(_c0_hf)
+			return _c0_ret
+		} else {
+			_c0_hf := c0rt.Acquire()
+			_c0_bp := unsafe.Pointer(&_c0_hf.Buf[0])
+			c0rt.WriteU64(_c0_bp, 0, 8, uint64(uintptr(eventNum)))
+			c0rt.WriteU64(_c0_bp, 8, 8, uint64(uintptr(trackingNum)))
+			c0rt.WriteU64(_c0_bp, 16, 8, uint64(userData))
+			_c0_hf.Frame = c0rt.Frame{Fn: uintptr(msgSendAddr), Flags: c0rt.FlagsXMM(3), GP: [8]uintptr{uintptr(cls), uintptr(sel), uintptr(typ), uintptr(flags), uintptr(wn), uintptr(ctx)}, FP: [8]uint64{c0rt.ReadU64(unsafe.Pointer(&loc), 0, 8), c0rt.ReadU64(unsafe.Pointer(&loc), 8, 8), math.Float64bits(ts)}, Stack: _c0_bp, StackSz: 24}
+			_c0_hf.Exec()
+			_c0_ret := id(_c0_hf.GR[0])
+			c0rt.Release(_c0_hf)
+			return _c0_ret
+		}
+	}
 	msgPopUpMenu = func(menu id, sel objc.SEL, item id, loc NSPoint, view id) bool {
 		if runtime.GOARCH == "arm64" {
 			_c0_hf := c0rt.Acquire()

@@ -101,6 +101,20 @@ func (s *surface) needsAlpha() bool {
 	return s.ShowsMaterial() || (s.w != nil && s.w.opts != nil && (s.w.opts.Transparent || s.w.opts.Flyout != nil))
 }
 
+// layerOpaque reports whether the root CALayer and dedicated CAMetalLayer
+// should be opaque and carry an opaque fallback backgroundColor. Returning
+// false clears both layers so vibrancy/glass, window transparency, or
+// under-surface embedded views show through punched holes.
+func (s *surface) layerOpaque() bool {
+	if s.needsAlpha() {
+		return false
+	}
+	if s.opaqueSet {
+		return s.opaque
+	}
+	return true
+}
+
 func (s *surface) scale() float64 {
 	if s.w != nil && s.w.win != 0 {
 		if f := msgFloat(s.w.win, sel("backingScaleFactor")); f > 0 {
@@ -164,10 +178,7 @@ func (s *surface) ensureMetalLayer() uintptr {
 		if ml == 0 {
 			return
 		}
-		opaque := !s.needsAlpha()
-		if s.opaqueSet {
-			opaque = s.opaque
-		}
+		opaque := s.layerOpaque()
 		send(class("CATransaction"), "begin")
 		send(class("CATransaction"), "setDisableActions:", 1)
 		msgSetRect(ml, sel("setFrame:"), msgRect(s.view, sel("bounds")))
@@ -176,7 +187,7 @@ func (s *surface) ensureMetalLayer() uintptr {
 		send(ml, "setAutoresizingMask:", caLayerWidthHeightSizable)
 		send(root, "addSublayer:", uintptr(ml))
 		send(ml, "setContentsGravity:", uintptr(nsString(topLeftContentsGravity(sendBool(ml, "contentsAreFlipped")))))
-		if !s.needsAlpha() {
+		if opaque {
 			if bg, ok := s.effectiveBg(); ok {
 				send(ml, "setBackgroundColor:", uintptr(send(nsColor(bg), "CGColor")))
 			}
@@ -378,7 +389,7 @@ func (s *surface) syncLayerBackground() {
 	}
 	withPool(func() {
 		var cg uintptr
-		if !s.needsAlpha() {
+		if s.layerOpaque() {
 			if bg, ok := s.effectiveBg(); ok {
 				cg = uintptr(send(nsColor(bg), "CGColor"))
 			}
@@ -421,6 +432,9 @@ func (s *surface) SetOpaque(opaque bool) {
 // vibrancy toggles (SetVibrancy/removeEffect).
 func (s *surface) syncOpacity() {
 	if !s.opaqueSet && !s.wantOpaque && s.needsAlpha() {
+		if s.view != 0 || s.metal != 0 {
+			s.applyLayerOpacity(false)
+		}
 		return
 	}
 	effective := s.wantOpaque && !s.needsAlpha()
@@ -429,15 +443,34 @@ func (s *surface) syncOpacity() {
 	}
 	s.opaque = effective
 	s.opaqueSet = true
-	if s.view != 0 {
-		if layer := send(s.view, "layer"); layer != 0 {
-			send(layer, "setOpaque:", boolArg(effective))
+	if s.view == 0 && s.metal == 0 {
+		return
+	}
+	s.applyLayerOpacity(effective)
+}
+
+func (s *surface) applyLayerOpacity(effective bool) {
+	withPool(func() {
+		var cg uintptr
+		if effective {
+			if bg, ok := s.effectiveBg(); ok {
+				cg = uintptr(send(nsColor(bg), "CGColor"))
+			}
 		}
-	}
-	if s.metal != 0 {
-		send(s.metal, "setOpaque:", boolArg(effective))
-	}
-	s.syncLayerBackground()
+		send(class("CATransaction"), "begin")
+		send(class("CATransaction"), "setDisableActions:", 1)
+		if s.view != 0 {
+			if layer := send(s.view, "layer"); layer != 0 {
+				send(layer, "setOpaque:", boolArg(effective))
+				send(layer, "setBackgroundColor:", cg)
+			}
+		}
+		if s.metal != 0 {
+			send(s.metal, "setOpaque:", boolArg(effective))
+			send(s.metal, "setBackgroundColor:", cg)
+		}
+		send(class("CATransaction"), "commit")
+	})
 }
 
 func (s *surface) pauseLink(link id) {
@@ -744,6 +777,7 @@ func (s *surface) handleIdleTimerTick(timer id) {
 func (s *surface) handleResize() {
 	s.resized = true
 	s.syncMetalGeometry()
+	s.syncEmbeddedScale()
 	if s.view != 0 {
 		send(s.view, "setNeedsDisplay:", 1)
 	}

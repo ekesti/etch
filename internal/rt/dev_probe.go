@@ -1,6 +1,8 @@
 package rt
 
 import (
+	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"math"
@@ -25,6 +27,26 @@ type surfaceDevState struct {
 	hasBaseEnv   bool
 	baseEnv      input.Env
 	baseScale    float32
+	xray         *XrayStore
+	scrubActive  bool
+	scrubID      uint64
+	scrubMaxItem int
+	scrubMaxSpan int
+	scrubFrame   XrayFrame
+	scrubScene   scene.GPUScene
+	ctlRunner    func(func() (any, error)) (any, error)
+}
+
+// SetCtlRunner installs an optional thread-affinity wrapper used by
+// runOnSurfaceCtl when s is running headlessly without a window Conn.Post.
+func (s *Surface) SetCtlRunner(fn func(func() (any, error)) (any, error)) {
+	if s == nil {
+		return
+	}
+	d := s.ensureDev()
+	d.mu.Lock()
+	d.ctlRunner = fn
+	d.mu.Unlock()
 }
 
 // Renderer returns the L0 gpu.Renderer bound to this Surface (may be nil).
@@ -57,6 +79,10 @@ func (s *Surface) AttachDevControl() {
 		d.mu.Unlock()
 		return
 	}
+	if d.xray == nil {
+		d.xray = NewXrayStore()
+	}
+	xrayStore := d.xray
 	d.mu.Unlock()
 
 	var unsubs []func()
@@ -91,15 +117,90 @@ func (s *Surface) AttachDevControl() {
 				}
 				return out.(probe.MemSample)
 			},
+			EnrichJank: func(jb *ctl.JankBundleResult) {
+				if jb == nil || xrayStore == nil {
+					return
+				}
+				captures := xrayStore.List()
+				if len(captures) == 0 {
+					return
+				}
+				for i := range jb.Frames {
+					f := &jb.Frames[i]
+					if f.CaptureID == 0 {
+						if c := MatchCaptureForJank(f.Frame, f.TimestampNS, captures); c != nil {
+							f.CaptureID = c.CaptureID
+						}
+					}
+				}
+			},
 		}),
 		ctl.RegisterCommand(ctl.CmdL1, func(_ []string) (any, error) {
 			return s.runOnSurfaceCtl(func() (any, error) {
 				return s.DevL1Bundle(), nil
 			})
 		}),
-		ctl.RegisterCommand(ctl.CmdXray, func(_ []string) (any, error) {
-			return s.runOnSurfaceCtl(func() (any, error) {
-				return s.DevXrayBundle(), nil
+		ctl.RegisterCommand(ctl.CmdXray, func(args []string) (any, error) {
+			return HandleXrayCommand(args, XrayCommandDeps{
+				Store: xrayStore,
+				Bundle: func() (ctl.XrayBundle, error) {
+					v, err := s.runOnSurfaceCtl(func() (any, error) {
+						if xrayStore != nil && len(xrayStore.List()) == 0 && !xrayStore.UserCleared() && (s.FramesRendered > 0 || len(s.workScene.Items) > 0) {
+							xrayStore.Capture(s.FramesRendered, s.lastStepNow.Nanoseconds(), s.plan.CullMode, &s.workScene, s.workSceneDevNodes(), &s.plan, time.Now().UnixNano())
+						}
+						return s.DevXrayBundle(), nil
+					})
+					if err != nil {
+						return ctl.XrayBundle{}, err
+					}
+					return v.(ctl.XrayBundle), nil
+				},
+				CaptureNow: func() (ctl.FrameCaptureSummary, bool, error) {
+					return s.captureXrayNowCtl(xrayStore)
+				},
+			})
+		}),
+		ctl.RegisterCommand(ctl.CmdCapture, func(args []string) (any, error) {
+			return HandleCaptureCommand(args, CaptureCommandDeps{
+				Store: xrayStore,
+				Snap: func() (ctl.FrameCaptureSummary, bool, error) {
+					return s.captureXrayNowCtl(xrayStore)
+				},
+				SetScrub:  s.SetScrubState,
+				ExitScrub: s.ExitScrub,
+			})
+		}),
+		ctl.RegisterRawCommand(ctl.CmdScreenshot, func(args []string, rawArgs string) (any, error) {
+			return ExecuteScreenshot(context.Background(), args, rawArgs, ScreenshotDeps{
+				ResolveNodeBounds: func(nodeID uint64) (ctl.Rect, error) {
+					srv := ctl.Active()
+					if srv == nil {
+						return ctl.Rect{}, errors.New("screenshot: control server unavailable for --node crop")
+					}
+					resp := srv.ExecCommand("tree")
+					if !resp.OK {
+						if resp.Error != "" {
+							return ctl.Rect{}, fmt.Errorf("screenshot: tree error: %s", resp.Error)
+						}
+						return ctl.Rect{}, errors.New("screenshot: tree query failed")
+					}
+					return ResolveNodeBoundsFromTreeJSON(resp.Data, nodeID)
+				},
+				CapturePixels: func(ctx context.Context, reqBackend string, scaleOverride float32) (ScreenshotCapture, error) {
+					rgba, stride, fullW, fullH, sc, backend, seq, err := s.CaptureRGBA(ctx, reqBackend, scaleOverride)
+					if err != nil {
+						return ScreenshotCapture{}, err
+					}
+					return ScreenshotCapture{
+						RGBA:    rgba,
+						Stride:  stride,
+						FullW:   fullW,
+						FullH:   fullH,
+						Scale:   sc,
+						Backend: backend,
+						Seq:     seq,
+					}, nil
+				},
 			})
 		}),
 		ctl.RegisterCommand(ctl.CmdPixel, func(args []string) (any, error) {
@@ -114,16 +215,34 @@ func (s *Surface) AttachDevControl() {
 			if err != nil {
 				return nil, fmt.Errorf("invalid y %q: %w", args[1], err)
 			}
-			return s.runOnSurfaceCtl(func() (any, error) {
+			type pixelSnap struct {
+				res          ctl.ExplainPixelResult
+				sampled      bool
+				hasSnapViews bool
+			}
+			rawSnap, err := s.runOnSurfaceCtl(func() (any, error) {
 				res, sampled := s.devExplainPixel(float32(x), float32(y))
-				if !sampled && s.width > 0 && s.height > 0 {
-					if rgba, ok := s.samplePixelOffscreenSoftware(float32(x), float32(y)); ok {
-						res.RGBA = rgba
-						res.Hex = fmt.Sprintf("#%02X%02X%02X%02X", rgba[0], rgba[1], rgba[2], rgba[3])
+				hasViews := len(s.snapshotNativeViewTargets()) > 0
+				return pixelSnap{res: res, sampled: sampled, hasSnapViews: hasViews}, nil
+			})
+			if err != nil {
+				return nil, err
+			}
+			ps := rawSnap.(pixelSnap)
+			res := ps.res
+			if !ps.sampled || ps.hasSnapViews {
+				if rgba, stride, rw, rh, sc, _, _, cerr := s.CaptureRGBA(context.Background(), "software", 0); cerr == nil && len(rgba) > 0 && rw > 0 && rh > 0 {
+					px := min(max(int(math.Floor(float64(float32(x)*max(sc, 1)))), 0), rw-1)
+					py := min(max(int(math.Floor(float64(float32(y)*max(sc, 1)))), 0), rh-1)
+					off := py*max(stride, rw*4) + px*4
+					if off+3 < len(rgba) {
+						res.RGBA = [4]uint8{rgba[off], rgba[off+1], rgba[off+2], rgba[off+3]}
+						res.Hex = fmt.Sprintf("#%02X%02X%02X%02X", res.RGBA[0], res.RGBA[1], res.RGBA[2], res.RGBA[3])
 					}
 				}
-				return res, nil
-			})
+			}
+			enrichPixelL2Pick(&res)
+			return res, nil
 		}),
 		ctl.RegisterCommand("env", func(args []string) (any, error) {
 			return s.handleCtlEnv(args)
@@ -161,6 +280,14 @@ func (s *Surface) runOnSurfaceCtl(fn func() (any, error)) (any, error) {
 	}
 	c := s.connPtr.Load()
 	if c == nil || c.Post == nil {
+		if s.dev != nil {
+			s.dev.mu.Lock()
+			runner := s.dev.ctlRunner
+			s.dev.mu.Unlock()
+			if runner != nil {
+				return runner(fn)
+			}
+		}
 		return fn()
 	}
 	type res struct {
@@ -261,31 +388,36 @@ func (s *Surface) recordProbeStepFrame(
 		flags |= probe.FrameFlagOverlayActive
 	}
 
+	totalDur := time.Since(totalStart)
+	if totalDur >= 16600*time.Microsecond && d.xray != nil && !d.scrubActive {
+		d.xray.Capture(s.FramesRendered, now.Nanoseconds(), s.plan.CullMode, &s.workScene, s.workSceneDevNodes(), &s.plan, time.Now().UnixNano())
+	}
+
 	rec.Record(probe.FrameRecord{
-		Frame:             s.FramesRendered,
-		Timestamp:         now,
-		Total:             time.Since(totalStart),
-		Phases:            phases,
-		DirtyMask:         dirtyMask,
-		Wake:              wake,
-		Flags:             flags,
-		ResidencyTier:     tier,
-		Draws:             s.LastStats.Draws,
-		Instances:         s.LastStats.Instances,
-		UploadedBytes:     s.LastStats.UploadedBytes,
-		DamageRects:       s.LastStats.DamageRects,
-		BlurPasses:        s.LastStats.BlurPasses,
-		FullDamage:        s.LastStats.FullDamage,
-		ItemCount:         uint32(len(s.workScene.Items)),
-		ParamCount:        uint32(len(s.workScene.Params)),
-		TransformCount:    uint32(len(s.workScene.Transforms)),
-		ClipCount:         uint32(len(s.workScene.Clips)),
-		ActiveChannels:    uint32(activeCh),
+		Frame:                   s.FramesRendered,
+		Timestamp:               now,
+		Total:                   totalDur,
+		Phases:                  phases,
+		DirtyMask:               dirtyMask,
+		Wake:                    wake,
+		Flags:                   flags,
+		ResidencyTier:           tier,
+		Draws:                   s.LastStats.Draws,
+		Instances:               s.LastStats.Instances,
+		UploadedBytes:           s.LastStats.UploadedBytes,
+		DamageRects:             s.LastStats.DamageRects,
+		BlurPasses:              s.LastStats.BlurPasses,
+		FullDamage:              s.LastStats.FullDamage,
+		ItemCount:               uint32(len(s.workScene.Items)),
+		ParamCount:              uint32(len(s.workScene.Params)),
+		TransformCount:          uint32(len(s.workScene.Transforms)),
+		ClipCount:               uint32(len(s.workScene.Clips)),
+		ActiveChannels:          uint32(activeCh),
 		ActiveInteractiveLeases: uint32(hoverLeases),
-		BufferAgeHits:     s.bufferAgeHits,
-		CullMode:          uint8(s.plan.CullMode),
-		MemorylessDepth:   boolU8(s.plan.Mode == gpu.RDGLowerTBDRMemoryless),
-		ScratchRTBytes:    uint64(s.plan.ScratchBytesUsed),
+		BufferAgeHits:           s.bufferAgeHits,
+		CullMode:                uint8(s.plan.CullMode),
+		MemorylessDepth:         boolU8(s.plan.Mode == gpu.RDGLowerTBDRMemoryless),
+		ScratchRTBytes:          uint64(s.plan.ScratchBytesUsed),
 	})
 }
 
@@ -410,17 +542,17 @@ func (s *Surface) collectTelemetry() ctl.RenderTelemetry {
 	ac, hl := s.bank.ActiveCounts()
 	activeCh, leases := uint32(ac), uint32(hl)
 	return ctl.RenderTelemetry{
-		ItemCount:         uint32(len(s.workScene.Items)),
-		ParamCount:        uint32(len(s.workScene.Params)),
-		TransformCount:    uint32(len(s.workScene.Transforms)),
-		ClipCount:         uint32(len(s.workScene.Clips)),
-		GlyphRunCount:     glyphRuns,
-		ActiveChannels:    activeCh,
+		ItemCount:               uint32(len(s.workScene.Items)),
+		ParamCount:              uint32(len(s.workScene.Params)),
+		TransformCount:          uint32(len(s.workScene.Transforms)),
+		ClipCount:               uint32(len(s.workScene.Clips)),
+		GlyphRunCount:           glyphRuns,
+		ActiveChannels:          activeCh,
 		ActiveInteractiveLeases: leases,
-		BufferAgeHits:     s.bufferAgeHits,
-		CullMode:          uint8(s.plan.CullMode),
-		MemorylessDepth:   boolU8(s.plan.Mode == gpu.RDGLowerTBDRMemoryless),
-		ScratchRTBytes:    uint64(s.plan.ScratchBytesUsed),
+		BufferAgeHits:           s.bufferAgeHits,
+		CullMode:                uint8(s.plan.CullMode),
+		MemorylessDepth:         boolU8(s.plan.Mode == gpu.RDGLowerTBDRMemoryless),
+		ScratchRTBytes:          uint64(s.plan.ScratchBytesUsed),
 	}
 }
 
@@ -481,4 +613,189 @@ func (s *Surface) samplePixelOffscreenSoftware(x, y float32) ([4]uint8, bool) {
 		return [4]uint8{}, false
 	}
 	return [4]uint8{buf[off], buf[off+1], buf[off+2], buf[off+3]}, true
+}
+
+func (s *Surface) captureXrayNowCtl(store *XrayStore) (ctl.FrameCaptureSummary, bool, error) {
+	if s == nil || store == nil {
+		return ctl.FrameCaptureSummary{}, false, nil
+	}
+	type capOut struct {
+		sum ctl.FrameCaptureSummary
+		ok  bool
+	}
+	raw, err := s.runOnSurfaceCtl(func() (any, error) {
+		if s.FramesRendered == 0 && len(s.workScene.Items) == 0 && s.width <= 0 {
+			return capOut{}, nil
+		}
+		sum := store.Capture(s.FramesRendered, s.lastStepNow.Nanoseconds(), s.plan.CullMode, &s.workScene, s.workSceneDevNodes(), &s.plan, time.Now().UnixNano())
+		return capOut{sum: sum, ok: true}, nil
+	})
+	if err != nil {
+		return ctl.FrameCaptureSummary{}, false, err
+	}
+	co := raw.(capOut)
+	return co.sum, co.ok, nil
+}
+
+// SetScrubState freezes presentation on captured frame captureID sliced to
+// maxItems/maxSpans (-1 disables either limit) on this non-live Surface.
+func (s *Surface) SetScrubState(captureID uint64, maxItems, maxSpans int) error {
+	if s == nil || s.dev == nil || s.dev.xray == nil {
+		return errors.New("scrub: capture store unavailable")
+	}
+	var frame XrayFrame
+	actualID, ok := s.dev.xray.FrameByID(captureID, &frame)
+	if !ok {
+		return fmt.Errorf("scrub: capture %d not found", captureID)
+	}
+	_, err := s.runOnSurfaceCtl(func() (any, error) {
+		d := s.ensureDev()
+		d.scrubActive = true
+		d.scrubID = actualID
+		d.scrubMaxItem = maxItems
+		d.scrubMaxSpan = maxSpans
+		CopyXrayFrame(&d.scrubFrame, &frame)
+		SliceSceneForScrub(&d.scrubScene, &d.scrubFrame.Scene, maxItems, maxSpans)
+		s.forceRender = true
+		s.dirtyRender = true
+		if !s.hasConn.Load() {
+			_, _, _, _ = s.renderCurrentTimed(false)
+		} else {
+			s.wakeWithUrgency(true)
+		}
+		return nil, nil
+	})
+	return err
+}
+
+// ExitScrub exits frame scrub mode and restores normal live Surface rendering.
+func (s *Surface) ExitScrub() {
+	if s == nil || s.dev == nil {
+		return
+	}
+	_, _ = s.runOnSurfaceCtl(func() (any, error) {
+		if s.dev == nil || !s.dev.scrubActive {
+			return nil, nil
+		}
+		s.dev.scrubActive = false
+		s.dev.scrubID = 0
+		s.dev.scrubMaxItem = -1
+		s.dev.scrubMaxSpan = -1
+		s.dirty.MarkFull()
+		s.workScene.FullPoolDirty = true
+		s.workScene.DirtyRects = s.workScene.DirtyRects[:0]
+		s.forceRender = true
+		s.dirtyRender = true
+		if !s.hasConn.Load() {
+			_, _, _, _ = s.renderCurrentTimed(false)
+		} else {
+			s.wakeWithUrgency(true)
+		}
+		return nil, nil
+	})
+}
+
+// SurfaceParitySnapshot captures cloned scene/resources on the UI thread so the
+// expensive offscreen GPU-vs-software oracle diff runs safely off the UI thread.
+type SurfaceParitySnapshot struct {
+	Backend    string
+	HasFrame   bool
+	Scene      scene.GPUScene
+	Resources  gpu.Resources
+	LiveIssues []string
+}
+
+// SnapshotForParityAudit must be called on the Surface's UI thread. Call Run()
+// off the UI thread to execute the parity audit and release cloned resources.
+func (s *Surface) SnapshotForParityAudit() SurfaceParitySnapshot {
+	if s == nil {
+		return SurfaceParitySnapshot{Backend: "none"}
+	}
+	out := SurfaceParitySnapshot{
+		Backend: s.backendName(),
+	}
+	if s.width <= 0 || s.height <= 0 || (s.FramesRendered == 0 && len(s.workScene.Items) == 0) {
+		return out
+	}
+	out.HasFrame = true
+	DeepCopyScene(&out.Scene, &s.workScene)
+	if out.Scene.LayoutWidth <= 0 {
+		out.Scene.LayoutWidth = s.width
+	}
+	if out.Scene.LayoutHeight <= 0 {
+		out.Scene.LayoutHeight = s.height
+	}
+	if out.Scene.Scale <= 0 {
+		out.Scene.Scale = max(s.scale, 1)
+	}
+	out.LiveIssues = CheckSceneIntegrity(&s.workScene, &s.plan)
+	out.Resources = CloneResourcesForOffscreen(s.ResolvedResources())
+	return out
+}
+
+// Run executes RunSceneParityAudit off the UI thread and releases cloned textures.
+func (sp *SurfaceParitySnapshot) Run() ctl.AuditParityResult {
+	if sp == nil {
+		return ctl.AuditParityResult{OK: false, Note: "empty parity snapshot"}
+	}
+	if sp.Resources.Textures != nil {
+		defer sp.Resources.Textures.Close()
+	}
+	var sc *scene.GPUScene
+	if sp.HasFrame {
+		sc = &sp.Scene
+	}
+	return RunSceneParityAudit(sc, sp.Resources, sp.LiveIssues, sp.Backend, "", ParityCounters{})
+}
+
+// DevAuditParity snapshots s on the UI thread and executes the shared scene
+// integrity + GPU-vs-software pixel oracle audit off the UI thread.
+func (s *Surface) DevAuditParity() ctl.AuditParityResult {
+	if s == nil {
+		return ctl.AuditParityResult{OK: false, Note: "surface unavailable"}
+	}
+	raw, err := s.runOnSurfaceCtl(func() (any, error) {
+		return s.SnapshotForParityAudit(), nil
+	})
+	if err != nil {
+		return ctl.AuditParityResult{OK: false, Note: err.Error()}
+	}
+	snap := raw.(SurfaceParitySnapshot)
+	return snap.Run()
+}
+
+func enrichPixelL2Pick(res *ctl.ExplainPixelResult) {
+	if res == nil {
+		return
+	}
+	srv := ctl.Active()
+	if srv == nil {
+		return
+	}
+	resp := srv.ExecCommand(fmt.Sprintf("pick %v %v", res.X, res.Y))
+	if !resp.OK || len(resp.Data) == 0 {
+		return
+	}
+	var pickObj struct {
+		Hit    bool   `json:"hit"`
+		NodeID uint64 `json:"node_id"`
+		Node   *struct {
+			ID     uint64 `json:"id"`
+			TestID string `json:"test_id"`
+			Label  string `json:"label"`
+		} `json:"node"`
+	}
+	if json.Unmarshal(resp.Data, &pickObj) == nil && (pickObj.Hit || pickObj.NodeID != 0 || pickObj.Node != nil) {
+		nid := pickObj.NodeID
+		if pickObj.Node != nil {
+			if pickObj.Node.ID != 0 {
+				nid = pickObj.Node.ID
+			}
+			res.L2TopTestID = pickObj.Node.TestID
+			res.L2TopLabel = pickObj.Node.Label
+		}
+		if nid != 0 && len(res.L2HitIDs) == 0 {
+			res.L2HitIDs = []uint64{nid}
+		}
+	}
 }

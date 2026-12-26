@@ -358,6 +358,71 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 		if handled, prevented := v.dispatchInputPath(v.resolveZoomTarget(ev, e.NodeID, e.NodeGen, lh), ev, false); handled || prevented {
 			return input.OutcomeHandled
 		}
+	case input.ViewPress:
+		v.lastPointerX, v.lastPointerY, v.hasPointerPos = float32(ev.X), float32(ev.Y), true
+		v.pressedChain = v.pressedChain[:0]
+		v.setCapturedNode(0)
+		v.clearPendingDrag()
+		target := v.findNativeViewNode(ev.View)
+		if target == 0 {
+			target = v.resolveEventTarget(0, 0, lh)
+		}
+		v.updatePointerHover(target, ev)
+		if ev.Button == 0 {
+			v.maybeDismissTopPortalOutside(ev, lh, target)
+		}
+		v.dispatchOutsidePress(target, ev)
+		if ev.Button == 0 && target != 0 && v.isNodeFocusable(target) {
+			v.setFocusedNodeWithMode(target, FocusOpts{Quiet: true, PreventScroll: true}, false, focusTransferPassive)
+		}
+		v.syncTextInputIfFocused()
+		return input.OutcomeHandled
+	case input.ViewKey:
+		if ev.Key == input.KeyTab || (ev.Key == input.KeyUnknown && ev.PhysicalKey == input.KeyUnknown) {
+			return input.OutcomeIgnored
+		}
+		target := v.findNativeViewNode(ev.View)
+		if target == 0 {
+			return input.OutcomeIgnored
+		}
+		if v.focusedID() != target && v.isNodeFocusable(target) {
+			v.setFocusedNodeWithMode(target, FocusOpts{Quiet: true, PreventScroll: true}, false, focusTransferPassive)
+		}
+		keyEv := ev
+		keyEv.Kind = input.KeyPressed
+		if keyEv.Key == input.KeyEscape {
+			if v.activeDrag.state.Active {
+				v.cancelActiveDrag(true)
+				return input.OutcomeHandled
+			}
+			if v.dismissTopPortalAboveTargetOnEscape(target) {
+				return input.OutcomeHandled
+			}
+		}
+		if handled, _ := v.dispatchInputPath(target, keyEv, false); handled {
+			v.syncTextInputIfFocused()
+			return input.OutcomeHandled
+		}
+		if v.dispatchWindowShortcut(keyEv) {
+			v.syncTextInputIfFocused()
+			return input.OutcomeHandled
+		}
+		if keyEv.Key == input.KeyEscape && v.dismissTopPortalOnEscape() {
+			return input.OutcomeHandled
+		}
+		if keyEv.Key == input.KeyEscape && v.surf != nil && v.surf.Escape() {
+			return input.OutcomeHandled
+		}
+		return input.OutcomeIgnored
+	case input.ViewTabOut:
+		back := ev.Mods&input.ModShift != 0
+		if target := v.findNativeViewNode(ev.View); target != 0 && v.focusedID() != target && v.isNodeFocusable(target) {
+			v.setFocusedNodeWithMode(target, FocusOpts{Quiet: true, PreventScroll: true}, false, focusTransferPassive)
+		}
+		if v.handleTabNavigation(back) {
+			return input.OutcomeHandled
+		}
+		return input.OutcomeIgnored
 	case input.PointerLookUp:
 		if handled, prevented := v.dispatchInputPath(v.resolveEventTarget(e.NodeID, e.NodeGen, lh), ev, false); handled || prevented {
 			return input.OutcomeHandled

@@ -109,16 +109,16 @@ type bindSlotSpec struct {
 }
 
 var targetKindSlotSpec = [...]bindSlotSpec{
-	TargetParamColor:    {hasItem: true, target: domainParam},
-	TargetBorderColor:   {hasItem: true, target: domainNone},
-	TargetRectSize:      {hasItem: true, target: domainNone},
-	TargetItemRadius:    {hasItem: true, target: domainNone},
-	TargetClipRadius:    {target: domainClip},
-	TargetClipSize:      {target: domainClip},
-	TargetBorderWidth:   {hasItem: true, target: domainNone},
-	TargetTransform2D:   {target: domainTransform},
-	TargetTransform3D:   {target: domainTransform},
-	TargetLayerOpacity:  {target: domainLayerOp},
+	TargetParamColor:        {hasItem: true, target: domainParam},
+	TargetBorderColor:       {hasItem: true, target: domainNone},
+	TargetRectSize:          {hasItem: true, target: domainNone},
+	TargetItemRadius:        {hasItem: true, target: domainNone},
+	TargetClipRadius:        {target: domainClip},
+	TargetClipSize:          {target: domainClip},
+	TargetBorderWidth:       {hasItem: true, target: domainNone},
+	TargetTransform2D:       {target: domainTransform},
+	TargetTransform3D:       {target: domainTransform},
+	TargetLayerOpacity:      {target: domainLayerOp},
 	TargetHoverChannel:      {},
 	TargetShaderUniform:     {hasItem: true, target: domainParam},
 	TargetCompositorOpacity: {},
@@ -306,6 +306,8 @@ func (st *SceneStore) materializeFrom(prefixLen int, gen uint64, work *scene.GPU
 		meta.FocusedNode, meta.FocusedGen, meta.FocusVisible = st.focusedNode, st.focusedGen, st.focusVisible
 		meta.Hits, meta.DropTargets, meta.ChannelBinds, meta.AnimNodes = meta.Hits[:0], meta.DropTargets[:0], meta.ChannelBinds[:0], meta.AnimNodes[:0]
 		meta.AccessNodes, meta.AccessGeos, meta.LayerGeos = meta.AccessNodes[:0], meta.AccessGeos[:0], meta.LayerGeos[:0]
+		clear(meta.NativeViews)
+		meta.NativeViews = meta.NativeViews[:0]
 		meta.Viewports, meta.DevItemToNode = meta.Viewports[:0], meta.DevItemToNode[:0]
 
 		for _, seg := range st.byID {
@@ -383,6 +385,12 @@ func (st *SceneStore) materializeFrom(prefixLen int, gen uint64, work *scene.GPU
 		}
 		if int(prev.layerGeoEnd) <= len(meta.LayerGeos) {
 			meta.LayerGeos = meta.LayerGeos[:prev.layerGeoEnd]
+		}
+		if int(prev.nativeViewEnd) < len(meta.NativeViews) {
+			clear(meta.NativeViews[prev.nativeViewEnd:])
+		}
+		if int(prev.nativeViewEnd) <= len(meta.NativeViews) {
+			meta.NativeViews = meta.NativeViews[:prev.nativeViewEnd]
 		}
 		meta.Viewports, meta.DevItemToNode = meta.Viewports[:prev.vpEnd], meta.DevItemToNode[:prev.devNodeEnd]
 	}
@@ -572,6 +580,22 @@ func (st *SceneStore) materializeFrom(prefixLen int, gen uint64, work *scene.GPU
 			for i := lgBase; i < len(meta.LayerGeos); i++ {
 				meta.LayerGeos[i].OpIdx = seg.layerOpOff + uint32(int32(meta.LayerGeos[i].OpIdx)-seg.LayerOpStart)
 				meta.LayerGeos[i].XFIdx = remapSegXF(meta.LayerGeos[i].XFIdx, seg, effBaseXF)
+				meta.LayerGeos[i].ClipIdx = remapSegClip(meta.LayerGeos[i].ClipIdx, seg, seg.globalBaseClip)
+			}
+		}
+		seg.nativeViewStart = uint32(len(meta.NativeViews))
+		seg.nativeViewCount = uint32(len(seg.NativeViews))
+		if len(seg.NativeViews) > 0 {
+			nvBase := len(meta.NativeViews)
+			meta.NativeViews = append(meta.NativeViews, seg.NativeViews...)
+			for i := nvBase; i < len(meta.NativeViews); i++ {
+				nv := &meta.NativeViews[i]
+				nv.XFIdx = remapSegXF(nv.XFIdx, seg, effBaseXF)
+				nv.ClipIdx = remapSegClip(nv.ClipIdx, seg, seg.globalBaseClip)
+				for k := 0; k < int(nv.LayerOpCount); k++ {
+					nv.LayerOpIdx[k] = int32(seg.layerOpOff) + (nv.LayerOpIdx[k] - seg.LayerOpStart)
+				}
+				nv.HitEndIdx = int(seg.hitStart) + nv.HitEndIdx
 			}
 		}
 		seg.vpStart = uint32(len(meta.Viewports))
@@ -584,7 +608,7 @@ func (st *SceneStore) materializeFrom(prefixLen int, gen uint64, work *scene.GPU
 		seg.stopEnd, seg.customBindEnd, seg.itemEnd = uint32(len(work.GradStops)), uint32(len(work.CustomBindings)), uint32(len(work.Items))
 		seg.spanEnd, seg.layerOpEnd, seg.anchorEnd = uint32(len(work.Spans)), uint32(len(work.LayerOps)), uint32(len(work.Anchors))
 		seg.hitEnd, seg.dropEnd, seg.bindEnd, seg.animEnd = uint32(len(meta.Hits)), uint32(len(meta.DropTargets)), uint32(len(meta.ChannelBinds)), uint32(len(meta.AnimNodes))
-		seg.accessEnd, seg.layerGeoEnd, seg.vpEnd, seg.devNodeEnd = uint32(len(meta.AccessNodes)), uint32(len(meta.LayerGeos)), uint32(len(meta.Viewports)), uint32(len(meta.DevItemToNode))
+		seg.accessEnd, seg.layerGeoEnd, seg.nativeViewEnd, seg.vpEnd, seg.devNodeEnd = uint32(len(meta.AccessNodes)), uint32(len(meta.LayerGeos)), uint32(len(meta.NativeViews)), uint32(len(meta.Viewports)), uint32(len(meta.DevItemToNode))
 		if explicitLocalDmg && (!seg.wasInOrderBefore || seg.tailMoved || seg.sharedMoved) {
 			st.recordRangeDamage(work, seg.itemStart, seg.itemEnd, false)
 		}

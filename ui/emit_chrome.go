@@ -358,6 +358,37 @@ func pushProjectedLayer(enc *rt.Encoder, op scene.LayerOp, localBounds geom.Rect
 	}
 }
 
+// pushProjectedClippedLayer is like pushProjectedLayer, additionally intersecting
+// op.Bounds with enc's active clip chain (both on initial emit and on L1 scroll
+// reprojection) so destructive blend ops like Canvas.PunchHole never erase pixels
+// outside enclosing scroll or clip viewports.
+func pushProjectedClippedLayer(enc *rt.Encoder, op scene.LayerOp, localBounds geom.RectF) {
+	if enc == nil {
+		return
+	}
+	curXF := enc.CurrentTransform()
+	curClip := enc.CurrentClip()
+	if localBounds.W > 0 && localBounds.H > 0 {
+		op.Bounds = localBounds
+		if curXF != 0 {
+			if xf, ok := enc.TransformAt(curXF); ok {
+				if pr, okP := scene.ProjectRectH(xf, localBounds); okP {
+					op.Bounds = pr
+				}
+			}
+		}
+		if curClip >= 0 {
+			if wc, okC := enc.ProjectClipChain(curClip); okC {
+				op.Bounds = rectIntersectClip(op.Bounds, wc)
+			}
+		}
+	}
+	enc.PushLayer(op)
+	if opIdx := enc.LastLayerOpIdx(); opIdx >= 0 && (curXF != 0 || curClip >= 0) && localBounds.W > 0 && localBounds.H > 0 {
+		enc.AddClippedLayerGeo(uint32(opIdx), curXF, curClip, localBounds)
+	}
+}
+
 func (v *Root) emitBorderStroke(
 	id NodeID,
 	rect geom.RectF,

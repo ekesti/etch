@@ -472,6 +472,8 @@ func (h *bgRecordingHost) SetBackground(c driver.Color) {
 	h.bgs = append(h.bgs, c)
 }
 
+func (h *bgRecordingHost) SetOpaque(bool) {}
+
 func TestSC01RT20ScaleOnlyResizeDirtyInvalidationAndOpaqueToggle(t *testing.T) {
 	r := &skipCaptureRenderer{bufferAge: 1}
 	surf := NewSurface(r, 800, 600, 1)

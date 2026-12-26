@@ -19,6 +19,7 @@ import (
 	"ekesti.dev/etch/internal/gfx/scene"
 	"ekesti.dev/etch/internal/os/driver"
 	"ekesti.dev/etch/internal/os/input"
+	"ekesti.dev/etch/internal/rt"
 	"ekesti.dev/etch/internal/rt/probe"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
 )
@@ -586,13 +587,13 @@ func (b *ctlBridge) handlePixel(args []string, _ string) (any, error) {
 
 	pkt, hasPkt, pix, stride, w, h, scale := b.snapshotLivePacketAndPixels(true)
 	if len(pix) == 0 && hasPkt && b.h != nil {
-		if capData, capErr := b.h.captureScreenshotPixels("software"); capErr == nil && len(capData.rgba) > 0 {
-			pix = capData.rgba
-			stride = capData.stride
-			w = capData.fullW
-			h = capData.fullH
-			if capData.scale > 0 {
-				scale = capData.scale
+		if capData, capErr := b.h.captureScreenshotPixels("software", 0); capErr == nil && len(capData.RGBA) > 0 {
+			pix = capData.RGBA
+			stride = capData.Stride
+			w = capData.FullW
+			h = capData.FullH
+			if capData.Scale > 0 {
+				scale = capData.Scale
 			}
 		}
 	}
@@ -708,7 +709,7 @@ func (b *ctlBridge) handleXrayBundle() (ctl.XrayBundle, error) {
 		if b.h.hasPkt {
 			hs.hasPkt = true
 			var sum ctl.FrameCaptureSummary
-			if b.h.xray != nil && len(b.h.xray.list()) == 0 && !b.h.xray.userCleared.Load() {
+			if b.h.xray != nil && len(b.h.xray.list()) == 0 && !b.h.xray.userCleared() {
 				sum = b.h.xray.capture(&b.h.curPkt, &b.h.rdgPlan, b.h.nowFn().UnixNano())
 			} else {
 				sum = buildCaptureSummary(0, 0, &b.h.curPkt, &b.h.rdgPlan)
@@ -718,18 +719,18 @@ func (b *ctlBridge) handleXrayBundle() (ctl.XrayBundle, error) {
 			hs.passes = dump.Passes
 			t := b.h.curPkt.Telemetry
 			hs.tel = ctl.RenderTelemetry{
-				ItemCount:         t.ItemCount,
-				ParamCount:        t.ParamCount,
-				TransformCount:    t.TransformCount,
-				ClipCount:         t.ClipCount,
-				GlyphRunCount:     t.GlyphRunCount,
-				ActiveChannels:    t.ActiveChannels,
+				ItemCount:               t.ItemCount,
+				ParamCount:              t.ParamCount,
+				TransformCount:          t.TransformCount,
+				ClipCount:               t.ClipCount,
+				GlyphRunCount:           t.GlyphRunCount,
+				ActiveChannels:          t.ActiveChannels,
 				ActiveInteractiveLeases: t.ActiveInteractiveLeases,
-				BufferAgeHits:     t.BufferAgeHits,
-				CullMode:          t.CullMode,
-				MemorylessDepth:   t.MemorylessDepth,
-				ScratchRTBytes:    t.ScratchRTBytes,
-				SnapshotBuildNS:   t.SnapshotBuildNS,
+				BufferAgeHits:           t.BufferAgeHits,
+				CullMode:                t.CullMode,
+				MemorylessDepth:         t.MemorylessDepth,
+				ScratchRTBytes:          t.ScratchRTBytes,
+				SnapshotBuildNS:         t.SnapshotBuildNS,
 			}
 		}
 		return hs
@@ -756,13 +757,17 @@ func (b *ctlBridge) handleXrayBundle() (ctl.XrayBundle, error) {
 }
 
 func (b *ctlBridge) handleXray(args []string, _ string) (any, error) {
-	if len(args) == 0 {
-		return b.handleXrayBundle()
+	var store *rt.XrayStore
+	if b.h != nil && b.h.xray != nil {
+		store = b.h.xray.raw()
 	}
-	sub := strings.ToLower(args[0])
-	switch sub {
-	case "now":
-		if b.h != nil && b.h.xray != nil {
+	deps := rt.XrayCommandDeps{
+		Store:  store,
+		Bundle: b.handleXrayBundle,
+		CaptureNow: func() (ctl.FrameCaptureSummary, bool, error) {
+			if b.h == nil || b.h.xray == nil {
+				return ctl.FrameCaptureSummary{}, false, nil
+			}
 			type capRes struct {
 				sum      ctl.FrameCaptureSummary
 				captured bool
@@ -776,124 +781,48 @@ func (b *ctlBridge) handleXray(args []string, _ string) (any, error) {
 				}
 				return capRes{}
 			})
-			if ran && res.captured {
-				return res.sum, nil
-			}
-			if last, ok := b.h.xray.last(); ok {
-				return last, nil
-			}
-		}
-		if b.hasUpstream() {
+			return res.sum, ran && res.captured, nil
+		},
+	}
+	if b.hasUpstream() {
+		deps.FallbackNow = func() (any, error) {
 			return b.forwardUpstreamJSON(ctl.CmdXray)
 		}
-		return nil, errors.New("xray: no frame available")
-	case "last":
-		sum, ok := b.h.xray.last()
-		if !ok {
-			return nil, errors.New("xray: no captures recorded")
-		}
-		return sum, nil
-	case "list":
-		return b.h.xray.list(), nil
-	case "clear":
-		b.h.xray.clear()
-		return map[string]any{"cleared": true}, nil
-	case "arm":
-		b.h.xray.armCapture()
-		return map[string]any{"armed": true}, nil
-	case "dump":
-		var id uint64
-		if len(args) > 1 {
-			v, err := strconv.ParseUint(args[1], 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid capture id %q", args[1])
-			}
-			id = v
-		}
-		dump, ok := b.h.xray.dumpByID(id)
-		if !ok {
-			return nil, errors.New("xray: no matching capture found")
-		}
-		return dump, nil
-	default:
-		return nil, fmt.Errorf("unknown xray subcommand %q (expected now|last|list|dump|clear|arm)", sub)
 	}
+	return rt.HandleXrayCommand(args, deps)
 }
 
 func (b *ctlBridge) handleCapture(args []string, _ string) (any, error) {
 	if b.h == nil || b.h.xray == nil {
 		return nil, errors.New("capture: host unavailable")
 	}
-	sub := "list"
-	if len(args) > 0 {
-		sub = strings.ToLower(args[0])
-	}
-	switch sub {
-	case "list":
-		return b.h.xray.list(), nil
-	case "snap":
-		type snapRes struct {
-			sum ctl.FrameCaptureSummary
-			ok  bool
-		}
-		res, ran := runOnMainResult(b.h, func() snapRes {
-			if b.h.hasPkt {
-				return snapRes{
-					sum: b.h.xray.capture(&b.h.curPkt, &b.h.rdgPlan, b.h.nowFn().UnixNano()),
-					ok:  true,
+	return rt.HandleCaptureCommand(args, rt.CaptureCommandDeps{
+		Store: b.h.xray.raw(),
+		Snap: func() (ctl.FrameCaptureSummary, bool, error) {
+			type snapRes struct {
+				sum ctl.FrameCaptureSummary
+				ok  bool
+			}
+			res, ran := runOnMainResult(b.h, func() snapRes {
+				if b.h.hasPkt {
+					return snapRes{
+						sum: b.h.xray.capture(&b.h.curPkt, &b.h.rdgPlan, b.h.nowFn().UnixNano()),
+						ok:  true,
+					}
 				}
+				return snapRes{}
+			})
+			return res.sum, ran && res.ok, nil
+		},
+		SetScrub:  b.h.SetScrubState,
+		ExitScrub: b.h.ExitScrub,
+		Export: func(path string) (int, error) {
+			if err := b.h.WriteSnapBundle(path); err != nil {
+				return 0, err
 			}
-			return snapRes{}
-		})
-		if !ran || !res.ok {
-			return nil, errors.New("capture snap: no frame available")
-		}
-		return res.sum, nil
-	case "scrub":
-		if len(args) < 2 {
-			return nil, errors.New("usage: capture scrub <id> [maxItems [maxSpans]]")
-		}
-		if args[1] == "exit" || args[1] == "off" {
-			b.h.ExitScrub()
-			return map[string]any{"scrubbing": false}, nil
-		}
-		id, err := strconv.ParseUint(args[1], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("invalid capture id %q", args[1])
-		}
-		maxItems, maxSpans := -1, -1
-		if len(args) > 2 {
-			v, err := strconv.Atoi(args[2])
-			if err != nil {
-				return nil, fmt.Errorf("invalid item limit %q", args[2])
-			}
-			maxItems = v
-		}
-		if len(args) > 3 {
-			v, err := strconv.Atoi(args[3])
-			if err != nil {
-				return nil, fmt.Errorf("invalid span limit %q", args[3])
-			}
-			maxSpans = v
-		}
-		if err := b.h.SetScrubState(id, maxItems, maxSpans); err != nil {
-			return nil, err
-		}
-		return map[string]any{"scrubbing": true, "capture_id": id, "max_items": maxItems, "max_spans": maxSpans}, nil
-	case "exit":
-		b.h.ExitScrub()
-		return map[string]any{"scrubbing": false}, nil
-	case "export":
-		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
-			return nil, errors.New("usage: capture export <path.etch-snap>")
-		}
-		if err := b.h.WriteSnapBundle(args[1]); err != nil {
-			return nil, err
-		}
-		return map[string]any{"exported": args[1], "frames": b.h.RecordedFrames()}, nil
-	default:
-		return nil, fmt.Errorf("unknown capture subcommand %q (expected list|snap|scrub|exit|export)", sub)
-	}
+			return b.h.RecordedFrames(), nil
+		},
+	})
 }
 
 func (b *ctlBridge) handleL1(_ []string, _ string) (any, error) {
@@ -904,18 +833,18 @@ func (b *ctlBridge) handleL1(_ []string, _ string) (any, error) {
 	if b.h != nil {
 		if tel, ok := b.h.LastTelemetry(); ok {
 			out.Telemetry = &ctl.RenderTelemetry{
-				ItemCount:         tel.ItemCount,
-				ParamCount:        tel.ParamCount,
-				TransformCount:    tel.TransformCount,
-				ClipCount:         tel.ClipCount,
-				GlyphRunCount:     tel.GlyphRunCount,
-				ActiveChannels:    tel.ActiveChannels,
+				ItemCount:               tel.ItemCount,
+				ParamCount:              tel.ParamCount,
+				TransformCount:          tel.TransformCount,
+				ClipCount:               tel.ClipCount,
+				GlyphRunCount:           tel.GlyphRunCount,
+				ActiveChannels:          tel.ActiveChannels,
 				ActiveInteractiveLeases: tel.ActiveInteractiveLeases,
-				BufferAgeHits:     tel.BufferAgeHits,
-				CullMode:          tel.CullMode,
-				MemorylessDepth:   tel.MemorylessDepth,
-				ScratchRTBytes:    tel.ScratchRTBytes,
-				SnapshotBuildNS:   tel.SnapshotBuildNS,
+				BufferAgeHits:           tel.BufferAgeHits,
+				CullMode:                tel.CullMode,
+				MemorylessDepth:         tel.MemorylessDepth,
+				ScratchRTBytes:          tel.ScratchRTBytes,
+				SnapshotBuildNS:         tel.SnapshotBuildNS,
 			}
 		}
 	}
@@ -1097,51 +1026,8 @@ func (b *ctlBridge) handleJankBundle(args []string) (any, error) {
 	return out, nil
 }
 
-const (
-	jankCaptureMatchMaxDeltaNS = int64(250 * time.Millisecond)
-	jankCaptureSeqTieWindowNS  = int64(2 * time.Millisecond)
-)
-
 func matchCaptureForJank(frameSeq uint64, tsNS int64, captures []ctl.FrameCaptureSummary) *ctl.FrameCaptureSummary {
-	if len(captures) == 0 || tsNS <= 0 {
-		return nil
-	}
-	bestIdx := -1
-	bestDiff := int64(-1)
-	bestSeqMatch := false
-	for i := range captures {
-		cts := captures[i].ClientTimestampNS
-		if cts <= 0 {
-			cts = captures[i].TimestampNS
-		}
-		if cts <= 0 {
-			continue
-		}
-		d := cts - tsNS
-		if d < 0 {
-			d = -d
-		}
-		if d > jankCaptureMatchMaxDeltaNS {
-			continue
-		}
-		seqMatch := frameSeq != 0 && captures[i].FrameSeq == frameSeq
-		if bestIdx < 0 {
-			bestIdx, bestDiff, bestSeqMatch = i, d, seqMatch
-			continue
-		}
-		// Prefer closer timestamp; break near-ties (<= 2ms) with exact FrameSeq match.
-		if seqMatch && !bestSeqMatch && d <= bestDiff+jankCaptureSeqTieWindowNS {
-			bestIdx, bestDiff, bestSeqMatch = i, d, true
-		} else if (!bestSeqMatch || seqMatch) && d < bestDiff {
-			bestIdx, bestDiff, bestSeqMatch = i, d, seqMatch
-		} else if bestSeqMatch && !seqMatch && d+jankCaptureSeqTieWindowNS < bestDiff {
-			bestIdx, bestDiff, bestSeqMatch = i, d, false
-		}
-	}
-	if bestIdx < 0 {
-		return nil
-	}
-	return &captures[bestIdx]
+	return rt.MatchCaptureForJank(frameSeq, tsNS, captures)
 }
 
 func (b *ctlBridge) handleAudit(args []string, rawArgs string) (any, error) {

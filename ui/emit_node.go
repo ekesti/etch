@@ -7,6 +7,7 @@ import (
 
 	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/internal/gfx/scene"
+	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/rt"
 	"ekesti.dev/etch/internal/rt/hit"
 )
@@ -326,7 +327,7 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 	interactiveBorder := primaryInteractiveBorder(in, noHit)
 	hasBorderOpTr := tr != nil && (tr.hasBorderOp || tr.chBorderOp.ch.Valid() || tr.chBorderOp.handle != 0)
 	leafOp := hasOpCh && !hasBgColorMix && !hasInterBg && interactiveBorder == nil && !hasBorderColorMix && !hasBorderOpTr && !vis.Isolate && vis.CacheMode == CacheNone && vis.Blend == BlendNormal && hdr.FirstChild == 0 && (!vis.HasBorder || leafSolidBorder) && !vis.HasShadow && !vis.HasBrush && !hasMat &&
-		hdr.Kind != nodeText && v.draws[id] == nil && v.images[id] == nil && v.svgs[id] == nil &&
+		hdr.Kind != nodeText && hdr.SparseMask&sparseNativeView == 0 && v.draws[id] == nil && v.images[id] == nil && v.svgs[id] == nil &&
 		(vis.HasBg || leafSolidBorder) && effBlur <= 0 && !hasEffCF && !vis.HasExport && !backdropActive && !interactiveOpacity && !animOpacity
 	pushedExport := vis.HasExport
 	pushedEffectLayer := vis.Isolate || vis.CacheMode != CacheNone || (!leafOp && ((vis.HasOpacity && vis.Opacity < 0.999) || hasOpCh || interactiveOpacity || animOpacity)) || effBlur > 0 || hasEffCF
@@ -339,6 +340,29 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 	}
 	if hasOpCh {
 		initOpacity = clamp01(opVal)
+	}
+
+	var nvResolved input.EmbeddedView
+	var nvBox geom.RectF
+	var nvRadii [4]float32
+	hasLiveNV := false
+	if hdr.SparseMask&sparseNativeView != 0 {
+		nvStaticZero := vis.HasOpacity && vis.Opacity <= 0.001 && !hasOpCh && !interactiveOpacity && !animOpacity
+		if !nvStaticZero {
+			if _, ev := v.nativeViewForNode(id); ev != nil {
+				nvBox, nvRadii = v.nativeViewContentBoxAndRadii(id, rect, vis)
+				if nvBox.W > 0 && nvBox.H > 0 {
+					nvResolved = ev
+					hasLiveNV = true
+				}
+			}
+		}
+	}
+	if hasLiveNV && pushedEffectLayer {
+		// Punch through the parent compositing target before opening this node's
+		// own isolated opacity/effect layer so the under-surface native view shows
+		// through while this node's chrome/children fade at the layer's opacity.
+		v.prepareCanvas().PunchHole(nvBox, nvRadii)
 	}
 
 	if backdropActive {
@@ -894,6 +918,19 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 	}
 	if ws.devOn {
 		v.enc.TagDevItemRange(itemStartNode, uint64(id))
+	}
+	if hasLiveNV {
+		v.prepareCanvas().PunchHole(nvBox, nvRadii)
+		v.enc.AddNativeView(rt.NativeViewDesc{
+			NodeID:        uint64(id),
+			NodeGen:       hdr.Gen,
+			View:          nvResolved,
+			ContentBox:    nvBox,
+			InnerRadii:    nvRadii,
+			StaticOpacity: 1,
+			ZOrder:        effZ,
+			Inert:         noHit || hitFlags&hit.FlagPassThrough != 0,
+		})
 	}
 
 	// 5. Scroll content transform, DropTarget, HoverChannel, Anchor, Viewport & Lazy Accessibility.

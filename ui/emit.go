@@ -341,12 +341,57 @@ func (v *Root) emitSnapshot() {
 	}
 	var clearCol [4]float32
 	opaque := false
-	if !v.surf.Env().ShowsMaterial && v.vis(v.rootNode).HasBg {
-		rv := v.vis(v.rootNode)
-		hasDynRootBg := v.hdr(v.rootNode).SparseMask&sparseColorBind != 0 && v.colorBinds[v.rootNode].bg.exprHandle() != 0
-		if (!rv.HasOpacity || rv.Opacity >= 0.999) && rv.Radii == ([4]float32{}) && !hasDynRootBg {
-			clearCol = rv.BgRGBA
-			opaque = clearCol[3] >= 0.999
+	if !v.surf.Env().ShowsMaterial {
+		checkOpaque := func(id NodeID, mustCover bool) ([4]float32, bool) {
+			if id == 0 || !v.nodeAlive(id) {
+				return [4]float32{}, false
+			}
+			hdr := v.hdr(id)
+			if hdr.Flags&(nodeFlagHidden|nodeFlagCollapsed|nodeFlagPortal) != 0 {
+				return [4]float32{}, false
+			}
+			rv := v.vis(id)
+			if !rv.HasBg || rv.BgRGBA[3] < 0.999 {
+				return [4]float32{}, false
+			}
+			if (rv.HasOpacity && rv.Opacity < 0.999) || rv.Radii != ([4]float32{}) || rv.HasTransform || rv.HasAnim || rv.Blend != BlendNormal {
+				return [4]float32{}, false
+			}
+			if hdr.SparseMask&sparseColorBind != 0 && v.colorBinds[id].bg.exprHandle() != 0 {
+				return [4]float32{}, false
+			}
+			if hdr.SparseMask&sparseNativeView != 0 {
+				return [4]float32{}, false
+			}
+			if mustCover {
+				b := v.box(id)
+				if b.AbsX > 0.5 || b.AbsY > 0.5 || b.AbsX+b.Rect[2] < w-0.5 || b.AbsY+b.Rect[3] < h-0.5 {
+					return [4]float32{}, false
+				}
+			}
+			return rv.BgRGBA, true
+		}
+		if v.vis(v.rootNode).HasBg {
+			clearCol, opaque = checkOpaque(v.rootNode, false)
+		} else {
+			for ch := v.hdr(v.rootNode).FirstChild; ch != 0; ch = v.hdr(ch).NextSibling {
+				if v.hdr(ch).Flags&nodeFlagPortal != 0 {
+					continue
+				}
+				cur := ch
+				for cur != 0 && v.nodeAlive(cur) && v.hdr(cur).Kind == nodeScope && !v.vis(cur).HasBg {
+					fc := v.hdr(cur).FirstChild
+					if fc != 0 && v.hdr(fc).NextSibling == 0 {
+						cur = fc
+						continue
+					}
+					break
+				}
+				if col, ok := checkOpaque(cur, true); ok {
+					clearCol, opaque = col, true
+				}
+				break
+			}
 		}
 	}
 	accessOn := v.surf.AccessibilityOn()

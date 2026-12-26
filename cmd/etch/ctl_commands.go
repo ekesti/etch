@@ -55,7 +55,7 @@ func newCtlCmd() *cobra.Command {
 	)
 
 	// Hidden top-level shortcuts supported by ctlcmd for muscle memory.
-	for _, shortcut := range []string{"click", "rclick", "dblclick", "hover", "type", "key", "scroll", "drag", "when"} {
+	for _, shortcut := range []string{"click", "rclick", "dblclick", "hover", "move", "type", "key", "scroll", "drag", "when"} {
 		cmd.AddCommand(&cobra.Command{
 			Use:                shortcut,
 			Hidden:             true,

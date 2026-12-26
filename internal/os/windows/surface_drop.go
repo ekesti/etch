@@ -53,6 +53,8 @@ type dropTarget struct {
 	drag       *driver.DataDragEvent
 	formats    map[transfer.Format]uint16
 	legacyLink bool
+	embedView  *embeddedView
+	inSurface  bool
 }
 
 // formatEtc is FORMATETC.
@@ -106,14 +108,14 @@ func initDropTarget() {
 			t := target(this)
 			allowed := *(*uint32)(native(effect))
 			t.enter(data, allowed, keys)
-			t.over(keys, pt, effect)
+			t.dragOverTarget(data, keys, pt, effect)
 			t.helperEnter(data, pt, effect)
 			return sOK
 		}),
 		// DragOver(keys, point, effect)
 		syscall.NewCallback(func(this, keys, pt, effect uintptr) uintptr {
 			t := target(this)
-			t.over(keys, pt, effect)
+			t.dragOverTarget(t.data, keys, pt, effect)
 			if t.helper != 0 {
 				p := point{int32(uint32(pt)), int32(uint32(pt >> 32))}
 				comCall(t.helper, 5, uintptr(unsafe.Pointer(&p)), uintptr(*(*uint32)(native(effect))))
@@ -126,7 +128,7 @@ func initDropTarget() {
 			if t.helper != 0 {
 				comCall(t.helper, 4)
 			}
-			t.s.send(driver.SurfaceEvent{Kind: driver.DataDragLeave, Drag: &driver.DataDragEvent{}})
+			t.dragLeaveTarget()
 			t.leave()
 			return sOK
 		}),
@@ -136,8 +138,7 @@ func initDropTarget() {
 			if t.data != data {
 				t.enter(data, *(*uint32)(native(effect)), keys)
 			}
-			t.over(keys, pt, effect)
-			t.drop(data, pt, effect)
+			t.dropTarget(data, keys, pt, effect)
 			if t.helper != 0 {
 				p := point{int32(uint32(pt)), int32(uint32(pt >> 32))}
 				comCall(t.helper, 6, data, uintptr(unsafe.Pointer(&p)), uintptr(*(*uint32)(native(effect))))
@@ -197,6 +198,105 @@ func (t *dropTarget) over(keys, pt, effect uintptr) {
 	}
 }
 
+func (t *dropTarget) targetEmbedView(pt uintptr) (*embeddedView, int32, int32) {
+	if t == nil || t.s == nil || len(t.s.embedPlaced) == 0 {
+		return nil, 0, 0
+	}
+	p := point{int32(uint32(pt)), int32(uint32(pt >> 32))}
+	if t.s.hwnd != 0 {
+		procScreenToClient.Call(t.s.hwnd, uintptr(unsafe.Pointer(&p)))
+	}
+	v := t.s.embedViewAt(t.s.toDIP(p.X), t.s.toDIP(p.Y))
+	if v == nil || v.closed || v.delegate == nil {
+		return nil, 0, 0
+	}
+	lx, ly := v.toViewPx(p.X, p.Y)
+	return v, lx, ly
+}
+
+func (t *dropTarget) dragOverTarget(data, keys, pt, effect uintptr) {
+	v, lx, ly := t.targetEmbedView(pt)
+	eff := (*uint32)(native(effect))
+	if v != nil {
+		if t.embedView != v {
+			if t.embedView != nil {
+				if !t.embedView.closed && t.embedView.delegate != nil {
+					t.embedView.delegate.DragLeave()
+				}
+				t.embedView = nil
+			} else if t.inSurface {
+				t.inSurface = false
+				t.s.send(driver.SurfaceEvent{Kind: driver.DataDragLeave, Drag: &driver.DataDragEvent{}})
+			}
+			t.embedView = v
+			if !v.delegate.DragEnter(data, uint32(keys), lx, ly, eff) {
+				*eff = dropEffectNone
+			}
+			return
+		}
+		if !v.delegate.DragOver(uint32(keys), lx, ly, eff) {
+			*eff = dropEffectNone
+		}
+		return
+	}
+	if t.embedView != nil {
+		if !t.embedView.closed && t.embedView.delegate != nil {
+			t.embedView.delegate.DragLeave()
+		}
+		t.embedView = nil
+	}
+	t.over(keys, pt, effect)
+	t.inSurface = true
+}
+
+func (t *dropTarget) dragLeaveTarget() {
+	if t.embedView != nil {
+		if !t.embedView.closed && t.embedView.delegate != nil {
+			t.embedView.delegate.DragLeave()
+		}
+		t.embedView = nil
+		t.inSurface = false
+		return
+	}
+	if t.inSurface || len(t.s.embedPlaced) == 0 {
+		t.inSurface = false
+		t.s.send(driver.SurfaceEvent{Kind: driver.DataDragLeave, Drag: &driver.DataDragEvent{}})
+	}
+}
+
+func (t *dropTarget) dropTarget(data, keys, pt, effect uintptr) {
+	v, lx, ly := t.targetEmbedView(pt)
+	eff := (*uint32)(native(effect))
+	if v != nil {
+		if t.embedView != v {
+			if t.embedView != nil && !t.embedView.closed && t.embedView.delegate != nil {
+				t.embedView.delegate.DragLeave()
+			} else if t.inSurface {
+				t.inSurface = false
+				t.s.send(driver.SurfaceEvent{Kind: driver.DataDragLeave, Drag: &driver.DataDragEvent{}})
+			}
+			t.embedView = v
+			enterEff := *eff
+			v.delegate.DragEnter(data, uint32(keys), lx, ly, &enterEff)
+		}
+		if !v.delegate.Drop(data, uint32(keys), lx, ly, eff) {
+			*eff = dropEffectNone
+		}
+		t.embedView = nil
+		t.inSurface = false
+		return
+	}
+	if t.embedView != nil {
+		if !t.embedView.closed && t.embedView.delegate != nil {
+			t.embedView.delegate.DragLeave()
+		}
+		t.embedView = nil
+	}
+	t.over(keys, pt, effect)
+	t.drop(data, pt, effect)
+	t.inSurface = false
+}
+
 func (t *dropTarget) enter(data uintptr, allowed uint32, keys uintptr) {
 	t.leave()
 	addRef(data)
@@ -206,6 +306,8 @@ func (t *dropTarget) enter(data uintptr, allowed uint32, keys uintptr) {
 func (t *dropTarget) leave() {
 	data := t.data
 	t.data, t.drag, t.formats = 0, nil, nil
+	t.embedView = nil
+	t.inSurface = false
 	release(data)
 }
 func (t *dropTarget) helperEnter(data, pt, effect uintptr) {

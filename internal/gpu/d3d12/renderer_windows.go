@@ -109,9 +109,9 @@ type Renderer struct {
 	cpuCull                               scene.CPUDrawListBuilder
 	drawList                              scene.CPUDrawList
 
-	cl, cl4, cl7                                                      uintptr
-	fence, sharedFence                                                uintptr
-	sharedFenceHandle                                                 uintptr
+	cl, cl4, cl7                                                                   uintptr
+	fence, sharedFence                                                             uintptr
+	sharedFenceHandle                                                              uintptr
 	fenceSeq, exportFenceSeq, renderSeq, presentSeq, lastSubmittedFence, renderGen atomic.Uint64
 	destroyed                                                                      atomic.Bool
 	destroyOnce                                                                    sync.Once
@@ -119,47 +119,47 @@ type Renderer struct {
 	offscreenSignalVal                                                             uint64
 	pendingBackBufIdx                                                              int
 	pendingPartialDirty                                                            bool
-	slots                                                             [maxInFlight]frameSlot
-	curSlot                                                           int
-	pixelFmt                                                          uint32
-	width, height                                                     int
-	scale                                                             float32
-	needFullFrame                                                     bool
-	offscreenRendered                                                 bool
-	firstSent                                                         bool
-	motionActive                                                      bool
-	hasPendingSubmit                                                  bool
-	hasCustomItems                                                    bool
-	scratchCleared                                                    bool
-	mainPassOpen                                                      bool
-	mainUseDepth                                                      bool
-	mainPreserveDepth                                                 bool
-	inGraphicsPass                                                    bool
-	inComputePass                                                     bool
-	frameAllocFailed                                                  bool
-	lastCBV                                                           uint64
-	lastSlotHeapBase                                                  uint32
-	backdropCount                                                     uint32
-	backdropTexs                                                      [8]*gpuTex
-	nextTexIdx                                                        int
-	nextMetaIdx                                                       int
-	boundTexs                                                         [maxBoundTextures]uint32
-	texMetasHost                                                      [64]texMetaGPU
-	texTableHost                                                      [maxTexTableSlots]uint32
-	targetSkipped                                                     []bool
-	activeDirtyBuf                                                    []geom.RectF
-	dirtyPxRects                                                      []image.Rectangle
-	presentDirtyRects                                                 []d3d12Rect
-	waitFences                                                        []waitFenceRec
-	spansHost                                                         []spanDescGPU
-	spanCullSpecs                                                     []scene.SpanCullSpec
-	chunksHost                                                        []spanChunkGPU
-	dirtyHost                                                         [][4]float32
-	lastCPUEncodeUS                                                   float64
-	lastGPUDurationUS                                                 float64
-	lastMatRegID                                                      uint64
-	lastMatEvictEpoch                                                 uint64
-	residency                                                         atomic.Int32
+	slots                                                                          [maxInFlight]frameSlot
+	curSlot                                                                        int
+	pixelFmt                                                                       uint32
+	width, height                                                                  int
+	scale                                                                          float32
+	needFullFrame                                                                  bool
+	offscreenRendered                                                              bool
+	firstSent                                                                      bool
+	motionActive                                                                   bool
+	hasPendingSubmit                                                               bool
+	hasCustomItems                                                                 bool
+	scratchCleared                                                                 bool
+	mainPassOpen                                                                   bool
+	mainUseDepth                                                                   bool
+	mainPreserveDepth                                                              bool
+	inGraphicsPass                                                                 bool
+	inComputePass                                                                  bool
+	frameAllocFailed                                                               bool
+	lastCBV                                                                        uint64
+	lastSlotHeapBase                                                               uint32
+	backdropCount                                                                  uint32
+	backdropTexs                                                                   [8]*gpuTex
+	nextTexIdx                                                                     int
+	nextMetaIdx                                                                    int
+	boundTexs                                                                      [maxBoundTextures]uint32
+	texMetasHost                                                                   [64]texMetaGPU
+	texTableHost                                                                   [maxTexTableSlots]uint32
+	targetSkipped                                                                  []bool
+	activeDirtyBuf                                                                 []geom.RectF
+	dirtyPxRects                                                                   []image.Rectangle
+	presentDirtyRects                                                              []d3d12Rect
+	waitFences                                                                     []waitFenceRec
+	spansHost                                                                      []spanDescGPU
+	spanCullSpecs                                                                  []scene.SpanCullSpec
+	chunksHost                                                                     []spanChunkGPU
+	dirtyHost                                                                      [][4]float32
+	lastCPUEncodeUS                                                                float64
+	lastGPUDurationUS                                                              float64
+	lastMatRegID                                                                   uint64
+	lastMatEvictEpoch                                                              uint64
+	residency                                                                      atomic.Int32
 }
 
 func (r *Renderer) residencyTier() gpu.ResidencyTier {
@@ -1432,6 +1432,15 @@ func (r *Renderer) Destroy() {
 		if r.sharedFenceHandle != 0 {
 			procCloseHandle.Call(r.sharedFenceHandle)
 			r.sharedFenceHandle = 0
+		}
+		if r.dcompVis != 0 {
+			_ = com2(r.dcompVis, slotDCompVisSetContent, 0)
+		}
+		if r.dcompTgt != 0 {
+			_ = com2(r.dcompTgt, slotDCompTgtSetRoot, 0)
+		}
+		if r.dcompDev != 0 {
+			_ = com1(r.dcompDev, slotDCompDevCommit)
 		}
 		for _, p := range [10]*uintptr{&r.sharedFence, &r.fence, &r.cl7, &r.cl4, &r.cl, &r.waitableObj, &r.swapChain, &r.dcompVis, &r.dcompTgt, &r.dcompDev} {
 			if *p == r.waitableObj && *p != 0 {

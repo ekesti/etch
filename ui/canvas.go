@@ -274,9 +274,9 @@ func (c *Canvas) PunchHole(dst geom.RectF, radii [4]float32) {
 		return
 	}
 	curXF := c.enc.CurrentTransform()
-	pushProjectedLayer(c.enc, scene.LayerOp{Kind: scene.LayerOpPush, Blend: scene.BlendDstIn, Opacity: 1}, dst)
+	pushProjectedClippedLayer(c.enc, scene.LayerOp{Kind: scene.LayerOpPush, Blend: scene.BlendDstIn, Opacity: 1}, dst)
 	if radii != ([4]float32{}) {
-		pushProjectedLayer(c.enc, scene.LayerOp{Kind: scene.LayerOpMaskBegin, Mask: scene.MaskInvertedAlpha, Opacity: 1}, dst)
+		pushProjectedClippedLayer(c.enc, scene.LayerOp{Kind: scene.LayerOpMaskBegin, Mask: scene.MaskInvertedAlpha, Opacity: 1}, dst)
 		c.enc.FillRect(dst, radii, [4]float32{1, 1, 1, 1}, 0, scene.KindRect, scene.BucketUnified)
 		c.enc.PopLayer()
 		c.enc.FillRect(dst, [4]float32{}, [4]float32{1, 1, 1, 1}, 0, scene.KindRect, scene.BucketUnified)

@@ -11,6 +11,7 @@ import (
 
 	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/internal/os/input"
+	"ekesti.dev/etch/internal/rt"
 	"ekesti.dev/etch/internal/rt/probe"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
 )
@@ -27,6 +28,11 @@ func (v *Root) attachDevControl() {
 	}
 	d.ctlAttached.Store(true)
 	d.mu.Unlock()
+
+	if v.surf != nil {
+		v.surf.SetCtlRunner(v.runOnViewThread)
+		v.surf.AttachDevControl()
+	}
 
 	unsubs := []func(){
 		ctl.RegisterCommand("tree", func(_ []string) (any, error) {
@@ -61,35 +67,73 @@ func (v *Root) attachDevControl() {
 			if len(args) > 0 {
 				sub = strings.ToLower(args[0])
 			}
-			return v.runOnViewThread(func() (any, error) {
-				switch sub {
-				case "layout":
-					return v.Dev().auditLayout(), nil
-				case "idle":
-					return v.Dev().auditIdle(), nil
-				case "parity":
-					err := v.Dev().AuditParity(2)
-					res := ctl.AuditParityResult{
-						OK:      err == nil,
-						Backend: "software",
-					}
+			runParity := func() (ctl.AuditParityResult, error) {
+				type snapOut struct {
+					hasSnap bool
+					snap    rt.SurfaceParitySnapshot
+					swErr   error
+				}
+				raw, err := v.runOnViewThread(func() (any, error) {
+					var out snapOut
 					if v.surf != nil {
-						vp := v.surf.DIPViewport()
-						res.Viewport = [2]int{int(vp.W), int(vp.H)}
-						res.Scale = v.surf.Scale()
+						out.snap = v.surf.SnapshotForParityAudit()
+						out.hasSnap = true
+						if out.snap.Backend == "software" || out.snap.Backend == "none" || out.snap.Backend == "" {
+							out.swErr = v.Dev().AuditParity(2)
+						}
+					} else {
+						out.swErr = v.Dev().AuditParity(2)
 					}
-					if err != nil {
-						res.Note = err.Error()
+					return out, nil
+				})
+				if err != nil {
+					return ctl.AuditParityResult{}, err
+				}
+				so := raw.(snapOut)
+				var res ctl.AuditParityResult
+				if so.hasSnap {
+					res = so.snap.Run()
+				} else {
+					res = ctl.AuditParityResult{OK: so.swErr == nil, Backend: "software"}
+				}
+				if so.swErr != nil {
+					res.OK = false
+					if res.Note != "" {
+						res.Note += "; " + so.swErr.Error()
+					} else {
+						res.Note = so.swErr.Error()
 					}
-					return res, nil
-				case "all":
+				}
+				return res, nil
+			}
+			switch sub {
+			case "layout":
+				return v.runOnViewThread(func() (any, error) {
+					return v.Dev().auditLayout(), nil
+				})
+			case "idle":
+				return v.runOnViewThread(func() (any, error) {
+					return v.Dev().auditIdle(), nil
+				})
+			case "parity":
+				return runParity()
+			case "all":
+				raw, err := v.runOnViewThread(func() (any, error) {
 					l := v.Dev().auditLayout()
 					id := v.Dev().auditIdle()
 					return ctl.AuditAllResult{Layout: &l, Idle: &id}, nil
-				default:
-					return nil, fmt.Errorf("unknown audit subcommand %q (usage: audit <layout|idle|parity|all>)", sub)
+				})
+				if err != nil {
+					return nil, err
 				}
-			})
+				all := raw.(ctl.AuditAllResult)
+				if p, perr := runParity(); perr == nil {
+					all.Parity = &p
+				}
+				return all, nil
+			default:
+				return nil, fmt.Errorf("unknown audit subcommand %q (usage: audit <layout|idle|parity|all>)", sub)
+			}
 		}),
 		ctl.RegisterCommand(ctl.CmdTasks, func(args []string) (any, error) {
 			if len(args) > 0 && strings.EqualFold(args[0], "clear") {
@@ -232,6 +276,10 @@ func (v *Root) detachDev() {
 		if fn != nil {
 			fn()
 		}
+	}
+	if v.surf != nil {
+		v.surf.DetachDev()
+		v.surf.SetCtlRunner(nil)
 	}
 }
 

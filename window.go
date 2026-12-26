@@ -321,13 +321,14 @@ type Window struct {
 	// native is only accessed on the main thread; nil once destroyed.
 	content         bool
 	conn            atomic.Pointer[content.Conn]
+	embeddedViews   []*NativeView
 	invalidating    atomic.Bool
 	accessibilityOn atomic.Bool
 
 	// native is only accessed on the main thread (and read under windows.Mutex
 	// by host.Windows); nil once destroyed.
-	native    driver.Window
-	destroyed atomic.Bool
+	native        driver.Window
+	destroyed     atomic.Bool
 	closing       bool // re-entrancy guard in close()/ShouldClose(); main thread only.
 	closed        bool // re-entrancy guard in Closed()/destroy(); main thread only.
 	shown         bool
@@ -845,6 +846,7 @@ func (w *Window) destroy() {
 	}
 	if n := w.native; n != nil {
 		w.closeState()
+		w.destroyEmbeddedViews()
 		w.detachContent()
 		n.Close()
 		// Backends report Closed synchronously, but be defensive.

@@ -106,6 +106,7 @@ var shortcuts = [][]struct{ key, label, action string }{
 		{"o", "overlay", "Cycle GPU overlays"},
 		{"f", "reload diff", "Flash changed regions on reload (--live)"},
 		{"p", "probe", "Show frame and memory statistics"},
+		{"i", "devtools", "Open visual DevTools workbench"},
 	},
 }
 

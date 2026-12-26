@@ -178,35 +178,35 @@ type Store struct {
 	NodeChildren map[uint64][]uint64
 	RootIDs      []uint64
 
-	AuditLayout    ctl.AuditLayoutResult
-	AuditIdle      ctl.AuditIdleResult
-	AuditParity    ctl.AuditParityResult
-	Overrides      ctl.NodeOverrideResult
-	Frames         []probe.FrameRecord
-	HostTimings    map[uint64]ctl.HostFrameTiming
-	JankBundle     ctl.JankBundleResult
-	Captures       []ctl.FrameCaptureSummary
-	ActiveCapture  ctl.FrameCaptureSummary
-	ActiveDump     ctl.FrameCaptureDump
-	PixelExplain   ctl.ExplainPixelResult
+	AuditLayout       ctl.AuditLayoutResult
+	AuditIdle         ctl.AuditIdleResult
+	AuditParity       ctl.AuditParityResult
+	Overrides         ctl.NodeOverrideResult
+	Frames            []probe.FrameRecord
+	HostTimings       map[uint64]ctl.HostFrameTiming
+	JankBundle        ctl.JankBundleResult
+	Captures          []ctl.FrameCaptureSummary
+	ActiveCapture     ctl.FrameCaptureSummary
+	ActiveDump        ctl.FrameCaptureDump
+	PixelExplain      ctl.ExplainPixelResult
 	Env               EnvState
 	envOverrideActive bool
 	Motion            MotionClockState
-	OverlayMask    string
-	Inputs         ctl.ExplainInputResult
-	VaultKeys      []string
-	VaultBytes     int
-	Atlas          AtlasSnapshot
-	L1State        ctl.L1Bundle
-	Xray           ctl.XrayBundle
-	Tasks          ctl.TasksResult
-	Warnings       ctl.DevWarningsResult
-	Tokens         TokenSnapshot
-	PinnedFlexIDs  map[uint64]struct{}
-	CtlHistory     []CtlActivityEvent
-	ctlActivitySeq uint64
-	LastError      string
-	LastSync       time.Time
+	OverlayMask       string
+	Inputs            ctl.ExplainInputResult
+	VaultKeys         []string
+	VaultBytes        int
+	Atlas             AtlasSnapshot
+	L1State           ctl.L1Bundle
+	Xray              ctl.XrayBundle
+	Tasks             ctl.TasksResult
+	Warnings          ctl.DevWarningsResult
+	Tokens            TokenSnapshot
+	PinnedFlexIDs     map[uint64]struct{}
+	CtlHistory        []CtlActivityEvent
+	ctlActivitySeq    uint64
+	LastError         string
+	LastSync          time.Time
 }
 
 func NewStore(client ctl.DevClient) *Store {
@@ -654,4 +654,39 @@ func (s *Store) FrameCount() int {
 	n := len(s.Frames)
 	s.mu.RUnlock()
 	return n
+}
+
+// SetCapabilities updates the cached DevTools host capabilities safely.
+func (s *Store) SetCapabilities(caps ctl.Capabilities) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.Capabilities = caps
+	s.mu.Unlock()
+}
+
+// CapabilitiesSnapshot returns a copy of the cached DevTools capabilities.
+func (s *Store) CapabilitiesSnapshot() ctl.Capabilities {
+	if s == nil {
+		return ctl.Capabilities{}
+	}
+	s.mu.RLock()
+	caps := s.Capabilities
+	if len(caps.Commands) > 0 {
+		caps.Commands = append([]string(nil), caps.Commands...)
+	}
+	s.mu.RUnlock()
+	return caps
+}
+
+// LastErrorSnapshot returns the most recent sync error recorded by s.
+func (s *Store) LastErrorSnapshot() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.RLock()
+	msg := s.LastError
+	s.mu.RUnlock()
+	return msg
 }

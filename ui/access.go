@@ -123,7 +123,7 @@ func (v *Root) isAccessEmitNode(id NodeID, hdr *nodeHeader) bool {
 	if hdr.Flags&nodeFlagAccess != 0 {
 		return true
 	}
-	if hdr.SparseMask&(sparseAccess|sparseAccessRel|sparseTextInput) != 0 {
+	if hdr.SparseMask&(sparseAccess|sparseAccessRel|sparseTextInput|sparseNativeView) != 0 {
 		return true
 	}
 	if hdr.SparseMask&sparseAccessProvider != 0 && v.accessProviders[id] != nil {
@@ -201,13 +201,14 @@ func (v *Root) buildAccessNode(id NodeID, bounds geom.RectF) (osinput.AccessNode
 	rel, hasRel := v.accessRels[id]
 	testID, in := v.testIDs[id], v.nodeInteractIf(id)
 	_, hasTI := v.textInputs[id]
+	_, nvResolved := v.nativeViewForNode(id)
 	focusable := v.isNodeFocusable(id)
 	hasClick := in != nil && (in.onClick != nil || (in.hasInput && in.input.OnClick != nil))
 	var textLabel string
 	if v.hdr(id).Kind == nodeText {
 		textLabel = textStringOf(v, id)
 	}
-	if !hasAccess && !(hasProv && prov != nil) && !focusable && !hasClick && !hasTI && textLabel == "" && testID == "" && !hasRel {
+	if !hasAccess && !(hasProv && prov != nil) && !focusable && !hasClick && !hasTI && nvResolved == nil && textLabel == "" && testID == "" && !hasRel {
 		return osinput.AccessNode{}, false
 	}
 	var parentAX NodeID
@@ -217,7 +218,7 @@ func (v *Root) buildAccessNode(id NodeID, bounds geom.RectF) (osinput.AccessNode
 			break
 		}
 	}
-	an := osinput.AccessNode{ID: uint64(id), ParentID: uint64(parentAX), Parent: -1, Bounds: bounds}
+	an := osinput.AccessNode{ID: uint64(id), ParentID: uint64(parentAX), Parent: -1, Bounds: bounds, View: nvResolved}
 	if hasAccess {
 		an.Role, an.Label, an.Value, an.Placeholder = a.Role, a.Label, a.Value, a.Placeholder
 		an.Description, an.TestID, an.KeyShortcuts, an.RoleDescription = a.Description, a.TestID, a.KeyShortcuts, a.RoleDescription

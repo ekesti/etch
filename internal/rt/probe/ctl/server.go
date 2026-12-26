@@ -78,6 +78,7 @@ type Hooks struct {
 	Xray           func() XrayBundle
 	Pixel          func(x, y float32) (ExplainPixelResult, error)
 	Jank           func(limit int) JankBundleResult
+	EnrichJank     func(bundle *JankBundleResult)
 	Warnings       func() DevWarningsResult
 }
 
@@ -579,12 +580,21 @@ func (s *Server) execLineCore(cmd string, args []string, rest, trimmed string, d
 
 	case CmdCapabilities:
 		cmds := s.listCommands()
+		hasCapture := slices.Contains(cmds, CmdCapture)
+		hasPixel := s.hasRegisteredPixelHandler()
+		hasShot := slices.Contains(cmds, CmdScreenshot)
 		if s.capFn != nil {
 			caps := s.capFn()
 			if len(caps.Commands) == 0 {
 				caps.Commands = cmds
 			}
-			if !caps.Screenshot && slices.Contains(cmds, CmdScreenshot) {
+			if !caps.FrameCapture && hasCapture {
+				caps.FrameCapture = true
+			}
+			if !caps.ExplainPixel && hasPixel {
+				caps.ExplainPixel = true
+			}
+			if !caps.Screenshot && hasShot {
 				caps.Screenshot = true
 			}
 			caps.Chain = true
@@ -592,10 +602,12 @@ func (s *Server) execLineCore(cmd string, args []string, rest, trimmed string, d
 			return responseOK(caps)
 		}
 		return responseOK(Capabilities{
-			Screenshot: slices.Contains(cmds, CmdScreenshot),
-			Chain:      true,
-			Rules:      true,
-			Commands:   cmds,
+			FrameCapture: hasCapture,
+			ExplainPixel: hasPixel,
+			Screenshot:   hasShot,
+			Chain:        true,
+			Rules:        true,
+			Commands:     cmds,
 		})
 
 	case CmdChain:
@@ -691,7 +703,13 @@ func (s *Server) execLineCore(cmd string, args []string, rest, trimmed string, d
 						return responseOK(jb)
 					}
 				}
-				return responseOK(s.buildJankBundle(since, limit))
+				jb := s.buildJankBundle(since, limit)
+				if s.hooks.EnrichJank != nil {
+					s.hooks.EnrichJank(&jb)
+				} else if !s.disableGlobals {
+					applyDynamicEnrichJank(&jb)
+				}
+				return responseOK(jb)
 			}
 			since, limit, err := parseSeqLimitArgs(args)
 			if err != nil {
@@ -1099,6 +1117,24 @@ func (s *Server) handleStream(conn net.Conn, enc *jsontext.Encoder, args []strin
 		case <-ticker.C:
 		}
 	}
+}
+
+func (s *Server) hasRegisteredPixelHandler() bool {
+	if s.localCmds[CmdPixel] != nil || s.hooks.Pixel != nil {
+		return true
+	}
+	if s.disableGlobals {
+		return false
+	}
+	if hasRegisteredCommand(CmdPixel) {
+		return true
+	}
+	for _, h := range regHookList.snapshotRev() {
+		if h.Pixel != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) dispatchPixelHook(args []string) (Response, bool) {

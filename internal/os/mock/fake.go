@@ -812,10 +812,10 @@ func (a app) WithActivationToken(token string, fn func()) {
 	defer func() { a.b.ActivationToken = prev }()
 	fn()
 }
-func (app) Hide()                                   {}
-func (app) Unhide()                                 {}
-func (app) IsHidden() bool                          { return false }
-func (a app) IsActive() bool                        { return a.b.Active }
+func (app) Hide()            {}
+func (app) Unhide()          {}
+func (app) IsHidden() bool   { return false }
+func (a app) IsActive() bool { return a.b.Active }
 func (a app) SetBadge(label string) {
 	a.b.mu.Lock()
 	a.b.badge = label
@@ -1065,6 +1065,7 @@ func (shell) OpenExternal(url string) error {
 	OpenedExternal = append(OpenedExternal, url)
 	return nil
 }
+
 // Revealed are the paths ShowItemInFolder was given.
 var Revealed []string
 
@@ -1073,7 +1074,7 @@ func (shell) ShowItemInFolder(path string) error {
 	Revealed = append(Revealed, path)
 	return nil
 }
-func (shell) Beep()                   {}
+func (shell) Beep() {}
 
 // Trashed are the paths TrashItem was given.
 var Trashed []string
@@ -1465,6 +1466,10 @@ type Surface struct {
 	overlayAccept    bool
 	damageCalls      int
 	lastDamage       []image.Rectangle
+	unsupportedViews bool
+	embeddedViews    []*EmbeddedView
+	placedViews      []driver.ViewPlacement
+	placeCalls       int
 }
 
 var (
@@ -1474,6 +1479,7 @@ var (
 	_ driver.CompositorHost    = (*Surface)(nil)
 	_ driver.OverlayHost       = (*Surface)(nil)
 	_ driver.DefinitionSurface = (*Surface)(nil)
+	_ driver.ViewSurface       = (*Surface)(nil)
 )
 
 func (s *Surface) StartDataDrag(r driver.DragRequest) { s.dataDrag = &r }
@@ -1560,8 +1566,12 @@ func (s *Surface) Caps() driver.HostCaps {
 	s.mu.Lock()
 	wideGamut := s.wideGamut
 	showsMaterial := s.showsMaterial
+	unsupportedViews := s.unsupportedViews
 	s.mu.Unlock()
 	caps := driver.CapFrameRateControl | driver.CapNativeDamage | driver.CapCompositorTree
+	if !unsupportedViews {
+		caps |= driver.CapEmbeddedViews
+	}
 	if wideGamut {
 		caps |= driver.CapWideGamut
 	}

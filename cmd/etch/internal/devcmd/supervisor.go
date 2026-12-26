@@ -63,6 +63,7 @@ type supervisorConfig struct {
 	LiveMode         bool
 	LiveDiff         bool
 	NoTier0          bool
+	DevTools         bool
 	LiveHostAddr     string
 	I18nDir          string
 	I18nSource       string
@@ -159,8 +160,10 @@ type devSupervisor struct {
 	readyDur       time.Duration
 	buildErr       bool
 
-	mu    sync.Mutex
-	child *childProc
+	mu          sync.Mutex
+	child       *childProc
+	devToolsMu  sync.Mutex
+	devToolsCmd *exec.Cmd
 
 	buildCancelMu    sync.Mutex
 	buildCancel      context.CancelFunc
@@ -234,6 +237,7 @@ func parseDevConfig(args []string, wd string) (supervisorConfig, error) {
 	liveMode := fs.Bool("live", false, "use Always-Live Scene Host window (Process A + B)")
 	liveDiff := fs.Bool("live-diff", false, "flash changed UI regions across --live reloads")
 	noTier0 := fs.Bool("no-tier0", false, "disable Tier 0 instant literal hot-patching under --live")
+	devTools := fs.Bool("devtools", false, "attach visual DevTools workbench window in non-live dev mode")
 	replayTrace := fs.String("replay", "", "path to recorded trace JSON to replay on launch and reloads")
 
 	flagArgs, posArgs, dashArgs := reorderDevArgs(args)
@@ -292,6 +296,7 @@ func parseDevConfig(args []string, wd string) (supervisorConfig, error) {
 		LiveMode:        *liveMode,
 		LiveDiff:        *liveDiff,
 		NoTier0:         *noTier0,
+		DevTools:        *devTools,
 		I18nDir:         i18nDir,
 		I18nSource:      i18nSource,
 		I18nLookup:      i18nLookup,
@@ -312,9 +317,12 @@ func Run(args []string, stdout, stderr io.Writer) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if cfg.LiveMode {
+	switch {
+	case cfg.LiveMode:
 		err = runLiveDevCmd(ctx, stop, cfg)
-	} else {
+	case cfg.DevTools:
+		err = runNonLiveWithDevTools(ctx, stop, cfg)
+	default:
 		sup, initErr := newDevSupervisor(cfg)
 		if initErr != nil {
 			return initErr
@@ -508,6 +516,7 @@ func (s *devSupervisor) Run(ctx context.Context) error {
 	cleanAddr := s.writeDiscoveryFiles()
 	defer cleanAddr()
 	defer s.stopChild()
+	defer s.stopDevToolsInspector()
 	defer s.waitInFlightBuild()
 
 	if s.cfg.Verbose {
@@ -727,6 +736,8 @@ func (s *devSupervisor) handleKeyCommand(ctx context.Context, cmd string) bool {
 		s.stepMotion()
 	case "p", "probe":
 		s.printProbeSummary()
+	case "i", "inspect", "devtools":
+		s.openDevToolsInspector()
 	case "c", "clear":
 		s.ui.printBanner(s.statusSnapshot(), true)
 	case "h", "?", "help":

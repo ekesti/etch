@@ -156,6 +156,23 @@ func (r *Router) RefreshHover(x, y float64, idx *Index, xforms []scene.Transform
 	return res
 }
 
+// HandleViewPress handles a pointer press directed to an embedded native view
+// at (x, y): clears any stale Etch press/capture and refreshes the hover chain
+// without pressing Etch elements.
+func (r *Router) HandleViewPress(x, y float64, idx *Index, xforms []scene.TransformGPU, clips []scene.ClipNode, viewport geom.RectF) RouterResult {
+	var res RouterResult
+	if r == nil {
+		return res
+	}
+	r.momentum = nodeGen{}
+	r.clearPress(&res)
+	if idx != nil && x == x && y == y {
+		r.applyHover(r.queryHits(idx, xforms, clips, viewport, x, y, true), &res)
+	}
+	res.NeedsL2 = true
+	return res
+}
+
 // QueryHits returns hit regions at (x, y) filtered by the active modal scope.
 func (r *Router) QueryHits(idx *Index, xforms []scene.TransformGPU, clips []scene.ClipNode, viewport geom.RectF, x, y float64, stopOpaque bool, dst []Region) []Region {
 	if idx == nil {

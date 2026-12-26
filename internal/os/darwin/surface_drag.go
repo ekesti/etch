@@ -47,6 +47,9 @@ type macDataProvider struct {
 }
 
 func registerDataDragClasses() {
+	if hasClass("EtchDragSource") {
+		return
+	}
 	classDef("EtchDragSource", "NSObject", []string{"NSDraggingSource"}, []objc.MethodDef{
 		method("draggingSession:sourceOperationMaskForDraggingContext:", func(self id, _ objc.SEL, session id, context int) uint {
 			if src := macDragSources[self]; src != nil {

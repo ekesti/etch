@@ -168,6 +168,10 @@ func formatCtlResponse(sub string, data jsontext.Value, st term.Styler, opts ctl
 		if out := formatXrayHuman(trimmed, st, opts.Width); out != "" {
 			return out
 		}
+	case ctl.CmdCapture:
+		if out := formatCaptureHuman(trimmed, st, opts.Limit); out != "" {
+			return out
+		}
 	case ctl.CmdNode:
 		if hasJSONKey(trimmed, "active", "go_snippet") {
 			if out := formatNodeOverrideHuman(trimmed, st); out != "" {

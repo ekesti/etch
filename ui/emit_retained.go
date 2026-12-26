@@ -77,7 +77,7 @@ func (v *Root) nodeHasNoChrome(id NodeID, st *layoutStyle, vis *visualFacet, hdr
 	return !st.HasScroll && !vis.HasTransform && !vis.HasAnim && !vis.HasBg && !vis.HasBorder &&
 		!vis.HasShadow && !vis.HasBrush && !vis.HasOpacity && !vis.Isolate && vis.CacheMode == CacheNone &&
 		!vis.HasColorFilter && !vis.HasExport && hdr.ClipMode == ClipNone &&
-		hdr.SparseMask&(sparseFilter|sparseMaterial) == 0 &&
+		hdr.SparseMask&(sparseFilter|sparseMaterial|sparseNativeView) == 0 &&
 		v.nodeInteractIf(id) == nil && hdr.HitFlags == 0
 }
 
@@ -86,7 +86,7 @@ func (v *Root) isPureRetainedLeafBase(id NodeID, st *layoutStyle, vis *visualFac
 		!st.HasScroll && !vis.HasTransform && !vis.HasAnim &&
 		!vis.HasOpacity && !vis.Isolate && vis.CacheMode == CacheNone &&
 		!vis.HasColorFilter && !vis.HasExport && hdr.ClipMode == ClipNone &&
-		hdr.SparseMask&(sparseFilter|sparseSticky|sparseMaterial) == 0 &&
+		hdr.SparseMask&(sparseFilter|sparseSticky|sparseMaterial|sparseNativeView) == 0 &&
 		v.nodeInteractIf(id) == nil && hdr.HitFlags == 0 &&
 		hdr.Flags&(nodeFlagPortal|nodeFlagAnchor|nodeFlagAccess) == 0 &&
 		v.images[id] == nil && v.svgs[id] == nil
@@ -229,6 +229,7 @@ func (v *Root) emitScopeLeafSegment(id NodeID, ws *emitWalkState, box *layoutBox
 		len(ws.txn.CompositorLayers) == compStart &&
 		v.enc.CurrentSpan() == 0 &&
 		v.enc.SegmentLayerOpCount() == 0 && v.enc.SegmentSpanCount() == 0 &&
+		v.enc.SegmentNativeViewCount() == 0 &&
 		v.enc.LeafStacksBalanced()
 	if !canRetainLeaf {
 		v.enc.EndLeafSegmentFallback(!ws.txn.HasSharedXFs)

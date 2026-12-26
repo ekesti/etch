@@ -211,17 +211,77 @@ func formatL1Human(data jsontext.Value, st term.Styler, width int) string {
 }
 
 func formatXrayHuman(data jsontext.Value, st term.Styler, width int) string {
-	if !hasJSONKey(data, "telemetry") {
+	if hasJSONKey(data, "telemetry") {
+		var res ctl.XrayBundle
+		if err := json.Unmarshal(data, &res); err != nil {
+			return ""
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s  %s", st.Title("Scene X-Ray"), st.Dim(fmt.Sprintf("backend=%s surfaces=%d", res.Backend, res.Surfaces)))
+		formatRenderTelemetryLines(&b, st, width, &res.Telemetry)
+		return strings.TrimRight(b.String(), "\n")
+	}
+	return formatCaptureHuman(data, st, 20)
+}
+
+func formatCaptureHuman(data jsontext.Value, st term.Styler, limit int) string {
+	if len(data) == 0 {
 		return ""
 	}
-	var res ctl.XrayBundle
-	if err := json.Unmarshal(data, &res); err != nil {
-		return ""
+	if data[0] == '[' {
+		var list []ctl.FrameCaptureSummary
+		if err := json.Unmarshal(data, &list); err != nil {
+			return ""
+		}
+		var b strings.Builder
+		b.WriteString(st.Title("Frame Captures"))
+		if len(list) == 0 {
+			fmt.Fprintf(&b, "  %s", st.Dim("no captures recorded"))
+			return b.String()
+		}
+		shown, total := sliceTrailing(list, limit)
+		fmt.Fprintf(&b, "  %s", st.Dim(term.Count(total, "capture")))
+		rows := [][]string{columnHeadings(st, "ID", "Frame", "Viewport", "Items", "Spans", "Passes", "RDG")}
+		for _, c := range shown {
+			rows = append(rows, []string{
+				fmt.Sprint(c.CaptureID),
+				fmt.Sprint(c.FrameSeq),
+				fmt.Sprintf("%dx%d@%.0fx", c.Viewport[0], c.Viewport[1], c.Scale),
+				fmt.Sprint(c.ItemCount),
+				fmt.Sprint(c.SpanCount),
+				fmt.Sprint(c.PassCount),
+				c.RDGMode,
+			})
+		}
+		writeColumns(&b, rows)
+		if len(shown) < total {
+			fmt.Fprintf(&b, "\n  %s", st.Dim(fmt.Sprintf("… showing latest %d of %d", len(shown), total)))
+		}
+		return strings.TrimRight(b.String(), "\n")
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s  %s", st.Title("Scene X-Ray"), st.Dim(fmt.Sprintf("backend=%s surfaces=%d", res.Backend, res.Surfaces)))
-	formatRenderTelemetryLines(&b, st, width, &res.Telemetry)
-	return strings.TrimRight(b.String(), "\n")
+	if hasJSONKey(data, "summary", "passes") {
+		var dump ctl.FrameCaptureDump
+		if err := json.Unmarshal(data, &dump); err != nil {
+			return ""
+		}
+		s := dump.Summary
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s  %s", st.Title(fmt.Sprintf("Frame Capture #%d", s.CaptureID)),
+			st.Dim(fmt.Sprintf("frame=%d viewport=%dx%d@%.1fx items=%d spans=%d passes=%d", s.FrameSeq, s.Viewport[0], s.Viewport[1], s.Scale, s.ItemCount, s.SpanCount, len(dump.Passes))))
+		for _, p := range dump.Passes {
+			fmt.Fprintf(&b, "\n  pass[%d] %-16s spans=%d+%d target=%dx%d", p.Index, p.Kind, p.SpanStart, p.SpanCount, p.TargetW, p.TargetH)
+		}
+		return strings.TrimRight(b.String(), "\n")
+	}
+	if hasJSONKey(data, "capture_id", "item_count") {
+		var c ctl.FrameCaptureSummary
+		if err := json.Unmarshal(data, &c); err != nil {
+			return ""
+		}
+		return fmt.Sprintf("%s  frame=%d  viewport=%dx%d@%.1fx  items=%d  spans=%d  passes=%d  rdg=%s",
+			st.Title(fmt.Sprintf("Capture #%d", c.CaptureID)), c.FrameSeq, c.Viewport[0], c.Viewport[1], c.Scale, c.ItemCount, c.SpanCount, c.PassCount, c.RDGMode)
+	}
+	return ""
 }
 
 func formatExplainInputHuman(data jsontext.Value, st term.Styler, limit int) string {

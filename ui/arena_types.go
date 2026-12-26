@@ -106,7 +106,8 @@ const (
 	sparseAnim
 	sparseSticky
 	sparseMaterial
-	sparsePaintMask = sparseDraw | sparseImage | sparseSVG
+	sparseNativeView
+	sparsePaintMask = sparseDraw | sparseImage | sparseSVG | sparseNativeView
 )
 
 // Table 1: nodeHeader holds dense tree topology, scope ownership, generation, and flags (0 Go pointers).
@@ -358,34 +359,34 @@ type focusSubEntry struct {
 }
 
 type scopeSlot struct {
-	alive           bool
-	dirty           bool
-	forDeferred     bool
-	forState        uint8
-	unmounting      bool
-	readsViewport   bool
-	readsScale      bool
-	readsActiveDrag bool
-	readsDir        bool
-	inheritedDir    Dir
-	envScopeIdx     int32 // 1-based index into Root.envScopes (0 = absent)
-	vpScopeIdx      int32 // 1-based index into Root.viewportScopes (0 = absent)
-	scaleScopeIdx   int32 // 1-based index into Root.scaleScopes (0 = absent)
-	readsEnvMask    uint32
+	alive            bool
+	dirty            bool
+	forDeferred      bool
+	forState         uint8
+	unmounting       bool
+	readsViewport    bool
+	readsScale       bool
+	readsActiveDrag  bool
+	readsDir         bool
+	inheritedDir     Dir
+	envScopeIdx      int32 // 1-based index into Root.envScopes (0 = absent)
+	vpScopeIdx       int32 // 1-based index into Root.viewportScopes (0 = absent)
+	scaleScopeIdx    int32 // 1-based index into Root.scaleScopes (0 = absent)
+	readsEnvMask     uint32
 	depth            uint16
 	gen              uint32
 	lastRebuiltFrame uint64
 	lastRebuiltIdx   int
 	node             NodeID
-	parent          scopeID
-	key             NodeKey
-	fn              func(*Ctx)
-	memoRun         memoRunner
-	forBox          forRunner
-	forBoxFree      []forRunner
-	forList         *forList
-	forIdx          int32
-	forExt          float32
+	parent           scopeID
+	key              NodeKey
+	fn               func(*Ctx)
+	memoRun          memoRunner
+	forBox           forRunner
+	forBoxFree       []forRunner
+	forList          *forList
+	forIdx           int32
+	forExt           float32
 	building         bool
 	hasPresenceFrom  bool
 	relayoutSigValid bool
@@ -395,33 +396,33 @@ type scopeSlot struct {
 	relayoutEffH     Size
 	relayoutBaseline float32
 	localCtxDelta    []contextEntry
-	ctxReads        []ctxReadSnap
-	ctxSubtreeReads []ctxReadSnap
-	extTargets      []extTargetEntry
-	unsubs          []scopeSubSlot
-	focusSubs       []focusSubEntry
-	uses            []useSlot
-	useIndex        map[NodeKey]int
-	useCursor       int
-	motions         []motionSlot
-	motionIndex     map[NodeKey]int
-	motionCursor    int
-	hasDrivenChans  bool
-	drivenWake      bool
-	drivenCallsite  string
-	scratchGen      uint32
-	colorScratch    []colorExpr
-	floatScratch    []floatExpr
-	wakeSlot        *scheduledTimerSlot
-	wakeDelay       time.Duration
-	hasWakeDelay    bool
-	seg             retainedSeg
-	segHasBounds    bool
-	segInsideClip   bool
-	segSkipped      bool
-	segAccessOn     bool
-	segZ            int32
-	segBounds       geom.RectF
+	ctxReads         []ctxReadSnap
+	ctxSubtreeReads  []ctxReadSnap
+	extTargets       []extTargetEntry
+	unsubs           []scopeSubSlot
+	focusSubs        []focusSubEntry
+	uses             []useSlot
+	useIndex         map[NodeKey]int
+	useCursor        int
+	motions          []motionSlot
+	motionIndex      map[NodeKey]int
+	motionCursor     int
+	hasDrivenChans   bool
+	drivenWake       bool
+	drivenCallsite   string
+	scratchGen       uint32
+	colorScratch     []colorExpr
+	floatScratch     []floatExpr
+	wakeSlot         *scheduledTimerSlot
+	wakeDelay        time.Duration
+	hasWakeDelay     bool
+	seg              retainedSeg
+	segHasBounds     bool
+	segInsideClip    bool
+	segSkipped       bool
+	segAccessOn      bool
+	segZ             int32
+	segBounds        geom.RectF
 }
 
 func (ss *scopeSlot) hasBuilder() bool { return ss.fn != nil || ss.forBox != nil || ss.memoRun != nil }

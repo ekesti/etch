@@ -173,7 +173,17 @@ func (w *window) forgetPopoverWindow() {
 	if w.win == 0 {
 		return
 	}
+	for i := 0; i < len(w.embeddedViews); i++ {
+		v := w.embeddedViews[i]
+		if v != nil && !v.closed && v.pointerIn {
+			v.leaveEmbeddedView(0, false)
+			if i >= len(w.embeddedViews) || w.embeddedViews[i] != v {
+				i--
+			}
+		}
+	}
 	if w.surface != nil {
+		w.surface.hasPointer = false
 		send(send(class("NSNotificationCenter"), "defaultCenter"), "removeObserver:name:object:", uintptr(w.delegate),
 			uintptr(nsString(occlusionNotification)), uintptr(w.win))
 	}
