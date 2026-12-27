@@ -61,8 +61,13 @@ func (s *Server) handleComplete(args []string, rawArgs string) CompletionResult 
 			}
 		}
 	case "windows":
-		if len(rest) == 3 && strings.EqualFold(rest[0], "resize") {
-			if items := s.completeLiveWindows(); len(items) > 0 {
+		if (len(rest) == 3 && strings.EqualFold(rest[0], "resize")) ||
+			(len(rest) == 1 && (strings.EqualFold(rest[0], "select") || strings.EqualFold(rest[0], "focus"))) {
+			items := s.completeLiveWindows()
+			if len(rest) == 1 && strings.EqualFold(rest[0], "select") {
+				items = append(items, CompletionItem{Value: "auto", Description: "Auto-track focused visible window"})
+			}
+			if len(items) > 0 {
 				return CompletionResult{
 					Items:     filterCompletionItems(items, req.Prefix),
 					Directive: "no_file_comp",

@@ -16,6 +16,13 @@ import (
 	"ekesti.dev/etch/internal/rt/probe/ctl"
 )
 
+func (v *Root) ctlTargetID() int {
+	if v == nil || v.surf == nil {
+		return 0
+	}
+	return v.surf.WindowID()
+}
+
 func (v *Root) attachDevControl() {
 	if v == nil || v.dev == nil || v.detached.Load() || v.opts.DisableDevControl || ctl.Active() == nil {
 		return
@@ -35,12 +42,12 @@ func (v *Root) attachDevControl() {
 	}
 
 	unsubs := []func(){
-		ctl.RegisterCommand("tree", func(_ []string) (any, error) {
+		ctl.RegisterTargetCommand(v.ctlTargetID, "tree", func(_ []string) (any, error) {
 			return v.runOnViewThread(func() (any, error) {
 				return v.Dev().TreeSnapshot(), nil
 			})
 		}),
-		ctl.RegisterCommand("pick", func(args []string) (any, error) {
+		ctl.RegisterTargetCommand(v.ctlTargetID, "pick", func(args []string) (any, error) {
 			if len(args) < 2 {
 				return nil, errors.New("usage: pick <x> <y>")
 			}
@@ -62,7 +69,7 @@ func (v *Root) attachDevControl() {
 				return map[string]any{"hit": ok, "node_id": id, "node": info}, nil
 			})
 		}),
-		ctl.RegisterCommand(ctl.CmdAudit, func(args []string) (any, error) {
+		ctl.RegisterTargetCommand(v.ctlTargetID, ctl.CmdAudit, func(args []string) (any, error) {
 			sub := "all"
 			if len(args) > 0 {
 				sub = strings.ToLower(args[0])
@@ -135,7 +142,7 @@ func (v *Root) attachDevControl() {
 				return nil, fmt.Errorf("unknown audit subcommand %q (usage: audit <layout|idle|parity|all>)", sub)
 			}
 		}),
-		ctl.RegisterCommand(ctl.CmdTasks, func(args []string) (any, error) {
+		ctl.RegisterTargetCommand(v.ctlTargetID, ctl.CmdTasks, func(args []string) (any, error) {
 			if len(args) > 0 && strings.EqualFold(args[0], "clear") {
 				return v.runOnViewThread(func() (any, error) {
 					v.Dev().ClearTaskHistory()
@@ -162,10 +169,10 @@ func (v *Root) attachDevControl() {
 				return v.Dev().tasksSnapshot(*limit), nil
 			})
 		}),
-		ctl.RegisterRawCommand(ctl.CmdNode, func(args []string, rawArgs string) (any, error) {
+		ctl.RegisterTargetRawCommand(v.ctlTargetID, ctl.CmdNode, func(args []string, rawArgs string) (any, error) {
 			return v.handleCtlNode(args, rawArgs)
 		}),
-		ctl.RegisterCommand(ctl.CmdCallsites, func(args []string) (any, error) {
+		ctl.RegisterTargetCommand(v.ctlTargetID, ctl.CmdCallsites, func(args []string) (any, error) {
 			op := "status"
 			if len(args) > 0 {
 				op = strings.ToLower(args[0])
@@ -183,7 +190,7 @@ func (v *Root) attachDevControl() {
 				return map[string]bool{"enabled": v.Dev().CallsitesEnabled()}, nil
 			})
 		}),
-		ctl.RegisterCommand(ctl.CmdWarnings, func(args []string) (any, error) {
+		ctl.RegisterTargetCommand(v.ctlTargetID, ctl.CmdWarnings, func(args []string) (any, error) {
 			if len(args) > 0 && strings.EqualFold(args[0], "clear") {
 				return v.runOnViewThread(func() (any, error) {
 					v.Dev().ClearDiagnostics()
@@ -194,15 +201,15 @@ func (v *Root) attachDevControl() {
 				return v.Dev().warningsSnapshot(), nil
 			})
 		}),
-		ctl.RegisterCommand(ctl.CmdFocus, func(_ []string) (any, error) {
+		ctl.RegisterTargetCommand(v.ctlTargetID, ctl.CmdFocus, func(_ []string) (any, error) {
 			return v.runOnViewThread(func() (any, error) {
 				return v.Dev().focusState(), nil
 			})
 		}),
-		ctl.RegisterRawCommand(ctl.CmdInput, func(args []string, rawArgs string) (any, error) {
+		ctl.RegisterTargetRawCommand(v.ctlTargetID, ctl.CmdInput, func(args []string, rawArgs string) (any, error) {
 			return v.handleCtlInput(args, rawArgs)
 		}),
-		ctl.RegisterArenaStatsLookup(func() (uint32, uint32, uint32, uint64, bool) {
+		ctl.RegisterTargetArenaStatsLookup(v.ctlTargetID, func() (uint32, uint32, uint32, uint64, bool) {
 			type arenaRes struct {
 				nodeCap, nodeLive, textCap uint32
 				bytes                      uint64
@@ -224,7 +231,7 @@ func (v *Root) attachDevControl() {
 			res, _ := out.(arenaRes)
 			return res.nodeCap, res.nodeLive, res.textCap, res.bytes, res.ok
 		}),
-		ctl.RegisterScopeMetaLookup(func(scID uint32) (ctl.ScopeMeta, bool) {
+		ctl.RegisterTargetScopeMetaLookup(v.ctlTargetID, func(scID uint32) (ctl.ScopeMeta, bool) {
 			if scID == 0 || v.dev == nil {
 				return ctl.ScopeMeta{}, false
 			}

@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +37,8 @@ type devWindowInfo struct {
 	Maximized  bool   `json:"maximized,omitzero"`
 	FullScreen bool   `json:"fullscreen,omitzero"`
 	Focused    bool   `json:"focused,omitzero"`
+	Hidden     bool   `json:"hidden,omitzero"`
+	Selected   bool   `json:"selected,omitzero"`
 }
 
 type devI18nInfo struct {
@@ -141,84 +144,228 @@ func devWindowSnapshot(w *Window) devWindowInfo {
 		Maximized:  w.native.IsMaximized(),
 		FullScreen: w.native.IsFullScreen(),
 		Focused:    w.native.IsFocused(),
+		Hidden:     !w.native.IsVisible(),
+		Selected:   ctl.SelectedTarget() == w.id,
 	}
+}
+
+func resolveDevWindowTarget(candidates []int) int {
+	if len(candidates) == 0 {
+		return 0
+	}
+	windows.Lock()
+	focused := windows.focused
+	list := make([]*Window, len(windows.list))
+	copy(list, windows.list)
+	windows.Unlock()
+
+	inCandidates := func(id int) bool {
+		return slices.Contains(candidates, id)
+	}
+	// 1. Focused visible non-flyout window.
+	if focused != nil && !focused.destroyed.Load() && focused.visible.Load() && focused.flyout == nil && inCandidates(focused.id) {
+		return focused.id
+	}
+	// 2. Focused visible window (e.g. focused flyout/panel).
+	if focused != nil && !focused.destroyed.Load() && focused.visible.Load() && inCandidates(focused.id) {
+		return focused.id
+	}
+	// 3. Most-recently focused (or first) visible non-flyout window.
+	var best *Window
+	var bestSeq uint64
+	for _, w := range list {
+		if w == nil || w.destroyed.Load() || !w.visible.Load() || w.flyout != nil || !inCandidates(w.id) {
+			continue
+		}
+		seq := w.lastFocusSeq.Load()
+		if best == nil || seq > bestSeq {
+			best, bestSeq = w, seq
+		}
+	}
+	if best != nil {
+		return best.id
+	}
+	// 4. Any visible window.
+	for _, w := range list {
+		if w == nil || w.destroyed.Load() || !w.visible.Load() || !inCandidates(w.id) {
+			continue
+		}
+		seq := w.lastFocusSeq.Load()
+		if best == nil || seq > bestSeq {
+			best, bestSeq = w, seq
+		}
+	}
+	if best != nil {
+		return best.id
+	}
+	// 5. Fallback: any non-flyout candidate, else most recently registered candidate.
+	for _, w := range list {
+		if w != nil && !w.destroyed.Load() && w.flyout == nil && inCandidates(w.id) {
+			return w.id
+		}
+	}
+	return candidates[len(candidates)-1]
+}
+
+func snapshotDevWindows() []devWindowInfo {
+	var out []devWindowInfo
+	onMain(func() {
+		withWindowsSnapshot(func(list []*Window) {
+			for _, w := range list {
+				if w != nil && w.native != nil {
+					out = append(out, devWindowSnapshot(w))
+				}
+			}
+		})
+	})
+	return out
 }
 
 func handleDevWindowsCommand(args []string) (any, error) {
 	if len(args) == 0 {
+		return snapshotDevWindows(), nil
+	}
+	switch strings.ToLower(args[0]) {
+	case "select":
+		if len(args) != 2 {
+			return nil, errors.New("usage: windows select <id|auto>")
+		}
+		arg := strings.TrimSpace(args[1])
+		if strings.EqualFold(arg, "auto") || strings.EqualFold(arg, "clear") || strings.EqualFold(arg, "reset") || arg == "0" {
+			ctl.SelectTarget(0)
+			return snapshotDevWindows(), nil
+		}
+		targetID, err := strconv.Atoi(arg)
+		if err != nil || targetID <= 0 {
+			return nil, fmt.Errorf("invalid window id %q", args[1])
+		}
 		var out []devWindowInfo
 		onMain(func() {
 			withWindowsSnapshot(func(list []*Window) {
 				for _, w := range list {
-					if w != nil && w.native != nil {
-						out = append(out, devWindowSnapshot(w))
+					if w != nil && w.native != nil && w.id == targetID {
+						ctl.SelectTarget(targetID)
+						out = []devWindowInfo{devWindowSnapshot(w)}
+						return
 					}
 				}
 			})
 		})
-		return out, nil
-	}
-	if !strings.EqualFold(args[0], "resize") {
-		return nil, fmt.Errorf("unknown windows subcommand %q (usage: windows [resize <width> <height> [id]])", args[0])
-	}
-	if len(args) != 3 && len(args) != 4 {
-		return nil, errors.New("usage: windows resize <width> <height> [id]")
-	}
-	width, err := strconv.Atoi(args[1])
-	if err != nil || width <= 0 {
-		return nil, fmt.Errorf("invalid resize width %q", args[1])
-	}
-	height, err := strconv.Atoi(args[2])
-	if err != nil || height <= 0 {
-		return nil, fmt.Errorf("invalid resize height %q", args[2])
-	}
-	var targetID int
-	if len(args) == 4 {
-		targetID, err = strconv.Atoi(args[3])
-		if err != nil || targetID <= 0 {
-			return nil, fmt.Errorf("invalid window id %q", args[3])
+		if len(out) == 0 {
+			return nil, fmt.Errorf("window #%d not found", targetID)
 		}
-	}
+		return out, nil
 
-	var out []devWindowInfo
-	onMain(func() {
-		withWindowsSnapshot(func(list []*Window) {
-			var target *Window
-			for _, w := range list {
-				if w == nil || w.native == nil {
-					continue
+	case "focus":
+		if len(args) != 2 {
+			return nil, errors.New("usage: windows focus <id>")
+		}
+		targetID, err := strconv.Atoi(strings.TrimSpace(args[1]))
+		if err != nil || targetID <= 0 {
+			return nil, fmt.Errorf("invalid window id %q", args[1])
+		}
+		var out []devWindowInfo
+		onMain(func() {
+			withWindowsSnapshot(func(list []*Window) {
+				for _, w := range list {
+					if w != nil && w.native != nil && w.id == targetID {
+						if !w.native.IsVisible() {
+							w.show()
+						}
+						if w.native != nil {
+							w.native.Focus()
+							focusCount++
+							w.focusKnown, w.focusedAt = true, focusCount
+							w.lastFocusSeq.Store(focusCount)
+							ctl.SelectTarget(targetID)
+							out = []devWindowInfo{devWindowSnapshot(w)}
+						}
+						return
+					}
 				}
-				if targetID > 0 {
-					if w.id == targetID {
+			})
+		})
+		if len(out) == 0 {
+			return nil, fmt.Errorf("window #%d not found", targetID)
+		}
+		return out, nil
+
+	case "resize":
+		if len(args) != 3 && len(args) != 4 {
+			return nil, errors.New("usage: windows resize <width> <height> [id]")
+		}
+		width, err := strconv.Atoi(args[1])
+		if err != nil || width <= 0 {
+			return nil, fmt.Errorf("invalid resize width %q", args[1])
+		}
+		height, err := strconv.Atoi(args[2])
+		if err != nil || height <= 0 {
+			return nil, fmt.Errorf("invalid resize height %q", args[2])
+		}
+		var targetID int
+		if len(args) == 4 {
+			targetID, err = strconv.Atoi(args[3])
+			if err != nil || targetID <= 0 {
+				return nil, fmt.Errorf("invalid window id %q", args[3])
+			}
+		}
+
+		var out []devWindowInfo
+		onMain(func() {
+			withWindowsSnapshot(func(list []*Window) {
+				var target *Window
+				if targetID == 0 {
+					var cands []int
+					for _, w := range list {
+						if w != nil && w.native != nil {
+							cands = append(cands, w.id)
+						}
+					}
+					if sel := ctl.SelectedTarget(); sel > 0 && slices.Contains(cands, sel) {
+						targetID = sel
+					} else if pref := resolveDevWindowTarget(cands); pref > 0 {
+						targetID = pref
+					}
+				}
+				for _, w := range list {
+					if w == nil || w.native == nil {
+						continue
+					}
+					if targetID > 0 {
+						if w.id == targetID {
+							target = w
+							break
+						}
+						continue
+					}
+					if w.flyout == nil {
 						target = w
 						break
 					}
-					continue
 				}
-				if w.flyout == nil {
-					target = w
-					break
+				if target == nil {
+					return
 				}
-			}
-			if target == nil {
-				return
-			}
-			if !target.setFlyoutSize(width, height) {
-				b := target.native.Bounds()
-				b.Width = width
-				b.Height = height
-				target.native.SetBounds(b)
-			}
-			out = []devWindowInfo{devWindowSnapshot(target)}
+				if !target.setFlyoutSize(width, height) {
+					b := target.native.Bounds()
+					b.Width = width
+					b.Height = height
+					target.native.SetBounds(b)
+				}
+				out = []devWindowInfo{devWindowSnapshot(target)}
+			})
 		})
-	})
-	if len(out) == 0 {
-		if targetID > 0 {
-			return nil, fmt.Errorf("window #%d not found", targetID)
+		if len(out) == 0 {
+			if targetID > 0 {
+				return nil, fmt.Errorf("window #%d not found", targetID)
+			}
+			return nil, errors.New("no open window available to resize")
 		}
-		return nil, errors.New("no open window available to resize")
+		return out, nil
+
+	default:
+		return nil, fmt.Errorf("unknown windows subcommand %q (usage: windows [select <id|auto>|focus <id>|resize <width> <height> [id]])", args[0])
 	}
-	return out, nil
 }
 
 func devI18nSnapshot() devI18nInfo {
@@ -308,6 +455,7 @@ func startDevControl() {
 	}
 
 	unsubs := []func(){
+		ctl.RegisterTargetResolver(resolveDevWindowTarget),
 		ctl.RegisterCommand("windows", handleDevWindowsCommand),
 		ctl.RegisterCommand("i18n", handleDevI18nCommand),
 		ctl.RegisterCommand(ctl.CmdSession, func(args []string) (any, error) {
@@ -381,6 +529,7 @@ func startDevControl() {
 }
 
 func stopDevControl() {
+	ctl.SelectTarget(0)
 	devCtlMu.Lock()
 	unsubs := append([]func(){}, devCtlUnsubs...)
 	devCtlUnsubs = nil

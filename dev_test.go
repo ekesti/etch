@@ -252,3 +252,138 @@ func TestDevReloadSnapshotAndFlyoutResize(t *testing.T) {
 		t.Fatalf("flyoutSize after dev resize = %+v, want {260 190}", got)
 	}
 }
+
+func TestDevMultiWindowCtlTargetingAndSelectFocus(t *testing.T) {
+	t.Cleanup(func() { ctl.SelectTarget(0) })
+
+	// Create visible focused Window #1 and hidden Window #2 (registered AFTER #1).
+	w1, fw1 := testWindow(t, WindowOptions{Title: "Workspace", Width: 1280, Height: 820})
+	onMain(func() {
+		w1.show()
+		fw1.Focus()
+	})
+	w2, _ := testWindow(t, WindowOptions{Title: "Welcome", Width: 740, Height: 480, Hidden: true})
+
+	unregResolver := ctl.RegisterTargetResolver(resolveDevWindowTarget)
+	defer unregResolver()
+	unregTree1 := ctl.RegisterTargetCommand(w1.ID, "test-tree", func(_ []string) (any, error) {
+		return map[string]any{"window": w1.ID(), "title": "Workspace"}, nil
+	})
+	defer unregTree1()
+	unregHook1 := ctl.RegisterTargetHooks(w1.ID, ctl.Hooks{
+		Info: func() ctl.RuntimeInfo { return ctl.RuntimeInfo{Backend: "metal", Surfaces: 1} },
+	})
+	defer unregHook1()
+	unregTree2 := ctl.RegisterTargetCommand(w2.ID, "test-tree", func(_ []string) (any, error) {
+		return map[string]any{"window": w2.ID(), "title": "Welcome"}, nil
+	})
+	defer unregTree2()
+	unregHook2 := ctl.RegisterTargetHooks(w2.ID, ctl.Hooks{
+		Info: func() ctl.RuntimeInfo { return ctl.RuntimeInfo{Backend: "software", Surfaces: 1} },
+	})
+	defer unregHook2()
+
+	srv, err := ctl.Listen("127.0.0.1:0", nil, ctl.Hooks{})
+	if err != nil {
+		t.Fatalf("ctl.Listen: %v", err)
+	}
+	defer srv.Close()
+
+	// 1. status reports surfaces == 2 and active window #1's backend.
+	statusResp := srv.ExecCommand("status")
+	if !statusResp.OK {
+		t.Fatalf("status failed: %s", statusResp.Error)
+	}
+	var st struct {
+		Runtime struct {
+			Backend  string `json:"backend"`
+			Surfaces int    `json:"surfaces"`
+		} `json:"runtime"`
+	}
+	if err := json.Unmarshal(statusResp.Data, &st); err != nil {
+		t.Fatalf("unmarshal status: %v", err)
+	}
+	if st.Runtime.Surfaces != 2 || st.Runtime.Backend != "metal" {
+		t.Fatalf("status runtime = %+v, want {Backend:metal Surfaces:2}", st.Runtime)
+	}
+
+	// 2. Default targeting resolves focused visible Window #1, NOT hidden Window #2!
+	checkTree := func(wantID int, wantTitle string) {
+		t.Helper()
+		resp := srv.ExecCommand("test-tree")
+		if !resp.OK {
+			t.Fatalf("test-tree failed: %s", resp.Error)
+		}
+		var out struct {
+			Window int    `json:"window"`
+			Title  string `json:"title"`
+		}
+		if err := json.Unmarshal(resp.Data, &out); err != nil {
+			t.Fatalf("unmarshal test-tree: %v", err)
+		}
+		if out.Window != wantID || out.Title != wantTitle {
+			t.Fatalf("test-tree routed to %+v, want window=%d title=%q", out, wantID, wantTitle)
+		}
+	}
+	checkTree(w1.ID(), "Workspace")
+
+	// 3. windows list reports hidden flag on w2 and focused on w1.
+	listRaw, err := handleDevWindowsCommand(nil)
+	if err != nil {
+		t.Fatalf("windows list: %v", err)
+	}
+	wins := listRaw.([]devWindowInfo)
+	found1, found2 := false, false
+	for _, w := range wins {
+		if w.ID == w1.ID() {
+			found1 = true
+			if !w.Focused || w.Hidden {
+				t.Fatalf("w1 info = %+v, want focused=true hidden=false", w)
+			}
+		}
+		if w.ID == w2.ID() {
+			found2 = true
+			if !w.Hidden || w.Focused {
+				t.Fatalf("w2 info = %+v, want hidden=true focused=false", w)
+			}
+		}
+	}
+	if !found1 || !found2 {
+		t.Fatalf("expected both windows in list: %+v", wins)
+	}
+
+	// 4. windows select <w2> routes commands explicitly to hidden Window #2.
+	selRaw, err := handleDevWindowsCommand([]string{"select", strconv.Itoa(w2.ID())})
+	if err != nil {
+		t.Fatalf("windows select w2: %v", err)
+	}
+	selWins := selRaw.([]devWindowInfo)
+	if len(selWins) != 1 || selWins[0].ID != w2.ID() || !selWins[0].Selected {
+		t.Fatalf("windows select w2 = %+v, want selected w2", selWins)
+	}
+	checkTree(w2.ID(), "Welcome")
+
+	// 5. windows select auto restores focused visible Window #1 targeting.
+	if _, err := handleDevWindowsCommand([]string{"select", "auto"}); err != nil {
+		t.Fatalf("windows select auto: %v", err)
+	}
+	checkTree(w1.ID(), "Workspace")
+
+	// 6. windows focus <w2> shows, focuses, and selects Window #2.
+	focRaw, err := handleDevWindowsCommand([]string{"focus", strconv.Itoa(w2.ID())})
+	if err != nil {
+		t.Fatalf("windows focus w2: %v", err)
+	}
+	focWins := focRaw.([]devWindowInfo)
+	if len(focWins) != 1 || focWins[0].ID != w2.ID() || focWins[0].Hidden || !focWins[0].Selected {
+		t.Fatalf("windows focus w2 = %+v, want visible selected w2", focWins)
+	}
+	checkTree(w2.ID(), "Welcome")
+
+	// Validation errors.
+	for _, bad := range [][]string{{"select"}, {"select", "abc"}, {"select", "999999"}, {"focus"}, {"focus", "0"}, {"focus", "999999"}} {
+		if _, err := handleDevWindowsCommand(bad); err == nil {
+			t.Fatalf("expected validation error for windows %v", bad)
+		}
+	}
+}

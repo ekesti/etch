@@ -329,6 +329,8 @@ type Window struct {
 	// by host.Windows); nil once destroyed.
 	native        driver.Window
 	destroyed     atomic.Bool
+	visible       atomic.Bool
+	lastFocusSeq  atomic.Uint64
 	closing       bool // re-entrancy guard in close()/ShouldClose(); main thread only.
 	closed        bool // re-entrancy guard in Closed()/destroy(); main thread only.
 	shown         bool
@@ -579,6 +581,7 @@ func newWindow(opts WindowOptions, bg, tint *driver.Background, flyout *flyoutOp
 		return nil, fmt.Errorf("etch: cannot create window: %w", err)
 	}
 	w.native = nw
+	w.visible.Store(nw.IsVisible())
 	if opts.IgnoreMouseEvents {
 		// Before the window shows, and on the turn that made it: no click
 		// reaches it in between.
@@ -869,6 +872,7 @@ func (w *Window) show() {
 	}
 	w.native.Show()
 	w.shown = true
+	w.visible.Store(true)
 	if !visible {
 		fire(&w.onShow)
 	}
@@ -889,6 +893,7 @@ func (w *Window) showInactive() {
 	}
 	w.native.ShowInactive()
 	w.shown = true
+	w.visible.Store(true)
 	if !w.focusKnown {
 		w.focusKnown = true
 		scheduleActive()
@@ -917,6 +922,7 @@ func (w *Window) Hide() {
 			return
 		}
 		w.native.Hide()
+		w.visible.Store(false)
 		fire(&w.onHide)
 	})
 }

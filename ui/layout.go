@@ -357,7 +357,8 @@ func (v *Root) layoutNodeAt(id NodeID, x, y, availW, availH float32, forceW, for
 		} else {
 			textAvailW = min(textAvailW, maxW)
 		}
-		mw, mh, tBase := v.measureTextNodeBase(id, max(textAvailW-insets.Left-insets.Right, 0), rtl)
+		availInnerW := max(textAvailW-insets.Left-insets.Right, 0)
+		mw, mh, tBase := v.measureTextNodeBase(id, availInnerW, rtl)
 		if !wFixed {
 			w = mw + insets.Left + insets.Right
 		}
@@ -365,6 +366,20 @@ func (v *Root) layoutNodeAt(id NodeID, x, y, availW, availH float32, forceW, for
 			h = mh + insets.Top + insets.Bottom
 		}
 		w, h = clampConstraintSize(w, h, minW, maxW, minH, maxH, aspect, wFixed, hFixed)
+		if !wFixed {
+			finalInnerW := max(w-insets.Left-insets.Right, 0)
+			if tx := v.nodeText(id); textAlignUsesBoxWidth(tx, rtl) && math.Abs(float64(finalInnerW-availInnerW)) > 1e-3 {
+				arrangeW := finalInnerW
+				if arrangeW > 0 && math.Abs(float64(arrangeW-mw)) <= 1e-3 {
+					// Avoid float/shaper rounding re-wrapping a line measured at exact mw.
+					arrangeW = min(availInnerW, mw+0.01)
+				}
+				_, _, reBase := v.measureTextNodeBase(id, arrangeW, rtl)
+				if reBase > 0 {
+					tBase = reBase
+				}
+			}
+		}
 		if tBase > 0 {
 			baseline = insets.Top + tBase
 		}

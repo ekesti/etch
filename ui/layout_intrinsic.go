@@ -637,6 +637,22 @@ func textWidthInsensitive(tx *textNodeState, rtl bool) bool {
 		((!rtl && tx.opts.Align == text.Start) || tx.opts.Align == text.Left)
 }
 
+func textAlignUsesBoxWidth(tx *textNodeState, rtl bool) bool {
+	if tx == nil {
+		return false
+	}
+	if tx.opts.Justify {
+		return true
+	}
+	switch tx.opts.Align {
+	case text.Center, text.End, text.Right:
+		return true
+	case text.Start:
+		return rtl
+	}
+	return false
+}
+
 func (v *Root) textParamsForRTL(tx *textNodeState, maxW float32, rtl bool) text.Params {
 	maxLines := effectiveMaxLines(tx.opts)
 	if textWidthInsensitive(tx, rtl) {

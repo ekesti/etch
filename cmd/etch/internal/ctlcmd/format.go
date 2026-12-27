@@ -688,6 +688,8 @@ type ctlWindowPayload struct {
 	Maximized  bool   `json:"maximized,omitempty"`
 	FullScreen bool   `json:"fullscreen,omitempty"`
 	Focused    bool   `json:"focused,omitempty"`
+	Hidden     bool   `json:"hidden,omitempty"`
+	Selected   bool   `json:"selected,omitempty"`
 }
 
 func formatWindowsHuman(data jsontext.Value, st term.Styler) string {
@@ -703,8 +705,14 @@ func formatWindowsHuman(data jsontext.Value, st term.Styler) string {
 	var rows [][]string
 	for _, w := range wins {
 		var flags []string
+		if w.Selected {
+			flags = append(flags, st.Accent("selected"))
+		}
 		if w.Focused {
 			flags = append(flags, st.Accent("focused"))
+		}
+		if w.Hidden {
+			flags = append(flags, st.Dim("hidden"))
 		}
 		if w.Maximized {
 			flags = append(flags, "max")

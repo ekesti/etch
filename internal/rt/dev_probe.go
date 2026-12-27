@@ -87,7 +87,7 @@ func (s *Surface) AttachDevControl() {
 
 	var unsubs []func()
 	unsubs = append(unsubs,
-		ctl.RegisterHooks(ctl.Hooks{
+		ctl.RegisterTargetHooks(s.WindowID, ctl.Hooks{
 			Info: func() ctl.RuntimeInfo {
 				return ctl.RuntimeInfo{
 					Backend:  s.backendName(),
@@ -135,12 +135,12 @@ func (s *Surface) AttachDevControl() {
 				}
 			},
 		}),
-		ctl.RegisterCommand(ctl.CmdL1, func(_ []string) (any, error) {
+		ctl.RegisterTargetCommand(s.WindowID, ctl.CmdL1, func(_ []string) (any, error) {
 			return s.runOnSurfaceCtl(func() (any, error) {
 				return s.DevL1Bundle(), nil
 			})
 		}),
-		ctl.RegisterCommand(ctl.CmdXray, func(args []string) (any, error) {
+		ctl.RegisterTargetCommand(s.WindowID, ctl.CmdXray, func(args []string) (any, error) {
 			return HandleXrayCommand(args, XrayCommandDeps{
 				Store: xrayStore,
 				Bundle: func() (ctl.XrayBundle, error) {
@@ -160,7 +160,7 @@ func (s *Surface) AttachDevControl() {
 				},
 			})
 		}),
-		ctl.RegisterCommand(ctl.CmdCapture, func(args []string) (any, error) {
+		ctl.RegisterTargetCommand(s.WindowID, ctl.CmdCapture, func(args []string) (any, error) {
 			return HandleCaptureCommand(args, CaptureCommandDeps{
 				Store: xrayStore,
 				Snap: func() (ctl.FrameCaptureSummary, bool, error) {
@@ -170,7 +170,7 @@ func (s *Surface) AttachDevControl() {
 				ExitScrub: s.ExitScrub,
 			})
 		}),
-		ctl.RegisterRawCommand(ctl.CmdScreenshot, func(args []string, rawArgs string) (any, error) {
+		ctl.RegisterTargetRawCommand(s.WindowID, ctl.CmdScreenshot, func(args []string, rawArgs string) (any, error) {
 			return ExecuteScreenshot(context.Background(), args, rawArgs, ScreenshotDeps{
 				ResolveNodeBounds: func(nodeID uint64) (ctl.Rect, error) {
 					srv := ctl.Active()
@@ -203,7 +203,7 @@ func (s *Surface) AttachDevControl() {
 				},
 			})
 		}),
-		ctl.RegisterCommand(ctl.CmdPixel, func(args []string) (any, error) {
+		ctl.RegisterTargetCommand(s.WindowID, ctl.CmdPixel, func(args []string) (any, error) {
 			if len(args) < 2 {
 				return nil, errors.New("usage: pixel <x> <y>")
 			}
@@ -244,10 +244,10 @@ func (s *Surface) AttachDevControl() {
 			enrichPixelL2Pick(&res)
 			return res, nil
 		}),
-		ctl.RegisterCommand("env", func(args []string) (any, error) {
+		ctl.RegisterTargetCommand(s.WindowID, "env", func(args []string) (any, error) {
 			return s.handleCtlEnv(args)
 		}),
-		ctl.RegisterCommand("motion", func(args []string) (any, error) {
+		ctl.RegisterTargetCommand(s.WindowID, "motion", func(args []string) (any, error) {
 			return s.handleCtlMotion(args)
 		}),
 	)

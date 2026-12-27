@@ -817,3 +817,66 @@ func TestUITestModifiersChangedDispatch(t *testing.T) {
 		t.Fatalf("capture-stopped ModifiersChanged records = %+v", got)
 	}
 }
+
+func TestAutoWidthTextAlignStaysWithinNodeBounds(t *testing.T) {
+	t.Parallel()
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Col(c).Size(ui.Px(404), ui.Px(240)).Bg(ui.RGBA(0, 0, 0, 1)).Cross(ui.AlignCenter).Gap(12).Pad(ui.Edge{Top: 12}).Body(func() {
+			ui.Text(c, "See", text.Style{Size: 28}).
+				TextAlign(ui.TextAlignCenter).
+				Fg(ui.RGBA(1, 1, 1, 1)).
+				TestID("center-txt")
+			ui.Text(c, "End", text.Style{Size: 24}).
+				TextAlign(ui.TextAlignEnd).
+				Fg(ui.RGBA(1, 1, 1, 1)).
+				TestID("end-txt")
+			ui.Text(c, "Welcome to\nSee", text.Style{Size: 18}).
+				TextAlign(ui.TextAlignCenter).
+				Fg(ui.RGBA(1, 1, 1, 1)).
+				TestID("multi-txt")
+		})
+	}, uitest.TestRootOpts{Width: 404, Height: 240, Scale: 1, Backend: uitest.BackendSoftware})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tv.Close()
+	tv.StepFrame(0)
+
+	w, h, px := tv.Readback()
+	if w != 404 || h != 240 {
+		t.Fatalf("Readback size = %dx%d, want 404x240", w, h)
+	}
+	checkBand := func(testID string) {
+		t.Helper()
+		n := tv.MustFindByTestID(t, testID)
+		if n.Bounds.W <= 0 || n.Bounds.W >= 300 {
+			t.Fatalf("%s bounds = %+v, want auto-width strictly narrower than 404", testID, n.Bounds)
+		}
+		y0 := max(int(n.Bounds.Y), 0)
+		y1 := min(int(n.Bounds.Y+n.Bounds.H), h)
+		minLitX, maxLitX := w, -1
+		for y := y0; y < y1; y++ {
+			for x := 0; x < w; x++ {
+				off := (y*w + x) * 4
+				if px[off] > 40 || px[off+1] > 40 || px[off+2] > 40 {
+					if x < minLitX {
+						minLitX = x
+					}
+					if x > maxLitX {
+						maxLitX = x
+					}
+				}
+			}
+		}
+		if maxLitX < 0 {
+			t.Fatalf("%s rendered zero lit glyph pixels in y=[%d..%d)", testID, y0, y1)
+		}
+		if float64(minLitX) < n.Bounds.X-3 || float64(maxLitX) > n.Bounds.X+n.Bounds.W+3 {
+			t.Fatalf("%s glyphs painted at x=[%d..%d], outside node bounds [%.1f..%.1f]",
+				testID, minLitX, maxLitX, n.Bounds.X, n.Bounds.X+n.Bounds.W)
+		}
+	}
+	checkBand("center-txt")
+	checkBand("end-txt")
+	checkBand("multi-txt")
+}

@@ -14,6 +14,17 @@ func (s *Surface) HostSurface() any {
 	}
 	return nil
 }
+
+// WindowID returns the attached host window's ID, or 0 when headless/unattached.
+func (s *Surface) WindowID() int {
+	if s == nil {
+		return 0
+	}
+	if c := s.connPtr.Load(); c != nil && c.Window != nil {
+		return c.Window.ID()
+	}
+	return 0
+}
 func (s *Surface) StartWindowDrag() bool {
 	if c := s.connPtr.Load(); c != nil && c.StartDrag != nil {
 		c.StartDrag()

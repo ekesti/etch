@@ -130,6 +130,7 @@ func (h *windowHandler) Closed() {
 		}
 	}
 	windows.Unlock()
+	w.visible.Store(false)
 	w.destroyed.Store(true)
 
 	if w.stateKey != "" {
@@ -168,6 +169,8 @@ func (h *windowHandler) Focused() {
 	windows.Unlock()
 	focusCount++
 	h.w.focusKnown, h.w.focusedAt = true, focusCount
+	h.w.lastFocusSeq.Store(focusCount)
+	h.w.visible.Store(h.w.native.IsVisible())
 	if c := h.w.conn.Load(); c != nil && !c.Env.Focused {
 		c.Env.Focused = true
 		if c.EnvChanged != nil {

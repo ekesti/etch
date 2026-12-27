@@ -21,21 +21,29 @@ type CommandHandler func(args []string) (any, error)
 type RawCommandHandler func(args []string, rawArgs string) (any, error)
 
 type registeredCmd struct {
-	id  uint64
-	fn  CommandHandler
-	raw RawCommandHandler
+	id       uint64
+	targetID func() int
+	fn       CommandHandler
+	raw      RawCommandHandler
 }
+
+// TargetResolver selects the preferred window target ID from active candidates
+// when no explicit target has been pinned via SelectTarget.
+type TargetResolver func(candidates []int) int
 
 var (
 	regMu       sync.RWMutex
 	regNextID   uint64
 	regCommands map[string][]registeredCmd
 
-	regArenas        regList[ArenaStatsLookup]
-	regScopeMeta     regList[ScopeMetaLookup]
-	regWarnings      regList[WarningsLookup]
-	regMenuShortcuts regList[MenuShortcutHook]
-	regHookList      regList[Hooks]
+	regArenas          regList[ArenaStatsLookup]
+	regScopeMeta       regList[ScopeMetaLookup]
+	regWarnings        regList[WarningsLookup]
+	regMenuShortcuts   regList[MenuShortcutHook]
+	regHookList        regList[Hooks]
+	regTargetResolvers regList[TargetResolver]
+
+	selectedTargetID atomic.Int64
 
 	activeMu             sync.Mutex
 	activeServer         atomic.Pointer[Server]
@@ -43,8 +51,9 @@ var (
 )
 
 type regItem[T any] struct {
-	id uint64
-	v  T
+	id       uint64
+	targetID func() int
+	v        T
 }
 
 type regList[T any] struct {
@@ -52,10 +61,14 @@ type regList[T any] struct {
 }
 
 func (l *regList[T]) add(v T) func() {
+	return l.addTarget(nil, v)
+}
+
+func (l *regList[T]) addTarget(targetID func() int, v T) func() {
 	regMu.Lock()
 	regNextID++
 	id := regNextID
-	l.items = append(l.items, regItem[T]{id: id, v: v})
+	l.items = append(l.items, regItem[T]{id: id, targetID: targetID, v: v})
 	regMu.Unlock()
 
 	var once sync.Once
@@ -73,6 +86,14 @@ func (l *regList[T]) add(v T) func() {
 	}
 }
 
+func (l *regList[T]) snapshotItems() []regItem[T] {
+	regMu.RLock()
+	out := make([]regItem[T], len(l.items))
+	copy(out, l.items)
+	regMu.RUnlock()
+	return out
+}
+
 func (l *regList[T]) snapshotRev() []T {
 	regMu.RLock()
 	out := make([]T, len(l.items))
@@ -80,6 +101,93 @@ func (l *regList[T]) snapshotRev() []T {
 		out[i] = l.items[len(l.items)-1-i].v
 	}
 	regMu.RUnlock()
+	return out
+}
+
+// SelectTarget pins live ctl commands to windowID (<= 0 resets to automatic
+// focused-visible window selection).
+func SelectTarget(windowID int) {
+	if windowID < 0 {
+		windowID = 0
+	}
+	selectedTargetID.Store(int64(windowID))
+}
+
+// SelectedTarget returns the explicitly pinned window target ID, or 0 for auto.
+func SelectedTarget() int {
+	return int(selectedTargetID.Load())
+}
+
+// RegisterTargetResolver installs a resolver that chooses the active window
+// target ID among registered candidates when SelectedTarget() == 0.
+func RegisterTargetResolver(fn TargetResolver) func() {
+	if fn == nil {
+		return func() {}
+	}
+	return regTargetResolvers.add(fn)
+}
+
+func resolvePreferredTarget(tids []int) int {
+	if sel := SelectedTarget(); sel > 0 {
+		if slices.Contains(tids, sel) {
+			return sel
+		}
+	}
+	var candidates []int
+	for _, tid := range tids {
+		if tid > 0 && !slices.Contains(candidates, tid) {
+			candidates = append(candidates, tid)
+		}
+	}
+	if len(candidates) == 0 {
+		return 0
+	}
+	for _, resolver := range regTargetResolvers.snapshotRev() {
+		if resolver != nil {
+			if want := resolver(candidates); want > 0 && slices.Contains(candidates, want) {
+				return want
+			}
+		}
+	}
+	return 0
+}
+
+func resolveTargetOrder[T any](items []regItem[T]) []T {
+	n := len(items)
+	if n == 0 {
+		return nil
+	}
+	if n == 1 {
+		return []T{items[0].v}
+	}
+	tids := make([]int, n)
+	hasTargets := false
+	for i := range items {
+		if items[i].targetID != nil {
+			if tid := items[i].targetID(); tid > 0 {
+				tids[i] = tid
+				hasTargets = true
+			}
+		}
+	}
+	want := 0
+	if hasTargets {
+		want = resolvePreferredTarget(tids)
+	}
+	out := make([]T, 0, n)
+	if want > 0 {
+		for i := n - 1; i >= 0; i-- {
+			if tids[i] == want {
+				out = append(out, items[i].v)
+			}
+		}
+	}
+	for i := n - 1; i >= 0; i-- {
+		if want > 0 && tids[i] == want {
+			continue
+		}
+		out = append(out, items[i].v)
+	}
 	return out
 }
 
@@ -155,9 +263,11 @@ var canonicalCommandCatalog = []CommandSpec{
 	{
 		Name:    "windows",
 		Group:   "session",
-		Summary: "List open Etch windows & geometry (or windows resize <w> <h> [id])",
-		Usage:   "[resize <width> <height> [id]]",
+		Summary: "List open Etch windows & geometry (or windows select|focus|resize)",
+		Usage:   "[select <id|auto>|focus <id>|resize <width> <height> [id]]",
 		Subcommands: []SubSpec{
+			{Name: "select", Summary: "Target a window for ctl inspection (or auto)", Args: []string{"<id|auto>"}},
+			{Name: "focus", Summary: "Show, focus, and target a window for ctl inspection", Args: []string{"<id>"}},
 			{Name: "resize", Summary: "Resize window dimensions", Args: []string{"1280", "800"}},
 		},
 	},
@@ -620,19 +730,31 @@ func CloseActive() error {
 // RegisterCommand registers a custom control command (case-insensitive) and returns
 // an idempotent unregister function.
 func RegisterCommand(name string, fn CommandHandler) func() {
+	return RegisterTargetCommand(nil, name, fn)
+}
+
+// RegisterTargetCommand registers a window-scoped control command (case-insensitive)
+// and returns an idempotent unregister function.
+func RegisterTargetCommand(targetID func() int, name string, fn CommandHandler) func() {
 	if fn == nil {
 		return func() {}
 	}
-	return registerCommandEntry(name, registeredCmd{fn: fn})
+	return registerCommandEntry(name, registeredCmd{targetID: targetID, fn: fn})
 }
 
 // RegisterRawCommand registers a custom control command that receives both split args
 // and the unsplit raw argument string. Returns an idempotent unregister function.
 func RegisterRawCommand(name string, fn RawCommandHandler) func() {
+	return RegisterTargetRawCommand(nil, name, fn)
+}
+
+// RegisterTargetRawCommand registers a window-scoped raw control command and returns
+// an idempotent unregister function.
+func RegisterTargetRawCommand(targetID func() int, name string, fn RawCommandHandler) func() {
 	if fn == nil {
 		return func() {}
 	}
-	return registerCommandEntry(name, registeredCmd{raw: fn})
+	return registerCommandEntry(name, registeredCmd{targetID: targetID, raw: fn})
 }
 
 func registerCommandEntry(name string, entry registeredCmd) func() {
@@ -673,15 +795,20 @@ func registerCommandEntry(name string, entry registeredCmd) func() {
 
 // RegisterArenaStatsLookup registers a retained UI arena stats lookup used by `ctl memory`.
 func RegisterArenaStatsLookup(fn ArenaStatsLookup) func() {
+	return RegisterTargetArenaStatsLookup(nil, fn)
+}
+
+// RegisterTargetArenaStatsLookup registers a window-scoped UI arena stats lookup.
+func RegisterTargetArenaStatsLookup(targetID func() int, fn ArenaStatsLookup) func() {
 	if fn == nil {
 		return func() {}
 	}
-	return regArenas.add(fn)
+	return regArenas.addTarget(targetID, fn)
 }
 
-// LookupArenaStats queries the latest registered UI arena stats provider.
+// LookupArenaStats queries the active target UI arena stats provider.
 func LookupArenaStats() (nodeCap, nodeLive, textCap uint32, bytes uint64, ok bool) {
-	for _, fn := range regArenas.snapshotRev() {
+	for _, fn := range resolveTargetOrder(regArenas.snapshotItems()) {
 		if fn != nil {
 			if nc, nl, tc, ab, hit := fn(); hit {
 				return nc, nl, tc, ab, true
@@ -693,10 +820,15 @@ func LookupArenaStats() (nodeCap, nodeLive, textCap uint32, bytes uint64, ok boo
 
 // RegisterScopeMetaLookup registers a UI scope metadata resolver used by `ctl scopes`.
 func RegisterScopeMetaLookup(fn ScopeMetaLookup) func() {
+	return RegisterTargetScopeMetaLookup(nil, fn)
+}
+
+// RegisterTargetScopeMetaLookup registers a window-scoped UI scope metadata resolver.
+func RegisterTargetScopeMetaLookup(targetID func() int, fn ScopeMetaLookup) func() {
 	if fn == nil {
 		return func() {}
 	}
-	return regScopeMeta.add(fn)
+	return regScopeMeta.addTarget(targetID, fn)
 }
 
 // LookupScopeMeta queries registered UI scope metadata resolvers for scopeID.
@@ -704,7 +836,7 @@ func LookupScopeMeta(scopeID uint32) (ScopeMeta, bool) {
 	if scopeID == 0 {
 		return ScopeMeta{}, false
 	}
-	for _, fn := range regScopeMeta.snapshotRev() {
+	for _, fn := range resolveTargetOrder(regScopeMeta.snapshotItems()) {
 		if fn != nil {
 			if meta, ok := fn(scopeID); ok {
 				return meta, true
@@ -767,23 +899,38 @@ func TryRegisteredMenuShortcut(k input.Key, mods input.Modifiers, roles bool) bo
 // RegisterHooks registers dynamic RuntimeInfo / SnapshotMemory / L1 / Xray / Pixel / Jank hooks
 // used by the process-singleton control server, returning an idempotent unregister function.
 func RegisterHooks(h Hooks) func() {
-	if h.Info == nil && h.SnapshotMemory == nil && h.L1 == nil && h.Xray == nil && h.Pixel == nil && h.Jank == nil && h.Warnings == nil {
+	return RegisterTargetHooks(nil, h)
+}
+
+// RegisterTargetHooks registers window-scoped runtime hooks on the control server.
+func RegisterTargetHooks(targetID func() int, h Hooks) func() {
+	if h.Info == nil && h.SnapshotMemory == nil && h.L1 == nil && h.Xray == nil && h.Pixel == nil && h.Jank == nil && h.EnrichJank == nil && h.Warnings == nil {
 		return func() {}
 	}
-	return regHookList.add(h)
+	return regHookList.addTarget(targetID, h)
 }
 
 func lookupDynamicInfo() (RuntimeInfo, bool) {
-	for _, h := range regHookList.snapshotRev() {
-		if h.Info != nil {
-			return h.Info(), true
+	items := regHookList.snapshotItems()
+	var infoItems []regItem[Hooks]
+	for _, it := range items {
+		if it.v.Info != nil {
+			infoItems = append(infoItems, it)
 		}
 	}
-	return RuntimeInfo{}, false
+	if len(infoItems) == 0 {
+		return RuntimeInfo{}, false
+	}
+	ordered := resolveTargetOrder(infoItems)
+	info := ordered[0].Info()
+	if info.Surfaces <= 1 && len(infoItems) > 1 {
+		info.Surfaces = len(infoItems)
+	}
+	return info, true
 }
 
 func lookupDynamicSnapshotMemory(includeGoMemStats bool) (probe.MemSample, bool) {
-	for _, h := range regHookList.snapshotRev() {
+	for _, h := range resolveTargetOrder(regHookList.snapshotItems()) {
 		if h.SnapshotMemory != nil {
 			return h.SnapshotMemory(includeGoMemStats), true
 		}
@@ -792,7 +939,7 @@ func lookupDynamicSnapshotMemory(includeGoMemStats bool) (probe.MemSample, bool)
 }
 
 func lookupDynamicL1() (L1Bundle, bool) {
-	for _, h := range regHookList.snapshotRev() {
+	for _, h := range resolveTargetOrder(regHookList.snapshotItems()) {
 		if h.L1 != nil {
 			return h.L1(), true
 		}
@@ -801,7 +948,7 @@ func lookupDynamicL1() (L1Bundle, bool) {
 }
 
 func lookupDynamicXray() (XrayBundle, bool) {
-	for _, h := range regHookList.snapshotRev() {
+	for _, h := range resolveTargetOrder(regHookList.snapshotItems()) {
 		if h.Xray != nil {
 			return h.Xray(), true
 		}
@@ -810,7 +957,7 @@ func lookupDynamicXray() (XrayBundle, bool) {
 }
 
 func lookupDynamicPixel(x, y float32) (ExplainPixelResult, bool, error) {
-	for _, h := range regHookList.snapshotRev() {
+	for _, h := range resolveTargetOrder(regHookList.snapshotItems()) {
 		if h.Pixel != nil {
 			res, err := h.Pixel(x, y)
 			return res, true, err
@@ -820,7 +967,7 @@ func lookupDynamicPixel(x, y float32) (ExplainPixelResult, bool, error) {
 }
 
 func lookupDynamicJank(limit int) (JankBundleResult, bool) {
-	for _, h := range regHookList.snapshotRev() {
+	for _, h := range resolveTargetOrder(regHookList.snapshotItems()) {
 		if h.Jank != nil {
 			return h.Jank(limit), true
 		}
@@ -832,7 +979,7 @@ func applyDynamicEnrichJank(jb *JankBundleResult) {
 	if jb == nil {
 		return
 	}
-	for _, h := range regHookList.snapshotRev() {
+	for _, h := range resolveTargetOrder(regHookList.snapshotItems()) {
 		if h.EnrichJank != nil {
 			h.EnrichJank(jb)
 		}
@@ -847,7 +994,7 @@ func hasRegisteredCommand(cmd string) bool {
 }
 
 func lookupDynamicWarnings() (DevWarningsResult, bool) {
-	for _, h := range regHookList.snapshotRev() {
+	for _, h := range resolveTargetOrder(regHookList.snapshotItems()) {
 		if h.Warnings != nil {
 			return h.Warnings(), true
 		}
@@ -857,16 +1004,19 @@ func lookupDynamicWarnings() (DevWarningsResult, bool) {
 
 func dispatchRegisteredCommand(cmd string, args []string, rawArgs string) (any, bool, error) {
 	regMu.RLock()
-	list := regCommands[cmd]
-	var entry registeredCmd
-	has := len(list) > 0
-	if has {
-		entry = list[len(list)-1]
-	}
-	regMu.RUnlock()
-	if !has {
+	rawList := regCommands[cmd]
+	if len(rawList) == 0 {
+		regMu.RUnlock()
 		return nil, false, nil
 	}
+	items := make([]regItem[registeredCmd], len(rawList))
+	for i, c := range rawList {
+		items[i] = regItem[registeredCmd]{id: c.id, targetID: c.targetID, v: c}
+	}
+	regMu.RUnlock()
+
+	ordered := resolveTargetOrder(items)
+	entry := ordered[0]
 	if entry.raw != nil {
 		res, err := entry.raw(args, rawArgs)
 		return res, true, err
