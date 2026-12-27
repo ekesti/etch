@@ -919,7 +919,8 @@ func (v *Root) dispatchEvent(ev input.SurfaceEvent) input.EventOutcome {
 	v.dispatchL2Out, v.dispatchHasL2Out = prevOut, prevHas
 	if hasL2 {
 		switch ev.Kind {
-		case input.KeyPressed, input.SurfaceCommand, input.SurfaceCommandEnabled,
+		case input.KeyPressed, input.KeyReleased, input.ModifiersChanged,
+			input.SurfaceCommand, input.SurfaceCommandEnabled,
 			input.PointerLookUp, input.PointerScroll, input.PointerZoom,
 			input.ViewPress, input.ViewKey, input.ViewTabOut,
 			input.DataDragOver, input.DataDrop, input.FileDragOver, input.FileDrop:

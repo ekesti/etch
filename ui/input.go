@@ -40,6 +40,7 @@ const (
 	EventCommandEnabled
 	EventPointerLookUp
 	EventPointerZoom
+	EventModifiersChanged
 )
 
 type InputEvent struct {
@@ -89,7 +90,7 @@ func (e *InputEvent) ReleaseCapture() {
 type Input struct {
 	OnCapture, OnPointerDown, OnPointerMove, OnPointerUp, OnPointerCancel func(*InputEvent)
 	OnClick, OnScroll, OnPointerZoom, OnPointerLookUp, OnKeyDown, OnKeyUp func(*InputEvent)
-	OnTextInput, OnCommand, OnCommandEnabled                              func(*InputEvent)
+	OnModifiersChanged, OnTextInput, OnCommand, OnCommandEnabled          func(*InputEvent)
 	OnPointerHover, OnLayoutHover                                         func(entered bool, ev *InputEvent)
 	HitSlop                                                               Edge
 	Opaque, PassThrough, PreserveFocus                                    bool

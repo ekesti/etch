@@ -667,7 +667,7 @@ func TestUITestInputButtonsPressKeyTypeTextAndMockFlyoutFidelity(t *testing.T) {
 	// PressKey fires TextInput and handles shifted digits + punctuation.
 	tv.FocusTestID(t, "area")
 	gotKeys, gotTexts = nil, nil
-	tv.PressKey(input.Key1, input.ModShift) // "!"
+	tv.PressKey(input.Key1, input.ModShift)     // "!"
 	tv.PressKey(input.KeySlash, input.ModShift) // "?"
 	if len(gotTexts) != 2 || gotTexts[0] != "!" || gotTexts[1] != "?" {
 		t.Fatalf("PressKey shifted punctuation texts = %v, want [! ?]", gotTexts)
@@ -713,4 +713,107 @@ func TestUITestInputButtonsPressKeyTypeTextAndMockFlyoutFidelity(t *testing.T) {
 		t.Fatalf("expected MockFlyout.StepFrame after wall delay to advance c.Now() by >=50ms, got before=%v after=%v", before2, after2)
 	}
 	_ = flyoutFocusedEvents
+}
+
+func TestUITestModifiersChangedDispatch(t *testing.T) {
+	t.Parallel()
+	type modRecord struct {
+		where string
+		kind  ui.EventKind
+		phase ui.EventPhase
+		mods  input.Modifiers
+	}
+	var got []modRecord
+	stopCapture := false
+	stopChild := false
+	preventParent := false
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Box(c).Fill().Input(ui.Input{
+			OnCapture: func(ev *ui.InputEvent) {
+				if ev.Kind == ui.EventModifiersChanged {
+					got = append(got, modRecord{"root:capture", ev.Kind, ev.Phase, ev.Mods})
+					if stopCapture {
+						ev.StopPropagation()
+					}
+				}
+			},
+			OnModifiersChanged: func(ev *ui.InputEvent) {
+				got = append(got, modRecord{"root:bubble1", ev.Kind, ev.Phase, ev.Mods})
+				if preventParent {
+					ev.PreventDefault()
+				}
+			},
+		}).Input(ui.Input{
+			OnModifiersChanged: func(ev *ui.InputEvent) {
+				got = append(got, modRecord{"root:bubble2", ev.Kind, ev.Phase, ev.Mods})
+			},
+		}).Body(func() {
+			ui.Box(c).Size(ui.Px(100), ui.Px(40)).Focusable().TestID("editor").Input(ui.Input{
+				OnModifiersChanged: func(ev *ui.InputEvent) {
+					got = append(got, modRecord{"child:target", ev.Kind, ev.Phase, ev.Mods})
+					if stopChild {
+						ev.StopPropagation()
+					}
+				},
+			})
+		})
+	}, uitest.TestRootOpts{Width: 200, Height: 120, Scale: 1, Backend: "noop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tv.Close()
+	tv.StepFrame(0)
+
+	// 1. Nothing focused -> defaultKeyTarget routes to root child, capture + bubble fire.
+	out := tv.SendEvent(uitest.Event{Kind: uitest.ModifiersChanged, Mods: input.ModCtrl})
+	if out != uitest.OutcomeIgnored {
+		t.Fatalf("unhandled ModifiersChanged outcome = %v, want OutcomeIgnored", out)
+	}
+	if len(got) != 3 ||
+		got[0] != (modRecord{"root:capture", ui.EventModifiersChanged, ui.PhaseCapture, input.ModCtrl}) ||
+		got[1] != (modRecord{"root:bubble1", ui.EventModifiersChanged, ui.PhaseTarget, input.ModCtrl}) ||
+		got[2] != (modRecord{"root:bubble2", ui.EventModifiersChanged, ui.PhaseTarget, input.ModCtrl}) {
+		t.Fatalf("unfocused ModifiersChanged records = %+v", got)
+	}
+
+	// 2. Child focused -> capture on root, target on child, bubble to root (chained).
+	got = nil
+	tv.FocusTestID(t, "editor")
+	preventParent = true
+	out = tv.SendEvent(uitest.Event{Kind: uitest.ModifiersChanged, Mods: input.ModSuper | input.ModAlt})
+	if out != uitest.OutcomeHandled {
+		t.Fatalf("handled ModifiersChanged outcome = %v, want OutcomeHandled", out)
+	}
+	if len(got) != 4 ||
+		got[0] != (modRecord{"root:capture", ui.EventModifiersChanged, ui.PhaseCapture, input.ModSuper | input.ModAlt}) ||
+		got[1] != (modRecord{"child:target", ui.EventModifiersChanged, ui.PhaseTarget, input.ModSuper | input.ModAlt}) ||
+		got[2] != (modRecord{"root:bubble1", ui.EventModifiersChanged, ui.PhaseBubble, input.ModSuper | input.ModAlt}) ||
+		got[3] != (modRecord{"root:bubble2", ui.EventModifiersChanged, ui.PhaseBubble, input.ModSuper | input.ModAlt}) {
+		t.Fatalf("focused ModifiersChanged records = %+v", got)
+	}
+
+	// 3. StopPropagation on child stops bubbling to root.
+	got = nil
+	preventParent = false
+	stopChild = true
+	out = tv.SendEvent(uitest.Event{Kind: uitest.ModifiersChanged, Mods: 0})
+	if out != uitest.OutcomeHandled {
+		t.Fatalf("child-stopped ModifiersChanged outcome = %v, want OutcomeHandled", out)
+	}
+	if len(got) != 2 || got[0].where != "root:capture" || got[1].where != "child:target" || got[1].mods != 0 {
+		t.Fatalf("child-stopped ModifiersChanged records = %+v", got)
+	}
+
+	// 4. StopPropagation in root OnCapture halts before child target.
+	got = nil
+	stopChild = false
+	stopCapture = true
+	out = tv.SendEvent(uitest.Event{Kind: uitest.ModifiersChanged, Mods: input.ModShift})
+	if out != uitest.OutcomeHandled {
+		t.Fatalf("capture-stopped ModifiersChanged outcome = %v, want OutcomeHandled", out)
+	}
+	if len(got) != 1 || got[0] != (modRecord{"root:capture", ui.EventModifiersChanged, ui.PhaseCapture, input.ModShift}) {
+		t.Fatalf("capture-stopped ModifiersChanged records = %+v", got)
+	}
 }

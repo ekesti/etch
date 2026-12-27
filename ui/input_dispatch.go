@@ -129,6 +129,8 @@ func (v *Root) invokeBubbleHandler(nid NodeID, kind input.SurfaceEventKind, isCl
 		f1 = in.input.OnPointerLookUp
 	case kind == input.KeyReleased:
 		f1 = in.input.OnKeyUp
+	case kind == input.ModifiersChanged:
+		f1 = in.input.OnModifiersChanged
 	case kind == input.TextInput:
 		f1 = in.input.OnTextInput
 	case kind == input.SurfaceCommand:
@@ -152,7 +154,8 @@ var surfaceEventKindMap = [...]EventKind{
 	input.PointerMove: EventPointerMove, input.PointerDown: EventPointerDown, input.PointerUp: EventPointerUp,
 	input.PointerCancel: EventPointerCancel, input.PointerLeave: EventPointerLeave, input.PointerScroll: EventPointerScroll,
 	input.PointerZoom: EventPointerZoom,
-	input.KeyPressed:  EventKeyDown, input.KeyReleased: EventKeyUp, input.TextInput: EventTextInput,
+	input.KeyPressed:  EventKeyDown, input.KeyReleased: EventKeyUp, input.ModifiersChanged: EventModifiersChanged,
+	input.TextInput:      EventTextInput,
 	input.SurfaceCommand: EventCommand, input.SurfaceCommandEnabled: EventCommandEnabled, input.PointerLookUp: EventPointerLookUp,
 }
 
@@ -473,6 +476,10 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 		}
 		return input.OutcomeIgnored
 	case input.KeyReleased:
+		if handled, _ := v.dispatchInputPath(v.defaultKeyTarget(), ev, false); handled {
+			return input.OutcomeHandled
+		}
+	case input.ModifiersChanged:
 		if handled, _ := v.dispatchInputPath(v.defaultKeyTarget(), ev, false); handled {
 			return input.OutcomeHandled
 		}
