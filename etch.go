@@ -26,6 +26,7 @@ import (
 	"ekesti.dev/etch/internal/os/content"
 	"ekesti.dev/etch/internal/os/driver"
 	"ekesti.dev/etch/internal/os/host"
+	"ekesti.dev/etch/internal/rt"
 	"ekesti.dev/etch/internal/version"
 )
 
@@ -89,6 +90,7 @@ func init() {
 	host.EmbeddedViewHandles = embeddedViewHandles
 	host.SetEmbeddedViewDelegate = setEmbeddedViewDelegate
 	host.EmbeddedViewSnapshotter = embeddedViewSnapshotter
+	host.RasterizeSVG = rt.RasterizeSVG
 	host.WindowNative = func(win any) driver.Window {
 		if w, ok := win.(*Window); ok && w != nil {
 			return w.native

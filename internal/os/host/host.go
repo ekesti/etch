@@ -3,9 +3,11 @@ package host
 
 import (
 	"errors"
+	"image"
 	"sync"
 	"time"
 
+	"ekesti.dev/etch/gfx/svg"
 	"ekesti.dev/etch/internal/os/content"
 	"ekesti.dev/etch/internal/os/driver"
 	"ekesti.dev/etch/internal/os/input"
@@ -73,6 +75,7 @@ var (
 	EmbeddedViewHandles       func(handle any) (driver.EmbeddedViewHandles, bool)
 	SetEmbeddedViewDelegate   func(handle any, d driver.ViewInputDelegate) (driver.ViewInputHost, error)
 	EmbeddedViewSnapshotter   func(view input.EmbeddedView) input.NativeViewSnapshotter
+	RasterizeSVG              func(doc *svg.Doc, px int, scale float32, opts svg.DrawOptions) *image.NRGBA
 
 	// Testing hooks registered by package etch.
 	SetTestBackend func(driver.Backend)

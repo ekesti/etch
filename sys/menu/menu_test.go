@@ -1,6 +1,10 @@
 package menu
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
 	"runtime"
 	"strings"
 	"sync"
@@ -499,4 +503,151 @@ func TestAllMenuRolesHaveDefaults(t *testing.T) {
 			t.Errorf("role %q produced empty label", r)
 		}
 	}
+}
+
+func decodeMenuIconPNG(t *testing.T, ic *MenuIcon) (*image.NRGBA, bool) {
+	t.Helper()
+	if ic == nil || ic.p == nil {
+		t.Fatal("MenuIcon is nil")
+	}
+	snap := NewMenu([]*MenuItem{{Label: "X", Icon: ic}}).snapshot()
+	if snap == nil || len(snap.Items) != 1 || snap.Items[0].Icon == nil {
+		t.Fatalf("Menu snapshot missing icon: %+v", snap)
+	}
+	drvIcon := snap.Items[0].Icon
+	decoded, err := png.Decode(bytes.NewReader(drvIcon.PNG))
+	if err != nil {
+		t.Fatalf("png.Decode: %v", err)
+	}
+	nrgba, ok := decoded.(*image.NRGBA)
+	if !ok {
+		b := decoded.Bounds()
+		nrgba = image.NewNRGBA(b)
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				nrgba.Set(x, y, color.NRGBAModel.Convert(decoded.At(x, y)))
+			}
+		}
+	}
+	return nrgba, drvIcon.Template
+}
+
+func TestNewMenuIconSVG(t *testing.T) {
+	t.Parallel()
+
+	for _, bad := range [][]byte{
+		nil,
+		{},
+		[]byte("not svg"),
+		[]byte("<html><body/></html>"),
+		[]byte("<svg><rect"),
+	} {
+		if ic, err := NewMenuIconSVG(bad, true); err == nil || ic != nil {
+			t.Fatalf("NewMenuIconSVG(%q) = (%v, %v), want error", bad, ic, err)
+		}
+	}
+
+	leftBox := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="1" y="1" width="5" height="5" fill="#dc3c50"/></svg>`)
+	rightBox := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="10" y="10" width="5" height="5" fill="#dc3c50"/></svg>`)
+	lucideStroke := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4z"/></svg>`)
+	gradSVG := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs><rect x="2" y="2" width="12" height="12" fill="url(#g)"/></svg>`)
+
+	// Template mode overrides explicit colors to opaque black while preserving alpha.
+	ic1, err := NewMenuIconSVG(leftBox, true)
+	if err != nil {
+		t.Fatalf("NewMenuIconSVG(leftBox, template=true): %v", err)
+	}
+	img1, tmpl1 := decodeMenuIconPNG(t, ic1)
+	if !tmpl1 || img1.Bounds().Dx() != 32 || img1.Bounds().Dy() != 32 {
+		t.Fatalf("img1 bounds=%v template=%v, want 32x32 template=true", img1.Bounds(), tmpl1)
+	}
+	if px := img1.NRGBAAt(7, 7); px.A < 240 || px.R != 0 || px.G != 0 || px.B != 0 {
+		t.Fatalf("template icon pixel (7,7) = %+v, want opaque black", px)
+	}
+	if px := img1.NRGBAAt(25, 25); px.A != 0 {
+		t.Fatalf("template icon corner pixel (25,25) = %+v, want transparent", px)
+	}
+
+	// Non-template mode keeps SVG colors and shows zero bleed from previous rasterization.
+	ic2, err := NewMenuIconSVG(rightBox, false)
+	if err != nil {
+		t.Fatalf("NewMenuIconSVG(rightBox, template=false): %v", err)
+	}
+	img2, tmpl2 := decodeMenuIconPNG(t, ic2)
+	if tmpl2 {
+		t.Fatal("color icon should have Template=false")
+	}
+	if px := img2.NRGBAAt(25, 25); px.A < 240 || px.R < 200 || px.G > 80 || px.B > 100 {
+		t.Fatalf("color icon pixel (25,25) = %+v, want red fill", px)
+	}
+	if px := img2.NRGBAAt(7, 7); px.A != 0 {
+		t.Fatalf("previous icon bled into (7,7): %+v", px)
+	}
+
+	// Deduplication: identical SVG + template flag shares the underlying *driver.MenuIcon,
+	// whereas different template flags produce distinct *driver.MenuIcon entries.
+	ic1Again, err := NewMenuIconSVG(leftBox, true)
+	if err != nil {
+		t.Fatalf("NewMenuIconSVG(leftBox, true) repeat: %v", err)
+	}
+	if ic1Again.p != ic1.p {
+		t.Fatal("repeated NewMenuIconSVG did not share underlying *driver.MenuIcon")
+	}
+	ic1Color, err := NewMenuIconSVG(leftBox, false)
+	if err != nil {
+		t.Fatalf("NewMenuIconSVG(leftBox, false): %v", err)
+	}
+	if ic1Color.p == ic1.p {
+		t.Fatal("template=false and template=true unexpectedly shared *driver.MenuIcon")
+	}
+
+	// Stroke-only Lucide-style icon: opaque stroke pixels with transparent interior & exterior.
+	ic3, err := NewMenuIconSVG(lucideStroke, true)
+	if err != nil {
+		t.Fatalf("NewMenuIconSVG(lucideStroke): %v", err)
+	}
+	img3, tmpl3 := decodeMenuIconPNG(t, ic3)
+	if !tmpl3 {
+		t.Fatal("lucideStroke template icon should have Template=true")
+	}
+	if px := img3.NRGBAAt(16, 16); px.A != 0 {
+		t.Fatalf("stroke-only icon interior (16,16) = %+v, want transparent", px)
+	}
+	if px := img3.NRGBAAt(1, 1); px.A != 0 {
+		t.Fatalf("stroke-only icon exterior (1,1) = %+v, want transparent", px)
+	}
+	strokeOpaque := 0
+	for x := 4; x <= 7; x++ {
+		if px := img3.NRGBAAt(x, 16); px.A >= 200 && px.R == 0 && px.G == 0 && px.B == 0 {
+			strokeOpaque++
+		}
+	}
+	if strokeOpaque == 0 {
+		t.Fatal("expected opaque black stroke pixels along left edge of lucideStroke icon")
+	}
+
+	// Gradient SVG renders colors when template=false and black mask when template=true.
+	icGrad, err := NewMenuIconSVG(gradSVG, false)
+	if err != nil {
+		t.Fatalf("NewMenuIconSVG(gradSVG, false): %v", err)
+	}
+	imgGrad, _ := decodeMenuIconPNG(t, icGrad)
+	if left, right := imgGrad.NRGBAAt(6, 16), imgGrad.NRGBAAt(25, 16); left.A < 240 || right.A < 240 || left.R <= left.B || right.B <= right.R {
+		t.Fatalf("gradient icon pixels left=%+v right=%+v, want red->blue gradient", left, right)
+	}
+
+	// Concurrent calls must be race-free.
+	var wg sync.WaitGroup
+	svgs := [][]byte{leftBox, rightBox, lucideStroke, gradSVG}
+	for i := range 16 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ic, gerr := NewMenuIconSVG(svgs[i%len(svgs)], i%2 == 0)
+			if gerr != nil || ic == nil {
+				t.Errorf("concurrent NewMenuIconSVG(%d): (%v, %v)", i, ic, gerr)
+			}
+		}(i)
+	}
+	wg.Wait()
 }

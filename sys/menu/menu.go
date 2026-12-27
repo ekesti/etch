@@ -4,6 +4,8 @@ package menu
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"errors"
 	"image/png"
 	"runtime"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	"weak"
 
 	"ekesti.dev/etch"
+	"ekesti.dev/etch/gfx/svg"
 	"ekesti.dev/etch/internal/os/driver"
 	"ekesti.dev/etch/internal/os/host"
 )
@@ -64,7 +67,7 @@ const (
 	RoleMinimize           MenuRole = "minimize"
 	RoleZoom               MenuRole = "zoom"
 	RoleClose              MenuRole = "close"
-	RoleOpenRecent         MenuRole = "openRecent"    // submenu of recent documents (sys/shell.RecentDocuments)
+	RoleOpenRecent         MenuRole = "openRecent" // submenu of recent documents (sys/shell.RecentDocuments)
 	RoleQuit               MenuRole = "quit"
 	RoleAbout              MenuRole = "about"         // (macOS)
 	RoleHide               MenuRole = "hide"          // (macOS)
@@ -822,6 +825,87 @@ func NewMenuIcon(data []byte, template bool) (*MenuIcon, error) {
 	defer menuMu.Unlock()
 	return &MenuIcon{menuIcon(data, template)}, nil
 }
+
+// NewMenuIconSVG makes an icon for menu items by rasterizing an SVG document
+// at 32 by 32 pixels (16 by 16 points at 2x scale) into a PNG-backed MenuIcon.
+// With template, all paints render in opaque black preserving relative alpha
+// so macOS (and Windows template tinting) tint the mask to match menu text;
+// without template, the SVG's own colors are kept (with currentColor resolving
+// to opaque black). It returns an error for data that is not a valid SVG
+// document.
+//
+// As with NewMenuIcon, identical icons are deduplicated via weak references
+// so native menu handles are decoded once and freed once no longer referenced.
+// Safe to call before App.Run and from any goroutine.
+func NewMenuIconSVG(svgData []byte, template bool) (*MenuIcon, error) {
+	key := svgMenuIconKey{sum: sha256.Sum256(svgData), template: template}
+	menuMu.Lock()
+	if ic := svgMenuIcons[key].Value(); ic != nil {
+		menuMu.Unlock()
+		return &MenuIcon{ic}, nil
+	}
+	menuMu.Unlock()
+
+	doc, err := svg.Parse(svgData)
+	if err != nil {
+		return nil, err
+	}
+	rasterize := host.RasterizeSVG
+	if rasterize == nil {
+		return nil, etch.ErrUnsupported
+	}
+	const scale, px = 2, 2 * driver.MenuIconSize
+	opts := svg.DrawOptions{
+		Fit:      svg.FitContain,
+		AlignX:   0.5,
+		AlignY:   0.5,
+		HasAlign: true,
+	}
+	if template {
+		black := [4]float32{0, 0, 0, 1}
+		opts.CurrentColor = black
+		opts.HasCurrentColor = true
+		opts.OverrideColor = black
+		opts.HasOverride = true
+	}
+	img := rasterize(doc, px, scale, opts)
+	if img == nil {
+		return nil, errors.New("menu: failed to rasterize SVG icon")
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, err
+	}
+
+	menuMu.Lock()
+	defer menuMu.Unlock()
+	if ic := svgMenuIcons[key].Value(); ic != nil {
+		return &MenuIcon{ic}, nil
+	}
+	ic := menuIcon(buf.Bytes(), template)
+	if svgMenuIcons == nil {
+		svgMenuIcons = map[svgMenuIconKey]weak.Pointer[driver.MenuIcon]{}
+	}
+	svgMenuIcons[key] = weak.Make(ic)
+	if len(svgMenuIcons) > 64 && len(svgMenuIcons)&63 == 0 {
+		for k, wp := range svgMenuIcons {
+			if wp.Value() == nil {
+				delete(svgMenuIcons, k)
+			}
+		}
+	}
+	return &MenuIcon{ic}, nil
+}
+
+type svgMenuIconKey struct {
+	sum      [sha256.Size]byte
+	template bool
+}
+
+// svgMenuIcons caches rasterized SVG menu icons by SHA-256 + template flag
+// using weak pointers so repeated calls skip re-parsing and rasterization while
+// still allowing unused icons to be reclaimed. menuMu guards it.
+var svgMenuIcons map[svgMenuIconKey]weak.Pointer[driver.MenuIcon]
 
 // menuIcons are the images of menu items by their hash, so that icons of
 // the same image share what the backend makes of it, which it makes once,
