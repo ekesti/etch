@@ -46,26 +46,33 @@ func (w *window) onScreen() bool {
 	return !w.closed && w.win != 0 && sendBool(w.win, "isVisible") && !sendBool(w.win, "isMiniaturized")
 }
 
+// orderBackground orders w on-screen behind all other windows at its level
+// without activating the app or jumping over the foreground app's windows.
+func (w *window) orderBackground() {
+	send(w.win, "orderBack:", 0)
+}
+
 // showAboveParent shows w, as the key window for Show (key): a child
 // window above its parent and the parent's other child windows, as AppKit
 // puts the child window attached last, or as any window while its parent
 // does not show. Then its own children go above it.
 func (w *window) showAboveParent(key bool) {
 	w.hiddenWithParent, w.hidMiniaturized = false, false
+	suppress := w.b.suppressActivation()
 	switch {
 	case w.isChild() && w.parent.onScreen():
 		w.b.orderingChildren = true
 		w.orderAbove(w.parent.frontmost(w))
 		w.b.orderingChildren = false
-		if key {
+		if key && !suppress {
 			send(w.win, "makeKeyWindow")
 		}
+	case suppress:
+		// Background dev/QA mode while another app is active: order behind the
+		// active app's windows without activating or raising over user work.
+		w.orderBackground()
 	case key:
 		send(w.win, "makeKeyAndOrderFront:", 0)
-	case w.b.background && !sendBool(w.b.app, "isActive"):
-		// etch dev -background: over the app's other windows but not
-		// over the active app's, as the editor the user types in.
-		send(w.win, "orderFront:", 0)
 	default:
 		send(w.win, "orderFrontRegardless")
 	}

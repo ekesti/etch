@@ -40,6 +40,7 @@ type Config struct {
 	SHMDir          string
 	GPUPref         string
 	AppName         string
+	Background      bool
 	ShowDiff        bool
 	AlwaysShowPill  bool
 	MaxSnapFrames   int
@@ -905,7 +906,7 @@ func (h *Host) Run() error {
 		return nil
 	}
 
-	if err := h.cfg.Backend.Init(h, driver.AppOptions{Name: h.cfg.AppName}); err != nil {
+	if err := h.cfg.Backend.Init(h, driver.AppOptions{Name: h.cfg.AppName, Background: h.backgroundMode()}); err != nil {
 		h.markBackendReady()
 		h.quitOnce.Do(func() { close(h.quitCh) })
 		h.cleanupTransport()
@@ -1475,6 +1476,19 @@ func (h *Host) QuitRequested() bool {
 		h.cfg.OnQuit()
 	}
 	return true
+}
+
+func envBackgroundEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ETCH_BACKGROUND"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *Host) backgroundMode() bool {
+	return (h != nil && h.cfg.Background) || envBackgroundEnabled()
 }
 
 func goroutineID() uint64 {

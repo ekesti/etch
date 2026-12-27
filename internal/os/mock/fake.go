@@ -98,7 +98,11 @@ type Backend struct {
 	DockMenu *driver.Menu
 	// Active is what App.IsActive answers; SetActive changes it.
 	Active bool
-	badge  string
+	// Background records AppOptions.Background passed to Init.
+	Background bool
+	// ActivateCalls counts App.Activate calls.
+	ActivateCalls int
+	badge         string
 	// UnsupportedCaps selectively masks driver.Capability flags reported by
 	// Capabilities() so callers and tests can simulate restricted platforms.
 	UnsupportedCaps driver.Capability
@@ -191,8 +195,9 @@ func (b *Backend) Capabilities() driver.Capability {
 // SupportsAttachedPanel reports b.AttachedPanelSupported for deterministic cross-platform tests.
 func (b *Backend) SupportsAttachedPanel() bool { return b.AttachedPanelSupported }
 
-func (b *Backend) Init(h driver.AppHandler, _ driver.AppOptions) error {
+func (b *Backend) Init(h driver.AppHandler, opts driver.AppOptions) error {
 	b.h = h
+	b.Background = opts.Background
 	b.mainID.Store(goroutineID())
 	return nil
 }
@@ -585,6 +590,10 @@ type Window struct {
 	closed    bool
 	// ignoreMouse is what SetIgnoreMouseEvents was given last.
 	ignoreMouse bool
+	// Call counters for test assertions on native window show/focus behavior.
+	ShowCalls         int
+	ShowInactiveCalls int
+	FocusCalls        int
 	// What the window extras were last set to.
 	Background      driver.Color
 	Progress        string
@@ -707,12 +716,19 @@ func (w *Window) SetAlwaysOnTop(bool)            {}
 func (w *Window) IsAlwaysOnTop() bool            { return w.Opts.AlwaysOnTop }
 func (w *Window) Show() {
 	w.mu.Lock()
+	w.ShowCalls++
 	w.visible = true
 	w.focused = w.focused || w.Opts.Flyout == nil || w.Opts.Flyout.Focusable
 	w.mu.Unlock()
 	w.framesOnShow()
 }
-func (w *Window) ShowInactive() { w.mu.Lock(); w.visible = true; w.mu.Unlock(); w.framesOnShow() }
+func (w *Window) ShowInactive() {
+	w.mu.Lock()
+	w.ShowInactiveCalls++
+	w.visible = true
+	w.mu.Unlock()
+	w.framesOnShow()
+}
 
 // framesOnShow draws the frame the content asked for with FramesOnShow.
 func (w *Window) framesOnShow() {
@@ -723,7 +739,12 @@ func (w *Window) framesOnShow() {
 
 func (w *Window) Hide()           { w.mu.Lock(); w.visible = false; w.mu.Unlock() }
 func (w *Window) IsVisible() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.visible }
-func (w *Window) Focus()          { w.H.Focused() }
+func (w *Window) Focus() {
+	w.mu.Lock()
+	w.FocusCalls++
+	w.mu.Unlock()
+	w.H.Focused()
+}
 func (w *Window) Blur()           { w.H.Blurred() }
 func (w *Window) IsFocused() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.focused }
 
@@ -804,8 +825,13 @@ func (w *Window) UserClose() bool {
 type app struct{ b *Backend }
 
 func (app) SetActivationPolicy(string) {}
-func (a app) Activate()                { a.b.SetActive(true) }
-func (a app) AllowForeground()         { a.b.ForegroundAllowed++ }
+func (a app) Activate() {
+	a.b.mu.Lock()
+	a.b.ActivateCalls++
+	a.b.mu.Unlock()
+	a.b.SetActive(true)
+}
+func (a app) AllowForeground() { a.b.ForegroundAllowed++ }
 func (a app) WithActivationToken(token string, fn func()) {
 	prev := a.b.ActivationToken
 	a.b.ActivationToken = token

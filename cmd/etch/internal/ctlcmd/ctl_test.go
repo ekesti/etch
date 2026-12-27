@@ -450,3 +450,16 @@ func TestCtlStreamCleanEOFVsCorruptErrorAndDiagL1(t *testing.T) {
 		t.Fatalf("expected ok:false when all diag sections fail: err=%v out=%s", err, stdout.String())
 	}
 }
+
+func TestFormatWindowsVirtualFocused(t *testing.T) {
+	t.Parallel()
+	st := term.Styler{Enabled: false}
+	raw := []byte(`[
+		{"id":1,"title":"Workspace","x":10,"y":20,"width":1200,"height":800,"focused":true,"virtual_focused":true,"selected":true},
+		{"id":2,"title":"Welcome","x":40,"y":50,"width":740,"height":480,"hidden":true}
+	]`)
+	out := formatWindowsHuman(raw, st)
+	if !strings.Contains(out, "focused (virtual)") || !strings.Contains(out, "selected") || !strings.Contains(out, "hidden") {
+		t.Fatalf("unexpected formatWindowsHuman output:\n%s", out)
+	}
+}

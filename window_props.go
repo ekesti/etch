@@ -22,13 +22,37 @@ func (w *Window) IsPanel() bool { return w.panel }
 func (w *Window) IsVisible() bool { return get(w, driver.Window.IsVisible) }
 
 // Focus focuses the window.
-func (w *Window) Focus() { w.do(driver.Window.Focus) }
+func (w *Window) Focus() {
+	w.do(func(n driver.Window) {
+		if appBackgroundMode() && !backend().App().IsActive() {
+			if !n.IsVisible() {
+				w.showQuiet()
+			}
+			setVirtualFocus(w)
+			return
+		}
+		n.Focus()
+	})
+}
 
 // Blur removes focus from the window.
-func (w *Window) Blur() { w.do(driver.Window.Blur) }
+func (w *Window) Blur() {
+	w.do(func(n driver.Window) {
+		if isVirtuallyFocused(w) {
+			clearVirtualFocus()
+			return
+		}
+		n.Blur()
+	})
+}
 
 // IsFocused reports whether the window has keyboard focus.
-func (w *Window) IsFocused() bool { return get(w, driver.Window.IsFocused) }
+func (w *Window) IsFocused() bool {
+	if vf := ctlVirtualFocus.Load(); vf != nil {
+		return vf == w && !w.destroyed.Load()
+	}
+	return get(w, driver.Window.IsFocused)
+}
 
 // CornerRadius returns the radius, in DIPs, that the window's corners are
 // rounded to on screen, for content inset from its edges to round its own

@@ -36,6 +36,7 @@ type Application struct {
 	ended         bool        // the event loop stopped: finish runs (main thread)
 	relaunch      bool        // Relaunch: start again once quit (main thread)
 	initialized   atomic.Bool // Run initialized the backend (written main thread, read any goroutine)
+	background    atomic.Bool // ETCH_BACKGROUND=1: start without stealing OS foreground focus
 
 	// relaunchArgs are Relaunch's arguments, nil for the ones the app
 	// started with (main thread).
@@ -81,9 +82,12 @@ func (a *Application) Run() error {
 
 	b := backend()
 	initialPolicy := activationPolicyString()
+	bg := envBackgroundMode()
+	a.background.Store(bg)
 	if err := b.Init(appHandler{}, driver.AppOptions{
 		Name:             a.Name(),
 		ActivationPolicy: initialPolicy,
+		Background:       bg,
 	}); err != nil {
 		a.mu.Lock()
 		a.running = false

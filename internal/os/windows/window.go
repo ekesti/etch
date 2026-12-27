@@ -1331,7 +1331,15 @@ func (w *window) SetAlwaysOnTop(v bool) {
 
 func (w *window) IsAlwaysOnTop() bool { return windowLong(w.hwnd, gwlExStyle)&wsExTopmost != 0 }
 
+func (w *window) suppressActivation() bool {
+	return theBackend != nil && theBackend.background && !(appController{theBackend}).IsActive()
+}
+
 func (w *window) Show() {
+	if w.suppressActivation() {
+		w.ShowInactive()
+		return
+	}
 	if w.surface != nil && w.surface.cloaked && w.surface.drawn && !w.IsVisible() {
 		if w.surface.viaComposition() {
 			defer w.surface.reveal()
@@ -1367,6 +1375,12 @@ func (w *window) ShowInactive() {
 	if w.showMaximized {
 		// Maximizing activates the window; there is no inactive variant.
 		w.showMaximized = false
+		if w.suppressActivation() {
+			w.behindForeground()
+			procShowWindow.Call(w.hwnd, swShowNoActivate)
+			w.behindForeground()
+			return
+		}
 		procShowWindow.Call(w.hwnd, swShowMaximized)
 		return
 	}
@@ -1408,6 +1422,17 @@ func (w *window) Focus() {
 		w.Show() // never activated
 		return
 	}
+	if w.suppressActivation() {
+		if w.IsMinimized() {
+			procShowWindow.Call(w.hwnd, swShowNoActivate)
+		}
+		w.behindForeground()
+		return
+	}
+	w.focusForeground()
+}
+
+func (w *window) focusForeground() {
 	if w.IsMinimized() {
 		procShowWindow.Call(w.hwnd, swRestore)
 	}

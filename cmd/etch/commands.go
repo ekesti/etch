@@ -40,7 +40,7 @@ func newDevCmd() *cobra.Command {
 			var fwd []string
 			fwd = append(fwd, forwardChangedFlags(cmd,
 				"watch", "watch-tokens", "addr", "probe", "overlay", "interval",
-				"tags", "args", "no-reload-state", "live", "live-diff", "no-tier0", "devtools", "replay", "verbose",
+				"tags", "args", "no-reload-state", "live", "live-diff", "no-tier0", "devtools", "replay", "verbose", "background",
 			)...)
 			if f := cmd.Root().PersistentFlags().Lookup("no-color"); f != nil && f.Changed && f.Value.String() == "true" {
 				fwd = append(fwd, "--no-color")
@@ -71,6 +71,7 @@ func newDevCmd() *cobra.Command {
 	f.Bool("live-diff", false, "flash changed UI regions across --live reloads")
 	f.Bool("no-tier0", false, "rebuild instead of patching literals in --live mode")
 	f.Bool("devtools", false, "attach visual DevTools workbench window in non-live dev mode")
+	f.Bool("background", false, "start without stealing OS foreground focus (sets ETCH_BACKGROUND=1)")
 	f.String("replay", "", "path to recorded trace JSON to replay on launch and reloads")
 	return cmd
 }

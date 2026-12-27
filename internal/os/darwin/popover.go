@@ -125,7 +125,7 @@ func (w *window) showPopover() {
 	// A status item's contrast appearance can differ from the app's theme.
 	// Give the whole popover (including its arrow) the content's appearance.
 	send(w.popover, "setAppearance:", uintptr(send(w.b.app, "effectiveAppearance")))
-	if w.flyout.Tray != nil {
+	if w.flyout.Tray != nil && !w.b.suppressActivation() {
 		// The popover of a menu bar app takes the keyboard of an app the
 		// user did not activate, as AppKit's own status items' do.
 		send(w.b.app, "activateIgnoringOtherApps:", 1)

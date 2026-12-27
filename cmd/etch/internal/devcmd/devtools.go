@@ -100,9 +100,10 @@ func runNonLiveWithDevTools(ctx context.Context, stop context.CancelFunc, cfg su
 	defer runCancel()
 
 	dt, err := host.NewStandaloneDevTools(host.StandaloneDevToolsConfig{
-		Backend: bootstrap.NewBackend(),
-		Addr:    cfg.CtlAddr,
-		Title:   "Etch DevTools · " + cfg.Pkg,
+		Backend:    bootstrap.NewBackend(),
+		Addr:       cfg.CtlAddr,
+		Title:      "Etch DevTools · " + cfg.Pkg,
+		Background: cfg.Background,
 	})
 	if err != nil {
 		return err
@@ -174,6 +175,9 @@ func (s *devSupervisor) openDevToolsInspector() {
 	}
 	cmd := exec.Command(exe, "devtools", "--addr", addr, "--title", "Etch DevTools · "+s.cfg.Pkg)
 	cmd.Dir = s.cfg.WorkDir
+	if s.cfg.Background {
+		cmd.Env = setEnvVar(os.Environ(), "ETCH_BACKGROUND", "1")
+	}
 	if err := cmd.Start(); err != nil {
 		s.devToolsMu.Unlock()
 		s.ui.logWarn("devtools: " + err.Error())

@@ -119,6 +119,7 @@ func (h *windowHandler) Closed() {
 	if w.flyout != nil {
 		windows.flyouts--
 	}
+	ctlVirtualFocus.CompareAndSwap(w, nil)
 	if windows.focused == w {
 		windows.focused = nil
 		scheduleActive()
@@ -164,6 +165,12 @@ func (h *windowHandler) Focused() {
 	if h.w.native == nil {
 		return
 	}
+	// Real OS focus (e.g., user physically clicked a window) reconciles cleanly
+	// by releasing simulated virtual focus back to native OS focus tracking.
+	prevVirtual := ctlVirtualFocus.Swap(nil)
+	if prevVirtual != nil && prevVirtual != h.w && prevVirtual.native != nil && !prevVirtual.destroyed.Load() {
+		blurWindowContentAndCallbacks(prevVirtual)
+	}
 	windows.Lock()
 	windows.focused = h.w
 	windows.Unlock()
@@ -178,11 +185,18 @@ func (h *windowHandler) Focused() {
 		}
 	}
 	scheduleActive()
-	fire(&h.w.onFocus)
+	if prevVirtual != h.w {
+		fire(&h.w.onFocus)
+	}
 }
 
 func (h *windowHandler) Blurred() {
 	if h.w.native == nil {
+		return
+	}
+	if ctlVirtualFocus.Load() != nil {
+		// While simulated ctl focus is active, ignore real OS blur events so the
+		// virtually focused window stays active while the user works in other apps.
 		return
 	}
 	windows.Lock()

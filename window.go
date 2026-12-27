@@ -870,7 +870,33 @@ func (w *Window) show() {
 	if w.fitShow(visible); w.native == nil {
 		return // the frame it laid out closed it
 	}
-	w.native.Show()
+	if appBackgroundMode() && !backend().App().IsActive() {
+		w.native.ShowInactive()
+	} else {
+		w.native.Show()
+	}
+	w.shown = true
+	w.visible.Store(true)
+	if !visible {
+		fire(&w.onShow)
+	}
+	w.maybeEngageBackgroundVirtualFocus()
+}
+
+// showQuiet shows the window without OS activation or marking it explicitly
+// unfocused, for simulated ctl focus when the target window was hidden.
+// Main thread only.
+func (w *Window) showQuiet() {
+	w.visTouched = true
+	w.showLater = false
+	if w.native == nil {
+		return
+	}
+	visible := w.native.IsVisible()
+	if w.fitShow(visible); w.native == nil {
+		return // the frame it laid out closed it
+	}
+	w.native.ShowInactive()
 	w.shown = true
 	w.visible.Store(true)
 	if !visible {
@@ -921,8 +947,9 @@ func (w *Window) Hide() {
 		if w.native == nil || !w.native.IsVisible() {
 			return
 		}
-		w.native.Hide()
 		w.visible.Store(false)
+		w.native.Hide()
+		releaseVirtualFocusForHiddenWindow(w)
 		fire(&w.onHide)
 	})
 }

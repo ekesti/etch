@@ -678,18 +678,19 @@ func formatScopesHuman(data jsontext.Value, st term.Styler, limit int) string {
 }
 
 type ctlWindowPayload struct {
-	ID         int    `json:"id"`
-	Title      string `json:"title"`
-	StateKey   string `json:"state_key,omitempty"`
-	X          int    `json:"x"`
-	Y          int    `json:"y"`
-	Width      int    `json:"width"`
-	Height     int    `json:"height"`
-	Maximized  bool   `json:"maximized,omitempty"`
-	FullScreen bool   `json:"fullscreen,omitempty"`
-	Focused    bool   `json:"focused,omitempty"`
-	Hidden     bool   `json:"hidden,omitempty"`
-	Selected   bool   `json:"selected,omitempty"`
+	ID             int    `json:"id"`
+	Title          string `json:"title"`
+	StateKey       string `json:"state_key,omitempty"`
+	X              int    `json:"x"`
+	Y              int    `json:"y"`
+	Width          int    `json:"width"`
+	Height         int    `json:"height"`
+	Maximized      bool   `json:"maximized,omitempty"`
+	FullScreen     bool   `json:"fullscreen,omitempty"`
+	Focused        bool   `json:"focused,omitempty"`
+	VirtualFocused bool   `json:"virtual_focused,omitempty"`
+	Hidden         bool   `json:"hidden,omitempty"`
+	Selected       bool   `json:"selected,omitempty"`
 }
 
 func formatWindowsHuman(data jsontext.Value, st term.Styler) string {
@@ -709,7 +710,11 @@ func formatWindowsHuman(data jsontext.Value, st term.Styler) string {
 			flags = append(flags, st.Accent("selected"))
 		}
 		if w.Focused {
-			flags = append(flags, st.Accent("focused"))
+			if w.VirtualFocused {
+				flags = append(flags, st.Accent("focused (virtual)"))
+			} else {
+				flags = append(flags, st.Accent("focused"))
+			}
 		}
 		if w.Hidden {
 			flags = append(flags, st.Dim("hidden"))

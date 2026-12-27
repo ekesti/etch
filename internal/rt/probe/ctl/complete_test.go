@@ -74,6 +74,28 @@ func TestServerAndClientComplete(t *testing.T) {
 		t.Fatalf("windows completion = %+v, want ID 42", winRes.Items)
 	}
 
+	// Live window focus completions include window IDs + off/auto, and --os after <id>.
+	focRes, err := cl.Complete([]string{"windows", "focus"}, "")
+	if err != nil {
+		t.Fatalf("Complete(windows focus): %v", err)
+	}
+	vals = nil
+	for _, it := range focRes.Items {
+		vals = append(vals, it.Value)
+	}
+	for _, want := range []string{"42", "off", "auto"} {
+		if !slices.Contains(vals, want) {
+			t.Fatalf("windows focus completion missing %q in %v", want, vals)
+		}
+	}
+	focFlagRes, err := cl.Complete([]string{"windows", "focus", "42"}, "-")
+	if err != nil {
+		t.Fatalf("Complete(windows focus 42): %v", err)
+	}
+	if len(focFlagRes.Items) != 1 || focFlagRes.Items[0].Value != "--os" {
+		t.Fatalf("windows focus flag completion = %+v, want --os", focFlagRes.Items)
+	}
+
 	// Live token name completion for token set <name>.
 	tokRes, err := cl.Complete([]string{"token", "set"}, "a")
 	if err != nil {

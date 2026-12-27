@@ -745,6 +745,9 @@ func (s *devSupervisor) buildChildEnv(base []string, statePath string) []string 
 	env = setEnvVar(env, "ETCH_PROBE_ADDR", s.cfg.CtlAddr)
 	env = setEnvVar(env, "ETCH_PROBE", s.cfg.ProbeMask)
 	env = setEnvVar(env, "ETCH_PROBE_OVERLAY", s.cfg.Overlay)
+	if s.cfg.Background {
+		env = setEnvVar(env, "ETCH_BACKGROUND", "1")
+	}
 	if s.cfg.LiveHostAddr != "" {
 		env = setEnvVar(env, "ETCH_DEV_HOST", s.cfg.LiveHostAddr)
 	}

@@ -100,6 +100,14 @@ var theBackend *Backend
 
 func (b *Backend) Name() string { return "darwin" }
 
+// suppressActivation reports whether AppOptions.Background is active while
+// another application holds macOS foreground focus, so window show/focus calls
+// must not steal focus or activate the process. When the user physically clicks
+// or activates this app, isActive becomes true and normal native focus applies.
+func (b *Backend) suppressActivation() bool {
+	return b != nil && b.background && b.app != 0 && !sendBool(b.app, "isActive")
+}
+
 func (b *Backend) IsMainThread() bool {
 	return pthreadMainNP() != 0
 }
@@ -650,7 +658,7 @@ func (a appController) SetActivationPolicy(p string) {
 		// to the new tile. Given again, it reaches the tile.
 		send(a.b.app, "setApplicationIconImage:", uintptr(a.b.dockIcon))
 	}
-	if p == "regular" {
+	if p == "regular" && !a.b.suppressActivation() {
 		send(a.b.app, "activateIgnoringOtherApps:", 1)
 	}
 }
@@ -739,7 +747,9 @@ func (a appController) ShowAboutPanel(o driver.AboutPanelOptions) {
 			credits := autorelease(send(send(class("NSAttributedString"), "alloc"), "initWithString:", uintptr(nsString(o.Credits))))
 			send(dict, "setObject:forKey:", uintptr(credits), uintptr(nsString("Credits")))
 		}
-		send(a.b.app, "activateIgnoringOtherApps:", 1)
+		if !a.b.suppressActivation() {
+			send(a.b.app, "activateIgnoringOtherApps:", 1)
+		}
 		send(a.b.app, "orderFrontStandardAboutPanelWithOptions:", uintptr(dict))
 	})
 }

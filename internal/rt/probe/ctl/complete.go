@@ -61,11 +61,27 @@ func (s *Server) handleComplete(args []string, rawArgs string) CompletionResult 
 			}
 		}
 	case "windows":
+		if len(rest) == 2 && strings.EqualFold(rest[0], "focus") &&
+			!strings.EqualFold(rest[1], "off") && !strings.EqualFold(rest[1], "auto") {
+			items := []CompletionItem{
+				{Value: "--os", Description: "Also activate and raise the OS window"},
+			}
+			return CompletionResult{
+				Items:     filterCompletionItems(items, req.Prefix),
+				Directive: "no_file_comp",
+			}
+		}
 		if (len(rest) == 3 && strings.EqualFold(rest[0], "resize")) ||
 			(len(rest) == 1 && (strings.EqualFold(rest[0], "select") || strings.EqualFold(rest[0], "focus"))) {
 			items := s.completeLiveWindows()
 			if len(rest) == 1 && strings.EqualFold(rest[0], "select") {
 				items = append(items, CompletionItem{Value: "auto", Description: "Auto-track focused visible window"})
+			}
+			if len(rest) == 1 && strings.EqualFold(rest[0], "focus") {
+				items = append(items,
+					CompletionItem{Value: "off", Description: "Release simulated focus back to OS focus"},
+					CompletionItem{Value: "auto", Description: "Release simulated focus back to OS focus"},
+				)
 			}
 			if len(items) > 0 {
 				return CompletionResult{

@@ -256,8 +256,15 @@ func (s *surface) RequestFrame(urgency driver.FrameUrgency) {
 		return
 	}
 	if s.link != 0 && s.w.win != 0 && sendBool(s.w.win, "isVisible") {
-		s.requestFrameDisplayLink(urgency, s.visible())
-		return
+		if !s.visible() && s.w.b != nil && s.w.b.background && !sendBool(s.w.win, "isMiniaturized") {
+			// In background dev/QA mode, the window intentionally stays behind
+			// the user's active apps and may be fully occluded by them. Pump
+			// frames via the run-loop drawSoon/timer path instead of relying on
+			// an occluded CADisplayLink so ctl input and screenshots stay live.
+		} else {
+			s.requestFrameDisplayLink(urgency, s.visible())
+			return
+		}
 	}
 	if urgency == driver.FrameImmediate {
 		s.drawSoon()
@@ -668,7 +675,7 @@ func (s *surface) handleUpdateLayer() {
 }
 
 func (s *surface) handleDisplayLinkTick(link id) {
-	if s.drawn && s.w != nil && s.w.win != 0 && !s.visible() {
+	if s.drawn && s.w != nil && s.w.win != 0 && !s.frameVisible() {
 		// Window became occluded while CADisplayLink was running: pause without
 		// rendering invisible frames, preserving s.due/s.deferred for SurfaceShown.
 		s.pauseLink(link)
@@ -788,6 +795,17 @@ func (s *surface) handleResize() {
 // minimized, on another space or covered by other windows, which still
 // get display link ticks.
 func (s *surface) Occluded() bool { return !s.visible() }
+
+// frameVisible reports whether the surface should continue pumping frames.
+// Normal apps strictly follow macOS occlusionState; background mode keeps
+// shown non-minimized windows rendering even while covered by other apps.
+func (s *surface) frameVisible() bool {
+	if s.visible() {
+		return true
+	}
+	return s.w != nil && s.w.b != nil && s.w.b.background &&
+		s.w.win != 0 && sendBool(s.w.win, "isVisible") && !sendBool(s.w.win, "isMiniaturized")
+}
 
 // visible reports whether some of the window shows on screen.
 func (s *surface) visible() bool {

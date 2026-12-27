@@ -56,6 +56,7 @@ type supervisorConfig struct {
 	Interactive   bool
 	NoColor       bool
 	Verbose       bool
+	Background    bool
 
 	Stdout io.Writer
 	Stderr io.Writer
@@ -234,6 +235,7 @@ func parseDevConfig(args []string, wd string) (supervisorConfig, error) {
 	noReloadState := fs.Bool("no-reload-state", false, "disable automatic state handover across restarts")
 	noColor := fs.Bool("no-color", false, "disable ANSI colors in terminal UI")
 	verbose := fs.Bool("verbose", false, "show build details and new PIDs")
+	background := fs.Bool("background", false, "start without stealing OS foreground focus (sets ETCH_BACKGROUND=1)")
 	liveMode := fs.Bool("live", false, "use Always-Live Scene Host window (Process A + B)")
 	liveDiff := fs.Bool("live-diff", false, "flash changed UI regions across --live reloads")
 	noTier0 := fs.Bool("no-tier0", false, "disable Tier 0 instant literal hot-patching under --live")
@@ -293,6 +295,7 @@ func parseDevConfig(args []string, wd string) (supervisorConfig, error) {
 		Interactive:     term.IsTerminal(os.Stdin),
 		NoColor:         *noColor,
 		Verbose:         *verbose,
+		Background:      *background,
 		LiveMode:        *liveMode,
 		LiveDiff:        *liveDiff,
 		NoTier0:         *noTier0,

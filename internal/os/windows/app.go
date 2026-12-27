@@ -666,7 +666,7 @@ func (a appController) Activate() {
 		if f := w.opts.Flyout; f != nil && !f.Focusable {
 			continue
 		}
-		w.Focus()
+		w.focusForeground()
 		return
 	}
 }

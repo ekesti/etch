@@ -154,7 +154,7 @@ func (w *window) createLayerSurface() error {
 	if w.opts != nil && !w.opts.Center && (w.opts.X != 0 || w.opts.Y != 0) {
 		w.layerX, w.layerY, w.hasLayerPos = w.opts.X, w.opts.Y, true
 	}
-	w.replayLayerState(w.wantsLayerKeyboard(true))
+	w.replayLayerState(w.wantsLayerKeyboard(!w.b.suppressActivation()))
 
 	ls.SetListener(wlr.LayerSurfaceV1Listener{
 		Configure: w.handleLayerConfigure,
@@ -506,12 +506,15 @@ func (w *window) closeChildPopups() {
 
 // --- Visibility & unmap/remap handshake ---
 
-func (w *window) Show()         { w.show(true) }
+func (w *window) Show()         { w.show(!w.b.suppressActivation()) }
 func (w *window) ShowInactive() { w.show(false) }
 
 func (w *window) show(activate bool) {
 	if w.closed {
 		return
+	}
+	if w.b.suppressActivation() {
+		activate = false
 	}
 	wasVisible := w.visible
 	w.visible = true
@@ -706,7 +709,7 @@ func (w *window) armUnmapSync() {
 // --- Window state commands & interactive move/resize ---
 
 func (w *window) Focus() {
-	if w.closed || w.surface.IsZero() {
+	if w.closed || w.surface.IsZero() || w.b.suppressActivation() {
 		return
 	}
 	w.b.activateWithPendingToken(w)
@@ -751,7 +754,9 @@ func (w *window) Restore() {
 	}
 	if w.minimized {
 		w.minimized = false
-		w.b.activateWithPendingToken(w)
+		if !w.b.suppressActivation() {
+			w.b.activateWithPendingToken(w)
+		}
 		if w.h != nil && !w.closed {
 			w.h.Restored()
 		}

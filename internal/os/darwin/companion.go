@@ -20,6 +20,8 @@ func (w *window) showAttachedPanelInactive() {
 		w.b.orderingChildren = true
 		w.orderAbove(w.parent.frontmost(w))
 		w.b.orderingChildren = false
+	} else if w.b.suppressActivation() {
+		w.orderBackground()
 	} else {
 		// Keep a parent-scoped companion out of other apps' window stacks
 		// when the parent is not currently on screen.
@@ -34,6 +36,10 @@ func (w *window) showAttachedPanelInactive() {
 // or disturbing the parent's main-window status.
 func (w *window) focusAttachedPanel() {
 	if w.closed || w.win == 0 {
+		return
+	}
+	if w.b.suppressActivation() {
+		w.showAttachedPanelInactive()
 		return
 	}
 	w.hiddenWithParent, w.hidMiniaturized = false, false

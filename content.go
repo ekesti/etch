@@ -89,7 +89,7 @@ func (w *Window) attachContent(ct Content) {
 	}
 	_, _, scale := s.Size()
 	refreshPeriod := surfaceRefreshPeriod(s)
-	focused := w.native != nil && w.native.IsFocused()
+	focused := w.isFocusedEffective()
 	conn := &content.Conn{
 		Surface: s,
 		Host:    s,
@@ -411,6 +411,16 @@ func (h *windowHandler) SurfaceEvent(ev driver.SurfaceEvent) driver.EventOutcome
 }
 
 func (h *windowHandler) dispatchSurfaceEvent(ev driver.SurfaceEvent) driver.EventOutcome {
+	if isVirtuallyFocused(h.w) {
+		switch ev.Kind {
+		case driver.SurfaceBlur:
+			return driver.OutcomeIgnored
+		case driver.SurfaceHidden:
+			if h.w.visible.Load() && (h.w.native == nil || !h.w.native.IsMinimized()) {
+				return driver.OutcomeIgnored
+			}
+		}
+	}
 	resolveDataDrag(ev.Drag)
 	switch ev.Kind {
 	case driver.AccessibilityOn:

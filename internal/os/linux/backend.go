@@ -65,6 +65,7 @@ type Backend struct {
 	h                    driver.AppHandler
 	appName              string
 	appID                string
+	background           bool
 	windows              map[uint32]*window
 	chromeSurfaces       map[uint32]chromeSurface
 	pointerFocus         *window
@@ -186,6 +187,7 @@ func (b *Backend) Init(h driver.AppHandler, opts driver.AppOptions) error {
 	runtime.LockOSThread()
 
 	b.h = h
+	b.background = opts.Background
 	b.appName = opts.Name
 	if b.appName == "" {
 		b.appName = "Etch"
@@ -898,6 +900,10 @@ func (b *Backend) hasFocusedWindow() bool {
 	return false
 }
 
+func (b *Backend) suppressActivation() bool {
+	return b != nil && b.background && !b.hasFocusedWindow()
+}
+
 func (b *Backend) activateWithPendingToken(w *window) {
 	if b.pendingToken == "" || b.wl.Activation.IsZero() || w == nil || w.surface.IsZero() {
 		return
@@ -934,7 +940,7 @@ func (appController) SetActivationPolicy(string) {}
 func (a appController) Activate() {
 	for _, w := range a.b.windows {
 		if w.visible && !w.closed {
-			w.Focus()
+			a.b.activateWithPendingToken(w)
 			return
 		}
 	}

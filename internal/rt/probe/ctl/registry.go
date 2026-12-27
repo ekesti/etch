@@ -40,6 +40,7 @@ var (
 	regScopeMeta       regList[ScopeMetaLookup]
 	regWarnings        regList[WarningsLookup]
 	regMenuShortcuts   regList[MenuShortcutHook]
+	regInputFocus      regList[InputFocusHook]
 	regHookList        regList[Hooks]
 	regTargetResolvers regList[TargetResolver]
 
@@ -196,6 +197,7 @@ type (
 	ScopeMetaLookup  func(scopeID uint32) (ScopeMeta, bool)
 	WarningsLookup   func() (DevWarningsResult, bool)
 	MenuShortcutHook func(k input.Key, mods input.Modifiers, roles bool) bool
+	InputFocusHook   func(windowID int)
 )
 
 var builtinCommandNames = []string{
@@ -264,10 +266,10 @@ var canonicalCommandCatalog = []CommandSpec{
 		Name:    "windows",
 		Group:   "session",
 		Summary: "List open Etch windows & geometry (or windows select|focus|resize)",
-		Usage:   "[select <id|auto>|focus <id>|resize <width> <height> [id]]",
+		Usage:   "[select <id|auto>|focus <id [--os]|off|auto>|resize <width> <height> [id]]",
 		Subcommands: []SubSpec{
 			{Name: "select", Summary: "Target a window for ctl inspection (or auto)", Args: []string{"<id|auto>"}},
-			{Name: "focus", Summary: "Show, focus, and target a window for ctl inspection", Args: []string{"<id>"}},
+			{Name: "focus", Summary: "Virtually focus and target a window without OS focus steal (--os to activate OS, off to release)", Args: []string{"<id>", "off", "auto"}},
 			{Name: "resize", Summary: "Resize window dimensions", Args: []string{"1280", "800"}},
 		},
 	},
@@ -894,6 +896,28 @@ func TryRegisteredMenuShortcut(k input.Key, mods input.Modifiers, roles bool) bo
 		}
 	}
 	return false
+}
+
+// RegisterInputFocusHook registers a hook called before `ctl input` dispatches
+// synthetic events so the target window receives simulated focus without
+// stealing OS foreground activation.
+func RegisterInputFocusHook(fn InputFocusHook) func() {
+	if fn == nil {
+		return func() {}
+	}
+	return regInputFocus.add(fn)
+}
+
+// EnsureInputFocus invokes registered input-focus hooks for windowID (if > 0).
+func EnsureInputFocus(windowID int) {
+	if windowID <= 0 {
+		return
+	}
+	for _, fn := range regInputFocus.snapshotRev() {
+		if fn != nil {
+			fn(windowID)
+		}
+	}
 }
 
 // RegisterHooks registers dynamic RuntimeInfo / SnapshotMemory / L1 / Xray / Pixel / Jank hooks

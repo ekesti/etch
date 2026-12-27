@@ -30,6 +30,7 @@ type StandaloneDevToolsConfig struct {
 	Backend         driver.Backend
 	Addr            string
 	Title           string
+	Background      bool
 	Width           int
 	Height          int
 	RefreshInterval time.Duration
@@ -297,7 +298,7 @@ func (d *StandaloneDevTools) Run(ctx context.Context) error {
 		ctx = context.Background()
 	}
 
-	if err := d.cfg.Backend.Init(d, driver.AppOptions{Name: d.cfg.Title}); err != nil {
+	if err := d.cfg.Backend.Init(d, driver.AppOptions{Name: d.cfg.Title, Background: d.cfg.Background || envBackgroundEnabled()}); err != nil {
 		d.readyOnce.Do(func() { close(d.readyCh) })
 		d.stopWorker()
 		_ = d.client.Close()

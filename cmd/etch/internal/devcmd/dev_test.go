@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -433,6 +434,7 @@ func TestParseDevConfigFlagOrdering(t *testing.T) {
 		wantLive   bool
 		wantDiff   bool
 		wantNoT0   bool
+		wantBg     bool
 		wantReplay string
 		wantArgs   []string
 	}{
@@ -460,6 +462,18 @@ func TestParseDevConfigFlagOrdering(t *testing.T) {
 			wantLive: true,
 			wantArgs: []string{"-window", "-scenario", "idle"},
 		},
+		{
+			name:    "background_double_dash",
+			args:    []string{"--background", "./examples/showcase"},
+			wantPkg: "./examples/showcase",
+			wantBg:  true,
+		},
+		{
+			name:    "background_single_dash",
+			args:    []string{"-background", "./examples/showcase"},
+			wantPkg: "./examples/showcase",
+			wantBg:  true,
+		},
 	}
 
 	for _, tc := range cases {
@@ -468,11 +482,22 @@ func TestParseDevConfigFlagOrdering(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parseDevConfig(%v): %v", tc.args, err)
 			}
-			if cfg.Pkg != tc.wantPkg || cfg.LiveMode != tc.wantLive || cfg.LiveDiff != tc.wantDiff || cfg.NoTier0 != tc.wantNoT0 || cfg.ReplayTrace != tc.wantReplay || strings.Join(cfg.AppArgs, ",") != strings.Join(tc.wantArgs, ",") {
-				t.Fatalf("got pkg=%q live=%v diff=%v noTier0=%v replay=%q args=%v, want pkg=%q live=%v diff=%v noTier0=%v replay=%q args=%v",
-					cfg.Pkg, cfg.LiveMode, cfg.LiveDiff, cfg.NoTier0, cfg.ReplayTrace, cfg.AppArgs, tc.wantPkg, tc.wantLive, tc.wantDiff, tc.wantNoT0, tc.wantReplay, tc.wantArgs)
+			if cfg.Pkg != tc.wantPkg || cfg.LiveMode != tc.wantLive || cfg.LiveDiff != tc.wantDiff || cfg.NoTier0 != tc.wantNoT0 || cfg.Background != tc.wantBg || cfg.ReplayTrace != tc.wantReplay || strings.Join(cfg.AppArgs, ",") != strings.Join(tc.wantArgs, ",") {
+				t.Fatalf("got pkg=%q live=%v diff=%v noTier0=%v bg=%v replay=%q args=%v, want pkg=%q live=%v diff=%v noTier0=%v bg=%v replay=%q args=%v",
+					cfg.Pkg, cfg.LiveMode, cfg.LiveDiff, cfg.NoTier0, cfg.Background, cfg.ReplayTrace, cfg.AppArgs, tc.wantPkg, tc.wantLive, tc.wantDiff, tc.wantNoT0, tc.wantBg, tc.wantReplay, tc.wantArgs)
 			}
 		})
+	}
+
+	supBG := &devSupervisor{cfg: supervisorConfig{CtlAddr: "127.0.0.1:0", ProbeMask: "default", Overlay: "off", Background: true}}
+	envBG := supBG.buildChildEnv([]string{"PATH=/usr/bin"}, "")
+	if !slices.Contains(envBG, "ETCH_BACKGROUND=1") {
+		t.Fatalf("expected ETCH_BACKGROUND=1 in child env when Background=true, got %v", envBG)
+	}
+	supFG := &devSupervisor{cfg: supervisorConfig{CtlAddr: "127.0.0.1:0", ProbeMask: "default", Overlay: "off", Background: false}}
+	envFG := supFG.buildChildEnv([]string{"PATH=/usr/bin"}, "")
+	if slices.Contains(envFG, "ETCH_BACKGROUND=1") {
+		t.Fatalf("unexpected ETCH_BACKGROUND=1 in child env when Background=false, got %v", envFG)
 	}
 }
 

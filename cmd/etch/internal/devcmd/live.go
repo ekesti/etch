@@ -57,6 +57,7 @@ func runLiveDevCmd(ctx context.Context, stop context.CancelFunc, cfg supervisorC
 		UpstreamCtlAddr: childCtlAddr,
 		SHMDir:          shmDir,
 		AppName:         appName,
+		Background:      cfg.Background,
 		ShowDiff:        cfg.LiveDiff,
 		AlwaysShowPill:  true,
 		OnQuit: func() {

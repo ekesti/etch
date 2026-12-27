@@ -519,3 +519,43 @@ func TestDevNodeInfoHitTargetPassThroughAndScopeID(t *testing.T) {
 		t.Fatalf("expected probe.RecentAttributions to contain ScopeID=%d with Seq>0, got %+v", scopedChild.ScopeID, attrs)
 	}
 }
+
+func TestCtlInputEnsuresVirtualFocusHookAndSkipsLog(t *testing.T) {
+	sr, err := rt.NewOffscreenRenderer("software", 200, 120, 1)
+	if err != nil {
+		t.Fatalf("NewOffscreenRenderer: %v", err)
+	}
+	defer sr.Destroy()
+
+	v := newHeadlessView(sr, 200, 120, 1, func(c *Ctx) {
+		Box(c).W(Px(200)).H(Px(120)).TestID("target").OnClick(func(*InputEvent) {})
+	}, RootOpts{})
+	defer v.Detach()
+	v.rebuildFrame()
+	if _, err := v.stepFrame(16*time.Millisecond, 16*time.Millisecond); err != nil {
+		t.Fatalf("stepFrame: %v", err)
+	}
+
+	var calls []int
+	unreg := ctl.RegisterInputFocusHook(func(windowID int) {
+		calls = append(calls, windowID)
+	})
+	defer unreg()
+
+	// Headless surface has WindowID()==0 so EnsureInputFocus ignores <=0; verify
+	// hook directly via EnsureInputFocus(7) and verify input log skips it.
+	ctl.EnsureInputFocus(0)
+	if len(calls) != 0 {
+		t.Fatalf("EnsureInputFocus(0) unexpectedly called hook: %v", calls)
+	}
+	if _, err := v.handleCtlInput([]string{"log"}, "log"); err != nil {
+		t.Fatalf("handleCtlInput(log): %v", err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("input log unexpectedly called input focus hook: %v", calls)
+	}
+	ctl.EnsureInputFocus(7)
+	if len(calls) != 1 || calls[0] != 7 {
+		t.Fatalf("EnsureInputFocus(7) calls = %v, want [7]", calls)
+	}
+}

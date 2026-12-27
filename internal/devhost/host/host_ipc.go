@@ -591,7 +591,7 @@ func (h *Host) handleWindowOp(cc *clientConn, op proto.WindowOp) {
 		case proto.WinOpShow:
 			wasVisible := w.IsVisible()
 			if !wasVisible {
-				if reused {
+				if reused || (h.backgroundMode() && (h.cfg.Backend == nil || !h.cfg.Backend.App().IsActive())) {
 					w.ShowInactive()
 				} else {
 					w.Show()
@@ -613,7 +613,7 @@ func (h *Host) handleWindowOp(cc *clientConn, op proto.WindowOp) {
 			}
 			return
 		case proto.WinOpFocus:
-			if !reused {
+			if !reused && !(h.backgroundMode() && (h.cfg.Backend == nil || !h.cfg.Backend.App().IsActive())) {
 				w.Focus()
 			}
 			return

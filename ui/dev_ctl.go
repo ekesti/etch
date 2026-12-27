@@ -366,8 +366,17 @@ func (v *Root) handleCtlInput(args []string, rawArgs string) (any, error) {
 	if v == nil || v.detached.Load() {
 		return nil, errors.New("input: view detached")
 	}
+	focusEnsured := false
+	ensureFocus := func() {
+		if focusEnsured {
+			return
+		}
+		focusEnsured = true
+		ctl.EnsureInputFocus(v.ctlTargetID())
+	}
 	return ctl.ExecuteInputCommand(args, rawArgs, ctl.InputExecDeps{
 		Dispatch: func(ev input.SurfaceEvent) (input.EventOutcome, error) {
+			ensureFocus()
 			started := time.Now()
 			outAny, err := v.runOnViewThread(func() (any, error) {
 				o := v.dispatchEvent(ev)
@@ -437,7 +446,10 @@ func (v *Root) handleCtlInput(args []string, rawArgs string) (any, error) {
 			sz := res.([2]float64)
 			return sz[0], sz[1]
 		},
-		TryMenuShortcut: ctl.TryRegisteredMenuShortcut,
+		TryMenuShortcut: func(k input.Key, mods input.Modifiers, roles bool) bool {
+			ensureFocus()
+			return ctl.TryRegisteredMenuShortcut(k, mods, roles)
+		},
 		HandleLog: func(logArgs []string, _ string) (any, error) {
 			if srv := ctl.Active(); srv != nil {
 				return srv.HandleInputLog(logArgs)

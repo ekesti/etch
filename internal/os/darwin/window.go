@@ -788,6 +788,10 @@ func (w *window) Show() {
 		send(w.parent.win, "beginSheet:completionHandler:", uintptr(w.win), 0)
 		return
 	}
+	if w.b.suppressActivation() {
+		w.showAboveParent(false)
+		return
+	}
 	w.showAboveParent(true)
 	if w.opts.Panel {
 		w.takeKeyWithoutActivating()
@@ -826,7 +830,9 @@ func (w *window) showOverFlyout(key bool) {
 	w.applyLevel() // a popover's window is made as it shows
 	p := w.parent
 	p.holdPopover()
-	if key {
+	if w.b.suppressActivation() {
+		w.orderBackground()
+	} else if key {
 		send(w.b.app, "activateIgnoringOtherApps:", 1)
 		send(w.win, "makeKeyAndOrderFront:", 0)
 	} else {
@@ -881,8 +887,12 @@ func (b *Backend) watchModalInput() {
 		}
 		switch sendInt(ev, "type") {
 		case 1, 3, 25: // NSEventTypeLeftMouseDown, RightMouseDown, OtherMouseDown
-			send(b.app, "activateIgnoringOtherApps:", 1)
-			send(m.win, "makeKeyAndOrderFront:", 0)
+			if b.suppressActivation() {
+				m.orderBackground()
+			} else {
+				send(b.app, "activateIgnoringOtherApps:", 1)
+				send(m.win, "makeKeyAndOrderFront:", 0)
+			}
 		}
 		return 0
 	})
@@ -900,7 +910,9 @@ func (w *window) showFlyout(key bool) {
 		msgSetFloat(w.win, sel("setAlphaValue:"), 0)
 		defer w.fadeIn()
 	}
-	if key {
+	if w.b.suppressActivation() {
+		w.orderBackground()
+	} else if key {
 		w.b.watchOutsideClicks()
 		send(w.win, "makeKeyAndOrderFront:", 0)
 	} else {
@@ -1180,6 +1192,10 @@ func (w *window) Focus() {
 		return
 	}
 	w.hiddenWithParent, w.hidMiniaturized = false, false
+	if w.b.suppressActivation() {
+		w.showAboveParent(false)
+		return
+	}
 	send(w.win, "makeKeyAndOrderFront:", 0)
 	if w.opts.Panel {
 		w.takeKeyWithoutActivating()
