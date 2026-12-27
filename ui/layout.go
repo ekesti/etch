@@ -96,7 +96,10 @@ func hasSizeLimits(st *layoutStyle) bool {
 		st.MinH.Kind() != SizeAuto || st.MaxH.Kind() != SizeAuto || st.Aspect > 0
 }
 
-const layoutUnbounded = float32(1e18)
+const (
+	layoutUnbounded = float32(1e18)
+	scrollUnbounded = float32(1e6)
+)
 
 func resolveLimitBound(sz Size, avail, defVal float32) float32 {
 	if sz.Kind() == SizeFixed {
@@ -348,7 +351,6 @@ func (v *Root) layoutNodeAt(id NodeID, x, y, availW, availH float32, forceW, for
 		}
 	}
 	scrollH, scrollV := scrollAxes&ScrollHorizontal != 0, scrollAxes&ScrollVertical != 0
-	const scrollUnbounded = float32(1e6)
 
 	if hdr.Kind == nodeText {
 		textAvailW := max(availW, 0)

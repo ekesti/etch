@@ -417,6 +417,49 @@ func TestSoftwarePassBOverlappingGlyphsNotDiscarded(t *testing.T) {
 	}
 }
 
+func TestSoftwareSkipsCulledGlyphRunBounds(t *testing.T) {
+	t.Parallel()
+	const W, H = 64, 32
+	r := NewRenderer(W, H, 1)
+	defer r.Destroy()
+
+	maskAtlas := atlas.NewPaged(atlas.Options{BPP: 1, InitialSize: 32, MaxPageSize: 32, MaxPages: 1})
+	slot, ok := maskAtlas.Alloc(8, 8, 1)
+	if !ok {
+		t.Fatal("maskAtlas.Alloc failed")
+	}
+	gPix := make([]byte, 8*8)
+	for i := range gPix {
+		gPix[i] = 255
+	}
+	maskAtlas.Put(slot, gPix, 8)
+
+	sc := makeTestScene(W, H, 1)
+	sc.ClearColor = [4]float32{0, 0, 0, 1}
+	sc.GlyphMetrics = []scene.GlyphMetric{{
+		U0: float32(slot.X) / 32, V0: float32(slot.Y) / 32,
+		DU: 8.0 / 32, DV: 8.0 / 32, W: 8, H: 8, Page: uint32(slot.Page),
+	}}
+	sc.Glyphs = []scene.GlyphInst{{DXQ4: 0, DYQ4: 0, MetricIdx: 0}}
+	sc.Items = []scene.Item{{
+		Geom:    [4]float32{36, 8, 0, 1},
+		Color0:  [4]float32{1, 1, 1, 1},
+		Param:   [4]float32{0, 1, 1, 0},
+		Kind:    scene.PackItemKind(scene.KindGlyphRun, 0, 0),
+		ClipIdx: scene.ClipNone,
+	}}
+	// Empty CullBounds signals a culled item (matching GPU culler behavior).
+	sc.Bounds = []scene.CullBounds{{LX0: 36, LY0: 8, LX1: 36, LY1: 16, GlyphCount: 1}}
+	sc.Spans = []scene.SpanDesc{{FirstItem: 0, ItemCount: 1, LayerOpIdx: -1, DepthBiasPassA: true}}
+
+	if _, err := r.Render(sc, nil, gpu.Resources{MaskAtlas: maskAtlas}); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if px := rgbaAt(r.Pixels(), W, 40, 12); px != [4]byte{0, 0, 0, 255} {
+		t.Fatalf("culled KindGlyphRun with empty Bounds leaked pixels: got %v, want [0 0 0 255]", px)
+	}
+}
+
 // Verifies SW-04 / MT-12: Pass A shrinks fractional axis-rect clips inward and skips sub-1px clips.
 func TestSoftwarePassAFractionalAndSubPixelAxisClip(t *testing.T) {
 	t.Parallel()

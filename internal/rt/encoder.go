@@ -846,7 +846,10 @@ func (e *Encoder) EmitGlyphRun(glyphs []scene.GlyphPosInput, originX, originY fl
 				clipIdx, culled := e.resolveClipForLocalBounds(lb)
 				if culled {
 					bd.LX1 = bd.LX0
-					seg.Items[i].ClipIdx = scene.ClipNone
+					bd.GlyphCount = 0
+					seg.Items[i].Param[1] = 0
+					seg.Items[i].Geom[3] = 0
+					seg.Items[i].ClipIdx = e.curClip
 					continue
 				}
 				seg.Items[i].ClipIdx = clipIdx

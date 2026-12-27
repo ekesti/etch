@@ -240,11 +240,22 @@ func (r *Renderer) execMainRender(sc *scene.GPUScene, items []scene.Item, pass g
 	}
 }
 
+func isCulledBounds(cb scene.CullBounds) bool {
+	// Zero-rect CullBounds may be left unset by hand-built tests that only fill SpanID/PSOBucket.
+	if cb.LX0 == 0 && cb.LY0 == 0 && cb.LX1 == 0 && cb.LY1 == 0 {
+		return false
+	}
+	return cb.LX1 <= cb.LX0 || cb.LY1 <= cb.LY0
+}
+
 func (r *Renderer) execSpanPassA(sc *scene.GPUScene, items []scene.Item, tgt *renderTarget, first, count, total uint32, scale float32) {
 	tRect, invScale, invScaleClamped := tgt.rect(), 1.0/scale, 1.5/max(scale, 1e-4)
 	// Pass A: Early-Z opaque color+depth inset pre-pass with 0.25-step forward bias.
 	for i := int(first+count) - 1; i >= int(first); i-- {
 		seq := uint32(i)
+		if int(seq) < len(sc.Bounds) && isCulledBounds(sc.Bounds[seq]) {
+			continue
+		}
 		it := items[seq]
 		kind, paramID, _ := scene.UnpackItemKind(it.Kind)
 		xfIdx, flags := scene.UnpackXFFlags(it.XFFlags)
@@ -310,6 +321,9 @@ func (r *Renderer) execSpanPassA(sc *scene.GPUScene, items []scene.Item, tgt *re
 func (r *Renderer) execSpanPassB(sc *scene.GPUScene, items []scene.Item, tgt *renderTarget, res gpu.Resources, first, count, total uint32, scale float32, stats *gpu.FrameStats) {
 	// Pass B: painter's-order fragment evaluation testing z_B < depthBuf.
 	for seq := first; seq < first+count; seq++ {
+		if int(seq) < len(sc.Bounds) && isCulledBounds(sc.Bounds[seq]) {
+			continue
+		}
 		it := items[seq]
 		kind, paramID, aux := scene.UnpackItemKind(it.Kind)
 		xfIdx, flags := scene.UnpackXFFlags(it.XFFlags)

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"ekesti.dev/etch/gfx/geom"
+	"ekesti.dev/etch/internal/gfx/atlas"
 	"ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/gfx/scene"
 	"ekesti.dev/etch/internal/gpu/software"
@@ -358,6 +359,80 @@ func TestPushClipRectFractionalScaleAxisAndMerging(t *testing.T) {
 	}
 	if sc2.Clips[childClip].ParentIdx != scene.ClipNone || sc2.Clips[childClip].Flags != wantFlags {
 		t.Fatalf("pixel-aligned child clip = %+v, want ParentIdx=-1 Flags=%#x", sc2.Clips[childClip], wantFlags)
+	}
+}
+
+func TestEncoderCulledGlyphRunChunkNeverLeaksUnclipped(t *testing.T) {
+	const W, H = 200, 40
+	maskAtlas := atlas.NewPaged(atlas.Options{BPP: 1, InitialSize: 32, MaxPageSize: 32, MaxPages: 1})
+	slot, ok := maskAtlas.Alloc(8, 8, 1)
+	if !ok {
+		t.Fatal("maskAtlas.Alloc failed")
+	}
+	gPix := make([]byte, 8*8)
+	for i := range gPix {
+		gPix[i] = 255
+	}
+	maskAtlas.Put(slot, gPix, 8)
+
+	sc, _ := testBuildScene(1, W, H, 1, [4]float32{0, 0, 0, 1}, true, func(enc *Encoder) {
+		mIdx := enc.ResolveGlyphMetric(scene.GlyphMetric{
+			U0: float32(slot.X) / 32, V0: float32(slot.Y) / 32,
+			DU: 8.0 / 32, DV: 8.0 / 32, W: 8, H: 8, Page: uint32(slot.Page),
+		})
+		// Emit 40 glyphs across x=[10..330) so multiple 16-glyph chunks are emitted,
+		// with trailing chunks strictly past the nested clip right edge x=100.
+		glyphs := make([]scene.GlyphPosInput, 40)
+		for i := range glyphs {
+			glyphs[i] = scene.GlyphPosInput{X: float32(i * 8), Y: 0, MetricIdx: mIdx}
+		}
+		enc.PushClipRect([4]float32{0, 0, 100, H}, [4]float32{}, 0)
+		enc.PushClipRect([4]float32{10, 0, 90, H}, [4]float32{}, 0)
+		_, chunks := enc.EmitGlyphRun(glyphs, 10, 12, [4]float32{1, 1, 1, 1}, 0, scene.BucketUnified)
+		if chunks < 2 {
+			t.Fatalf("expected >= 2 glyph chunks, got %d", chunks)
+		}
+		enc.PopClip()
+		enc.PopClip()
+	})
+
+	culledChunks := 0
+	for i, it := range sc.Items {
+		if sc.Bounds[i].LX1 <= sc.Bounds[i].LX0 {
+			culledChunks++
+			if it.ClipIdx == scene.ClipNone {
+				t.Fatalf("culled glyph chunk %d reset ClipIdx to ClipNone", i)
+			}
+			if it.Param[1] != 0 || it.Geom[3] != 0 || sc.Bounds[i].GlyphCount != 0 {
+				t.Fatalf("culled glyph chunk %d still has active count: param=%v geom=%v glyphCount=%d",
+					i, it.Param, it.Geom, sc.Bounds[i].GlyphCount)
+			}
+		}
+	}
+	if culledChunks == 0 {
+		t.Fatal("expected at least one culled trailing glyph chunk past x=100")
+	}
+
+	sr := software.NewRenderer(W, H, 1)
+	defer sr.Destroy()
+	var rdg gpu.RDGCompiler
+	var plan gpu.RDGPlan
+	rdg.Compile(sc, sr.Caps(), scene.CullCPU, geom.RectF{W: W, H: H}, &plan)
+	if _, err := sr.Render(sc, &plan, gpu.Resources{MaskAtlas: maskAtlas}); err != nil {
+		t.Fatalf("software.Render: %v", err)
+	}
+	pix := make([]byte, W*H*4)
+	stride, _, _, ok := sr.Readback(pix)
+	if !ok {
+		t.Fatal("software.Readback failed")
+	}
+	for y := 0; y < H; y++ {
+		for x := 101; x < W; x++ {
+			off := y*stride + x*4
+			if pix[off] != 0 || pix[off+1] != 0 || pix[off+2] != 0 {
+				t.Fatalf("leaked glyph pixel at (%d,%d) = %v past nested clip x=100", x, y, pix[off:off+4])
+			}
+		}
 	}
 }
 

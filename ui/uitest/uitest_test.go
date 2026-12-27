@@ -6,6 +6,8 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -879,4 +881,136 @@ func TestAutoWidthTextAlignStaysWithinNodeBounds(t *testing.T) {
 	checkBand("center-txt")
 	checkBand("end-txt")
 	checkBand("multi-txt")
+}
+
+func TestAutoWidthFlexContainerWithMaxWShrinksChild(t *testing.T) {
+	t.Parallel()
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Row(c).Size(ui.Px(600), ui.Px(40)).Bg(ui.Hex(0x111111)).Body(func() {
+			ui.Row(c).MinW(ui.Px(90)).MaxW(ui.Px(260)).H(ui.Px(34)).PadXY(8, 0).Gap(6).Cross(ui.AlignCenter).TestID("tab-long").Body(func() {
+				ui.Box(c).Size(ui.Px(16), ui.Px(16)).TestID("tab-close")
+				ui.Box(c).Size(ui.Px(13), ui.Px(13)).TestID("tab-icon")
+				ui.Text(c, "a-very-long-filename-that-must-shrink-and-truncate-cleanly-inside-tab.go", text.Style{Size: 13}).
+					NoWrap().MinW(ui.Px(0)).Shrink(1).Truncate(ui.TruncateMiddle).Fg(ui.RGBA(1, 1, 1, 1)).TestID("tab-title")
+				ui.Box(c).Size(ui.Px(16), ui.Px(16)).TestID("tab-spacer")
+			})
+			ui.Row(c).MinW(ui.Px(90)).MaxW(ui.Px(260)).H(ui.Px(34)).PadXY(8, 0).Gap(6).Cross(ui.AlignCenter).TestID("tab-short").Body(func() {
+				ui.Box(c).Size(ui.Px(16), ui.Px(16))
+				ui.Text(c, "short.go", text.Style{Size: 13}).NoWrap().MinW(ui.Px(0)).Shrink(1).Truncate(ui.TruncateMiddle).TestID("tab-short-title")
+			})
+		})
+	}, uitest.TestRootOpts{Width: 600, Height: 40, Scale: 1, Backend: uitest.BackendSoftware})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tv.Close()
+	tv.StepFrame(0)
+
+	tabLong := tv.MustFindByTestID(t, "tab-long")
+	tabTitle := tv.MustFindByTestID(t, "tab-title")
+	tabSpacer := tv.MustFindByTestID(t, "tab-spacer")
+	tabShort := tv.MustFindByTestID(t, "tab-short")
+
+	if tabLong.Bounds.W > 260.5 {
+		t.Fatalf("tab-long width = %.1f, want <= 260", tabLong.Bounds.W)
+	}
+	if tabTitle.Bounds.X+tabTitle.Bounds.W > tabLong.Bounds.X+tabLong.Bounds.W-8+0.5 {
+		t.Fatalf("tab-title overflows tab-long: title=%+v tab=%+v", tabTitle.Bounds, tabLong.Bounds)
+	}
+	if tabSpacer.Bounds.X+tabSpacer.Bounds.W > tabLong.Bounds.X+tabLong.Bounds.W-8+0.5 {
+		t.Fatalf("tab-spacer overflows tab-long: spacer=%+v tab=%+v", tabSpacer.Bounds, tabLong.Bounds)
+	}
+	// Short tab must still hug its content (not stretch to 260).
+	if tabShort.Bounds.W >= 200 || tabShort.Bounds.W < 90 {
+		t.Fatalf("tab-short width = %.1f, want hugged in [90, 200)", tabShort.Bounds.W)
+	}
+	// Verify zero parent_overflow across every node in the tree snapshot.
+	snap := tv.Root().Dev().TreeSnapshot()
+	byID := make(map[ui.NodeID]ui.DevNodeInfo, len(snap))
+	for _, n := range snap {
+		byID[n.ID] = n
+	}
+	for _, n := range snap {
+		if p, ok := byID[n.Parent]; ok && n.Visible && p.Bounds.W > 0 {
+			if n.Bounds.X+n.Bounds.W > p.Bounds.X+p.Bounds.W+0.5 || n.Bounds.X < p.Bounds.X-0.5 {
+				t.Fatalf("parent_overflow: node %q (%+v) overflows parent %q (%+v)", n.TestID, n.Bounds, p.TestID, p.Bounds)
+			}
+		}
+	}
+}
+
+func TestNestedCanvasPushClipClipsMultiChunkGlyphRun(t *testing.T) {
+	t.Parallel()
+	longLine := strings.Repeat("0123456789abcdef_amples_of_one_", 4) // >120 glyphs -> multiple KindGlyphRun chunks
+
+	renderWith := func(be uitest.Backend) (int, int, []byte) {
+		t.Helper()
+		ts := text.New()
+		lay := ts.Layout(text.Params{
+			Text:   longLine,
+			Style:  text.Style{Size: 14},
+			NoWrap: true,
+		})
+		tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+			ui.Box(c).Size(ui.Px(400), ui.Px(80)).Bg(ui.RGBA(0, 0, 0, 1)).Draw(func(cv *ui.Canvas, b geom.RectF) {
+				// Outer half-pane clip [0..200] + inner code clip [40..200] mirroring side-by-side diff.
+				cv.PushClip(geom.RectF{X: 0, Y: 0, W: 200, H: 80})
+				cv.PushClip(geom.RectF{X: 40, Y: 0, W: 160, H: 80})
+				cv.DrawText(40, 20, lay, ui.RGBA(1, 1, 1, 1))
+				cv.PopClip()
+				cv.PopClip()
+			})
+		}, uitest.TestRootOpts{Width: 400, Height: 80, Scale: 1, Backend: be})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tv.Close()
+		tv.StepFrame(0)
+		w, h, px := tv.Readback()
+		cp := make([]byte, len(px))
+		copy(cp, px)
+		return w, h, cp
+	}
+
+	w, h, swPx := renderWith(uitest.BackendSoftware)
+	leftLit, rightLeak := 0, 0
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			off := (y*w + x) * 4
+			if swPx[off] > 20 || swPx[off+1] > 20 || swPx[off+2] > 20 {
+				if x >= 40 && x < 200 {
+					leftLit++
+				} else if x >= 201 {
+					rightLeak++
+				}
+			}
+		}
+	}
+	if leftLit == 0 {
+		t.Fatal("expected visible glyph pixels inside clipped left pane [40..200)")
+	}
+	if rightLeak != 0 {
+		t.Fatalf("software renderer leaked %d glyph pixels past nested PushClip right edge x=200", rightLeak)
+	}
+
+	// On macOS, verify Metal vs Software pixel parity on the exact same nested PushClip multi-chunk glyph run.
+	if runtime.GOOS == "darwin" {
+		_, _, mtlPx := renderWith(uitest.BackendMetal)
+		if len(mtlPx) != len(swPx) {
+			t.Fatalf("Metal readback len=%d != Software len=%d", len(mtlPx), len(swPx))
+		}
+		maxDelta := 0
+		for i := range swPx {
+			d := int(swPx[i]) - int(mtlPx[i])
+			if d < 0 {
+				d = -d
+			}
+			if d > maxDelta {
+				maxDelta = d
+			}
+		}
+		if maxDelta > 3 {
+			t.Fatalf("Metal vs Software nested PushClip multi-chunk glyph parity maxDelta=%d, want <= 3", maxDelta)
+		}
+	}
 }
