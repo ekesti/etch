@@ -939,6 +939,61 @@ func TestAutoWidthFlexContainerWithMaxWShrinksChild(t *testing.T) {
 	}
 }
 
+func TestHugCrossScopeWithFillRowAndShrinkLabelPreservesIntrinsicWidth(t *testing.T) {
+	t.Parallel()
+	labels := []string{"General", "Appearance", "Notifications", "Source Control"}
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Col(c).Fill().Gap(12).Body(func() {
+			// Reference un-shrunk text widths for exact font-independent comparison.
+			ui.Col(c).Cross(ui.AlignStart).Body(func() {
+				for _, label := range labels {
+					ui.Text(c, label).NoWrap().TestID("ref-" + label)
+				}
+			})
+
+			// Settings sidebar pattern: Col(W(204), AlignStart) -> Scope (hugW) -> Row(W(Fill)) -> [icon, Text.MinW(0).Shrink(1)].
+			// In Pass 1, Scope passes pass1CrossAvail=0 to SizeFill rows; layoutLinearHugMain MUST NOT shrink to 0.
+			ui.Col(c).W(ui.Px(204)).PadXY(8, 0).Cross(ui.AlignStart).Gap(2).Body(func() {
+				ui.Scope(c, func(lc *ui.Ctx) {
+					for _, label := range labels {
+						ui.Row(lc).W(ui.Fill).H(ui.Px(28)).PadXY(10, 0).Gap(8).Cross(ui.AlignCenter).TestID("row-" + label).Body(func() {
+							ui.Box(lc).Size(ui.Px(20), ui.Px(20))
+							ui.Text(lc, label).NoWrap().MinW(0).Shrink(1).Truncate(ui.TruncateEnd).TestID("lbl-" + label)
+						})
+					}
+				})
+			})
+
+			// Narrow stretched sidebar (96px): once Pass 2 gives a real fixed width, Shrink(1) must still clamp without overflow.
+			ui.Col(c).W(ui.Px(96)).PadXY(8, 0).Cross(ui.AlignStretch).TestID("narrow-col").Body(func() {
+				ui.Row(c).W(ui.Fill).H(ui.Px(28)).PadXY(8, 0).Gap(6).Cross(ui.AlignCenter).TestID("narrow-row").Body(func() {
+					ui.Box(c).Size(ui.Px(20), ui.Px(20))
+					ui.Text(c, "Source Control Settings").NoWrap().MinW(0).Shrink(1).Truncate(ui.TruncateEnd).TestID("narrow-lbl")
+				})
+			})
+		})
+	}, uitest.TestRootOpts{Width: 320, Height: 400, Scale: 1, Backend: uitest.BackendSoftware})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tv.Close()
+	tv.StepFrame(0)
+
+	for _, label := range labels {
+		ref := tv.MustFindByTestID(t, "ref-"+label)
+		lbl := tv.MustFindByTestID(t, "lbl-"+label)
+		if lbl.Bounds.W < ref.Bounds.W-0.5 {
+			t.Fatalf("hug-scope sidebar label %q shrunk in Pass 1: got width %.2f, want >= intrinsic %.2f", label, lbl.Bounds.W, ref.Bounds.W)
+		}
+	}
+
+	narrowRow := tv.MustFindByTestID(t, "narrow-row")
+	narrowLbl := tv.MustFindByTestID(t, "narrow-lbl")
+	if narrowLbl.Bounds.X+narrowLbl.Bounds.W > narrowRow.Bounds.X+narrowRow.Bounds.W-8+0.5 {
+		t.Fatalf("narrow-lbl overflows narrow-row: lbl=%+v row=%+v", narrowLbl.Bounds, narrowRow.Bounds)
+	}
+}
+
 func TestNestedCanvasPushClipClipsMultiChunkGlyphRun(t *testing.T) {
 	t.Parallel()
 	longLine := strings.Repeat("0123456789abcdef_amples_of_one_", 4) // >120 glyphs -> multiple KindGlyphRun chunks

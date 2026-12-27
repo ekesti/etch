@@ -578,6 +578,11 @@ func (v *Root) layoutLinearHugMain(parent NodeID, horizontal, rtl bool, insets E
 	hasBaselineChild := false
 	hasMainFlex := false
 	hasMainShrink := false
+	// availMain == 0 is the Pass-1 intrinsic sizing sentinel (linearCrossParams /
+	// resolveLinearMainSize) for SizeFill children inside hugging parents, and
+	// values near scrollUnbounded denote an unbounded scroll axis; never shrink
+	// on either.
+	canShrinkMain := availMain > 0 && availMain < scrollUnbounded*0.5
 	pos := startMain
 	visCount := 0
 
@@ -613,7 +618,7 @@ func (v *Root) layoutLinearHugMain(parent NodeID, horizontal, rtl bool, insets E
 			hasMainFlex = true
 		}
 		shrinkW := v.effectiveShrinkWeight(ch, horizontal)
-		isMainShrink := availMain < scrollUnbounded && shrinkW > 0
+		isMainShrink := canShrinkMain && shrinkW > 0
 		if isMainShrink {
 			hasMainShrink = true
 		}
@@ -764,7 +769,7 @@ func (v *Root) layoutLinearHugMain(parent NodeID, horizontal, rtl bool, insets E
 			outBaseline = insets.Top + maxAscentBase
 		}
 	}
-	if hasMainShrink && availMain < scrollUnbounded && usedMain > availMain+1e-4 {
+	if hasMainShrink && canShrinkMain && usedMain > availMain+1e-4 {
 		distributeFlexClamp(items, usedMain-availMain, false)
 		var deltaMain float32
 		anyShrunk := false
