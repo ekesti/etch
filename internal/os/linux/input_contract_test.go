@@ -628,7 +628,7 @@ func TestTextInputClientTypingAndIME(t *testing.T) {
 		}
 	}
 
-	// IME preedit + commit routes through SetMarkedText, End, and ReplaceText.
+	// IME preedit + commit replaces the active marked range atomically via ReplaceText(nil, commit).
 	b.onTextInputEnter(w.surface)
 	b.onTextInputDone(wlime.Event{HasPreedit: true, Preedit: "你好", PreeditBeg: 3, PreeditEnd: 6})
 	if !client.hasMark || client.marked != "你好" || client.markedSel != (driver.TextRange{Start: 1, End: 2}) {
@@ -636,8 +636,8 @@ func TestTextInputClientTypingAndIME(t *testing.T) {
 	}
 
 	b.onTextInputDone(wlime.Event{HasCommit: true, Commit: "世界"})
-	if client.unmarked != 1 || len(client.replaced) != 2 || client.replaced[1] != "世界" || client.replaceRng[1] == nil {
-		t.Fatalf("after commit: unmarked=%d replaced=%v rng=%+v", client.unmarked, client.replaced, client.replaceRng)
+	if client.unmarked != 0 || client.hasMark || len(client.replaced) != 2 || client.replaced[1] != "世界" || client.replaceRng[1] != nil {
+		t.Fatalf("after commit: unmarked=%d hasMark=%v replaced=%v rng=%+v", client.unmarked, client.hasMark, client.replaced, client.replaceRng)
 	}
 }
 
