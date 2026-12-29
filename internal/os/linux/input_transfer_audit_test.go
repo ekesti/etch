@@ -1220,3 +1220,97 @@ func TestInputTransferAuditKeymapFallbackAndCompose(t *testing.T) {
 	}
 	fc.assertNoViolations(t)
 }
+
+type policySpacingTextClient struct {
+	*auditMutatingTextClient
+	unmarkCalls  int
+	replaceCalls int
+	blockReplace bool
+}
+
+func (c *policySpacingTextClient) UnmarkText() {
+	c.unmarkCalls++
+	// Simulate an editor policy (such as CJK-Latin auto-spacing) that rewrites
+	// committed text when UnmarkText turns raw ASCII preedit into typed text,
+	// shifting UTF-16 offsets if a caller relies on a cached MarkedRange.
+	if c.marked && c.mark.Start > 0 && c.mark.Start < c.mark.End {
+		c.splice(driver.TextRange{Start: c.mark.Start, End: c.mark.Start}, " ")
+	}
+	c.auditMutatingTextClient.UnmarkText()
+}
+
+func (c *policySpacingTextClient) ReplaceText(r *driver.TextRange, s string) {
+	c.replaceCalls++
+	if c.blockReplace {
+		return
+	}
+	c.auditMutatingTextClient.ReplaceText(r, s)
+}
+
+// TestLinuxIMECommitReplacesActivePreeditAtomically verifies that zwp_text_input_v3
+// commits over an active preedit replace the marked range in one ReplaceText call
+// without calling UnmarkText() first (preventing auto-spacing/formatting policies
+// from rewriting raw preedit and corrupting ranges or double-recording undo).
+func TestLinuxIMECommitReplacesActivePreeditAtomically(t *testing.T) {
+	fc := startFakeCompositor(t)
+	b := withFakeBackend(t, fc, nil)
+
+	wh := &stateWindowHandler{shouldClose: true}
+	wIface, err := b.NewWindow(&driver.WindowOptions{Title: "IMEAtomic", Width: 400, Height: 300, Surface: true}, wh)
+	if err != nil {
+		t.Fatalf("NewWindow: %v", err)
+	}
+	w := wIface.(*window)
+	roundtripOrFail(t, b)
+
+	fc.mu.Lock()
+	tiID := fc.textInputID
+	fc.mu.Unlock()
+	if tiID == 0 {
+		t.Fatal("Backend did not bind zwp_text_input_v3")
+	}
+
+	client := &policySpacingTextClient{auditMutatingTextClient: newAuditTextClient("字")}
+	w.textInputState = driver.TextInputState{Active: true, Client: client}
+	w.textInputGen = 1
+	_ = fc.sendEvent(tiID, &zwp.TextInputV3Interface, "enter", w.surface.ID())
+	roundtripOrFail(t, b)
+
+	// 1. Preedit "you de" next to CJK "字", then commit "有的".
+	b.onTextInputDone(wlime.Event{HasPreedit: true, Preedit: "you de", PreeditBeg: 0, PreeditEnd: 6})
+	if client.text() != "字you de" || !client.marked {
+		t.Fatalf("after preedit: text=%q marked=%v", client.text(), client.marked)
+	}
+	b.onTextInputDone(wlime.Event{HasCommit: true, Commit: "有的"})
+	if client.unmarkCalls != 0 {
+		t.Fatalf("UnmarkText called %d times during atomic commit, want 0", client.unmarkCalls)
+	}
+	if client.replaceCalls != 1 {
+		t.Fatalf("ReplaceText called %d times, want 1", client.replaceCalls)
+	}
+	if client.text() != "字有的" || client.marked {
+		t.Fatalf("after commit: text=%q marked=%v, want 字有的 / false", client.text(), client.marked)
+	}
+
+	// 2. Chained commit + new preedit in a single done event.
+	b.onTextInputDone(wlime.Event{HasPreedit: true, Preedit: "ren", PreeditBeg: 0, PreeditEnd: 3})
+	b.onTextInputDone(wlime.Event{
+		HasCommit: true, Commit: "人",
+		HasPreedit: true, Preedit: "men", PreeditBeg: 0, PreeditEnd: 3,
+	})
+	if client.unmarkCalls != 0 {
+		t.Fatalf("UnmarkText called %d times during chained commit, want 0", client.unmarkCalls)
+	}
+	if client.text() != "字有的人men" || !client.marked || client.mark != (driver.TextRange{Start: 4, End: 7}) {
+		t.Fatalf("after chained commit+preedit: text=%q marked=%v mark=%v, want 字有的人men [4,7)",
+			client.text(), client.marked, client.mark)
+	}
+
+	// 3. If ReplaceText is prevented/ignored, stranded preedit is still cancelled cleanly.
+	client.blockReplace = true
+	b.onTextInputDone(wlime.Event{HasCommit: true, Commit: "们"})
+	if client.marked || client.text() != "字有的人" {
+		t.Fatalf("after prevented commit: text=%q marked=%v, want 字有的人 / false", client.text(), client.marked)
+	}
+	fc.assertNoViolations(t)
+}

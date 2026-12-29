@@ -252,7 +252,22 @@ func (b *Backend) onTextInputDone(ev wlime.Event) {
 	//  4. Install the new preedit_string.
 	hasNewPreedit := ev.HasPreedit && ev.Preedit != ""
 	hasNewCommit := ev.HasCommit && ev.Commit != ""
-	if b.imeComposing && (ev.HasDelete || hasNewCommit || !hasNewPreedit) {
+	if b.imeComposing && hasNewCommit && !ev.HasDelete && w.textInputState.Client != nil {
+		// Replace the active marked preedit atomically in a single ReplaceText
+		// call (matching macOS NSTextInputClient.insertText:replacementRange:
+		// and Windows WM_IME_COMPOSITION GCS_RESULTSTR) instead of calling
+		// UnmarkText() to commit raw preedit as typed text before ReplaceText.
+		c := w.textInputState.Client
+		b.imeComposing = false
+		b.imeComposingClient = nil
+		b.imeComposingGen = 0
+		w.clientComposition.Reset()
+		c.ReplaceText(nil, ev.Commit)
+		if _, stillMarked := c.MarkedRange(); stillMarked {
+			w.clientComposition.Cancel(c)
+		}
+		hasNewCommit = false
+	} else if b.imeComposing && (ev.HasDelete || hasNewCommit || !hasNewPreedit) {
 		canceled := !hasNewCommit && !ev.HasDelete && !hasNewPreedit
 		discardClient := ev.HasDelete || !hasNewCommit
 		b.clearIMEComposition(w, canceled, discardClient)
