@@ -204,7 +204,7 @@ func (v *Root) linearChildAxes(ch NodeID, horizontal bool) (mainAxis, crossAxis 
 	return v.effectiveAxis(ch, mainIdx), v.effectiveAxis(ch, crossIdx)
 }
 
-func (v *Root) layoutLinear(parent NodeID, horizontal, rtl bool, insets Edge, innerW, innerH, minInnerW, minInnerH float32, hugW, hugH bool, gap float32, crossAl Align) (usedMain, maxCross, outBaseline float32, hasFloat bool) {
+func (v *Root) layoutLinear(parent NodeID, horizontal, rtl bool, insets Edge, innerW, innerH, minInnerW, minInnerH, shrinkMain float32, hugW, hugH bool, gap float32, crossAl Align) (usedMain, maxCross, outBaseline float32, hasFloat bool) {
 	hdr, st := v.hdr(parent), v.sty(parent)
 	availMain, availCross := axisSplit(horizontal, innerW, innerH)
 	minMain, minCross := axisSplit(horizontal, minInnerW, minInnerH)
@@ -217,7 +217,7 @@ func (v *Root) layoutLinear(parent NodeID, horizontal, rtl bool, insets Edge, in
 	crossAl = resolveAlign(crossAl, AlignStart)
 
 	if hugMain {
-		return v.layoutLinearHugMain(parent, horizontal, rtl, insets, innerW, innerH, availMain, availCross, minMain, minCross, hugCross, gap, mainAl, crossAl)
+		return v.layoutLinearHugMain(parent, horizontal, rtl, insets, innerW, innerH, availMain, availCross, minMain, minCross, shrinkMain, hugCross, gap, mainAl, crossAl)
 	}
 
 	startCh := hdr.FirstChild
@@ -568,7 +568,7 @@ func (v *Root) finalizeLinearFixup(
 	return outBaseline
 }
 
-func (v *Root) layoutLinearHugMain(parent NodeID, horizontal, rtl bool, insets Edge, innerW, innerH, availMain, availCross, minMain, minCross float32, hugCross bool, gap float32, mainAl, crossAl Align) (usedMain, maxCross, outBaseline float32, hasFloat bool) {
+func (v *Root) layoutLinearHugMain(parent NodeID, horizontal, rtl bool, insets Edge, innerW, innerH, availMain, availCross, minMain, minCross, shrinkMain float32, hugCross bool, gap float32, mainAl, crossAl Align) (usedMain, maxCross, outBaseline float32, hasFloat bool) {
 	hdr := v.hdr(parent)
 	startMain, startCross := axisSplit(horizontal, insets.Left, insets.Top)
 	_, crossIdx := axisIndices(horizontal)
@@ -578,11 +578,11 @@ func (v *Root) layoutLinearHugMain(parent NodeID, horizontal, rtl bool, insets E
 	hasBaselineChild := false
 	hasMainFlex := false
 	hasMainShrink := false
-	// availMain == 0 is the Pass-1 intrinsic sizing sentinel (linearCrossParams /
-	// resolveLinearMainSize) for SizeFill children inside hugging parents, and
-	// values near scrollUnbounded denote an unbounded scroll axis; never shrink
-	// on either.
-	canShrinkMain := availMain > 0 && availMain < scrollUnbounded*0.5
+	// shrinkMain is > 0 only when the hugging main axis has a real finite upper
+	// bound (horizontal availMain capped by MaxW, or vertical explicit MaxH),
+	// excluding Pass-1 zero sentinels, unbounded scroll axes, and ancestor heights
+	// on auto-height columns.
+	canShrinkMain := shrinkMain > 0 && shrinkMain < scrollUnbounded*0.5
 	pos := startMain
 	visCount := 0
 
@@ -769,8 +769,8 @@ func (v *Root) layoutLinearHugMain(parent NodeID, horizontal, rtl bool, insets E
 			outBaseline = insets.Top + maxAscentBase
 		}
 	}
-	if hasMainShrink && canShrinkMain && usedMain > availMain+1e-4 {
-		distributeFlexClamp(items, usedMain-availMain, false)
+	if hasMainShrink && canShrinkMain && usedMain > shrinkMain+1e-4 {
+		distributeFlexClamp(items, usedMain-shrinkMain, false)
 		var deltaMain float32
 		anyShrunk := false
 		for i := range items {

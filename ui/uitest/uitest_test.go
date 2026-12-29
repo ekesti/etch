@@ -994,6 +994,68 @@ func TestHugCrossScopeWithFillRowAndShrinkLabelPreservesIntrinsicWidth(t *testin
 	}
 }
 
+func TestAutoHeightColShrinksOnlyAtOwnMaxH(t *testing.T) {
+	t.Parallel()
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		ui.Row(c).Fill().Gap(16).Body(func() {
+			// Case 1: Absolute bottom-anchored auto-height Col with MaxH(260) inside
+			// a shorter clipping parent (H=60, e.g., an animating shelf). Its Shrink(1)
+			// child (120px) must NOT shrink to the parent's 44px transient height.
+			ui.Box(c).Size(ui.Px(140), ui.Px(60)).Clip(ui.ClipRect).Body(func() {
+				ui.Col(c).Absolute().InsetLeft(0).InsetRight(0).InsetBottom(16).MaxH(ui.Px(260)).TestID("anim-col").Body(func() {
+					ui.Box(c).W(ui.Pct(1)).H(ui.Px(120)).Shrink(1).TestID("anim-child")
+				})
+			})
+
+			// Case 2: Same Col when its content exceeds its own MaxH(260): the Shrink(1)
+			// child must shrink to leave room for the 24px footer inside MaxH(260).
+			ui.Box(c).Size(ui.Px(140), ui.Px(60)).Clip(ui.ClipRect).Body(func() {
+				ui.Col(c).Absolute().InsetLeft(0).InsetRight(0).InsetBottom(16).MaxH(ui.Px(260)).TestID("capped-col").Body(func() {
+					ui.Box(c).W(ui.Pct(1)).H(ui.Px(300)).Shrink(1).TestID("capped-child")
+					ui.Box(c).W(ui.Pct(1)).H(ui.Px(24)).Shrink(0).TestID("capped-foot")
+				})
+			})
+
+			// Case 3: Auto-height Col without MaxH inside a shorter parent must hug its
+			// children without shrinking to the parent's height.
+			ui.Box(c).Size(ui.Px(140), ui.Px(60)).Body(func() {
+				ui.Col(c).W(ui.Pct(1)).TestID("unbounded-col").Body(func() {
+					ui.Box(c).W(ui.Pct(1)).H(ui.Px(100)).Shrink(1).TestID("unbounded-child")
+				})
+			})
+		})
+	}, uitest.TestRootOpts{Width: 500, Height: 400, Scale: 1, Backend: uitest.BackendSoftware})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tv.Close()
+	tv.StepFrame(0)
+
+	if got := tv.MustFindByTestID(t, "anim-col").Bounds.H; got < 119.5 || got > 120.5 {
+		t.Fatalf("anim-col height = %.2f, want 120 (must not shrink to clipping parent)", got)
+	}
+	if got := tv.MustFindByTestID(t, "anim-child").Bounds.H; got < 119.5 || got > 120.5 {
+		t.Fatalf("anim-child height = %.2f, want 120", got)
+	}
+
+	if got := tv.MustFindByTestID(t, "capped-col").Bounds.H; got < 259.5 || got > 260.5 {
+		t.Fatalf("capped-col height = %.2f, want 260 (clamped at own MaxH)", got)
+	}
+	if got := tv.MustFindByTestID(t, "capped-child").Bounds.H; got < 235.5 || got > 236.5 {
+		t.Fatalf("capped-child height = %.2f, want 236 (260 - 24 foot)", got)
+	}
+	if got := tv.MustFindByTestID(t, "capped-foot").Bounds.H; got < 23.5 || got > 24.5 {
+		t.Fatalf("capped-foot height = %.2f, want 24", got)
+	}
+
+	if got := tv.MustFindByTestID(t, "unbounded-col").Bounds.H; got < 99.5 || got > 100.5 {
+		t.Fatalf("unbounded-col height = %.2f, want 100", got)
+	}
+	if got := tv.MustFindByTestID(t, "unbounded-child").Bounds.H; got < 99.5 || got > 100.5 {
+		t.Fatalf("unbounded-child height = %.2f, want 100", got)
+	}
+}
+
 func TestNestedCanvasPushClipClipsMultiChunkGlyphRun(t *testing.T) {
 	t.Parallel()
 	longLine := strings.Repeat("0123456789abcdef_amples_of_one_", 4) // >120 glyphs -> multiple KindGlyphRun chunks
