@@ -48,7 +48,7 @@ func AppendGlyphRunChunks(items *[]Item, bounds *[]CullBounds, dstGlyphs *[]Glyp
 				DXQ4: int16(math.Round(float64(dx) * 16.0)), DYQ4: int16(math.Round(float64(dy) * 16.0)),
 				MetricIdx: g.MetricIdx, Flags: g.Flags,
 			})
-			chunkFlags |= ItemFlags(g.Flags) &^ (FlagOpaqueRect | FlagColorEmoji)
+			chunkFlags |= ItemFlags(g.Flags) &^ (FlagOpaqueRect | FlagColorEmoji | FlagSubpixel)
 			var gw, gh float32
 			if int(g.MetricIdx) < len(metrics) {
 				gw, gh = max(metrics[g.MetricIdx].W, 0), max(metrics[g.MetricIdx].H, 0)

@@ -483,6 +483,7 @@ func (c *Canvas) DrawSVG(doc *svg.Doc, dst geom.RectF, opts ...svg.DrawOptions) 
 func (c *Canvas) DrawText(x, y float32, layout *text.Layout, col Color) {
 	if c != nil && c.v != nil && c.enc != nil && layout != nil && c.curOp > 0 {
 		if p := c.premulColor(col); p[3] > 0 {
+			x, y = c.v.snapTextOrigin(x, y)
 			beforeItems := c.enc.ItemCount()
 			c.v.emitShapedTextLayout(layout, x, y, p, false, geom.RectF{}, false)
 			if len(c.layerStk) > 0 && c.enc.ItemCount() > beforeItems && layout.Width > 0 && layout.Height > 0 {
@@ -503,6 +504,10 @@ func (c *Canvas) DrawTextColored(x, y float32, layout *text.Layout, defaultCol C
 	}
 	beforeItems := c.enc.ItemCount()
 	_, rasterScale, vectorMode := c.v.resolveGlyphRenderMode(layout.Params.Style.Size, false)
+	if !vectorMode {
+		x, y = c.v.snapTextOrigin(x, y)
+	}
+	subpixel := c.v.canUseSubpixelText(vectorMode)
 	buf := c.v.glyphInputScratch[:0]
 	c.v.glyphCurveCmds = c.v.glyphCurveCmds[:0]
 	hasRun := false
@@ -559,7 +564,7 @@ func (c *Canvas) DrawTextColored(x, y float32, layout *text.Layout, defaultCol C
 					continue
 				}
 			}
-			buf = c.v.appendGlyphLocked(buf, line, g, 0, rasterScale, runShade, uint32(li))
+			buf = c.v.appendGlyphLocked(buf, line, g, 0, rasterScale, runShade, subpixel, uint32(li))
 		}
 	}
 	textbridge.Unlock(c.v.textSys)

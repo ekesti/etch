@@ -26,7 +26,12 @@ layout(set = 1, binding = 1) uniform sampler u_sampLinear;
 layout(set = 1, binding = 2) uniform sampler u_sampNearest;
 
 layout(location = 0) flat in uint v_rawId;
+#ifdef DUAL_SRC_SUBPIXEL
+layout(location = 0, index = 0) out vec4 o_color;
+layout(location = 0, index = 1) out vec4 o_mask;
+#else
 layout(location = 0) out vec4 o_color;
+#endif
 
 float erf_approx(float x) {
     float s = sign(x); x = abs(x);
@@ -86,7 +91,7 @@ bool solve_quad_roots(float y0, float y1, float y2, uint mask, out float t1, out
     return true;
 }
 
-float eval_curve_fill_banded(vec2 q, float px_per_unit, bool even_odd, CurveShapeGPU shape) {
+float eval_curve_sample(vec2 q, float px_per_unit, bool even_odd, CurveShapeGPU shape) {
     uint h_count = shape.counts & 0xffu, v_count = (shape.counts >> 8u) & 0xffu;
     vec4 bbox = shape.bbox;
     float eb = SLUG_EARLY_BREAK_PAD / max(px_per_unit, 1e-4);
@@ -155,6 +160,25 @@ float eval_curve_fill_banded(vec2 q, float px_per_unit, bool even_odd, CurveShap
     float wh = clamp(1.0 - max(min_dh - 0.5, 0.0), 0.0, 1.0) + 1e-4;
     float wv = clamp(1.0 - max(min_dv - 0.5, 0.0), 0.0, 1.0) + 1e-4;
     return (cov_h * wh + cov_v * wv) / (wh + wv);
+}
+
+float eval_curve_fill_banded(vec2 q, float px_per_unit, bool even_odd, CurveShapeGPU shape) {
+    if (px_per_unit >= 1.9) {
+        return eval_curve_sample(q, px_per_unit, even_odd, shape);
+    }
+    float inv = 1.0 / max(px_per_unit, 1e-4);
+    float sPx = px_per_unit * 2.0;
+    float c0 = eval_curve_sample(q + vec2(-0.125, -0.375) * inv, sPx, even_odd, shape);
+    float c1 = eval_curve_sample(q + vec2( 0.375, -0.125) * inv, sPx, even_odd, shape);
+    float c2 = eval_curve_sample(q + vec2(-0.375,  0.125) * inv, sPx, even_odd, shape);
+    float c3 = eval_curve_sample(q + vec2( 0.125,  0.375) * inv, sPx, even_odd, shape);
+    float cov = 0.25 * (c0 + c1 + c2 + c3);
+    float minExtPx = min(shape.bbox.z - shape.bbox.x, shape.bbox.w - shape.bbox.y) * px_per_unit;
+    if (minExtPx < 36.0 && cov > 0.0 && cov < 1.0) {
+        float k = 0.45 * clamp(1.0 - max(minExtPx - 20.0, 0.0) / 16.0, 0.0, 1.0);
+        cov = (cov * (k + 1.0)) / (cov * k + 1.0);
+    }
+    return cov;
 }
 
 float eval_clip_chain(vec2 screenDIP, int clipIdx) {
@@ -388,7 +412,8 @@ void main() {
         vec4 uvRect = it.param;
         uint page = uint(max(it.extra0, 0.0));
         uint aKind = (it.kind >> 24u) & 0xFFu;
-        bool isEmoji = ((flags & FLAG_COLOR_EMOJI) != 0u) || (aKind == 2u);
+        bool isSubpixel = (flags & FLAG_SUBPIXEL) != 0u;
+        bool isEmoji = !isSubpixel && (((flags & FLAG_COLOR_EMOJI) != 0u) || (aKind == 2u));
         if (kind == KIND_GLYPH_RUN) {
             uvec2 gi = glyphInsts[floatBitsToUint(it.param.x) + subIdx];
             float dxQ4 = float(bitfieldExtract(int(gi.x), 0, 16));
@@ -400,15 +425,29 @@ void main() {
             gSize = vec2(gm.w, gm.h) * sc; uvRect = vec4(gm.u0, gm.v0, gm.du, gm.dv);
             page = (gm.page != 0u || it.extra0 <= 0.0) ? gm.page : uint(it.extra0);
             aKind = gm.atlasKind;
-            isEmoji = ((gFlags & FLAG_COLOR_EMOJI) != 0u) || (aKind == 2u);
+            isSubpixel = (gFlags & FLAG_SUBPIXEL) != 0u;
+            isEmoji = !isSubpixel && (((gFlags & FLAG_COLOR_EMOJI) != 0u) || (aKind == 2u));
         }
         vec2 rel = (px - gPos) / max(gSize, vec2(1e-4));
         if (rel.x >= 0.0 && rel.x <= 1.0 && rel.y >= 0.0 && rel.y <= 1.0) {
             vec2 uv = uvRect.xy + rel * uvRect.zw;
-            uint pIdx = min(page, 15u) + ((isEmoji || aKind == 2u) ? 16u : ((aKind == 1u) ? 32u : 0u));
+            uint pIdx = min(page, 15u) + ((isSubpixel || isEmoji || aKind == 2u) ? 16u : ((aKind == 1u) ? 32u : 0u));
             bool nearest = (flags & FLAG_FILTER_NEAREST) != 0u;
             vec4 s = sample_tex_idx(pIdx, uv, nearest);
-            col = (isEmoji || aKind == 2u) ? (s * baseColF.a) : (baseColF * max(s.r, 0.0));
+            if (isSubpixel) {
+#ifdef DUAL_SRC_SUBPIXEL
+                vec3 covRGB = max(s.rgb, vec3(0.0)) * clipCov;
+                float covA = max(s.a, 0.0) * clipCov;
+                if (covRGB.r <= 0.0 && covRGB.g <= 0.0 && covRGB.b <= 0.0 && covA <= 0.0) discard;
+                o_color = vec4(baseColF.rgb * covRGB, baseColF.a * covA);
+                o_mask  = vec4(baseColF.a * covRGB, baseColF.a * covA);
+                return;
+#else
+                col = baseColF * max(s.a, 0.0);
+#endif
+            } else {
+                col = (isEmoji || aKind == 2u) ? (s * baseColF.a) : (baseColF * max(s.r, 0.0));
+            }
         }
     } else if (kind == KIND_IMAGE) {
         vec2 hs = it.geom.zw * 0.5, p = (px - it.geom.xy) - hs;
@@ -471,4 +510,7 @@ void main() {
     col *= clipCov;
     if (col.a <= 0.0 && col.r <= 0.0 && col.g <= 0.0 && col.b <= 0.0) discard;
     o_color = col;
+#ifdef DUAL_SRC_SUBPIXEL
+    o_mask = vec4(col.a);
+#endif
 }

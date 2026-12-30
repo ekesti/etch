@@ -102,14 +102,27 @@ func (e *dwrite) buildGrayLUTs() {
 		{0.80, 0.30}, // shade 3 (light text on dark bg)
 		{1.05, 0.35}, // shadeThick
 	}
+	subFactors := [shadesCount + 1][2]float32{
+		{0.18, 0.08}, // shade 0 (dark text on light bg)
+		{0.34, 0.14}, // shade 1
+		{0.50, 0.20}, // shade 2
+		{0.68, 0.24}, // shade 3 (light text on dark bg)
+		{0.90, 0.30}, // shadeThick
+	}
+	sc := max(e.text.SubpixelContrast, 0)
 	for s := range shadesCount + 1 {
 		scale := c
+		subScale := sc
 		if glyphShade(s) == shadeThick {
 			scale = max(c, 0.5)
+			subScale = max(sc, 0.5)
 		}
 		k := scale * (baseFactors[s][0] + baseFactors[s][1]*gammaBoost)
 		fill(&e.grayLUT[s], k)
 		fill(&e.thinLUT[s], k+0.45*max(scale, 0.5))
+		sk := subScale * (subFactors[s][0] + subFactors[s][1]*gammaBoost)
+		fill(&e.subpixelLUT[s], sk)
+		fill(&e.thinSubpixelLUT[s], sk+0.35*max(subScale, 0.5))
 	}
 }
 
@@ -119,6 +132,14 @@ func (e *dwrite) grayLUTFor(shade glyphShade, thin bool) *[256]byte {
 		return &e.thinLUT[idx]
 	}
 	return &e.grayLUT[idx]
+}
+
+func (e *dwrite) subpixelLUTFor(shade glyphShade, thin bool) *[256]byte {
+	idx := min(int(shade), shadesCount)
+	if thin {
+		return &e.thinSubpixelLUT[idx]
+	}
+	return &e.subpixelLUT[idx]
 }
 
 func applyGrayLUT(pix []byte, lut *[256]byte) {
@@ -277,8 +298,12 @@ func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, shade glyphShade, 
 		return bitmap{}
 	}
 	if subpixel {
-		pix := e.subpixels(a, r)
-		if pix == nil {
+		var lut *[256]byte
+		if !e.aliased && mode != renderingModeAliased && (f.shaded && shade != shadeFlat || shade == shadeThick) {
+			lut = e.subpixelLUTFor(shade, f.thin)
+		}
+		pix := e.subpixels(a, r, lut)
+		if pix == nil || (missing && isBlankMask(pix)) {
 			if missing {
 				return dwMissingGlyphTofu(f, scale)
 			}
@@ -362,7 +387,7 @@ func (e *dwrite) join() bool { return false }
 // subpixels returns the ClearType coverage of an analyzed run's pixels in
 // r, red, green, blue and their mean for each, at the system's ClearType
 // level: none (0) is the mean of the three.
-func (e *dwrite) subpixels(a uintptr, r dwRect) []byte {
+func (e *dwrite) subpixels(a uintptr, r dwRect, lut *[256]byte) []byte {
 	w, h := int(r.right-r.left), int(r.bottom-r.top)
 	if w <= 0 || h <= 0 || w > 2048 || h > 2048 {
 		return nil
@@ -379,6 +404,9 @@ func (e *dwrite) subpixels(a uintptr, r dwRect) []byte {
 		c0, c1, c2 := buf[3*i], buf[3*i+1], buf[3*i+2]
 		if e.bgr {
 			c0, c2 = c2, c0
+		}
+		if lut != nil {
+			c0, c1, c2 = lut[c0], lut[c1], lut[c2]
 		}
 		mean := (float32(c0) + float32(c1) + float32(c2)) / 3
 		out[4*i+0] = uint8(mean + (float32(c0)-mean)*level + 0.5)

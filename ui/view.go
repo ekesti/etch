@@ -93,7 +93,7 @@ type Root struct {
 	extDeferDirtyDepth                                                                                                                 int
 	hoverChainDirty, hasPointerPos, suppressNextTextInput, hasSuppressTextInputAt, imeActive, hitOrderDirty, lastShortcutCaptureActive bool
 	suppressNextTextInputAt                                                                                                            time.Duration
-	hasLastTextInput, inFrameClock, nextFrameRoot, hasEmittedOnce, lastEmitAccess, lastEmitOpaque, pendingFullDamage                   bool
+	hasLastTextInput, inFrameClock, nextFrameRoot, hasEmittedOnce, lastEmitAccess, lastEmitOpaque, curFrameOpaque, pendingFullDamage   bool
 	orderEmitDirty, nonLeafEmitDirty, deferClipActive, hasLastFit, hadInputSinceBuild, curBuildHadInputOrResize                        bool
 	portalStackDirty, portalStackSynced, hasSyncedUIFont                                                                               bool
 	scopes                                                                                                                             []scopeSlot

@@ -13,12 +13,60 @@ import (
 	"ekesti.dev/etch/internal/rt"
 )
 
+func (v *Root) unitAxisAlignedTranslation() (tx, ty float32, ok bool) {
+	if v.enc == nil {
+		return 0, 0, true
+	}
+	curXFIdx := v.enc.CurrentTransform()
+	if curXFIdx == 0 {
+		return 0, 0, true
+	}
+	xf, exists := v.enc.TransformAt(curXFIdx)
+	if !exists || xf.IsAxisAligned == 0 || xf.IsPersp != 0 ||
+		math.Abs(float64(xf.H[0][0]-1)) > 1e-3 || math.Abs(float64(xf.H[1][1]-1)) > 1e-3 {
+		return 0, 0, false
+	}
+	return xf.H[0][3], xf.H[1][3], true
+}
+
+// snapTextOrigin aligns a local text origin to the nearest physical device pixel
+// in screen space when under a unit-scale axis-aligned transform so 1:1 rasterized
+// glyphs sample exact texel centers instead of blurring through bilinear filtering.
+func (v *Root) snapTextOrigin(ox, oy float32) (float32, float32) {
+	if v.enc == nil {
+		return ox, oy
+	}
+	scale := v.enc.Scale()
+	if scale <= 0 {
+		return ox, oy
+	}
+	tx, ty, ok := v.unitAxisAlignedTranslation()
+	if !ok {
+		return ox, oy
+	}
+	sx := float32(math.Floor(float64((ox+tx)*scale)+0.5))/scale - tx
+	sy := float32(math.Floor(float64((oy+ty)*scale)+0.5))/scale - ty
+	return sx, sy
+}
+
+// canUseSubpixelText reports whether LCD RGB subpixel glyph masks (Windows ClearType /
+// Linux Fontconfig RGB) can be blended directly onto the current opaque render target.
+func (v *Root) canUseSubpixelText(vectorMode bool) bool {
+	if vectorMode || !v.curFrameOpaque || v.enc == nil || v.enc.CurrentSpan() != 0 {
+		return false
+	}
+	_, _, ok := v.unitAxisAlignedTranslation()
+	return ok
+}
+
 func (v *Root) textContentOrigin(id NodeID, box *layoutBox, st *layoutStyle, vis *visualFacet, scale float32) (ox, oy float32, insets Edge) {
 	if st.Pad != (Edge{}) || vis.HasBorder {
 		insets = v.nodeContentInsets(id, v.effectiveDir(id) == DirRTL)
 	}
 	ox, oy = box.AbsX+insets.Left, box.AbsY+insets.Top
-	if scale > 0 {
+	if v.enc != nil {
+		ox, oy = v.snapTextOrigin(ox, oy)
+	} else if scale > 0 {
 		ox = float32(math.Floor(float64(ox*scale)+0.5)) / scale
 		oy = float32(math.Floor(float64(oy*scale)+0.5)) / scale
 	}
@@ -261,14 +309,14 @@ func textShadeForColor(col [4]float32) uint8 {
 	)
 }
 
-func (v *Root) appendGlyphLocked(buf []scene.GlyphPosInput, line *text.Line, g text.Glyph, lineBaseY, rasterScale float32, shade uint8, lineSeq uint32) []scene.GlyphPosInput {
+func (v *Root) appendGlyphLocked(buf []scene.GlyphPosInput, line *text.Line, g text.Glyph, lineBaseY, rasterScale float32, shade uint8, subpixel bool, lineSeq uint32) []scene.GlyphPosInput {
 	penPx := g.X * rasterScale
 	ix := float32(math.Floor(float64(penPx)))
 	var img textbridge.GlyphRaster
 	if textbridge.GlyphAtLocked != nil {
-		img = textbridge.GlyphAtLocked(v.textSys, g.Font, g.ID, rasterScale, penPx, shade, false)
+		img = textbridge.GlyphAtLocked(v.textSys, g.Font, g.ID, rasterScale, penPx, shade, subpixel)
 	} else {
-		img = textbridge.GlyphRetainedLocked(v.textSys, g.Font, g.ID, rasterScale, shade, false)
+		img = textbridge.GlyphRetainedLocked(v.textSys, g.Font, g.ID, rasterScale, shade, subpixel)
 	}
 	if !img.OK || img.W == 0 || img.H == 0 {
 		return buf
@@ -281,6 +329,8 @@ func (v *Root) appendGlyphLocked(buf []scene.GlyphPosInput, line *text.Line, g t
 	var flags uint16
 	if img.Colored {
 		flags |= uint16(scene.FlagColorEmoji)
+	} else if img.Subpixel {
+		flags |= uint16(scene.FlagSubpixel)
 	}
 	yPx := (lineBaseY + line.GlyphY(g)) * rasterScale
 	basePx := yPx
@@ -292,7 +342,7 @@ func (v *Root) appendGlyphLocked(buf []scene.GlyphPosInput, line *text.Line, g t
 	return append(buf, scene.GlyphPosInput{X: localX, Y: localY, MetricIdx: mIdx, Flags: flags, LineIdx: lineSeq})
 }
 
-func (v *Root) appendLineGlyphsLocked(buf []scene.GlyphPosInput, line *text.Line, lineBaseY, rasterScale float32, shade uint8, vectorMode bool, lineSeq uint32) []scene.GlyphPosInput {
+func (v *Root) appendLineGlyphsLocked(buf []scene.GlyphPosInput, line *text.Line, lineBaseY, rasterScale float32, shade uint8, vectorMode, subpixel bool, lineSeq uint32) []scene.GlyphPosInput {
 	for gi := range line.Glyphs {
 		g := line.Glyphs[gi]
 		if g.Object || g.Font == nil {
@@ -304,7 +354,7 @@ func (v *Root) appendLineGlyphsLocked(buf []scene.GlyphPosInput, line *text.Line
 				continue
 			}
 		}
-		buf = v.appendGlyphLocked(buf, line, g, lineBaseY, rasterScale, shade, lineSeq)
+		buf = v.appendGlyphLocked(buf, line, g, lineBaseY, rasterScale, shade, subpixel, lineSeq)
 	}
 	return buf
 }
@@ -316,17 +366,19 @@ type glyphRunSession struct {
 	col                 [4]float32
 	shade               uint8
 	vectorMode          bool
+	subpixel            bool
 }
 
 func (v *Root) beginGlyphRun(fontSize, ox, oy float32, col [4]float32, inDynScale bool) glyphRunSession {
 	_, rasterScale, vectorMode := v.resolveGlyphRenderMode(fontSize, inDynScale)
+	subpixel := v.canUseSubpixelText(vectorMode)
 	v.glyphCurveCmds = v.glyphCurveCmds[:0]
 	textbridge.Lock(v.textSys)
-	return glyphRunSession{v: v, buf: v.glyphInputScratch[:0], ox: ox, oy: oy, rasterScale: rasterScale, col: col, shade: textShadeForColor(col), vectorMode: vectorMode}
+	return glyphRunSession{v: v, buf: v.glyphInputScratch[:0], ox: ox, oy: oy, rasterScale: rasterScale, col: col, shade: textShadeForColor(col), vectorMode: vectorMode, subpixel: subpixel}
 }
 
 func (g *glyphRunSession) addLine(line *text.Line, lineBaseY float32, lineSeq uint32) {
-	g.buf = g.v.appendLineGlyphsLocked(g.buf, line, lineBaseY, g.rasterScale, g.shade, g.vectorMode, lineSeq)
+	g.buf = g.v.appendLineGlyphsLocked(g.buf, line, lineBaseY, g.rasterScale, g.shade, g.vectorMode, g.subpixel, lineSeq)
 }
 
 func (g *glyphRunSession) finish() {
@@ -404,6 +456,7 @@ func (v *Root) emitRichTextLayout(tx *textNodeState, ox, oy float32, defaultCol 
 	firstItem = uint32(v.enc.ItemCount())
 	v.textDefaultFgSlots = v.textDefaultFgSlots[:0]
 	surfScale, rasterScale, vectorMode := v.resolveGlyphRenderMode(layout.Params.Style.Size, inDynScale)
+	subpixel := v.canUseSubpixelText(vectorMode)
 
 	spanForCluster := func(cl int) int {
 		for i, r := range spanRanges {
@@ -480,7 +533,7 @@ func (v *Root) emitRichTextLayout(tx *textNodeState, ox, oy float32, defaultCol 
 						continue
 					}
 				}
-				buf = v.appendGlyphLocked(buf, line, g, 0, rasterScale, runShade, uint32(li))
+				buf = v.appendGlyphLocked(buf, line, g, 0, rasterScale, runShade, subpixel, uint32(li))
 			}
 		}
 		textbridge.Unlock(v.textSys)

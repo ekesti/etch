@@ -233,6 +233,8 @@ func TestEmbeddedHLSLCompleteness(t *testing.T) {
 		"ps_unified",
 		"ps_backdrop",
 		"SV_Target1",
+		"FLAG_SUBPIXEL",
+		"eval_curve_sample",
 		"vs_layer",
 		"ps_layer_scratch",
 		"ps_blit",

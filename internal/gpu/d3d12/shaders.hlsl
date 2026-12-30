@@ -19,6 +19,7 @@ static const uint FLAG_RADII4_PACKED  = 1u << 5;
 static const uint FLAG_INSET_SHADOW   = 1u << 6;
 static const uint FLAG_BORDER_DASHED  = 1u << 7;
 static const uint FLAG_CURVE_EVENODD  = 1u << 12;
+static const uint FLAG_SUBPIXEL       = 1u << 13;
 static const uint FLAG_FILTER_NEAREST = 1u << 14;
 static const uint FLAG_EXTERNAL_TEX   = 1u << 15;
 
@@ -453,7 +454,7 @@ bool solve_quad_roots(float y0, float y1, float y2, uint mask, out float t1, out
     return true;
 }
 
-float eval_curve_fill_banded(float2 q, float px_per_unit, bool even_odd, CurveShapeGPU shape) {
+float eval_curve_sample(float2 q, float px_per_unit, bool even_odd, CurveShapeGPU shape) {
     uint h_count = shape.counts & 0xffu, v_count = (shape.counts >> 8u) & 0xffu;
     float4 bbox = shape.bbox;
     float eb = SLUG_EARLY_BREAK_PAD / max(px_per_unit, 1e-4);
@@ -522,6 +523,25 @@ float eval_curve_fill_banded(float2 q, float px_per_unit, bool even_odd, CurveSh
     float wh = saturate(1.0 - max(min_dh - 0.5, 0.0)) + 1e-4;
     float wv = saturate(1.0 - max(min_dv - 0.5, 0.0)) + 1e-4;
     return (cov_h * wh + cov_v * wv) / (wh + wv);
+}
+
+float eval_curve_fill_banded(float2 q, float px_per_unit, bool even_odd, CurveShapeGPU shape) {
+    if (px_per_unit >= 1.9) {
+        return eval_curve_sample(q, px_per_unit, even_odd, shape);
+    }
+    float inv = 1.0 / max(px_per_unit, 1e-4);
+    float sPx = px_per_unit * 2.0;
+    float c0 = eval_curve_sample(q + float2(-0.125, -0.375) * inv, sPx, even_odd, shape);
+    float c1 = eval_curve_sample(q + float2( 0.375, -0.125) * inv, sPx, even_odd, shape);
+    float c2 = eval_curve_sample(q + float2(-0.375,  0.125) * inv, sPx, even_odd, shape);
+    float c3 = eval_curve_sample(q + float2( 0.125,  0.375) * inv, sPx, even_odd, shape);
+    float cov = 0.25 * (c0 + c1 + c2 + c3);
+    float minExtPx = min(shape.bbox.z - shape.bbox.x, shape.bbox.w - shape.bbox.y) * px_per_unit;
+    if (minExtPx < 36.0 && cov > 0.0 && cov < 1.0) {
+        float k = 0.45 * saturate(1.0 - max(minExtPx - 20.0, 0.0) / 16.0);
+        cov = (cov * (k + 1.0)) / (cov * k + 1.0);
+    }
+    return cov;
 }
 
 float eval_clip_chain(float2 screenDIP, int clipIdx, float scale) {
@@ -1264,8 +1284,12 @@ BackdropOut ps_backdrop(VSOut inp) {
     return o;
 }
 
-float4 ps_unified(VSOut inp) : SV_Target {
+BackdropOut ps_unified(VSOut inp) {
     FrameUniforms uni = get_frame_uni();
+
+    BackdropOut o;
+    o.c0 = float4(0.0, 0.0, 0.0, 0.0);
+    o.c1 = float4(0.0, 0.0, 0.0, 0.0);
 
     uint itemIdx = inp.rawId & 0xFFFFFu, subIdx = (inp.rawId >> 20u) & 0x7FFu;
     Item it = g_items[itemIdx];
@@ -1274,7 +1298,7 @@ float4 ps_unified(VSOut inp) : SV_Target {
     float clipCov = 1.0;
     if ((inp.rawId & 0x80000000u) == 0u && it.clipIdx >= 0) {
         clipCov = eval_clip_chain(screenDIP, it.clipIdx, uni.scale);
-        if (clipCov <= 0.001) return float4(0.0, 0.0, 0.0, 0.0);
+        if (clipCov <= 0.001) return o;
     }
     float2 px = xform_inv(xf, screenDIP);
     float pxPerDIP = uni.scale / max(xf.invScaleMax, 1e-4);
@@ -1309,7 +1333,8 @@ float4 ps_unified(VSOut inp) : SV_Target {
         float4 uvRect = it.param;
         uint page = uint(max(it.extra0, 0.0));
         uint aKind = aux;
-        bool isEmoji = (flags & FLAG_COLOR_EMOJI) != 0u;
+        bool isSubpixel = (flags & FLAG_SUBPIXEL) != 0u;
+        bool isEmoji = !isSubpixel && ((flags & FLAG_COLOR_EMOJI) != 0u);
         if (kind == KIND_GLYPH_RUN) {
             GlyphInst gi = g_glyphInsts[asuint(it.param.x) + subIdx];
             int dxQ4 = (int(gi.dxyQ4 << 16u)) >> 16;
@@ -1323,13 +1348,22 @@ float4 ps_unified(VSOut inp) : SV_Target {
             uvRect = float4(gm.u0, gm.v0, gm.du, gm.dv);
             page = (gm.page != 0u || it.extra0 <= 0.0) ? gm.page : uint(it.extra0);
             aKind = gm.atlasKind;
-            isEmoji = ((giFlags & FLAG_COLOR_EMOJI) != 0u) || (gm.atlasKind == 2u);
+            isSubpixel = (giFlags & FLAG_SUBPIXEL) != 0u;
+            isEmoji = !isSubpixel && (((giFlags & FLAG_COLOR_EMOJI) != 0u) || (gm.atlasKind == 2u));
         }
         float2 rel = (px - gPos) / max(gSize, float2(1e-4, 1e-4));
         if (rel.x >= 0.0 && rel.x <= 1.0 && rel.y >= 0.0 && rel.y <= 1.0) {
             float2 uv = uvRect.xy + rel * uvRect.zw;
             uint pIdx = min(page, 15u);
-            if (isEmoji || aKind == 2u) {
+            if (isSubpixel) {
+                uint cSlot = ATLAS_COLOR_BASE + pIdx;
+                float4 sub = g_textures[NonUniformResourceIndex(cSlot)].SampleLevel(kLinSampler, uv, 0.0);
+                float3 covRGB = max(sub.rgb, 0.0) * clipCov;
+                float covA = max(sub.a, 0.0) * clipCov;
+                o.c0 = float4(baseColF.rgb * covRGB, baseColF.a * covA);
+                o.c1 = float4(baseColF.a * covRGB, baseColF.a * covA);
+                return o;
+            } else if (isEmoji || aKind == 2u) {
                 uint cSlot = ATLAS_COLOR_BASE + pIdx;
                 col = g_textures[NonUniformResourceIndex(cSlot)].SampleLevel(kLinSampler, uv, 0.0) * baseColF.a;
             } else {
@@ -1348,7 +1382,10 @@ float4 ps_unified(VSOut inp) : SV_Target {
         if (slot > 0u) col = sample_tex_item(g_texMetas[min(slot, 63u)], uv, (flags & FLAG_FILTER_NEAREST) != 0u) * baseColF * cov;
     } else if (kind == KIND_BACKDROP) {
         BackdropEval be = eval_backdrop_item(inp);
-        return be.tainted * be.cov;
+        float4 bc = be.tainted * be.cov;
+        o.c0 = bc;
+        o.c1 = float4(bc.a, bc.a, bc.a, bc.a);
+        return o;
     } else if (kind == KIND_BEZIER) {
         float d = sd_quad_bezier(px, it.geom.xy, it.geom.zw, it.param.xy);
         col = baseColF * saturate(0.5 - (d - max(it.param.z, 0.0)) * pxPerDIP);
@@ -1356,7 +1393,10 @@ float4 ps_unified(VSOut inp) : SV_Target {
         CurveShapeGPU sh = g_curveShapes[asuint(it.param.x)];
         col = baseColF * eval_curve_fill_banded(px, pxPerDIP, (flags & FLAG_CURVE_EVENODD) != 0u, sh);
     }
-    return col * clipCov;
+    col *= clipCov;
+    o.c0 = col;
+    o.c1 = float4(col.a, col.a, col.a, col.a);
+    return o;
 }
 
 // ---- 21 W3C BlendModes + ColorFilter + MaskLayer + LayerPush/Pop + Clear ----

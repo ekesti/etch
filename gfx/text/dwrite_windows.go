@@ -488,8 +488,10 @@ type dwrite struct {
 	bgr          bool
 	clearLevel   float32
 	aliased      bool
-	grayLUT      [shadesCount + 1][256]byte
-	thinLUT      [shadesCount + 1][256]byte
+	grayLUT         [shadesCount + 1][256]byte
+	thinLUT         [shadesCount + 1][256]byte
+	subpixelLUT     [shadesCount + 1][256]byte
+	thinSubpixelLUT [shadesCount + 1][256]byte
 
 	// The fonts the app registers, a collection of them, the family name
 	// of each name they are registered under, and the names they are

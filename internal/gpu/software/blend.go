@@ -54,6 +54,16 @@ func blendOverPremul(dst []byte, sr, sg, sb, sa float32) {
 	dst[3] = toUint8(sa + float32(dst[3])*inv255*invSA)
 }
 
+func blendOverSubpixel(dst []byte, sr, sg, sb, cr, cg, cb, ca float32) {
+	if cr <= 0 && cg <= 0 && cb <= 0 && ca <= 0 {
+		return
+	}
+	dst[0] = toUint8(sr + float32(dst[0])*inv255*(1.0-cr))
+	dst[1] = toUint8(sg + float32(dst[1])*inv255*(1.0-cg))
+	dst[2] = toUint8(sb + float32(dst[2])*inv255*(1.0-cb))
+	dst[3] = toUint8(ca + float32(dst[3])*inv255*(1.0-ca))
+}
+
 func blendLerpPremul(dst []byte, sr, sg, sb, sa, cov float32) {
 	if cov <= 0 {
 		return

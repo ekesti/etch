@@ -1597,8 +1597,8 @@ func TestD3D12CustomPSOSweepScopedToRegistryAndAtomicResidency(t *testing.T) {
 		t.Fatalf("unexpected DXGI_ALPHA_MODE constants: unspec=%d premul=%d straight=%d ignore=%d",
 			dxgiAlphaModeUnspecified, dxgiAlphaModePremultiplied, dxgiAlphaModeStraight, dxgiAlphaModeIgnore)
 	}
-	if d3d12BlendInvSrc1Alpha != 19 {
-		t.Fatalf("d3d12BlendInvSrc1Alpha = %d, want 19", d3d12BlendInvSrc1Alpha)
+	if d3d12BlendInvSrc1Color != 17 || d3d12BlendInvSrc1Alpha != 19 {
+		t.Fatalf("d3d12BlendInvSrc1Color=%d d3d12BlendInvSrc1Alpha=%d, want 17, 19", d3d12BlendInvSrc1Color, d3d12BlendInvSrc1Alpha)
 	}
 	hwndDesc := buildSwapChainDesc1(800, 600, dxgiFormatB8G8R8A8Unorm, 0, false, true)
 	if hwndDesc.AlphaMode != dxgiAlphaModeUnspecified {

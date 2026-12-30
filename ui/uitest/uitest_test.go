@@ -1,6 +1,7 @@
 package uitest_test
 
 import (
+	"bytes"
 	"context"
 	"image"
 	"image/png"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"ekesti.dev/etch/gfx/geom"
+	"ekesti.dev/etch/gfx/svg"
 	"ekesti.dev/etch/gfx/text"
 	"ekesti.dev/etch/internal/uibridge"
 	"ekesti.dev/etch/sys/input"
@@ -1128,6 +1130,104 @@ func TestNestedCanvasPushClipClipsMultiChunkGlyphRun(t *testing.T) {
 		}
 		if maxDelta > 3 {
 			t.Fatalf("Metal vs Software nested PushClip multi-chunk glyph parity maxDelta=%d, want <= 3", maxDelta)
+		}
+	}
+}
+
+func TestTextOriginSnapsAcrossFractionalTranslateAndCanvasDrawText(t *testing.T) {
+	t.Parallel()
+	ts := text.New()
+	lay := ts.Layout(text.Params{Text: "Hello", Style: text.Style{Size: 14}, NoWrap: true})
+
+	render := func(tx, ty float32) []byte {
+		tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+			ui.Box(c).Fill().Bg(ui.RGBA(1, 1, 1, 1)).Body(func() {
+				// UI text under fractional Translate must snap to whole device pixels in screen space.
+				ui.Box(c).Absolute().Pos(0, 0).TranslateX(tx).TranslateY(ty).Body(func() {
+					ui.Text(c, "Hello", text.Style{Size: 14}).NoWrap().Fg(ui.RGBA(0, 0, 0, 1))
+				})
+				// Canvas.DrawText at fractional origin must also snap to whole device pixels.
+				ui.Box(c).Absolute().Pos(0, 30).Size(ui.Px(120), ui.Px(30)).Draw(func(cv *ui.Canvas, _ geom.RectF) {
+					cv.DrawText(tx, ty, lay, ui.RGBA(0, 0, 0, 1))
+				})
+			})
+		}, uitest.TestRootOpts{Width: 160, Height: 80, Scale: 1, Backend: uitest.BackendSoftware})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tv.Close()
+		tv.StepFrame(0)
+		_, _, px := tv.Readback()
+		cp := make([]byte, len(px))
+		copy(cp, px)
+		return cp
+	}
+
+	// Fractional origin (10.3, 4.2) and integer origin (10.0, 4.0) must produce identical pixels at 1x scale.
+	ref := render(10.0, 4.0)
+	frac := render(10.3, 4.2)
+	if !bytes.Equal(ref, frac) {
+		t.Fatal("text under fractional Translate / Canvas.DrawText did not snap to identical device-pixel rasterization")
+	}
+}
+
+func TestLowDPITeXLikeThinCurveMetalSoftwareParity(t *testing.T) {
+	t.Parallel()
+	var pb svg.PathBuilder
+	// Thin 0.65px horizontal shaft + diagonal legs (mimics 16px NewCMMath at 1x DPI).
+	pb.MoveTo(10, 16.1)
+	pb.LineTo(34, 16.1)
+	pb.LineTo(34, 16.75)
+	pb.LineTo(10, 16.75)
+	pb.Close()
+	pb.MoveTo(44, 6)
+	pb.LineTo(44.7, 6)
+	pb.LineTo(52.7, 22)
+	pb.LineTo(52.0, 22)
+	pb.Close()
+	path := svg.WrapPath(pb.Commands())
+
+	renderWith := func(be uitest.Backend) []byte {
+		tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+			ui.Box(c).Size(ui.Px(80), ui.Px(32)).Bg(ui.RGBA(1, 1, 1, 1)).Draw(func(cv *ui.Canvas, _ geom.RectF) {
+				cv.FillPath(path, svg.FillNonZero, ui.RGBA(0, 0, 0, 1))
+			})
+		}, uitest.TestRootOpts{Width: 80, Height: 32, Scale: 1, Backend: be})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tv.Close()
+		tv.StepFrame(0)
+		_, _, px := tv.Readback()
+		cp := make([]byte, len(px))
+		copy(cp, px)
+		return cp
+	}
+
+	sw := renderWith(uitest.BackendSoftware)
+	lit := 0
+	for i := 0; i < len(sw); i += 4 {
+		if sw[i] < 180 {
+			lit++
+		}
+	}
+	if lit < 20 {
+		t.Fatalf("expected visible thin 1x DPI curve pixels, got only %d dark pixels", lit)
+	}
+	if runtime.GOOS == "darwin" {
+		mtl := renderWith(uitest.BackendMetal)
+		maxDelta := 0
+		for i := range sw {
+			d := int(sw[i]) - int(mtl[i])
+			if d < 0 {
+				d = -d
+			}
+			if d > maxDelta {
+				maxDelta = d
+			}
+		}
+		if maxDelta > 3 {
+			t.Fatalf("Metal vs Software 1x DPI RGSS thin curve parity maxDelta=%d, want <= 3", maxDelta)
 		}
 	}
 }

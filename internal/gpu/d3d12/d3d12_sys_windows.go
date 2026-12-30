@@ -472,6 +472,7 @@ const (
 	d3d12BlendZero         = 1
 	d3d12BlendOne          = 2
 	d3d12BlendInvSrcAlpha  = 6
+	d3d12BlendInvSrc1Color = 17
 	d3d12BlendInvSrc1Alpha = 19
 	d3d12BlendOpAdd        = 1
 	d3d12LogicOpNoop      = 4

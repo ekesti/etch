@@ -236,7 +236,7 @@ func (r *Renderer) rasterizeGlyphRect(
 	sc *scene.GPUScene, tgt *renderTarget, res gpu.Resources,
 	xf scene.TransformGPU, clipIdx int32, zB, scale float32,
 	gx, gy, gw, gh float32, uvRect [4]float32,
-	page uint16, atlasKind scene.AtlasKind, ink [4]float32, isEmoji, nearest bool,
+	page uint16, atlasKind scene.AtlasKind, ink [4]float32, isEmoji, isSubpixel, nearest bool,
 ) {
 	if gw <= 0 || gh <= 0 || uvRect[2] <= 0 || uvRect[3] <= 0 {
 		return
@@ -250,7 +250,7 @@ func (r *Renderer) rasterizeGlyphRect(
 		defer res.AtlasLocker.Unlock()
 	}
 	pa := res.AtlasFor(atlasKind)
-	if pa == nil && isEmoji {
+	if pa == nil && (isEmoji || isSubpixel) {
 		pa = res.ColorAtlas
 	}
 	pg, pix, ok := resolveAtlasPage(pa, page)
@@ -274,6 +274,25 @@ func (r *Renderer) rasterizeGlyphRect(
 			return false
 		}
 		ru, rv := ox+rx*uw, oy+ry*vh
+		if isSubpixel && pg.BPP == 4 {
+			var covR, covG, covB, covA float32
+			if nearest {
+				covR, covG, covB, covA = sampleRGBA8NearestRel(pix, pStride, sb, ru, rv)
+			} else {
+				covR, covG, covB, covA = sampleRGBA8BoxRel(pix, pStride, sb, ru, rv)
+			}
+			covR = max(covR, 0) * clipCov
+			covG = max(covG, 0) * clipCov
+			covB = max(covB, 0) * clipCov
+			covA = max(covA, 0) * clipCov
+			if covR <= 0 && covG <= 0 && covB <= 0 && covA <= 0 {
+				return false
+			}
+			blendOverSubpixel(dst,
+				ink[0]*covR, ink[1]*covG, ink[2]*covB,
+				ink[3]*covR, ink[3]*covG, ink[3]*covB, ink[3]*covA)
+			return true
+		}
 		var sr, sg, sbC, sa float32
 		if isEmoji && pg.BPP == 4 {
 			if nearest {
@@ -303,13 +322,14 @@ func (r *Renderer) rasterizeGlyphRect(
 func (r *Renderer) drawGlyph(sc *scene.GPUScene, tgt *renderTarget, it scene.Item, xf scene.TransformGPU, flags scene.ItemFlags, paramID scene.ParamID, aux uint8, zB float32, res gpu.Resources, scale float32) {
 	ink := resolveItemColor(it, flags, paramID, sc.Params)
 	ak := scene.AtlasKind(aux)
-	isEmoji := flags&scene.FlagColorEmoji != 0 || ak == scene.AtlasColor
-	if isEmoji && ak == scene.AtlasMask {
+	isSubpixel := flags&scene.FlagSubpixel != 0
+	isEmoji := !isSubpixel && (flags&scene.FlagColorEmoji != 0 || ak == scene.AtlasColor)
+	if (isEmoji || isSubpixel) && ak == scene.AtlasMask {
 		ak = scene.AtlasColor
 	}
 	r.rasterizeGlyphRect(sc, tgt, res, xf, it.ClipIdx, zB, scale,
 		it.Geom[0], it.Geom[1], it.Geom[2], it.Geom[3], it.Param,
-		uint16(max(it.Extra0, 0)), ak, ink, isEmoji, flags&scene.FlagFilterNearest != 0)
+		uint16(max(it.Extra0, 0)), ak, ink, isEmoji, isSubpixel, flags&scene.FlagFilterNearest != 0)
 }
 
 func (r *Renderer) drawGlyphRun(sc *scene.GPUScene, tgt *renderTarget, it scene.Item, xf scene.TransformGPU, flags scene.ItemFlags, paramID scene.ParamID, zB float32, res gpu.Resources, scale float32, stats *gpu.FrameStats) {
@@ -336,13 +356,14 @@ func (r *Renderer) drawGlyphRun(sc *scene.GPUScene, tgt *renderTarget, it scene.
 			page = uint16(it.Extra0)
 		}
 		ak := scene.AtlasKind(gm.AtlasKind)
-		isEmoji := (scene.ItemFlags(gi.Flags)&scene.FlagColorEmoji != 0) || ak == scene.AtlasColor
-		if isEmoji && ak == scene.AtlasMask {
+		isSubpixel := scene.ItemFlags(gi.Flags)&scene.FlagSubpixel != 0
+		isEmoji := !isSubpixel && ((scene.ItemFlags(gi.Flags)&scene.FlagColorEmoji != 0) || ak == scene.AtlasColor)
+		if (isEmoji || isSubpixel) && ak == scene.AtlasMask {
 			ak = scene.AtlasColor
 		}
 		r.rasterizeGlyphRect(sc, tgt, res, xf, it.ClipIdx, zB, scale,
 			it.Geom[0]+float32(gi.DXQ4)*0.0625*gScale, it.Geom[1]+float32(gi.DYQ4)*0.0625*gScale,
-			gm.W*gScale, gm.H*gScale, [4]float32{gm.U0, gm.V0, gm.DU, gm.DV}, page, ak, ink, isEmoji, nearest)
+			gm.W*gScale, gm.H*gScale, [4]float32{gm.U0, gm.V0, gm.DU, gm.DV}, page, ak, ink, isEmoji, isSubpixel, nearest)
 	}
 }
 

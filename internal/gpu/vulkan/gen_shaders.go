@@ -18,6 +18,7 @@ var shaderJobs = []struct{ src, out, def string }{
 	{"cull.comp", "cs_cull_scatter.spv", "-DENTRY_CULL_SCATTER"},
 	{"earlyz.vert", "earlyz.vert.spv", ""}, {"earlyz.frag", "earlyz.frag.spv", ""},
 	{"unified.vert", "unified.vert.spv", ""}, {"unified.frag", "unified.frag.spv", ""},
+	{"unified.frag", "unified_subpixel.frag.spv", "-DDUAL_SRC_SUBPIXEL"},
 	{"backdrop.frag", "backdrop.frag.spv", ""},
 	{"backdrop_tbdr.frag", "backdrop_tbdr2.frag.spv", "-DTBDR_ATTS=2"},
 	{"backdrop_tbdr.frag", "backdrop_tbdr3.frag.spv", "-DTBDR_ATTS=3"},

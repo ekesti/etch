@@ -687,46 +687,95 @@ func TestOracleSinglePatchAuthorityDoesNotReapplyPatches(t *testing.T) {
 	}
 }
 
-func TestOracleGlyphNoUnitSnapWithReservedBit13(t *testing.T) {
+func TestOracleSubpixelGlyphRGBBlending(t *testing.T) {
+	t.Parallel()
+	const W, H = 64, 32
+	r := NewRenderer(W, H, 1)
+	sc := makeTestScene(W, H, 1)
+	// Fill opaque white background.
+	sc.Items = append(sc.Items, scene.Item{
+		Geom: [4]float32{0, 0, W, H}, Color0: [4]float32{1, 1, 1, 1},
+		Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone,
+		XFFlags: scene.PackXFFlags(0, scene.FlagOpaqueRect),
+	})
+
+	colorAtlas := atlas.NewPaged(atlas.Options{BPP: 4, InitialSize: 32, MaxPageSize: 32, MaxPages: 1})
+	cs, ok := colorAtlas.Alloc(6, 6, 1)
+	if !ok {
+		t.Fatal("colorAtlas.Alloc failed")
+	}
+	// Distinct R, G, B subpixel coverages: R=204 (0.8), G=102 (0.4), B=51 (0.2), Mean=119.
+	subPix := make([]byte, 6*6*4)
+	for i := 0; i < len(subPix); i += 4 {
+		subPix[i+0], subPix[i+1], subPix[i+2], subPix[i+3] = 204, 102, 51, 119
+	}
+	colorAtlas.Put(cs, subPix, 6*4)
+
+	sc.GlyphMetrics = []scene.GlyphMetric{
+		{U0: float32(cs.X) / 32, V0: float32(cs.Y) / 32, DU: 6.0 / 32, DV: 6.0 / 32, W: 6, H: 6, Page: uint32(cs.Page), AtlasKind: uint32(scene.AtlasColor)},
+	}
+	// Black ink over white bg with per-channel RGB subpixel coverage:
+	// dst = 0*cov + 1*(1-cov) = (0.2, 0.6, 0.8) -> (51, 153, 204).
+	sc.Items = append(sc.Items, scene.Item{
+		Geom: [4]float32{4, 4, 6, 6}, Color0: [4]float32{0, 0, 0, 1},
+		Param:   [4]float32{sc.GlyphMetrics[0].U0, sc.GlyphMetrics[0].V0, sc.GlyphMetrics[0].DU, sc.GlyphMetrics[0].DV},
+		Kind:    scene.PackItemKind(scene.KindGlyph, 0, uint8(scene.AtlasColor)),
+		ClipIdx: scene.ClipNone, XFFlags: scene.PackXFFlags(0, scene.FlagSubpixel),
+	})
+	// Same subpixel glyph inside a KindGlyphRun at (20, 4).
+	scene.EmitGlyphRunChunks(sc, []scene.GlyphPosInput{
+		{X: 0, Y: 0, MetricIdx: 0, Flags: uint16(scene.FlagSubpixel)},
+	}, 20, 4, [4]float32{0, 0, 0, 1}, 0, 0, scene.ClipNone, 0, scene.BucketUnified)
+
+	if _, err := r.Render(sc, nil, gpu.Resources{ColorAtlas: colorAtlas}); err != nil {
+		t.Fatal(err)
+	}
+	pix := r.Pixels()
+	for _, pt := range [][2]int{{7, 7}, {23, 7}} {
+		got := rgbaAt(pix, W, pt[0], pt[1])
+		if absInt(int(got[0])-51) > 2 || absInt(int(got[1])-153) > 2 || absInt(int(got[2])-204) > 2 || got[3] != 255 {
+			t.Fatalf("subpixel blend at (%d,%d) = %v, want ~(51,153,204,255)", pt[0], pt[1], got)
+		}
+	}
+}
+
+func TestOracleLowDPICurveRGSSAndThinStemContrast(t *testing.T) {
 	t.Parallel()
 	const W, H = 48, 32
-	maskAtlas := atlas.NewPaged(atlas.Options{BPP: 1, InitialSize: 32, MaxPageSize: 32, MaxPages: 1})
-	ms, ok := maskAtlas.Alloc(6, 6, 1)
+	r := NewRenderer(W, H, 1)
+	sc := makeTestScene(W, H, 1)
+	sc.Items = append(sc.Items, scene.Item{
+		Geom: [4]float32{0, 0, W, H}, Color0: [4]float32{1, 1, 1, 1},
+		Kind: scene.PackItemKind(scene.KindRect, 0, 0), ClipIdx: scene.ClipNone,
+		XFFlags: scene.PackXFFlags(0, scene.FlagOpaqueRect),
+	})
+	ct := scene.NewCurveTable()
+	// 0.65px-thick horizontal bar (like a 16px NewCMMath arrow shaft at 1x DPI) positioned off pixel center.
+	shapeID, bbox, ok := ct.Intern(77, true, func(b *scene.CurveBuilder) {
+		b.MoveTo(4, 10.1)
+		b.LineTo(24, 10.1)
+		b.LineTo(24, 10.75)
+		b.LineTo(4, 10.75)
+		b.Close()
+	})
 	if !ok {
-		t.Fatal("maskAtlas.Alloc failed")
+		t.Fatal("CurveTable.Intern failed")
 	}
-	pix := make([]byte, 6*6)
-	for i := range pix {
-		pix[i] = 255
+	sc.CurveShapes, sc.CurveBands, sc.CurveIndices, sc.CurveSegs = ct.Shapes(), ct.Bands(), ct.Indices(), ct.Segs()
+	sc.Items = append(sc.Items, scene.Item{
+		Geom: [4]float32{bbox[0], bbox[1], bbox[2] - bbox[0], bbox[3] - bbox[1]}, Color0: [4]float32{0, 0, 0, 1},
+		Param: [4]float32{math.Float32frombits(uint32(shapeID))}, Kind: scene.PackItemKind(scene.KindCurve, 0, 0), ClipIdx: scene.ClipNone,
+	})
+	if _, err := r.Render(sc, nil, gpu.Resources{}); err != nil {
+		t.Fatal(err)
 	}
-	maskAtlas.Put(ms, pix, 6)
-	res := gpu.Resources{MaskAtlas: maskAtlas}
-
-	renderWithFlag := func(flags scene.ItemFlags) []byte {
-		r := NewRenderer(W, H, 1)
-		sc := makeTestScene(W, H, 1)
-		sc.GlyphMetrics = []scene.GlyphMetric{
-			{U0: float32(ms.X) / 32, V0: float32(ms.Y) / 32, DU: 6.0 / 32, DV: 6.0 / 32, W: 6, H: 6, Page: uint32(ms.Page), AtlasKind: uint32(scene.AtlasMask)},
+	pix := r.Pixels()
+	for x := 6; x <= 22; x++ {
+		p := rgbaAt(pix, W, x, 10)
+		// Thin 0.65px dark stroke must be clearly darkened (well below white 255) and uniform along x.
+		if p[0] > 110 {
+			t.Fatalf("thin 1x DPI curve stroke too faint at (%d,10): got %v, want R <= 110", x, p)
 		}
-		sc.Items = []scene.Item{
-			{
-				Geom: [4]float32{4.5, 4.5, 6, 6}, Color0: [4]float32{1, 1, 1, 1},
-				Param:   [4]float32{sc.GlyphMetrics[0].U0, sc.GlyphMetrics[0].V0, sc.GlyphMetrics[0].DU, sc.GlyphMetrics[0].DV},
-				Kind:    scene.PackItemKind(scene.KindGlyph, 0, uint8(scene.AtlasMask)),
-				ClipIdx: scene.ClipNone, XFFlags: scene.PackXFFlags(0, flags),
-			},
-		}
-		scene.EmitGlyphRunChunks(sc, []scene.GlyphPosInput{{X: 0.25, Y: 0.25, MetricIdx: 0}}, 20.5, 10.5, [4]float32{1, 1, 1, 1}, 0, 0, scene.ClipNone, uint32(flags), scene.BucketUnified)
-		if _, err := r.Render(sc, nil, res); err != nil {
-			t.Fatal(err)
-		}
-		return bytes.Clone(r.Pixels())
-	}
-
-	unsnapped := renderWithFlag(0)
-	withReservedBit := renderWithFlag(scene.ItemFlags(1 << 13))
-	if !bytes.Equal(unsnapped, withReservedBit) {
-		t.Fatal("reserved bit 13 altered glyph rasterization; software must not snap glyphs for GPU parity")
 	}
 }
 

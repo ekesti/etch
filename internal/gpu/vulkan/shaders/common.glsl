@@ -20,6 +20,7 @@ const uint FLAG_RADII4_PACKED  = 1u << 5;
 const uint FLAG_INSET_SHADOW   = 1u << 6;
 const uint FLAG_BORDER_DASHED  = 1u << 7;
 const uint FLAG_CURVE_EVENODD  = 1u << 12;
+const uint FLAG_SUBPIXEL       = 1u << 13;
 const uint FLAG_FILTER_NEAREST = 1u << 14;
 const uint FLAG_EXTERNAL_TEX   = 1u << 15;
 

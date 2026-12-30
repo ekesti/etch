@@ -25,6 +25,7 @@ type GlyphRaster struct {
 	Page         uint16
 	AtlasKind    scene.AtlasKind
 	Colored      bool
+	Subpixel     bool
 	OK           bool
 }
 

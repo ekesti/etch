@@ -55,7 +55,7 @@ func init() {
 			PageW: pw, PageH: ph,
 			Left: img.Left, Top: img.Top,
 			Page: img.Page, AtlasKind: ak,
-			Colored: img.Colored, OK: true,
+			Colored: img.Colored, Subpixel: img.Subpixel, OK: true,
 		}
 	}
 	textbridge.GlyphRetainedLocked = func(sys any, font any, id uint32, scale float32, shade uint8, opaque bool) textbridge.GlyphRaster {

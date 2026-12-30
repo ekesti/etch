@@ -125,7 +125,7 @@ func evalCurveBand(qx, qy, pxPerUnit float32, horiz bool, bandStart, bandCount u
 	return w, minD
 }
 
-func evalCurveFillSoft(qx, qy, pxPerUnit float32, evenOdd bool, shape scene.CurveShapeGPU, segs []scene.CurveSegGPU, bands []scene.CurveBandGPU, indices []uint32) float32 {
+func evalCurveSampleSoft(qx, qy, pxPerUnit float32, evenOdd bool, shape scene.CurveShapeGPU, segs []scene.CurveSegGPU, bands []scene.CurveBandGPU, indices []uint32) float32 {
 	hCount, vCount, bbox, eps := shape.HBandCount(), shape.VBandCount(), shape.BBox, scene.SlugBandBBoxEps
 	wH, minDH := float32(0), float32(1e6)
 	if hCount > 0 && qy >= bbox[1]-eps && qy <= bbox[3]+eps {
@@ -146,6 +146,25 @@ func evalCurveFillSoft(qx, qy, pxPerUnit float32, evenOdd bool, shape scene.Curv
 	}
 	wh, wv := clamp01(1-max(minDH-0.5, 0))+1e-4, clamp01(1-max(minDV-0.5, 0))+1e-4
 	return (covH*wh + covV*wv) / (wh + wv)
+}
+
+func evalCurveFillSoft(qx, qy, pxPerUnit float32, evenOdd bool, shape scene.CurveShapeGPU, segs []scene.CurveSegGPU, bands []scene.CurveBandGPU, indices []uint32) float32 {
+	if pxPerUnit >= 1.9 {
+		return evalCurveSampleSoft(qx, qy, pxPerUnit, evenOdd, shape, segs, bands, indices)
+	}
+	inv := 1.0 / max(pxPerUnit, 1e-4)
+	sPx := pxPerUnit * 2.0
+	c0 := evalCurveSampleSoft(qx-0.125*inv, qy-0.375*inv, sPx, evenOdd, shape, segs, bands, indices)
+	c1 := evalCurveSampleSoft(qx+0.375*inv, qy-0.125*inv, sPx, evenOdd, shape, segs, bands, indices)
+	c2 := evalCurveSampleSoft(qx-0.375*inv, qy+0.125*inv, sPx, evenOdd, shape, segs, bands, indices)
+	c3 := evalCurveSampleSoft(qx+0.125*inv, qy+0.375*inv, sPx, evenOdd, shape, segs, bands, indices)
+	cov := 0.25 * (c0 + c1 + c2 + c3)
+	minExtPx := min(shape.BBox[2]-shape.BBox[0], shape.BBox[3]-shape.BBox[1]) * pxPerUnit
+	if minExtPx < 36.0 && cov > 0 && cov < 1 {
+		k := 0.45 * clamp01(1.0-max(minExtPx-20.0, 0)/16.0)
+		cov = (cov * (k + 1.0)) / (cov*k + 1.0)
+	}
+	return cov
 }
 
 func (r *Renderer) drawBezier(sc *scene.GPUScene, tgt *renderTarget, it scene.Item, xf scene.TransformGPU, flags scene.ItemFlags, paramID scene.ParamID, zB, scale float32) {

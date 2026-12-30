@@ -35,7 +35,7 @@ const (
 	FlagGradOklab     ItemFlags = 1 << 10
 	FlagGradMultiStop ItemFlags = 1 << 11
 	FlagCurveEvenOdd  ItemFlags = 1 << 12
-	// Bit 13 reserved (formerly FlagSnapText; subpixel glyph rasterization is unified across GPU/Software).
+	FlagSubpixel      ItemFlags = 1 << 13
 	FlagFilterNearest ItemFlags = 1 << 14
 	FlagExternalTex   ItemFlags = 1 << 15
 )

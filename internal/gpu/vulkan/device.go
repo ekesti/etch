@@ -879,18 +879,22 @@ func (d *Device) ensurePSOSet(colorFmt uint32) (*corePSOs, error) {
 		d.psoMu.Unlock()
 		return s, nil
 	}
+	uniFS := "unified.frag.spv"
+	if d.hasDualSrcBlend {
+		uniFS = "unified_subpixel.frag.spv"
+	}
 	specs := [6]struct {
-		vs, fs                       string
-		pl                           vkPipelineLayout
-		depthFmt                     uint32
-		blend, depthTest, depthWrite bool
+		vs, fs                                     string
+		pl                                         vkPipelineLayout
+		depthFmt                                   uint32
+		blend, dualSrcColor, depthTest, depthWrite bool
 	}{
-		{"earlyz.vert.spv", "earlyz.frag.spv", d.plScene, vkFormatD32Sfloat, false, true, true},
-		{"unified.vert.spv", "unified.frag.spv", d.plScene, vkFormatD32Sfloat, true, true, false},
-		{"unified.vert.spv", "unified.frag.spv", d.plScene, 0, true, false, false},
-		{"layer.vert.spv", "layer.frag.spv", d.plLayer, 0, true, false, false},
-		{"layer.vert.spv", "layer.frag.spv", d.plLayer, vkFormatD32Sfloat, true, false, false},
-		{"layer.vert.spv", "layer.frag.spv", d.plLayer, 0, false, false, false},
+		{"earlyz.vert.spv", "earlyz.frag.spv", d.plScene, vkFormatD32Sfloat, false, false, true, true},
+		{"unified.vert.spv", uniFS, d.plScene, vkFormatD32Sfloat, true, d.hasDualSrcBlend, true, false},
+		{"unified.vert.spv", uniFS, d.plScene, 0, true, d.hasDualSrcBlend, false, false},
+		{"layer.vert.spv", "layer.frag.spv", d.plLayer, 0, true, false, false, false},
+		{"layer.vert.spv", "layer.frag.spv", d.plLayer, vkFormatD32Sfloat, true, false, false, false},
+		{"layer.vert.spv", "layer.frag.spv", d.plLayer, 0, false, false, false, false},
 	}
 	ep := cstr("main")
 	vi := vkPipelineVertexInputStateCreateInfo{vkStructureTypePipelineVertexInputStateCreateInfo}
@@ -928,7 +932,11 @@ func (d *Device) ensurePSOSet(colorFmt uint32) (*corePSOs, error) {
 		ds[i] = vkPipelineDepthStencilStateCreateInfo{vkStructureTypePipelineDepthStencilStateCreateInfo, 0, u64(0, boolU32(sp.depthTest)), u64(boolU32(sp.depthWrite), [2]uint32{vkCompareOpAlways, vkCompareOpLess}[bool2Int(sp.depthTest)])}
 		cbAtts[i] = vkPipelineColorBlendAttachmentState{ColorWriteMask: vkColorComponentAll}
 		if sp.blend {
-			cbAtts[i] = vkPipelineColorBlendAttachmentState{vkTrue, vkBlendFactorOne, vkBlendFactorOneMinusSrcAlpha, vkBlendOpAdd, vkBlendFactorOne, vkBlendFactorOneMinusSrcAlpha, vkBlendOpAdd, vkColorComponentAll}
+			if sp.dualSrcColor {
+				cbAtts[i] = vkPipelineColorBlendAttachmentState{vkTrue, vkBlendFactorOne, vkBlendFactorOneMinusSrc1Color, vkBlendOpAdd, vkBlendFactorOne, vkBlendFactorOneMinusSrc1Alpha, vkBlendOpAdd, vkColorComponentAll}
+			} else {
+				cbAtts[i] = vkPipelineColorBlendAttachmentState{vkTrue, vkBlendFactorOne, vkBlendFactorOneMinusSrcAlpha, vkBlendOpAdd, vkBlendFactorOne, vkBlendFactorOneMinusSrcAlpha, vkBlendOpAdd, vkColorComponentAll}
+			}
 		}
 		cbs[i] = vkPipelineColorBlendStateCreateInfo{vkStructureTypePipelineColorBlendStateCreateInfo, 0, 0, u64(vkLogicOpCopy, 1), uint64(uintptr(unsafe.Pointer(&cbAtts[i])))}
 		fmts[i] = colorFmt

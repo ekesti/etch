@@ -422,6 +422,7 @@ func (v *Root) emitSnapshot() {
 		}
 	}
 
+	v.curFrameOpaque = opaque
 	fullDamage := !v.hasEmittedOnce || v.pendingFullDamage || atlasRepacked || vp != v.lastEmitVP || scale != v.lastEmitScale || clearCol != v.lastEmitClear || opaque != v.lastEmitOpaque || accessOn != v.lastEmitAccess
 	inPlaceOnly := !fullDamage && !v.orderEmitDirty && !v.nonLeafEmitDirty &&
 		len(v.deletedSegIDs) == 0 && len(v.dirtySegNodes) > 0 &&

@@ -22,6 +22,7 @@ constant uint FLAG_RADII4_PACKED  = 1u << 5;
 constant uint FLAG_INSET_SHADOW   = 1u << 6;
 constant uint FLAG_BORDER_DASHED  = 1u << 7;
 constant uint FLAG_CURVE_EVENODD  = 1u << 12;
+constant uint FLAG_SUBPIXEL       = 1u << 13;
 constant uint FLAG_FILTER_NEAREST = 1u << 14;
 constant uint FLAG_EXTERNAL_TEX   = 1u << 15;
 
@@ -312,9 +313,9 @@ static inline bool solve_quad_roots(float y0, float y1, float y2, uint mask, thr
     return true;
 }
 
-static inline float eval_curve_fill_banded(float2 q, float px_per_unit, bool even_odd, CurveShapeGPU shape,
-                                           const device CurveSegGPU* segs, const device CurveBandGPU* bands,
-                                           const device uint* indices) {
+static inline float eval_curve_sample(float2 q, float px_per_unit, bool even_odd, CurveShapeGPU shape,
+                                      const device CurveSegGPU* segs, const device CurveBandGPU* bands,
+                                      const device uint* indices) {
     uint h_count = shape.counts & 0xffu, v_count = (shape.counts >> 8u) & 0xffu;
     float4 bbox = shape.bbox;
     float eb = SLUG_EARLY_BREAK_PAD / max(px_per_unit, 1e-4f);
@@ -383,6 +384,27 @@ static inline float eval_curve_fill_banded(float2 q, float px_per_unit, bool eve
     float wh = clamp(1.0f - max(min_dh - 0.5f, 0.0f), 0.0f, 1.0f) + 1e-4f;
     float wv = clamp(1.0f - max(min_dv - 0.5f, 0.0f), 0.0f, 1.0f) + 1e-4f;
     return (cov_h * wh + cov_v * wv) / (wh + wv);
+}
+
+static inline float eval_curve_fill_banded(float2 q, float px_per_unit, bool even_odd, CurveShapeGPU shape,
+                                           const device CurveSegGPU* segs, const device CurveBandGPU* bands,
+                                           const device uint* indices) {
+    if (px_per_unit >= 1.9f) {
+        return eval_curve_sample(q, px_per_unit, even_odd, shape, segs, bands, indices);
+    }
+    float inv = 1.0f / max(px_per_unit, 1e-4f);
+    float sPx = px_per_unit * 2.0f;
+    float c0 = eval_curve_sample(q + float2(-0.125f, -0.375f) * inv, sPx, even_odd, shape, segs, bands, indices);
+    float c1 = eval_curve_sample(q + float2( 0.375f, -0.125f) * inv, sPx, even_odd, shape, segs, bands, indices);
+    float c2 = eval_curve_sample(q + float2(-0.375f,  0.125f) * inv, sPx, even_odd, shape, segs, bands, indices);
+    float c3 = eval_curve_sample(q + float2( 0.125f,  0.375f) * inv, sPx, even_odd, shape, segs, bands, indices);
+    float cov = 0.25f * (c0 + c1 + c2 + c3);
+    float minExtPx = min(shape.bbox.z - shape.bbox.x, shape.bbox.w - shape.bbox.y) * px_per_unit;
+    if (minExtPx < 36.0f && cov > 0.0f && cov < 1.0f) {
+        float k = 0.45f * clamp(1.0f - max(minExtPx - 20.0f, 0.0f) / 16.0f, 0.0f, 1.0f);
+        cov = (cov * (k + 1.0f)) / (cov * k + 1.0f);
+    }
+    return cov;
 }
 
 static inline half eval_clip_chain(float2 screenDIP, int clipIdx, float scale,
@@ -1084,7 +1106,8 @@ static inline half4 eval_unified_item(uint rawId, float2 fragPosPx,
         float4 uvRect = it.param;
         uint page = uint(max(it.extra0, 0.0f));
         uint aKind = (it.kind >> 24u) & 0xFFu;
-        bool isEmoji = (flags & FLAG_COLOR_EMOJI) != 0u || aKind == 2u;
+        bool isSubpixel = (flags & FLAG_SUBPIXEL) != 0u;
+        bool isEmoji = !isSubpixel && ((flags & FLAG_COLOR_EMOJI) != 0u || aKind == 2u);
         if (kind == KIND_GLYPH_RUN) {
             GlyphInst gi = glyphInsts[as_type<uint>(it.param.x) + subIdx];
             GlyphMetric gm = glyphMetrics[gi.metricIdx];
@@ -1093,13 +1116,17 @@ static inline half4 eval_unified_item(uint rawId, float2 fragPosPx,
             gSize = float2(gm.w, gm.h) * sc; uvRect = float4(gm.u0, gm.v0, gm.du, gm.dv);
             page = (gm.page != 0u || it.extra0 <= 0.0f) ? gm.page : uint(it.extra0);
             aKind = gm.atlasKind;
-            isEmoji = ((uint(gi.flags) & FLAG_COLOR_EMOJI) != 0u) || (aKind == 2u);
+            isSubpixel = (uint(gi.flags) & FLAG_SUBPIXEL) != 0u;
+            isEmoji = !isSubpixel && (((uint(gi.flags) & FLAG_COLOR_EMOJI) != 0u) || (aKind == 2u));
         }
         float2 rel = (px - gPos) / max(gSize, float2(1e-4f));
         if (rel.x >= 0.0f && rel.x <= 1.0f && rel.y >= 0.0f && rel.y <= 1.0f) {
             float2 uv = uvRect.xy + rel * uvRect.zw;
             uint pIdx = min(page, 63u);
-            if (isEmoji || aKind == 2u) {
+            if (isSubpixel) {
+                half aCov = texs.colorPages[pIdx].sample(kLinSampler, uv).a;
+                col = half4(baseColF) * max(aCov, half(0.0h));
+            } else if (isEmoji || aKind == 2u) {
                 col = texs.colorPages[pIdx].sample(kLinSampler, uv) * half(baseColF.a);
             } else {
                 half aCov = (aKind == 1u) ? texs.shapePages[pIdx].sample(kLinSampler, uv).r : texs.maskPages[pIdx].sample(kLinSampler, uv).r;
