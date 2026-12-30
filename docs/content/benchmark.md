@@ -2,7 +2,7 @@
 title = "Benchmarks"
 nav_title = "Benchmark"
 description = "Etch measured beside NSH, MyGo, zgui, GPUI and egui under real input in GUI Bench on DGX Spark (ARM64, Vulkan 1.4.341, 144 Hz)."
-layout = "landing"
+layout = "page"
 +++
 
 # Etch Benchmarks
