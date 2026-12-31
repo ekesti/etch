@@ -405,6 +405,16 @@ type JumpListTask struct {
 	IconIndex   int
 }
 
+// WindowLevel selects a window's stacking tier.
+type WindowLevel uint8
+
+const (
+	LevelNormal WindowLevel = iota
+	LevelFloating
+	LevelStatus
+	LevelPopUp
+)
+
 // WindowOptions configures a native window and its webview. The public
 // package fills in all defaults before calling NewWindow.
 type WindowOptions struct {
@@ -427,7 +437,7 @@ type WindowOptions struct {
 	Closable       bool
 	Focusable      bool
 	Fullscreenable bool
-	AlwaysOnTop    bool
+	Level          WindowLevel
 	FullScreen     bool
 	Maximized      bool
 	SkipTaskbar    bool
@@ -526,8 +536,8 @@ type Window interface {
 	IsMaximizable() bool
 	SetClosable(v bool)
 	IsClosable() bool
-	SetAlwaysOnTop(v bool)
-	IsAlwaysOnTop() bool
+	SetLevel(level WindowLevel)
+	Level() WindowLevel
 	Show()
 	ShowInactive()
 	Hide()

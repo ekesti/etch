@@ -313,11 +313,13 @@ func (w *Window) SetClosable(v bool) { w.do(func(n driver.Window) { n.SetClosabl
 // IsClosable reports whether the user can close the window.
 func (w *Window) IsClosable() bool { return get(w, driver.Window.IsClosable) }
 
-// SetAlwaysOnTop keeps the window above other windows.
-func (w *Window) SetAlwaysOnTop(v bool) { w.do(func(n driver.Window) { n.SetAlwaysOnTop(v) }) }
+// SetLevel changes the window's stacking tier.
+func (w *Window) SetLevel(level WindowLevel) {
+	w.do(func(n driver.Window) { n.SetLevel(driver.WindowLevel(level)) })
+}
 
-// IsAlwaysOnTop reports whether the window stays above other windows.
-func (w *Window) IsAlwaysOnTop() bool { return get(w, driver.Window.IsAlwaysOnTop) }
+// Level returns the window's stacking tier.
+func (w *Window) Level() WindowLevel { return WindowLevel(get(w, driver.Window.Level)) }
 
 // SetBackgroundColor sets the color shown behind the window content, in the
 // syntax of WindowOptions.BackgroundColor.

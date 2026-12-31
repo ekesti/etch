@@ -36,10 +36,10 @@ const (
 )
 
 // overlayWindow reports whether opts describes an OSD/overlay surface that
-// should use zwlr_layer_shell_v1 (frameless, always-on-top, out of taskbar,
-// with no parent or other dedicated role).
+// should use zwlr_layer_shell_v1 (frameless, floating/higher level, out of
+// taskbar, with no parent or other dedicated role).
 func overlayWindow(opts *driver.WindowOptions) bool {
-	return opts != nil && opts.AlwaysOnTop && opts.SkipTaskbar && opts.Frameless &&
+	return opts != nil && opts.Level >= driver.LevelFloating && opts.SkipTaskbar && opts.Frameless &&
 		!opts.Panel && opts.Flyout == nil && opts.Parent == nil
 }
 
@@ -56,17 +56,20 @@ func (w *window) initXdgSurface() error {
 }
 
 func (w *window) usesLayerShell() bool {
-	return w.opts != nil && (w.opts.Panel || overlayWindow(w.opts)) && !w.b.wl.LayerShell.IsZero()
+	return w.opts != nil && (w.opts.Panel || w.level >= driver.LevelStatus || overlayWindow(w.opts)) && !w.b.wl.LayerShell.IsZero()
 }
 
 func (w *window) layerShellLayer() uint32 {
-	// Layer overlay: above fullscreen windows, out of taskbar.
-	return wlr.LayerShellV1LayerOverlay
+	if w.isOverlay || w.level >= driver.LevelStatus {
+		return wlr.LayerShellV1LayerOverlay
+	}
+	return wlr.LayerShellV1LayerTop
 }
 
 func (w *window) layerExclusiveZone() int32 {
-	if w.isOverlay {
-		// Overlays ignore panel exclusive zones so they can sit anywhere on the output.
+	if w.isOverlay || w.level >= driver.LevelStatus {
+		// Overlays and status-tier surfaces ignore panel exclusive zones so they
+		// can sit anywhere on the output, including over top bars.
 		return -1
 	}
 	return 0

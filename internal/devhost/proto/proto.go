@@ -431,47 +431,47 @@ func (f *FlyoutWire) ToDriver() *driver.Flyout {
 }
 
 type CreateWindow struct {
-	ReqID                  uint64        `json:"req_id,omitzero"`
-	Title                  string        `json:"title"`
-	X                      int           `json:"x"`
-	Y                      int           `json:"y"`
-	Width                  int           `json:"width"`
-	Height                 int           `json:"height"`
-	Center                 bool          `json:"center"`
-	UseContentSize         bool          `json:"use_content_size"`
-	MinSize                driver.Size   `json:"min_size"`
-	MaxSize                driver.Size   `json:"max_size"`
-	StateBounds            *driver.Rect  `json:"state_bounds,omitzero"`
-	Resizable              bool          `json:"resizable"`
-	Movable                bool          `json:"movable"`
-	Minimizable            bool          `json:"minimizable"`
-	Maximizable            bool          `json:"maximizable"`
-	Closable               bool          `json:"closable"`
-	Focusable              bool          `json:"focusable"`
-	Fullscreenable         bool          `json:"fullscreenable"`
-	AlwaysOnTop            bool          `json:"always_on_top"`
-	FullScreen             bool          `json:"fullscreen"`
-	Maximized              bool          `json:"maximized"`
-	SkipTaskbar            bool          `json:"skip_taskbar"`
-	AutoHideMenu           bool          `json:"auto_hide_menu"`
-	HasShadow              bool          `json:"has_shadow"`
-	Frameless              bool          `json:"frameless"`
-	Transparent            bool          `json:"transparent"`
-	ConsumeActivationClick bool          `json:"consume_activation_click"`
-	BackgroundColor        *driver.Color `json:"bg,omitzero"`
-	TitleBarStyle          string        `json:"titlebar_style"`
-	TitleBarHeight         int           `json:"titlebar_height"`
-	HideWindowButtons      bool          `json:"hide_window_buttons"`
-	TrafficLightPosition   *driver.Point `json:"traffic_light_pos,omitzero"`
-	Vibrancy               string        `json:"vibrancy"`
-	VibrancyTint           *driver.Color `json:"vibrancy_tint,omitzero"`
-	CornerRadius           int           `json:"corner_radius"`
-	Opacity                float64       `json:"opacity"`
-	ParentWinID            uint32        `json:"parent_win_id,omitzero"`
-	Hidden                 bool          `json:"hidden,omitzero"`
-	Flyout                 *FlyoutWire   `json:"flyout,omitzero"`
-	Panel                  bool          `json:"panel"`
-	Surface                bool          `json:"surface"`
+	ReqID                  uint64             `json:"req_id,omitzero"`
+	Title                  string             `json:"title"`
+	X                      int                `json:"x"`
+	Y                      int                `json:"y"`
+	Width                  int                `json:"width"`
+	Height                 int                `json:"height"`
+	Center                 bool               `json:"center"`
+	UseContentSize         bool               `json:"use_content_size"`
+	MinSize                driver.Size        `json:"min_size"`
+	MaxSize                driver.Size        `json:"max_size"`
+	StateBounds            *driver.Rect       `json:"state_bounds,omitzero"`
+	Resizable              bool               `json:"resizable"`
+	Movable                bool               `json:"movable"`
+	Minimizable            bool               `json:"minimizable"`
+	Maximizable            bool               `json:"maximizable"`
+	Closable               bool               `json:"closable"`
+	Focusable              bool               `json:"focusable"`
+	Fullscreenable         bool               `json:"fullscreenable"`
+	Level                  driver.WindowLevel `json:"level"`
+	FullScreen             bool               `json:"fullscreen"`
+	Maximized              bool               `json:"maximized"`
+	SkipTaskbar            bool               `json:"skip_taskbar"`
+	AutoHideMenu           bool               `json:"auto_hide_menu"`
+	HasShadow              bool               `json:"has_shadow"`
+	Frameless              bool               `json:"frameless"`
+	Transparent            bool               `json:"transparent"`
+	ConsumeActivationClick bool               `json:"consume_activation_click"`
+	BackgroundColor        *driver.Color      `json:"bg,omitzero"`
+	TitleBarStyle          string             `json:"titlebar_style"`
+	TitleBarHeight         int                `json:"titlebar_height"`
+	HideWindowButtons      bool               `json:"hide_window_buttons"`
+	TrafficLightPosition   *driver.Point      `json:"traffic_light_pos,omitzero"`
+	Vibrancy               string             `json:"vibrancy"`
+	VibrancyTint           *driver.Color      `json:"vibrancy_tint,omitzero"`
+	CornerRadius           int                `json:"corner_radius"`
+	Opacity                float64            `json:"opacity"`
+	ParentWinID            uint32             `json:"parent_win_id,omitzero"`
+	Hidden                 bool               `json:"hidden,omitzero"`
+	Flyout                 *FlyoutWire        `json:"flyout,omitzero"`
+	Panel                  bool               `json:"panel"`
+	Surface                bool               `json:"surface"`
 }
 
 func CreateWindowFromOptions(opts *driver.WindowOptions) CreateWindow {
@@ -483,7 +483,7 @@ func CreateWindowFromOptions(opts *driver.WindowOptions) CreateWindow {
 		Center: opts.Center, UseContentSize: opts.UseContentSize, MinSize: opts.MinSize, MaxSize: opts.MaxSize,
 		StateBounds: opts.StateBounds, Resizable: opts.Resizable, Movable: opts.Movable, Minimizable: opts.Minimizable,
 		Maximizable: opts.Maximizable, Closable: opts.Closable, Focusable: opts.Focusable, Fullscreenable: opts.Fullscreenable,
-		AlwaysOnTop: opts.AlwaysOnTop, FullScreen: opts.FullScreen, Maximized: opts.Maximized, SkipTaskbar: opts.SkipTaskbar,
+		Level: opts.Level, FullScreen: opts.FullScreen, Maximized: opts.Maximized, SkipTaskbar: opts.SkipTaskbar,
 		AutoHideMenu: opts.AutoHideMenu, HasShadow: opts.HasShadow, Frameless: opts.Frameless, Transparent: opts.Transparent,
 		ConsumeActivationClick: opts.ConsumeActivationClick, BackgroundColor: opts.BackgroundColor,
 		TitleBarStyle: opts.TitleBarStyle, TitleBarHeight: opts.TitleBarHeight, HideWindowButtons: opts.HideWindowButtons,
@@ -499,7 +499,7 @@ func (c CreateWindow) ToDriverOptions() *driver.WindowOptions {
 		Center: c.Center, UseContentSize: c.UseContentSize, MinSize: c.MinSize, MaxSize: c.MaxSize,
 		StateBounds: c.StateBounds, Resizable: c.Resizable, Movable: c.Movable, Minimizable: c.Minimizable,
 		Maximizable: c.Maximizable, Closable: c.Closable, Focusable: c.Focusable, Fullscreenable: c.Fullscreenable,
-		AlwaysOnTop: c.AlwaysOnTop, FullScreen: c.FullScreen, Maximized: c.Maximized, SkipTaskbar: c.SkipTaskbar,
+		Level: c.Level, FullScreen: c.FullScreen, Maximized: c.Maximized, SkipTaskbar: c.SkipTaskbar,
 		AutoHideMenu: c.AutoHideMenu, HasShadow: c.HasShadow, Frameless: c.Frameless, Transparent: c.Transparent,
 		ConsumeActivationClick: c.ConsumeActivationClick, BackgroundColor: c.BackgroundColor,
 		TitleBarStyle: c.TitleBarStyle, TitleBarHeight: c.TitleBarHeight, HideWindowButtons: c.HideWindowButtons,
@@ -558,7 +558,7 @@ const (
 	WinOpSetMaxSize      WindowOpKind = "set_max_size"
 	WinOpSetResizable    WindowOpKind = "set_resizable"
 	WinOpSetMovable      WindowOpKind = "set_movable"
-	WinOpSetAlwaysOnTop  WindowOpKind = "set_always_on_top"
+	WinOpSetLevel        WindowOpKind = "set_level"
 	WinOpSetOpacity      WindowOpKind = "set_opacity"
 	WinOpSetHasShadow    WindowOpKind = "set_has_shadow"
 	WinOpSetIgnoreMouse  WindowOpKind = "set_ignore_mouse"
@@ -574,6 +574,7 @@ type WindowOp struct {
 	WinID  uint32        `json:"win_id"`
 	Kind   WindowOpKind  `json:"kind"`
 	Bool   bool          `json:"bool,omitzero"`
+	Int    int           `json:"int,omitzero"`
 	Text   string        `json:"text,omitempty"`
 	Rect   driver.Rect   `json:"rect,omitzero"`
 	Size   driver.Size   `json:"size,omitzero"`

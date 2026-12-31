@@ -324,13 +324,13 @@ func TestIMECJKOffsetsCancelAndDeleteSurrounding(t *testing.T) {
 // Ported from legacy layer_test.go.
 func TestOverlayWindow(t *testing.T) {
 	overlay := func() driver.WindowOptions {
-		return driver.WindowOptions{AlwaysOnTop: true, SkipTaskbar: true, Frameless: true}
+		return driver.WindowOptions{Level: driver.LevelFloating, SkipTaskbar: true, Frameless: true}
 	}
 	if o := overlay(); !overlayWindow(&o) {
-		t.Error("frameless always-on-top skip-taskbar window should be an overlay")
+		t.Error("frameless floating skip-taskbar window should be an overlay")
 	}
 	for name, change := range map[string]func(*driver.WindowOptions){
-		"not on top":     func(o *driver.WindowOptions) { o.AlwaysOnTop = false },
+		"normal level":   func(o *driver.WindowOptions) { o.Level = driver.LevelNormal },
 		"in the taskbar": func(o *driver.WindowOptions) { o.SkipTaskbar = false },
 		"with a frame":   func(o *driver.WindowOptions) { o.Frameless = false },
 		"a panel":        func(o *driver.WindowOptions) { o.Panel = true },

@@ -49,6 +49,23 @@ const (
 	VibrancyGlassClear Vibrancy = "glass-clear"
 )
 
+// WindowLevel selects a window's stacking tier.
+type WindowLevel uint8
+
+// Window stacking tiers.
+const (
+	// LevelNormal is a standard application window.
+	LevelNormal WindowLevel = iota
+	// LevelFloating floats above normal application windows.
+	LevelFloating
+	// LevelStatus floats at the status/menu-bar tier and may overlap the
+	// system menu bar or panel exclusive zones (macOS, Wayland).
+	LevelStatus
+	// LevelPopUp floats at the popup/menu tier above status bars and other
+	// application windows.
+	LevelPopUp
+)
+
 // Point is a position in screen coordinates.
 type Point struct{ X, Y int }
 
@@ -119,8 +136,12 @@ type WindowOptions struct {
 	DisableClose      bool
 	DisableFullScreen bool
 	DisableShadow     bool
-	AlwaysOnTop       bool
-	FullScreen        bool
+	// Level selects the window's stacking tier. LevelNormal is a standard
+	// window; LevelFloating floats above normal windows; LevelStatus and
+	// LevelPopUp float at or above the system menu bar / panel exclusive zone.
+	// Panel defaults to LevelFloating when Level is LevelNormal.
+	Level      WindowLevel
+	FullScreen bool
 	// Maximized creates the window maximized.
 	Maximized bool
 	// SkipTaskbar hides the window from the taskbar (Linux, Windows).
@@ -174,8 +195,8 @@ type WindowOptions struct {
 	// Parent makes this window a child window that stays on top of it
 	// and closes with it. It can go to any display, and stays where it is
 	// as its parent moves. On macOS it is ordered above its parent
-	// whenever the parent comes in front, stays above a parent that is
-	// AlwaysOnTop, goes with it into full screen, and hides while the
+	// whenever the parent comes in front, stays above a parent at a higher
+	// Level, goes with it into full screen, and hides while the
 	// parent is minimized or hidden. The Parent may be a flyout, a tray's
 	// included: without Position, the window is centered over it, in the
 	// work area of its display, and stays above it.
@@ -660,7 +681,7 @@ func (w *Window) platformOptions(o *WindowOptions) *driver.WindowOptions {
 		Closable:               !o.DisableClose,
 		Focusable:              true,
 		Fullscreenable:         !o.DisableFullScreen,
-		AlwaysOnTop:            o.AlwaysOnTop,
+		Level:                  driver.WindowLevel(o.Level),
 		FullScreen:             o.FullScreen,
 		Maximized:              o.Maximized,
 		SkipTaskbar:            o.SkipTaskbar,
@@ -682,7 +703,10 @@ func (w *Window) platformOptions(o *WindowOptions) *driver.WindowOptions {
 	}
 	if o.Panel {
 		p.Minimizable, p.Maximizable, p.Fullscreenable = false, false, false
-		p.AlwaysOnTop, p.SkipTaskbar = true, true
+		if p.Level == driver.LevelNormal {
+			p.Level = driver.LevelFloating
+		}
+		p.SkipTaskbar = true
 	}
 	if p.Title == "" {
 		p.Title = App.Name()

@@ -370,7 +370,7 @@ func (h *Host) handleCreateWindow(cc *clientConn, cw proto.CreateWindow) {
 					existing.SetResizable(opts.Resizable)
 					existing.SetMovable(opts.Movable)
 					existing.SetClosable(opts.Closable)
-					existing.SetAlwaysOnTop(opts.AlwaysOnTop)
+					existing.SetLevel(opts.Level)
 					existing.SetHasShadow(opts.HasShadow)
 					if opts.MinSize.Width > 0 || opts.MinSize.Height > 0 {
 						existing.SetMinimumSize(opts.MinSize)
@@ -638,6 +638,9 @@ func (h *Host) handleWindowOp(cc *clientConn, op proto.WindowOp) {
 		case proto.WinOpSetMaxSize:
 			w.SetMaximumSize(op.Size)
 			return
+		case proto.WinOpSetLevel:
+			w.SetLevel(driver.WindowLevel(op.Int))
+			return
 		case proto.WinOpSetOpacity:
 			w.SetOpacity(op.Float)
 			return
@@ -695,7 +698,6 @@ var (
 		proto.WinOpSetFullScreen:  driver.Window.SetFullScreen,
 		proto.WinOpSetResizable:   driver.Window.SetResizable,
 		proto.WinOpSetMovable:     driver.Window.SetMovable,
-		proto.WinOpSetAlwaysOnTop: driver.Window.SetAlwaysOnTop,
 		proto.WinOpSetHasShadow:   driver.Window.SetHasShadow,
 		proto.WinOpSetIgnoreMouse: driver.Window.SetIgnoreMouseEvents,
 	}

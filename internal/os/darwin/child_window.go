@@ -6,6 +6,8 @@ import (
 	"slices"
 
 	"github.com/ebitengine/purego/objc"
+
+	"ekesti.dev/etch/internal/os/driver"
 )
 
 // A window with a Parent stays above it by being ordered there, not
@@ -255,15 +257,29 @@ func childOrder[W comparable](front []W, shows func(W) bool, hidden []W, rank fu
 	return kids
 }
 
+func nsWindowLevel(level driver.WindowLevel) int {
+	switch level {
+	case driver.LevelFloating:
+		return nsFloatingWindowLevel
+	case driver.LevelStatus:
+		return nsStatusWindowLevel
+	case driver.LevelPopUp:
+		return nsPopUpMenuWindowLevel
+	default:
+		return nsNormalWindowLevel
+	}
+}
+
+func (w *window) allowsOverMenuBar() bool {
+	return w != nil && w.level >= driver.LevelStatus
+}
+
 // baseLevel returns w's own NSWindowLevel before parent inheritance.
 func (w *window) baseLevel() int {
 	if w.opts != nil && w.opts.Flyout != nil && w.flyout.Tray != nil {
 		return nsPopUpMenuWindowLevel
 	}
-	if w.onTop {
-		return nsFloatingWindowLevel
-	}
-	return nsNormalWindowLevel
+	return nsWindowLevel(w.level)
 }
 
 // resolvedLevel returns the effective NSWindowLevel for w, inheriting
@@ -276,8 +292,8 @@ func (w *window) resolvedLevel(parentLevel int) int {
 	return level
 }
 
-// applyLevel gives w the level AlwaysOnTop asked for, or its parent's
-// when that is higher, as a child window ordered above its parent across
+// applyLevel gives w the level WindowOptions.Level / SetLevel asked for, or its
+// parent's when that is higher, as a child window ordered above its parent across
 // levels would go behind it; then its child windows theirs.
 func (w *window) applyLevel() {
 	if w.closed || w.host != nil || w.opts.Flyout != nil {

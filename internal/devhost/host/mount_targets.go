@@ -12,8 +12,8 @@ import (
 	"ekesti.dev/etch/internal/os/content"
 	"ekesti.dev/etch/internal/os/driver"
 	"ekesti.dev/etch/internal/rt"
-	"ekesti.dev/etch/internal/uibridge"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
+	"ekesti.dev/etch/internal/uibridge"
 	"ekesti.dev/etch/ui"
 )
 
@@ -147,7 +147,9 @@ func (m *mountManager) openExternalWindowOnMain(eff ctl.MountConfig, attached bo
 		Minimizable:   !attached,
 		Maximizable:   !attached,
 		SkipTaskbar:   attached,
-		AlwaysOnTop:   attached,
+	}
+	if attached {
+		opts.Level = driver.LevelFloating
 	}
 	if !attached {
 		opts.Center = true

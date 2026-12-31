@@ -16,7 +16,7 @@ func TestWindowBooleans(t *testing.T) {
 		DisableMinimize: true,
 		DisableMaximize: true,
 		DisableClose:    true,
-		AlwaysOnTop:     true,
+		Level:           LevelFloating,
 	})
 	for _, c := range []struct {
 		name string
@@ -32,8 +32,8 @@ func TestWindowBooleans(t *testing.T) {
 			t.Errorf("a window switched off is %s", c.name)
 		}
 	}
-	if !off.IsAlwaysOnTop() {
-		t.Error("a window made to stay above others does not")
+	if off.Level() != LevelFloating {
+		t.Errorf("Level = %v, want LevelFloating", off.Level())
 	}
 
 	on, _ := testWindow(t, WindowOptions{})
@@ -51,8 +51,8 @@ func TestWindowBooleans(t *testing.T) {
 			t.Errorf("a window left alone is not %s", c.name)
 		}
 	}
-	if on.IsAlwaysOnTop() {
-		t.Error("a window left alone is always on top")
+	if on.Level() != LevelNormal {
+		t.Errorf("default window Level = %v, want LevelNormal", on.Level())
 	}
 
 	// The setters reach the backend without trouble; what a window then
@@ -62,13 +62,13 @@ func TestWindowBooleans(t *testing.T) {
 	on.SetMinimizable(false)
 	on.SetMaximizable(false)
 	on.SetClosable(false)
-	on.SetAlwaysOnTop(true)
-	if !on.IsAlwaysOnTop() {
-		t.Error("SetAlwaysOnTop(true) did not stick")
+	on.SetLevel(LevelStatus)
+	if on.Level() != LevelStatus {
+		t.Errorf("SetLevel(LevelStatus) = %v, want LevelStatus", on.Level())
 	}
-	on.SetAlwaysOnTop(false)
-	if on.IsAlwaysOnTop() {
-		t.Error("SetAlwaysOnTop(false) did not clear")
+	on.SetLevel(LevelNormal)
+	if on.Level() != LevelNormal {
+		t.Errorf("SetLevel(LevelNormal) = %v, want LevelNormal", on.Level())
 	}
 	on.SetMinimumSize(200, 120)
 	on.SetMaximumSize(800, 600)

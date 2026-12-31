@@ -13,10 +13,32 @@ func TestWindowLevelResolution(t *testing.T) {
 	if got := normal.baseLevel(); got != nsNormalWindowLevel {
 		t.Fatalf("normal baseLevel = %d, want %d", got, nsNormalWindowLevel)
 	}
+	if normal.allowsOverMenuBar() {
+		t.Fatal("normal window must not bypass menu-bar constraint")
+	}
 
-	floating := &window{opts: &driver.WindowOptions{AlwaysOnTop: true}, onTop: true}
+	floating := &window{opts: &driver.WindowOptions{Level: driver.LevelFloating}, level: driver.LevelFloating}
 	if got := floating.baseLevel(); got != nsFloatingWindowLevel {
 		t.Fatalf("floating baseLevel = %d, want %d", got, nsFloatingWindowLevel)
+	}
+	if floating.allowsOverMenuBar() {
+		t.Fatal("floating window must not bypass menu-bar constraint")
+	}
+
+	status := &window{opts: &driver.WindowOptions{Level: driver.LevelStatus}, level: driver.LevelStatus}
+	if got := status.baseLevel(); got != nsStatusWindowLevel {
+		t.Fatalf("status baseLevel = %d, want %d", got, nsStatusWindowLevel)
+	}
+	if !status.allowsOverMenuBar() {
+		t.Fatal("status window must bypass menu-bar constraint")
+	}
+
+	popup := &window{opts: &driver.WindowOptions{Level: driver.LevelPopUp}, level: driver.LevelPopUp}
+	if got := popup.baseLevel(); got != nsPopUpMenuWindowLevel {
+		t.Fatalf("popup baseLevel = %d, want %d", got, nsPopUpMenuWindowLevel)
+	}
+	if !popup.allowsOverMenuBar() {
+		t.Fatal("popup window must bypass menu-bar constraint")
 	}
 
 	trayFlyout := &window{
@@ -30,12 +52,12 @@ func TestWindowLevelResolution(t *testing.T) {
 	// Child window inherits a higher parent level, and keeps its own when higher.
 	parent := &window{opts: &driver.WindowOptions{}}
 	child := &window{opts: &driver.WindowOptions{}, parent: parent}
-	if got := child.resolvedLevel(nsFloatingWindowLevel); got != nsFloatingWindowLevel {
-		t.Fatalf("child resolvedLevel(floating) = %d, want %d", got, nsFloatingWindowLevel)
+	if got := child.resolvedLevel(nsStatusWindowLevel); got != nsStatusWindowLevel {
+		t.Fatalf("child resolvedLevel(status) = %d, want %d", got, nsStatusWindowLevel)
 	}
-	child.onTop = true
-	if got := child.resolvedLevel(nsNormalWindowLevel); got != nsFloatingWindowLevel {
-		t.Fatalf("floating child resolvedLevel(normal) = %d, want %d", got, nsFloatingWindowLevel)
+	child.level = driver.LevelPopUp
+	if got := child.resolvedLevel(nsFloatingWindowLevel); got != nsPopUpMenuWindowLevel {
+		t.Fatalf("popup child resolvedLevel(floating) = %d, want %d", got, nsPopUpMenuWindowLevel)
 	}
 
 	// Window modal to a tray flyout inherits the flyout's popup level.
@@ -65,4 +87,52 @@ func TestWindowCanBecomeKey(t *testing.T) {
 	if !focusableFlyout.canBecomeKey() {
 		t.Fatal("focusable flyout must report canBecomeKey")
 	}
+}
+
+func TestLiveWindowLevelAndMenuBarConstraint(t *testing.T) {
+	_, panel, _, _ := newLiveEmbedWindow(t, &driver.WindowOptions{
+		Title:     "StatusPanel",
+		X:         100,
+		Y:         0,
+		Width:     240,
+		Height:    36,
+		Frameless: true,
+		Panel:     true,
+		Level:     driver.LevelStatus,
+	})
+	runOnMain(t, func(t mainT) {
+		if got := sendInt(panel.win, "level"); got != nsStatusWindowLevel {
+			t.Fatalf("status panel NSWindow.level = %d, want %d", got, nsStatusWindowLevel)
+		}
+		if got := panel.Bounds().Y; got != 0 {
+			t.Fatalf("status panel Bounds().Y = %d, want 0 (menu-bar clamp should be bypassed)", got)
+		}
+		panel.SetLevel(driver.LevelPopUp)
+		if got := sendInt(panel.win, "level"); got != nsPopUpMenuWindowLevel {
+			t.Fatalf("after SetLevel(LevelPopUp), NSWindow.level = %d, want %d", got, nsPopUpMenuWindowLevel)
+		}
+		if got := panel.Level(); got != driver.LevelPopUp {
+			t.Fatalf("panel.Level() = %v, want LevelPopUp", got)
+		}
+	})
+
+	_, normal, _, _ := newLiveEmbedWindow(t, &driver.WindowOptions{
+		Title:  "NormalWin",
+		X:      100,
+		Y:      0,
+		Width:  240,
+		Height: 120,
+		Level:  driver.LevelNormal,
+	})
+	runOnMain(t, func(t mainT) {
+		if got := sendInt(normal.win, "level"); got != nsNormalWindowLevel {
+			t.Fatalf("normal window NSWindow.level = %d, want %d", got, nsNormalWindowLevel)
+		}
+		// Raising to LevelStatus allows moving over y=0.
+		normal.SetLevel(driver.LevelStatus)
+		normal.SetBounds(driver.Rect{X: 100, Y: 0, Width: 240, Height: 120})
+		if got := normal.Bounds().Y; got != 0 {
+			t.Fatalf("after SetLevel(LevelStatus), Bounds().Y = %d, want 0", got)
+		}
+	})
 }

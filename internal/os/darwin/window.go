@@ -26,6 +26,7 @@ const (
 
 	nsBackingStoreBuffered   = 2
 	nsFloatingWindowLevel    = 3
+	nsStatusWindowLevel      = 25
 	nsPopUpMenuWindowLevel   = 101
 	nsNormalWindowLevel      = 0
 	nsViewWidthHeightSizable = 2 | 16
@@ -91,13 +92,13 @@ type window struct {
 	// was miniaturized, which it then no longer shows as (IsVisible),
 	// until it shows or deminiaturizes again.
 	hidMiniaturized bool
-	// onTop is what AlwaysOnTop asked for, which the window's level
-	// follows, or its parent's when higher (applyLevel). attached tells
-	// that a child window is an AppKit child window of its parent, which
-	// is in full screen, and childrenAttached that the window attaches its
-	// child windows, from entering full screen to leaving it
+	// level is what WindowOptions.Level / SetLevel asked for, which the
+	// window's AppKit level follows, or its parent's when higher (applyLevel).
+	// attached tells that a child window is an AppKit child window of its
+	// parent, which is in full screen, and childrenAttached that the window
+	// attaches its child windows, from entering full screen to leaving it
 	// (attachChildren).
-	onTop            bool
+	level            driver.WindowLevel
 	attached         bool
 	childrenAttached bool
 	// flyout is how a flyout (WindowOptions.Flyout) was placed last, at
@@ -268,7 +269,7 @@ func (w *window) create() {
 	}
 	send(w.win, "setCollectionBehavior:", uintptr(behavior))
 	// A child window takes its parent's level when that is higher.
-	w.onTop = o.AlwaysOnTop
+	w.level = o.Level
 	w.applyLevel()
 	radius := 0
 	if o.Frameless {
@@ -732,8 +733,8 @@ func (w *window) IsMaximizable() bool {
 	return sendBool(send(w.win, "standardWindowButton:", 2), "isEnabled")
 }
 
-func (w *window) SetAlwaysOnTop(v bool) {
-	w.onTop = v
+func (w *window) SetLevel(level driver.WindowLevel) {
+	w.level = level
 	if w.host != nil || w.opts.Flyout != nil {
 		send(w.win, "setLevel:", uintptr(w.baseLevel()))
 		return
@@ -745,14 +746,11 @@ func (w *window) SetAlwaysOnTop(v bool) {
 	}
 }
 
-func (w *window) IsAlwaysOnTop() bool {
+func (w *window) Level() driver.WindowLevel {
 	if w.closed || w.win == 0 {
-		return false
+		return driver.LevelNormal
 	}
-	if w.isChild() {
-		return w.onTop // its level is its parent's when that is higher
-	}
-	return sendInt(w.win, "level") != nsNormalWindowLevel
+	return w.level
 }
 
 func (w *window) Show() {
@@ -1818,9 +1816,21 @@ func registerWindowClasses() {
 			sendSuper(self, cls, cmd, uintptr(ev))
 		}
 	}
+	// Status-level and popup-level windows may sit over the menu bar (e.g. notch
+	// islands, status overlays): bypass AppKit's titled-window menu-bar clamp
+	// while keeping styleTitled intact for shadows and rounded corners.
+	constrainFrame := func(cls string) func(id, objc.SEL, NSRect, id) NSRect {
+		return func(self id, cmd objc.SEL, frame NSRect, scr id) NSRect {
+			if w := theBackend.byNSWindow[self]; w != nil && w.allowsOverMenuBar() {
+				return frame
+			}
+			return sendSuperRectID(self, cls, cmd, frame, scr)
+		}
+	}
 	classDef("EtchWindow", "NSWindow", nil, []objc.MethodDef{
 		method("orderWindow:relativeTo:", orderWindowRelativeTo("EtchWindow")),
 		method("sendEvent:", sendWindowEvent("EtchWindow")),
+		method("constrainFrameRect:toScreen:", constrainFrame("EtchWindow")),
 		method("canBecomeKeyWindow", func(self id, _ objc.SEL) bool {
 			w := theBackend.byNSWindow[self]
 			return w == nil || w.canBecomeKey()
@@ -1841,6 +1851,7 @@ func registerWindowClasses() {
 	classDef("EtchPanel", "NSPanel", nil, []objc.MethodDef{
 		method("orderWindow:relativeTo:", orderWindowRelativeTo("EtchPanel")),
 		method("sendEvent:", sendWindowEvent("EtchPanel")),
+		method("constrainFrameRect:toScreen:", constrainFrame("EtchPanel")),
 		method("canBecomeKeyWindow", func(self id, _ objc.SEL) bool {
 			w := theBackend.byNSWindow[self]
 			return w == nil || w.canBecomeKey()

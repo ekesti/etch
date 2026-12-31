@@ -33,9 +33,10 @@ type NSRect struct {
 type caFrameRateRange struct{ Minimum, Maximum, Preferred float32 }
 
 var (
-	msgSendAddr      uintptr
-	msgSendStretAddr uintptr
-	msgSendSuperAddr uintptr
+	msgSendAddr           uintptr
+	msgSendStretAddr      uintptr
+	msgSendSuperAddr      uintptr
+	msgSendSuperStretAddr uintptr
 
 	symCACurrentMediaTime uintptr
 	symPoolPush           uintptr
@@ -162,6 +163,10 @@ func load() {
 			msgSendStretAddr = mustDlsym(libObjC, "objc_msgSend_stret")
 		}
 		msgSendSuperAddr = mustDlsym(libObjC, "objc_msgSendSuper")
+		msgSendSuperStretAddr = msgSendSuperAddr
+		if runtime.GOARCH == "amd64" {
+			msgSendSuperStretAddr = mustDlsym(libObjC, "objc_msgSendSuper_stret")
+		}
 		symCACurrentMediaTime = mustDlsym(libQuartzCore, "CACurrentMediaTime")
 		symPoolPush = mustDlsym(libObjC, "objc_autoreleasePoolPush")
 		symPoolPop = mustDlsym(libObjC, "objc_autoreleasePoolPop")
@@ -327,6 +332,45 @@ func sendSuperPoint(self id, className string, s objc.SEL, p NSPoint) id {
 	var pin runtime.Pinner
 	defer pin.Unpin()
 	return msgSuperPoint(superOf(self, className, &pin), s, p)
+}
+
+// sendSuperRectID is sendSuper for a method taking (NSRect, id) and returning
+// NSRect, as NSWindow's constrainFrameRect:toScreen:.
+func sendSuperRectID(self id, className string, s objc.SEL, r NSRect, arg id) NSRect {
+	var pin runtime.Pinner
+	defer pin.Unpin()
+	sup := superOf(self, className, &pin)
+	if runtime.GOARCH == "arm64" {
+		hf := c0rt.Acquire()
+		hf.Frame = c0rt.Frame{
+			Fn: msgSendSuperAddr,
+			GP: [8]uintptr{sup, uintptr(s), uintptr(arg)},
+			FP: [8]uint64{
+				c0rt.ReadU64(unsafe.Pointer(&r), 0, 8),
+				c0rt.ReadU64(unsafe.Pointer(&r), 8, 8),
+				c0rt.ReadU64(unsafe.Pointer(&r), 16, 8),
+				c0rt.ReadU64(unsafe.Pointer(&r), 24, 8),
+			},
+		}
+		hf.Exec()
+		ret := *(*NSRect)(unsafe.Pointer(&hf.FR[0]))
+		c0rt.Release(hf)
+		return ret
+	}
+	hf := c0rt.Acquire()
+	bp := unsafe.Pointer(&hf.Buf[0])
+	c0rt.Copy(bp, 0, unsafe.Pointer(&r), 0, 32)
+	hf.Frame = c0rt.Frame{
+		Fn:      msgSendSuperStretAddr,
+		GP:      [8]uintptr{1: sup, 2: uintptr(s), 3: uintptr(arg)},
+		SRet:    unsafe.Add(bp, 32),
+		Stack:   bp,
+		StackSz: 32,
+	}
+	hf.Exec()
+	ret := *(*NSRect)(unsafe.Add(bp, 32))
+	c0rt.Release(hf)
+	return ret
 }
 
 func respondsTo(obj id, selector string) bool {

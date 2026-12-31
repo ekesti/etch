@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/devhost/proto"
+	"ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/os/driver"
 	"ekesti.dev/etch/sys/transfer"
 )
@@ -28,7 +28,7 @@ type remoteWindow struct {
 	minimiz   bool
 	maximiz   bool
 	closable  bool
-	topmost   bool
+	level     driver.WindowLevel
 	opacity   float64
 	hasShadow bool
 	ignorePtr bool
@@ -84,7 +84,7 @@ func (b *Backend) NewWindow(opts *driver.WindowOptions, h driver.WindowHandler) 
 	op := 1.0
 	hasShadow := true
 	resizable, movable, minimiz, maximiz, closable := true, true, true, true, true
-	var topmost bool
+	var level driver.WindowLevel
 	title := req.Title
 	if opts != nil {
 		if opts.Opacity > 0 {
@@ -96,7 +96,7 @@ func (b *Backend) NewWindow(opts *driver.WindowOptions, h driver.WindowHandler) 
 		minimiz = opts.Minimizable
 		maximiz = opts.Maximizable
 		closable = opts.Closable
-		topmost = opts.AlwaysOnTop
+		level = opts.Level
 	}
 	w := &remoteWindow{
 		b:          b,
@@ -110,7 +110,7 @@ func (b *Backend) NewWindow(opts *driver.WindowOptions, h driver.WindowHandler) 
 		minimiz:    minimiz,
 		maximiz:    maximiz,
 		closable:   closable,
-		topmost:    topmost,
+		level:      level,
 		opacity:    op,
 		hasShadow:  hasShadow,
 		localDrags: make(map[string]any),
@@ -208,13 +208,13 @@ func (w *remoteWindow) SetMaximizable(bool) {}
 func (w *remoteWindow) IsMaximizable() bool { w.mu.RLock(); defer w.mu.RUnlock(); return w.maximiz }
 func (w *remoteWindow) SetClosable(bool)    {}
 func (w *remoteWindow) IsClosable() bool    { w.mu.RLock(); defer w.mu.RUnlock(); return w.closable }
-func (w *remoteWindow) SetAlwaysOnTop(v bool) {
+func (w *remoteWindow) SetLevel(level driver.WindowLevel) {
 	w.mu.Lock()
-	w.topmost = v
+	w.level = level
 	w.mu.Unlock()
-	w.sendWinOp(proto.WindowOp{Kind: proto.WinOpSetAlwaysOnTop, Bool: v})
+	w.sendWinOp(proto.WindowOp{Kind: proto.WinOpSetLevel, Int: int(level)})
 }
-func (w *remoteWindow) IsAlwaysOnTop() bool { w.mu.RLock(); defer w.mu.RUnlock(); return w.topmost }
+func (w *remoteWindow) Level() driver.WindowLevel { w.mu.RLock(); defer w.mu.RUnlock(); return w.level }
 func (w *remoteWindow) Show() {
 	w.mu.Lock()
 	w.metrics.Visible = true

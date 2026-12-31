@@ -70,7 +70,7 @@ type window struct {
 	minimizable bool
 	maximizable bool
 	closable    bool
-	alwaysOnTop bool
+	level       driver.WindowLevel
 	hasShadow   bool
 	opacity     float64
 	ignoreMouse bool
@@ -230,7 +230,7 @@ func (b *Backend) NewWindow(opts *driver.WindowOptions, h driver.WindowHandler) 
 		minimizable: opts.Minimizable,
 		maximizable: opts.Maximizable,
 		closable:    opts.Closable,
-		alwaysOnTop: opts.AlwaysOnTop,
+		level:       opts.Level,
 		hasShadow:   opts.HasShadow,
 		opacity:     opts.Opacity,
 		opaque:      !opts.Transparent && opts.Flyout == nil,
@@ -662,18 +662,29 @@ func (w *window) SetMaximizable(v bool) { w.maximizable = v; w.renderChrome() }
 func (w *window) IsMaximizable() bool   { return w.maximizable }
 func (w *window) SetClosable(v bool)    { w.closable = v; w.renderChrome() }
 func (w *window) IsClosable() bool      { return w.closable }
-func (w *window) SetAlwaysOnTop(v bool) { w.alwaysOnTop = v }
-func (w *window) IsAlwaysOnTop() bool   { return w.alwaysOnTop }
-func (w *window) IsVisible() bool       { return w.visible && !w.closed }
-func (w *window) IsFocused() bool       { return w.focused }
-func (w *window) CornerRadius() float64 { return 0 }
-func (w *window) IsMinimized() bool     { return w.minimized }
-func (w *window) IsMaximized() bool     { return w.maximized }
-func (w *window) IsFullScreen() bool    { return w.fullscreen }
-func (w *window) SetOpacity(v float64)  { w.opacity = v }
-func (w *window) Opacity() float64      { return w.opacity }
-func (w *window) SetHasShadow(v bool)   { w.hasShadow = v }
-func (w *window) HasShadow() bool       { return w.hasShadow }
+func (w *window) SetLevel(level driver.WindowLevel) {
+	w.level = level
+	if w.closed || w.role != roleLayer || w.layerSurface.IsZero() {
+		return
+	}
+	if w.layerSurface.Version() >= 2 {
+		_ = w.layerSurface.SetLayer(w.layerShellLayer())
+	}
+	_ = w.layerSurface.SetExclusiveZone(w.layerExclusiveZone())
+	_ = w.surface.Commit()
+	w.b.flush()
+}
+func (w *window) Level() driver.WindowLevel { return w.level }
+func (w *window) IsVisible() bool           { return w.visible && !w.closed }
+func (w *window) IsFocused() bool           { return w.focused }
+func (w *window) CornerRadius() float64     { return 0 }
+func (w *window) IsMinimized() bool         { return w.minimized }
+func (w *window) IsMaximized() bool         { return w.maximized }
+func (w *window) IsFullScreen() bool        { return w.fullscreen }
+func (w *window) SetOpacity(v float64)      { w.opacity = v }
+func (w *window) Opacity() float64          { return w.opacity }
+func (w *window) SetHasShadow(v bool)       { w.hasShadow = v }
+func (w *window) HasShadow() bool           { return w.hasShadow }
 func (w *window) IgnoresMouseEvents() bool {
 	return w.ignoreMouse
 }

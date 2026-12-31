@@ -123,11 +123,15 @@ func TestWindowCornerRadius(t *testing.T) {
 func TestPanelOptions(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{Panel: true})
 	o := fw.Opts
-	if !w.IsPanel() || !o.Panel || !o.AlwaysOnTop || !o.SkipTaskbar || o.Minimizable || o.Maximizable || o.Fullscreenable {
+	if !w.IsPanel() || !o.Panel || o.Level != driver.LevelFloating || !o.SkipTaskbar || o.Minimizable || o.Maximizable || o.Fullscreenable {
 		t.Errorf("panel: IsPanel %v, options %+v", w.IsPanel(), o)
 	}
 	if !o.Focusable || !o.Resizable || !o.Closable {
 		t.Errorf("a panel lost abilities it keeps: %+v", o)
+	}
+	wStatus, fwStatus := testWindow(t, WindowOptions{Panel: true, Level: LevelStatus})
+	if fwStatus.Opts.Level != driver.LevelStatus || wStatus.Level() != LevelStatus {
+		t.Errorf("status panel level = %v / %v, want LevelStatus", fwStatus.Opts.Level, wStatus.Level())
 	}
 	w, fw = testWindow(t, WindowOptions{})
 	if w.IsPanel() || fw.Opts.Panel {
@@ -139,7 +143,7 @@ func TestPanelOptions(t *testing.T) {
 // backend as an isolated copy without empty rectangles, keeping nil (whole
 // window) distinct from an empty slice (click-through everywhere).
 func TestInputRegion(t *testing.T) {
-	w, fw := testWindow(t, WindowOptions{Frameless: true, Transparent: true, AlwaysOnTop: true})
+	w, fw := testWindow(t, WindowOptions{Frameless: true, Transparent: true, Level: LevelFloating})
 	region := func() []driver.Rect {
 		return onMainValue(func() []driver.Rect { return fw.InputRegion })
 	}

@@ -76,6 +76,7 @@ type window struct {
 	vibrancy    string
 	glass       margins // the frame's extension under the material
 	shadow      bool
+	level       driver.WindowLevel
 	ignoreMouse bool
 	// inputRegion is SetInputRegion's (input_region.go), nil for none;
 	// through tells that the window lets the mouse through
@@ -163,7 +164,7 @@ func (b *Backend) NewWindow(o *driver.WindowOptions, h driver.WindowHandler) (dr
 			class = flyoutShadowClass
 		}
 	}
-	if p := w.parent; p != nil && p.opts.Flyout != nil && p.IsAlwaysOnTop() {
+	if p := w.parent; p != nil && p.opts.Flyout != nil && p.Level() >= driver.LevelFloating {
 		// Above a tray's flyout, which is above other apps' windows.
 		ex |= wsExTopmost
 	}
@@ -193,8 +194,10 @@ func (b *Backend) NewWindow(o *driver.WindowOptions, h driver.WindowHandler) (dr
 	if !o.Closable {
 		w.SetClosable(false)
 	}
-	if o.AlwaysOnTop {
-		w.SetAlwaysOnTop(true)
+	if o.Level != driver.LevelNormal {
+		w.SetLevel(o.Level)
+	} else if o.Flyout != nil && o.Flyout.Tray != nil {
+		w.level = driver.LevelPopUp
 	}
 	if o.Opacity > 0 && o.Opacity < 1 {
 		w.SetOpacity(o.Opacity)
@@ -1321,15 +1324,16 @@ func (w *window) SetClosable(v bool) {
 	}
 }
 
-func (w *window) SetAlwaysOnTop(v bool) {
+func (w *window) SetLevel(level driver.WindowLevel) {
+	w.level = level
 	after := hwndNoTopmost
-	if v {
+	if level >= driver.LevelFloating {
 		after = hwndTopmost
 	}
 	procSetWindowPos.Call(w.hwnd, after, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 }
 
-func (w *window) IsAlwaysOnTop() bool { return windowLong(w.hwnd, gwlExStyle)&wsExTopmost != 0 }
+func (w *window) Level() driver.WindowLevel { return w.level }
 
 // isNonFocusable reports whether w must never be activated or given keyboard
 // focus on show, click, or app activation.
