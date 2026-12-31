@@ -35,7 +35,7 @@ type ctlTreeNode struct {
 	Pressed      bool    `json:"pressed,omitempty"`
 	Visible      bool    `json:"visible"`
 	Text         string  `json:"text,omitempty"`
-	Role         string  `json:"role,omitempty"`
+	Role         string  `json:"role_name,omitempty"`
 	TestID       string  `json:"test_id,omitempty"`
 	Label        string  `json:"label,omitempty"`
 	ActiveTasks  int     `json:"active_tasks,omitempty"`

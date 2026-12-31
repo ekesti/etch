@@ -981,3 +981,36 @@ func TestCtlBuildCaptureXrayAndInputMoveCommands(t *testing.T) {
 		t.Fatalf("unexpected xray summary format:\n%s", out)
 	}
 }
+
+func TestCtlTreeDecodesDevNodeInfoBoundsAndRoleName(t *testing.T) {
+	t.Parallel()
+	// Mirror exact ui.DevNodeInfo JSON payload: lowercase geom.RectF fields,
+	// numeric input.AccessRole in "role", and human string in "role_name".
+	payload := jsontext.Value(`[
+		{"id":1,"kind":"Col","bounds":{"x":0,"y":0,"w":320,"h":200},"screen_bounds":{"x":0,"y":0,"w":320,"h":200},"visible":true},
+		{"id":2,"parent":1,"kind":"Box","bounds":{"x":12,"y":16,"w":160,"h":44},"screen_bounds":{"x":12,"y":16,"w":160,"h":44},"visible":true,"test_id":"save-btn","role":3,"role_name":"button","label":"Save"}
+	]`)
+	srv, err := ctl.ListenWithOptions("127.0.0.1:0", nil, ctl.ServerOptions{
+		DisableGlobals: true,
+		Commands: map[string]ctl.RawCommandHandler{
+			"tree": func(_ []string, _ string) (any, error) { return payload, nil },
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	code, out, stderr := runCLIForTest(srv.Addr(), "--no-color", "tree")
+	if code != 0 || stderr != "" {
+		t.Fatalf("ctl tree failed: code=%d stderr=%q out=%q", code, stderr, out)
+	}
+	for _, want := range []string{"UI Tree", "320x200@0,0", "160x44@12,16", "[button]", "#save-btn"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("ctl tree output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "0x0@0,0") {
+		t.Fatalf("ctl tree unexpectedly rendered zero bounds:\n%s", out)
+	}
+}

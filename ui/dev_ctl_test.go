@@ -64,6 +64,10 @@ func TestUIDevCtlAndOverrides(t *testing.T) {
 	if err := cl.DoJSON("tree", &nodes); err != nil {
 		t.Fatalf("ctl tree: %v", err)
 	}
+	var candidates []ctl.NodeTargetCandidate
+	if err := cl.DoJSON("tree", &candidates); err != nil {
+		t.Fatalf("ctl tree -> NodeTargetCandidate: %v", err)
+	}
 	var cardID NodeID
 	for _, n := range nodes {
 		if n.TestID == "target-card" {
@@ -73,6 +77,18 @@ func TestUIDevCtlAndOverrides(t *testing.T) {
 	}
 	if cardID == 0 {
 		t.Fatalf("target-card missing from tree snapshot (%d nodes)", len(nodes))
+	}
+	var candFound bool
+	for _, cand := range candidates {
+		if cand.TestID == "target-card" {
+			candFound = true
+			if cand.Bounds.W != 160 || cand.Bounds.H != 44 || cand.Bounds.X != 12 || cand.Bounds.Y != 12 {
+				t.Fatalf("NodeTargetCandidate bounds = %+v, want 160x44@12,12", cand.Bounds)
+			}
+		}
+	}
+	if !candFound {
+		t.Fatalf("target-card missing from NodeTargetCandidate snapshot (%d nodes)", len(candidates))
 	}
 
 	var pickRes struct {

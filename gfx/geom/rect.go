@@ -11,7 +11,12 @@ type Size struct{ W, H float64 }
 type Insets struct{ Top, Right, Bottom, Left float64 }
 
 // RectF is a rectangle in DIPs with fractional coordinates.
-type RectF struct{ X, Y, W, H float64 }
+type RectF struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+	W float64 `json:"w"`
+	H float64 `json:"h"`
+}
 
 // Contains reports whether the point is inside r.
 func (r RectF) Contains(x, y float64) bool {

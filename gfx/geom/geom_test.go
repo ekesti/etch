@@ -1,6 +1,7 @@
 package geom
 
 import (
+	"encoding/json/v2"
 	"math"
 	"testing"
 )
@@ -37,6 +38,25 @@ func TestRectFAlgebra(t *testing.T) {
 	}
 	if got := (RectF{}).Union(r); got != r {
 		t.Fatalf("empty Union = %+v, want %+v", got, r)
+	}
+}
+
+func TestRectFJSONTags(t *testing.T) {
+	in := RectF{X: 12.5, Y: 24, W: 160, H: 44}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	want := `{"x":12.5,"y":24,"w":160,"h":44}`
+	if string(raw) != want {
+		t.Fatalf("json.Marshal(RectF) = %s, want %s", raw, want)
+	}
+	var out RectF
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if out != in {
+		t.Fatalf("round-trip RectF = %+v, want %+v", out, in)
 	}
 }
 
