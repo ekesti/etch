@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/rt"
 )
@@ -223,4 +224,98 @@ func TestPortalDirectChildOfScrollAndL1ScrollAnchorTracking(t *testing.T) {
 	if math.Abs(cb2.X-106) > 0.5 || math.Abs(cb2.Y-68) > 0.5 {
 		t.Fatalf("after L2 relayout while scrolled chainedPortalRef.Bounds() = %+v, want (106,68)", cb2)
 	}
+}
+
+func TestOnLayoutVisibleTracksL1ScrollAndScopeLocalRelayout(t *testing.T) {
+	// Case 1: Pure L1 scroll (no OnOffset rebuild) must still deliver updated visible rects to OnLayout.
+	t.Run("pure_L1_scroll", func(t *testing.T) {
+		var scroll ScrollState
+		var visEvents []geom.RectF
+
+		surf := rt.NewSurface(nil, 400, 300, 1)
+		v := newView(surf, func(c *Ctx) {
+			Box(c).Size(Px(300), Px(200)).Scroll(ScrollOpts{State: &scroll, Axes: ScrollVertical}).Body(func() {
+				Col(c).W(Pct(1)).Body(func() {
+					Box(c).Size(Px(200), Px(300))
+					Box(c).Size(Px(200), Px(200)).OnLayout(func(_, vis geom.RectF) {
+						visEvents = append(visEvents, vis)
+					})
+				})
+			})
+		}, RootOpts{DisableTasks: true})
+		defer v.Detach()
+
+		_, _ = v.stepFrame(16*time.Millisecond, 16*time.Millisecond)
+		if len(visEvents) != 1 || visEvents[0].H != 0 {
+			t.Fatalf("initial OnLayout visible = %+v, want 1 empty rect", visEvents)
+		}
+
+		// Scroll 250 DIPs down via L1 wheel so the second box (Y=300..500) enters viewport (0..200).
+		v.dispatchEvent(input.SurfaceEvent{Kind: input.PointerScroll, X: 100, Y: 100, DY: 250, Precise: true, ScrollPhase: input.ScrollPhaseChanged, Timestamp: 20 * time.Millisecond})
+		_, _ = v.stepFrame(16*time.Millisecond, 32*time.Millisecond)
+		if len(visEvents) < 2 || visEvents[len(visEvents)-1].H <= 0 {
+			t.Fatalf("after L1 scroll into view, visEvents = %+v, want non-empty visible rect", visEvents)
+		}
+		if got := visEvents[len(visEvents)-1]; got.Y != 0 || math.Abs(got.H-150) > 1 {
+			t.Fatalf("after L1 scroll by 250, visible = %+v, want Y=0 H=150", got)
+		}
+
+		// Scroll back to top: second box leaves viewport and OnLayout must report empty visible rect.
+		v.dispatchEvent(input.SurfaceEvent{Kind: input.PointerScroll, X: 100, Y: 100, DY: -250, Precise: true, ScrollPhase: input.ScrollPhaseChanged, Timestamp: 40 * time.Millisecond})
+		_, _ = v.stepFrame(16*time.Millisecond, 48*time.Millisecond)
+		if got := visEvents[len(visEvents)-1]; got.W != 0 || got.H != 0 {
+			t.Fatalf("after scrolling back to top, visible = %+v, want empty rect", got)
+		}
+	})
+
+	// Case 2: Scope-local rebuild driven by ScrollOpts.OnOffset (zero layout-dirty fast path
+	// in tryScopeLocalRelayout) must compute live visible rects for OnLayout before Draw runs.
+	t.Run("scope_local_relayout_on_offset", func(t *testing.T) {
+		var scroll ScrollState
+		scrollRev := NewState(uint64(0))
+		page2Visible := true
+		page2DrawnVisible := false
+
+		surf := rt.NewSurface(nil, 400, 300, 1)
+		v := newView(surf, func(c *Ctx) {
+			Box(c).Size(Px(300), Px(200)).Scroll(ScrollOpts{
+				State: &scroll,
+				Axes:  ScrollVertical,
+				OnOffset: func(_, _ float32) {
+					scrollRev.Touch()
+				},
+			}).Body(func() {
+				Scope(c, func(c *Ctx) {
+					_ = scrollRev.Get(c)
+					Col(c).W(Pct(1)).Body(func() {
+						Box(c).Size(Px(200), Px(300))
+						Box(c).Size(Px(200), Px(200)).
+							OnLayout(func(_, vis geom.RectF) {
+								page2Visible = vis.W > 0 && vis.H > 0
+							}).
+							Draw(func(_ *Canvas, _ geom.RectF) {
+								if page2Visible {
+									page2DrawnVisible = true
+								}
+							})
+					})
+				})
+			})
+		}, RootOpts{DisableTasks: true})
+		defer v.Detach()
+
+		_, _ = v.stepFrame(16*time.Millisecond, 16*time.Millisecond)
+		if page2Visible || page2DrawnVisible {
+			t.Fatalf("before scroll: page2Visible=%v page2DrawnVisible=%v, want both false", page2Visible, page2DrawnVisible)
+		}
+
+		// Wheel scroll 250 DIPs (< overscan threshold), then step frames so OnOffset rebuilds the inner Scope.
+		v.dispatchEvent(input.SurfaceEvent{Kind: input.PointerScroll, X: 100, Y: 100, DY: 250, Precise: true, ScrollPhase: input.ScrollPhaseChanged, Timestamp: 20 * time.Millisecond})
+		_, _ = v.stepFrame(16*time.Millisecond, 32*time.Millisecond)
+		_, _ = v.stepFrame(16*time.Millisecond, 48*time.Millisecond)
+
+		if !page2Visible || !page2DrawnVisible {
+			t.Fatalf("after scroll into view: page2Visible=%v page2DrawnVisible=%v, want both true", page2Visible, page2DrawnVisible)
+		}
+	})
 }

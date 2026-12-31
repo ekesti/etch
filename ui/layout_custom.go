@@ -230,6 +230,7 @@ func (v *Root) dispatchOnLayoutHooks() bool {
 	if v.onLayoutMemos == nil {
 		v.onLayoutMemos = make(map[NodeID]onLayoutMemo, 4)
 	}
+	liveVis := len(v.scrolls) > 0 || len(v.stickies) > 0
 	firedAny := false
 	for _, id := range v.onLayoutScratch {
 		if int(id) >= v.nodeLen() || !v.hdr(id).isAlive() {
@@ -240,6 +241,10 @@ func (v *Root) dispatchOnLayoutHooks() bool {
 			continue
 		}
 		bounds, vis := v.nodeBoundsAndVisible(id)
+		if liveVis {
+			vis = v.computeNodeVisibleRect(id)
+			v.box(id).Visible = vis
+		}
 		ng := v.hdr(id).Gen
 		m, ok := v.onLayoutMemos[id]
 		if !ok || m.nodeGen != ng {
@@ -257,5 +262,38 @@ func (v *Root) dispatchOnLayoutHooks() bool {
 		}
 	}
 	v.onLayoutScratch = v.onLayoutScratch[:0]
+	v.recordScrollOnLayoutOffsets()
 	return firedAny
+}
+
+func (v *Root) recordScrollOnLayoutOffsets() {
+	for id, sn := range v.scrolls {
+		if sn == nil || !v.nodeAlive(id) {
+			continue
+		}
+		sx, sy := v.scrollOffsetForLayout(id)
+		sn.lastOnLayoutX, sn.lastOnLayoutY, sn.onLayoutSynced = sx, sy, true
+	}
+}
+
+func (v *Root) syncScrollOnLayoutHooks() {
+	if len(v.onLayoutNodes) == 0 || len(v.onLayouts) == 0 || len(v.scrolls) == 0 {
+		return
+	}
+	changed := false
+	for id, sn := range v.scrolls {
+		if sn == nil || !v.nodeAlive(id) {
+			continue
+		}
+		sx, sy := v.scrollOffsetForLayout(id)
+		if !sn.onLayoutSynced || sx != sn.lastOnLayoutX || sy != sn.lastOnLayoutY {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return
+	}
+	v.onLayoutGen++
+	v.dispatchOnLayoutHooks()
 }

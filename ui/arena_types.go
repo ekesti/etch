@@ -333,6 +333,9 @@ type scrollNodeState struct {
 	lastNotifiedX     float32
 	lastNotifiedY     float32
 	notifiedOnce      bool
+	lastOnLayoutX     float32
+	lastOnLayoutY     float32
+	onLayoutSynced    bool
 	forWindows        []*forWindowState
 }
 

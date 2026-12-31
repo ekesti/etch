@@ -227,10 +227,21 @@ func (v *Root) computeNodeVisibleRect(id NodeID) geom.RectF {
 	if id == 0 || int(id) >= v.nodeLen() || !v.hdr(id).isAlive() {
 		return geom.RectF{}
 	}
-	vpW, vpH := float32(v.lastResizeVP.W), float32(v.lastResizeVP.H)
-	if vpW <= 0 && v.surf != nil {
+	if v.hdr(id).Flags&(nodeFlagCollapsed|nodeFlagDeferredLayout) != 0 {
+		return geom.RectF{}
+	}
+	for p := v.hdr(id).Parent; p != 0 && int(p) < v.nodeLen(); p = v.hdr(p).Parent {
+		if !v.hdr(p).isAlive() || v.hdr(p).Flags&(nodeFlagCollapsed|nodeFlagDeferredLayout) != 0 {
+			return geom.RectF{}
+		}
+	}
+	var vpW, vpH float32
+	if v.surf != nil {
 		vp := v.surf.DIPViewport()
 		vpW, vpH = float32(vp.W), float32(vp.H)
+	}
+	if vpW <= 0 || vpH <= 0 {
+		vpW, vpH = float32(v.lastResizeVP.W), float32(v.lastResizeVP.H)
 	}
 	r := v.box(id).Rect
 	var pWorldX, pWorldY float32

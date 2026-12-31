@@ -853,6 +853,7 @@ func (v *Root) stepFrame(dt, now time.Duration) (bool, error) {
 		v.refreshLayoutHover(v.lastPointerX, v.lastPointerY)
 		if rendered || xfMutated {
 			v.notifyScrollOffsets()
+			v.syncScrollOnLayoutHooks()
 			if v.imeActive || (v.focusedID() != 0 && v.windowFocused) {
 				v.syncTextInput()
 			}
