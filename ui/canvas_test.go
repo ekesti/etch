@@ -817,3 +817,163 @@ func TestCanvasKindBezierInsideTransformedLayer(t *testing.T) {
 		t.Fatalf("transformed layered Capsule pixel (30,30) = %v, want ~50%% white", rgba[off:off+4])
 	}
 }
+
+func TestCanvasPushMaskAlphaInvertedAndStackSafety(t *testing.T) {
+	sr := software.NewRenderer(128, 64, 1)
+	defer sr.Destroy()
+
+	v := newHeadlessView(sr, 128, 64, 1, func(c *Ctx) {
+		Box(c).Size(Px(128), Px(64)).Bg(RGBA(0, 0, 0, 1)).Draw(func(cv *Canvas, _ geom.RectF) {
+			// Guard checks: unmatched PopMask / PushMask outside PushLayer / MaskNone must be safe no-ops.
+			cv.PopMask()
+			cv.PushMask(MaskAlpha)
+			cv.PopMask()
+			cv.PopLayer()
+
+			// Left half [0..64, 0..64]: MaskAlpha clips red rect to centered circle (32, 32, r=16).
+			cv.PushLayer(1, BlendNormal)
+			cv.PushMask(MaskAlpha)
+			// Nested PushMask inside an open mask must be a balanced no-op.
+			cv.PushMask(MaskInvertedAlpha)
+			cv.PopMask()
+			cv.FillCircle(32, 32, 16, RGBA(1, 1, 1, 1))
+			cv.PopMask()
+			// Extra PopMask must not pop the enclosing PushLayer.
+			cv.PopMask()
+			cv.FillRect(geom.RectF{X: 4, Y: 4, W: 56, H: 56}, RGBA(1, 0, 0, 1))
+			cv.PopLayer()
+
+			// Right half [64..128, 0..64]: MaskInvertedAlpha punches circle (96, 32, r=14) out of green rect.
+			cv.PushLayer(1, BlendNormal)
+			cv.PushMask(MaskInvertedAlpha)
+			cv.FillCircle(96, 32, 14, RGBA(1, 1, 1, 1))
+			cv.PopMask()
+			cv.FillRect(geom.RectF{X: 68, Y: 4, W: 56, H: 56}, RGBA(0, 1, 0, 1))
+			cv.PopLayer()
+
+			// Unclosed PushMask inside PushLayer must be auto-closed cleanly by PopLayer.
+			cv.PushLayer(1, BlendNormal)
+			cv.PushMask(MaskAlpha)
+			cv.FillRect(geom.RectF{X: 0, Y: 0, W: 2, H: 2}, RGBA(1, 1, 1, 1))
+			cv.PopLayer()
+		})
+	}, RootOpts{DisableTasks: true})
+	defer v.Detach()
+
+	if _, err := v.stepFrame(16*time.Millisecond, 16*time.Millisecond); err != nil {
+		t.Fatalf("stepFrame: %v", err)
+	}
+
+	ws := v.surf.WorkScene()
+	var maskBegins, maskEnds int
+	for _, op := range ws.LayerOps {
+		switch op.Kind {
+		case scene.LayerOpMaskBegin:
+			maskBegins++
+		case scene.LayerOpMaskEnd:
+			maskEnds++
+		}
+	}
+	if maskBegins != 3 || maskEnds != 3 {
+		t.Fatalf("balanced LayerOpMaskBegin/End = (%d, %d), want (3, 3)", maskBegins, maskEnds)
+	}
+
+	var pix []byte
+	_, _, rgba := gpu.ReadbackPixels(sr, 128, 64, &pix)
+	pxAt := func(x, y int) [4]uint8 {
+		off := (y*128 + x) * 4
+		return [4]uint8{rgba[off], rgba[off+1], rgba[off+2], rgba[off+3]}
+	}
+
+	// MaskAlpha: inside circle (32, 32) is red; corner of content rect outside circle (10, 10) is black.
+	if p := pxAt(32, 32); p[0] < 245 || p[1] > 10 || p[2] > 10 {
+		t.Fatalf("MaskAlpha interior (32,32) = %v, want red", p)
+	}
+	if p := pxAt(10, 10); p[0] > 10 || p[1] > 10 || p[2] > 10 {
+		t.Fatalf("MaskAlpha outside circle (10,10) = %v, want black", p)
+	}
+
+	// MaskInvertedAlpha: inside circle (96, 32) is masked out (black); outside circle inside rect (74, 10) is green.
+	if p := pxAt(96, 32); p[1] > 10 || p[0] > 10 || p[2] > 10 {
+		t.Fatalf("MaskInvertedAlpha hole (96,32) = %v, want black", p)
+	}
+	if p := pxAt(74, 10); p[1] < 245 || p[0] > 10 || p[2] > 10 {
+		t.Fatalf("MaskInvertedAlpha exterior (74,10) = %v, want green", p)
+	}
+}
+
+func TestBrushStripesRenderAndBoxBgBrush(t *testing.T) {
+	if b := Stripes(90, 0, 0.5, RGBA(1, 0, 0, 1), RGBA(0, 0, 1, 1)); b.Active() {
+		t.Fatal("Stripes with period <= 0 must be inactive")
+	}
+	bA := Stripes(90, 20, 0.25, RGBA(1, 0, 0, 1), RGBA(0, 0, 1, 1))
+	bB := Stripes(90, 20, 0.25, RGBA(1, 0, 0, 1), RGBA(0, 0, 1, 1))
+	bC := Stripes(90, 20, 0.75, RGBA(1, 0, 0, 1), RGBA(0, 0, 1, 1))
+	if !bA.Active() || bA.Kind != BrushStripes || !brushEqual(bA, bB) || brushEqual(bA, bC) {
+		t.Fatalf("Stripes Brush value semantics failed: active=%v kind=%v eqAB=%v eqAC=%v", bA.Active(), bA.Kind, brushEqual(bA, bB), brushEqual(bA, bC))
+	}
+
+	sr := software.NewRenderer(80, 64, 1)
+	defer sr.Destroy()
+
+	// Horizontal repeating stripes (angle=90 -> left->right), period=20 DIP, duty=0.25:
+	// x in [0,5), [20,25), [40,45), [60,65) -> red; otherwise blue.
+	// Also test diagonal stripes (angle=135, period=16, duty=0.5) via Box.BgBrush.
+	v := newHeadlessView(sr, 80, 64, 1, func(c *Ctx) {
+		Box(c).Size(Px(80), Px(64)).Body(func() {
+			Box(c).Pos(0, 0).Size(Px(80), Px(32)).Draw(func(cv *Canvas, r geom.RectF) {
+				cv.FillBrush(r, [4]float32{}, Stripes(90, 20, 0.25, RGBA(1, 0, 0, 1), RGBA(0, 0, 1, 1)))
+			})
+			Box(c).Pos(0, 32).Size(Px(80), Px(32)).
+				BgBrush(Stripes(135, 16, 0.5, RGBA(0, 1, 0, 1), RGBA(1, 1, 0, 1)))
+		})
+	}, RootOpts{DisableTasks: true})
+	defer v.Detach()
+
+	if _, err := v.stepFrame(16*time.Millisecond, 16*time.Millisecond); err != nil {
+		t.Fatalf("stepFrame: %v", err)
+	}
+
+	ws := v.surf.WorkScene()
+	var sawStripes int
+	for _, b := range ws.Brushes {
+		if b.Kind == scene.BrushStripes {
+			sawStripes++
+			if b.Flags&scene.BrushFlagMultiStop != 0 {
+				t.Fatalf("BrushStripes must not set BrushFlagMultiStop (flags=0x%x)", b.Flags)
+			}
+		}
+	}
+	if sawStripes != 2 {
+		t.Fatalf("GPUScene BrushStripes count = %d, want 2", sawStripes)
+	}
+
+	var pix []byte
+	_, _, rgba := gpu.ReadbackPixels(sr, 80, 64, &pix)
+	pxAt := func(x, y int) [4]uint8 {
+		off := (y*80 + x) * 4
+		return [4]uint8{rgba[off], rgba[off+1], rgba[off+2], rgba[off+3]}
+	}
+
+	// Top band (angle=90, period=20, duty=0.25 -> 5 DIP red, 15 DIP blue).
+	for _, x := range []int{2, 22, 42, 62} {
+		if p := pxAt(x, 16); p[0] < 245 || p[2] > 10 {
+			t.Fatalf("stripe c0 pixel (%d,16) = %v, want red", x, p)
+		}
+	}
+	for _, x := range []int{10, 30, 50, 70} {
+		if p := pxAt(x, 16); p[2] < 245 || p[0] > 10 {
+			t.Fatalf("stripe c1 pixel (%d,16) = %v, want blue", x, p)
+		}
+	}
+
+	// Bottom band (angle=135 -> ux=+0.707, uy=+0.707, period=16, duty=0.5):
+	// Near (2, 34): rawT = (2*0.707 + 2*0.707)/16 = 0.177 < 0.5 -> green.
+	// At (8, 40): rawT = (8*0.707 + 8*0.707)/16 = 0.707 >= 0.5 -> yellow.
+	if p := pxAt(2, 34); p[1] < 245 || p[0] > 10 {
+		t.Fatalf("diagonal stripe c0 (2,34) = %v, want green", p)
+	}
+	if p := pxAt(8, 40); p[0] < 245 || p[1] < 245 || p[2] > 10 {
+		t.Fatalf("diagonal stripe c1 (8,40) = %v, want yellow", p)
+	}
+}

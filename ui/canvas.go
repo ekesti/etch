@@ -27,6 +27,8 @@ type canvasLayerFrame struct {
 	baseXF     uint16
 	itemStart  int
 	extraLocal geom.RectF
+	isMask     bool
+	noop       bool
 }
 
 // Canvas is the retained scene-graph drawing context passed to Handle.Draw and Handle.DrawOver callbacks.
@@ -269,31 +271,95 @@ func (c *Canvas) PushLayer(opacity float32, blend BlendMode) {
 	}
 }
 
-// PopLayer pops the most recent compositing layer pushed by PushLayer.
-func (c *Canvas) PopLayer() {
-	if c != nil && c.enc != nil {
-		if n := len(c.layerStk); n > 0 {
-			fr := c.layerStk[n-1]
-			c.layerStk = c.layerStk[:n-1]
-			if fr.opIdx >= 0 && fr.baseXF != 0 {
-				lb := fr.extraLocal
-				for slot, end := fr.itemStart, c.enc.ItemCount(); slot < end; slot++ {
-					it := c.enc.ItemAt(uint32(slot))
-					if it == nil {
-						continue
-					}
-					itXF, _ := scene.UnpackXFFlags(it.XFFlags)
-					if mapped, ok := mapRectBetweenXFs(c.enc, itXF, fr.baseXF, itemLocalBoundsForLayer(it)); ok {
-						lb = rectUnionF(lb, mapped)
-					}
-				}
-				if lb.W > 0 && lb.H > 0 {
-					c.enc.AddLayerGeo(uint32(fr.opIdx), fr.baseXF, lb)
-					c.recordLayerExtra(fr.baseXF, lb)
-				}
+func (c *Canvas) finishLayerFrame(fr canvasLayerFrame) {
+	if fr.noop {
+		return
+	}
+	if fr.opIdx >= 0 && fr.baseXF != 0 {
+		lb := fr.extraLocal
+		for slot, end := fr.itemStart, c.enc.ItemCount(); slot < end; slot++ {
+			it := c.enc.ItemAt(uint32(slot))
+			if it == nil {
+				continue
+			}
+			itXF, _ := scene.UnpackXFFlags(it.XFFlags)
+			if mapped, ok := mapRectBetweenXFs(c.enc, itXF, fr.baseXF, itemLocalBoundsForLayer(it)); ok {
+				lb = rectUnionF(lb, mapped)
 			}
 		}
-		c.enc.PopLayer()
+		if lb.W > 0 && lb.H > 0 {
+			c.enc.AddLayerGeo(uint32(fr.opIdx), fr.baseXF, lb)
+			c.recordLayerExtra(fr.baseXF, lb)
+		}
+	}
+	c.enc.PopLayer()
+}
+
+// PushMask begins a mask pass for the enclosing PushLayer using mode
+// (MaskAlpha, MaskLuminance, or MaskInvertedAlpha). Shapes drawn before PopMask
+// populate the mask target; subsequent draws before PopLayer are composited
+// through that mask.
+//
+// PushMask must be paired with PopMask inside an active PushLayer/PopLayer
+// pair. Calling PushMask outside PushLayer, nested inside another PushMask, or
+// with MaskNone pushes a balanced no-op sentinel so PopMask remains safe.
+func (c *Canvas) PushMask(mode MaskMode) {
+	if c == nil || c.enc == nil {
+		return
+	}
+	validMode := mode == MaskAlpha || mode == MaskLuminance || mode == MaskInvertedAlpha
+	hasParentLayer := len(c.layerStk) > 0 && !c.layerStk[len(c.layerStk)-1].isMask && !c.layerStk[len(c.layerStk)-1].noop
+	if !validMode || !hasParentLayer {
+		c.layerStk = append(c.layerStk, canvasLayerFrame{isMask: true, noop: true})
+		return
+	}
+	baseXF := c.enc.CurrentTransform()
+	itemStart := c.enc.ItemCount()
+	c.enc.PushLayer(scene.LayerOp{
+		Kind:    scene.LayerOpMaskBegin,
+		Mask:    scene.MaskMode(mode),
+		Opacity: 1,
+	})
+	c.layerStk = append(c.layerStk, canvasLayerFrame{
+		opIdx:     c.enc.LastLayerOpIdx(),
+		baseXF:    baseXF,
+		itemStart: itemStart,
+		isMask:    true,
+	})
+}
+
+// PopMask ends the mask pass started by PushMask and attaches the rendered mask
+// to the enclosing PushLayer. Calling PopMask without a matching PushMask is a
+// safe no-op and never pops an enclosing PushLayer.
+func (c *Canvas) PopMask() {
+	if c == nil || c.enc == nil {
+		return
+	}
+	n := len(c.layerStk)
+	if n == 0 || !c.layerStk[n-1].isMask {
+		return
+	}
+	fr := c.layerStk[n-1]
+	c.layerStk = c.layerStk[:n-1]
+	c.finishLayerFrame(fr)
+}
+
+// PopLayer pops the most recent compositing layer pushed by PushLayer.
+// Any unclosed PushMask frames inside the layer are closed safely first.
+func (c *Canvas) PopLayer() {
+	if c == nil || c.enc == nil {
+		return
+	}
+	for len(c.layerStk) > 0 && c.layerStk[len(c.layerStk)-1].isMask {
+		n := len(c.layerStk)
+		fr := c.layerStk[n-1]
+		c.layerStk = c.layerStk[:n-1]
+		c.finishLayerFrame(fr)
+	}
+	if n := len(c.layerStk); n > 0 {
+		fr := c.layerStk[n-1]
+		c.layerStk = c.layerStk[:n-1]
+		c.finishLayerFrame(fr)
 	}
 }
 

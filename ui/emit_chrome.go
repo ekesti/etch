@@ -603,6 +603,35 @@ func (v *Root) expandVisualDamageBounds(id NodeID, vis *visualFacet, rect geom.R
 }
 
 func (v *Root) emitBrushRectOpacity(rect geom.RectF, radii [4]float32, br Brush, op float32, cornerFlags scene.ItemFlags) rt.ItemHandle {
+	if br.Kind == BrushStripes {
+		period := br.P1[0]
+		if period <= 0 {
+			return rt.ItemHandle{}
+		}
+		c0 := br.StopAt(0).Color.Premul()
+		c1 := br.StopAt(1).Color.Premul()
+		if op < 1 {
+			c0 = scalePremulRGBA(c0, op)
+			c1 = scalePremulRGBA(c1, op)
+		}
+		extra0, fl := rt.PackRadii4(radii)
+		fl |= cornerFlags
+		rx, ry, rw, rh := float32(rect.X), float32(rect.Y), float32(rect.W), float32(rect.H)
+		p0 := [2]float32{rx, ry}
+		p1 := [2]float32{rx + br.P0[0]*period, ry + br.P0[1]*period}
+		bIdx := v.enc.AppendBrush(scene.BrushGPU{
+			Kind:   scene.BrushStripes,
+			Flags:  uint32(br.Spread) & scene.BrushFlagSpreadMask,
+			P0:     p0,
+			P1:     p1,
+			Color0: c0,
+			Color1: c1,
+			Stops:  [2]float32{br.P1[1], 1},
+		})
+		return v.enc.EmitItem(scene.KindGradient, bIdx, 0, scene.PackXFFlags(v.enc.CurrentTransform(), fl),
+			[4]float32{rx, ry, rw, rh},
+			c0, [4]float32{}, extra0, [4]float32{rx, ry, rx + rw, ry + rh}, scene.BucketUnified)
+	}
 	stopStart := v.enc.GradStopCount()
 	stopCount := uint32(br.StopCount())
 	isOklab := br.Space == MixOklab

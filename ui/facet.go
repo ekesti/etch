@@ -203,6 +203,7 @@ const (
 	BrushLinear
 	BrushRadial
 	BrushConic
+	BrushStripes
 )
 
 // GradientSpread controls how gradient brushes sample outside [0, 1].
@@ -225,15 +226,16 @@ func ColorStop(offset float32, col Color) GradientStop {
 	return GradientStop{Offset: offset, Color: col}
 }
 
-// Brush describes a normalized box-relative linear, radial, or conic gradient
-// fill or border stroke. Up to 2 stops remain completely pointer-free inline.
+// Brush describes a normalized box-relative linear, radial, or conic gradient,
+// or a DIP-pitched repeating stripe pattern fill or border stroke. Up to 2 stops
+// remain completely pointer-free inline.
 type Brush struct {
 	Kind       BrushKind
 	Spread     GradientSpread
 	Space      MixSpace
 	stopCount  uint8
-	P0         [2]float32 // Linear start (0..1) or Radial/Conic center (0..1)
-	P1         [2]float32 // Linear end (0..1), Radial (innerFrac, outerFrac), or Conic (startRad, sweepRad)
+	P0         [2]float32 // Linear start (0..1), Radial/Conic center (0..1), or Stripes unit direction (ux, uy)
+	P1         [2]float32 // Linear end (0..1), Radial (innerFrac, outerFrac), Conic (startRad, sweepRad), or Stripes (periodDIP, duty)
 	stops      [2]GradientStop
 	extraStops []GradientStop
 }
@@ -285,6 +287,27 @@ func RadialGradient(cx, cy, innerFrac, outerFrac float32, stops ...GradientStop)
 // ConicGradient constructs a conic sweep gradient centered at normalized (cx, cy) from startRad over sweepRad.
 func ConicGradient(cx, cy, startRad, sweepRad float32, stops ...GradientStop) Brush {
 	return Brush{Kind: BrushConic, P0: [2]float32{cx, cy}, P1: [2]float32{startRad, sweepRad}}.withStops(stops)
+}
+
+// Stripes constructs a repeating two-color stripe Brush oriented along CSS angleDeg
+// (0 deg bottom->top, 90 deg left->right, 135 deg top-left->bottom-right) with stripe
+// pitch period in DIPs and duty cycle in (0, 1) for c0 (values outside (0, 1) default
+// to 0.5). Returns an inactive Brush if period <= 0.
+func Stripes(angleDeg, period, duty float32, c0, c1 Color) Brush {
+	if period <= 0 {
+		return Brush{}
+	}
+	rad := float64(angleDeg) * (math.Pi / 180.0)
+	ux := float32(math.Sin(rad))
+	uy := float32(-math.Cos(rad))
+	return Brush{
+		Kind:      BrushStripes,
+		Spread:    SpreadRepeat,
+		stopCount: 2,
+		P0:        [2]float32{ux, uy},
+		P1:        [2]float32{period, duty},
+		stops:     [2]GradientStop{ColorStop(0, c0), ColorStop(1, c1)},
+	}
 }
 
 // WithSpread returns a copy of b using spread outside [0, 1].
