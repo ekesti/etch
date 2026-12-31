@@ -12,7 +12,7 @@ import (
 const ModulePath = "ekesti.dev/etch"
 
 // Version is the fallback Etch framework version for local/untagged builds.
-const Version = "1.0.0-alpha.6"
+const Version = "1.0.0-alpha.7"
 
 var (
 	resolvedOnce sync.Once
