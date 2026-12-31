@@ -268,3 +268,22 @@ func TestSwapchainReclaimRetiredDeferredDrain(t *testing.T) {
 		t.Fatalf("retired with present fence not cleared on all=true: %d", len(s.retired))
 	}
 }
+
+func TestSwapchainPresentFencePoolCapAndDestroy(t *testing.T) {
+	dev := &Device{dev: 1}
+	s := &vkSwapchainState{}
+	s.recyclePresentFence(dev, 0)
+	if len(s.fencePool) != 0 {
+		t.Fatalf("zero fence should not be pooled, got %d", len(s.fencePool))
+	}
+	for i := 1; i <= maxPresentFencePool+4; i++ {
+		s.recyclePresentFence(dev, vkFence(i))
+	}
+	if len(s.fencePool) != maxPresentFencePool {
+		t.Fatalf("fencePool len = %d, want %d", len(s.fencePool), maxPresentFencePool)
+	}
+	s.destroySwapchain(dev)
+	if len(s.fencePool) != 0 {
+		t.Fatalf("destroySwapchain left %d pooled fences", len(s.fencePool))
+	}
+}

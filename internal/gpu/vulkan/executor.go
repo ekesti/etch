@@ -694,7 +694,7 @@ func (r *Renderer) Present() error {
 	r.sc.sub = vkSubmitInfo2{vkStructureTypeSubmitInfo2, 0, u64(0, waitN), waitPtr, 1, uint64(uintptr(unsafe.Pointer(&r.sc.cbInfo))), uint64(sigN), uint64(uintptr(unsafe.Pointer(&r.sigSemInfos[0])))}
 	var presFence vkFence
 	if !r.isOffscreen && r.swap.swapchain != 0 && r.dev.hasSwapchainMaint1 && r.dev.dp.createFence != 0 {
-		presFence, _ = r.dev.createFence()
+		presFence = r.swap.acquirePresentFence(r.dev)
 	}
 	var notifier driver.PresentNotifier
 	if !r.isOffscreen && r.swap.swapchain != 0 {
@@ -1908,7 +1908,7 @@ func (r *Renderer) encodeExportPass(mainTex *vkTex, p *gpu.RDGPass, td gpu.RDGTa
 			Rect:      [4]float32{0, 0, float32(w), float32(h)},
 			AtlasRect: [4]float32{float32(ox), float32(oy), float32(w), float32(h)},
 			VPW:       float32(w), VPH: float32(h), Alpha: 1,
-			ScratchW:  float32(srcValidW), ScratchH: float32(srcValidH),
+			ScratchW: float32(srcValidW), ScratchH: float32(srcValidH),
 		}
 		r.bindAndPush(slot.cmd, vkPipelineBindPointGraphics, r.dev.plLayer, psos.layerBlend, 1, vkShaderStageVertexBit|vkShaderStageFragmentBit, unsafe.Pointer(&r.sc.gop), unsafe.Sizeof(r.sc.gop))
 		vkCall5NoPtr(r.dev.dp.cmdDraw, slot.cmd, 4, 1, 0, 0)
@@ -2460,7 +2460,7 @@ func (r *Renderer) captureCustomBackdrop(targetTex *vkTex, activeScissor *vkRect
 						Rect:      [4]float32{0, 0, float32(bw), float32(bh)},
 						AtlasRect: [4]float32{u0 * vw, v0 * vh, uW * vw, vH * vh},
 						VPW:       float32(bw), VPH: float32(bh), Alpha: 1,
-						ScratchW:  vw, ScratchH: vh,
+						ScratchW: vw, ScratchH: vh,
 					}
 					r.bindAndPush(slot.cmd, vkPipelineBindPointGraphics, r.dev.plLayer, psos.layerBlend, 1, vkShaderStageVertexBit|vkShaderStageFragmentBit, unsafe.Pointer(&r.sc.gop), unsafe.Sizeof(r.sc.gop))
 					vkCall5NoPtr(r.dev.dp.cmdDraw, slot.cmd, 4, 1, 0, 0)
@@ -2524,7 +2524,7 @@ func (r *Renderer) captureCustomBackdrop(targetTex *vkTex, activeScissor *vkRect
 			Rect:      [4]float32{0, 0, float32(bw), float32(bh)},
 			AtlasRect: [4]float32{float32(lx), float32(ly), float32(bw), float32(bh)},
 			VPW:       float32(bw), VPH: float32(bh), Alpha: 1,
-			ScratchW:  float32(validW), ScratchH: float32(validH),
+			ScratchW: float32(validW), ScratchH: float32(validH),
 		}
 		r.bindAndPush(slot.cmd, vkPipelineBindPointGraphics, r.dev.plLayer, psos.layerBlend, 1, vkShaderStageVertexBit|vkShaderStageFragmentBit, unsafe.Pointer(&r.sc.gop), unsafe.Sizeof(r.sc.gop))
 		vkCall5NoPtr(r.dev.dp.cmdDraw, slot.cmd, 4, 1, 0, 0)

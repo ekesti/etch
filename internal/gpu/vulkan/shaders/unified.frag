@@ -163,16 +163,24 @@ float eval_curve_sample(vec2 q, float px_per_unit, bool even_odd, CurveShapeGPU 
 }
 
 float eval_curve_fill_banded(vec2 q, float px_per_unit, bool even_odd, CurveShapeGPU shape) {
-    if (px_per_unit >= 1.9) {
-        return eval_curve_sample(q, px_per_unit, even_odd, shape);
+    bool hiDPI = px_per_unit >= 1.9;
+    int taps = hiDPI ? 1 : 4;
+    float inv = hiDPI ? 0.0 : (1.0 / max(px_per_unit, 1e-4));
+    float sPx = hiDPI ? px_per_unit : (px_per_unit * 2.0);
+    const vec2 kRGSS[4] = vec2[4](
+        vec2(-0.125, -0.375),
+        vec2( 0.375, -0.125),
+        vec2(-0.375,  0.125),
+        vec2( 0.125,  0.375)
+    );
+    float cov = 0.0;
+    for (int si = 0; si < taps; si++) {
+        cov += eval_curve_sample(q + kRGSS[si] * inv, sPx, even_odd, shape);
     }
-    float inv = 1.0 / max(px_per_unit, 1e-4);
-    float sPx = px_per_unit * 2.0;
-    float c0 = eval_curve_sample(q + vec2(-0.125, -0.375) * inv, sPx, even_odd, shape);
-    float c1 = eval_curve_sample(q + vec2( 0.375, -0.125) * inv, sPx, even_odd, shape);
-    float c2 = eval_curve_sample(q + vec2(-0.375,  0.125) * inv, sPx, even_odd, shape);
-    float c3 = eval_curve_sample(q + vec2( 0.125,  0.375) * inv, sPx, even_odd, shape);
-    float cov = 0.25 * (c0 + c1 + c2 + c3);
+    if (hiDPI) {
+        return cov;
+    }
+    cov *= 0.25;
     float minExtPx = min(shape.bbox.z - shape.bbox.x, shape.bbox.w - shape.bbox.y) * px_per_unit;
     if (minExtPx < 36.0 && cov > 0.0 && cov < 1.0) {
         float k = 0.45 * clamp(1.0 - max(minExtPx - 20.0, 0.0) / 16.0, 0.0, 1.0);

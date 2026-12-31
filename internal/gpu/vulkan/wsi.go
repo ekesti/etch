@@ -38,6 +38,7 @@ type (
 		lastFrames                                                   []uint64
 		renderDoneSems                                               []vkSemaphore
 		presentFences                                                []vkFence
+		fencePool                                                    []vkFence
 		retired                                                      []retiredSwapchain
 	}
 )
@@ -47,7 +48,44 @@ const (
 	// before destroying retired swapchain handles without calling vkDeviceWaitIdle.
 	retiredSwapchainDrainLag = maxInFlight + 1
 	maxRetiredSwapchains     = 16
+	maxPresentFencePool      = 8
 )
+
+func (s *vkSwapchainState) recyclePresentFence(d *Device, f vkFence) {
+	if f == 0 || d == nil || d.dev == 0 {
+		return
+	}
+	if len(s.fencePool) < maxPresentFencePool {
+		s.fencePool = append(s.fencePool, f)
+		return
+	}
+	d.destroyHandles(d.dp.destroyFence, f)
+}
+
+func (s *vkSwapchainState) acquirePresentFence(d *Device) vkFence {
+	if d == nil || d.dev == 0 {
+		return 0
+	}
+	s.reapPresentFences(d)
+	for len(s.fencePool) > 0 {
+		n := len(s.fencePool) - 1
+		f := s.fencePool[n]
+		s.fencePool = s.fencePool[:n]
+		if f == 0 {
+			continue
+		}
+		if d.dp.resetFences != 0 {
+			res := vkCall3(d.dp.resetFences, d.dev, 1, uintptr(unsafe.Pointer(&f)))
+			runtime.KeepAlive(&f)
+			if res == vkSuccess {
+				return f
+			}
+		}
+		d.destroyHandles(d.dp.destroyFence, f)
+	}
+	f, _ := d.createFence()
+	return f
+}
 
 func (s *vkSwapchainState) reapPresentFences(d *Device) {
 	if d == nil || d.dev == 0 || d.dp.getFenceStatus == 0 || len(s.presentFences) == 0 {
@@ -59,7 +97,9 @@ func (s *vkSwapchainState) reapPresentFences(d *Device) {
 			continue
 		}
 		res := vkCall2NoPtr(d.dp.getFenceStatus, d.dev, uintptr(f))
-		if res == vkSuccess || res < 0 {
+		if res == vkSuccess {
+			s.recyclePresentFence(d, f)
+		} else if res < 0 {
 			d.destroyHandles(d.dp.destroyFence, f)
 		} else {
 			kept = append(kept, f)
@@ -94,7 +134,9 @@ func (s *vkSwapchainState) reclaimRetired(d *Device, completedVal uint64, all bo
 					continue
 				}
 				res := vkCall2NoPtr(d.dp.getFenceStatus, d.dev, uintptr(f))
-				if res == vkSuccess || res < 0 {
+				if res == vkSuccess {
+					s.recyclePresentFence(d, f)
+				} else if res < 0 {
 					d.destroyHandles(d.dp.destroyFence, f)
 				} else {
 					keptF = append(keptF, f)
@@ -136,16 +178,17 @@ func (s *vkSwapchainState) destroySwapchain(d *Device) {
 	if d == nil {
 		return
 	}
-	if s.swapchain != 0 || len(s.renderDoneSems) > 0 || len(s.presentFences) > 0 || len(s.retired) > 0 {
+	if s.swapchain != 0 || len(s.renderDoneSems) > 0 || len(s.presentFences) > 0 || len(s.fencePool) > 0 || len(s.retired) > 0 {
 		d.waitIdle()
 	}
 	s.reclaimRetired(d, 0, true)
 	d.destroyHandles(d.dp.destroyFence, s.presentFences...)
+	d.destroyHandles(d.dp.destroyFence, s.fencePool...)
 	d.destroyHandles(d.dp.destroyImageView, s.views...)
 	d.destroyHandles(d.dp.destroySemaphore, s.renderDoneSems...)
 	d.destroyHandles(d.dp.destroySwapchainKHR, s.swapchain)
 	s.swapchain, s.presentFailed = 0, false
-	s.views, s.images, s.layouts, s.lastFrames, s.renderDoneSems, s.presentFences = s.views[:0], s.images[:0], s.layouts[:0], s.lastFrames[:0], s.renderDoneSems[:0], s.presentFences[:0]
+	s.views, s.images, s.layouts, s.lastFrames, s.renderDoneSems, s.presentFences, s.fencePool = s.views[:0], s.images[:0], s.layouts[:0], s.lastFrames[:0], s.renderDoneSems[:0], s.presentFences[:0], s.fencePool[:0]
 }
 
 func (s *vkSwapchainState) destroyAll(d *Device) {
