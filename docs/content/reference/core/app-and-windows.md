@@ -248,12 +248,22 @@ Top-left screen DIPs (`nil` centers; `&Point{0, 0}` places at origin) and resize
 
 ::param-field
 +++
-name = "Hidden / Maximized / FullScreen / AlwaysOnTop / SkipTaskbar"
+name = "Hidden / Maximized / FullScreen / SkipTaskbar"
 type = "bool"
 default = "false"
 lang = "go"
 +++
-Initial visibility, screen state, z-band, and taskbar suppression (`SkipTaskbar`: Windows/Linux). With `Hidden: true`, Etch still draws the first frame off-screen and fires `OnReadyToShow`. With `Hidden: false` and valid `Content`, `NewWindow` defers showing until the next main-loop turn (`settleShow`) so the caller receives `*Window` before frame 1 runs.
+Initial visibility, screen state, and taskbar suppression (`SkipTaskbar`: Windows/Linux). With `Hidden: true`, Etch still draws the first frame off-screen and fires `OnReadyToShow`. With `Hidden: false` and valid `Content`, `NewWindow` defers showing until the next main-loop turn (`settleShow`) so the caller receives `*Window` before frame 1 runs.
+::
+
+::param-field
++++
+name = "Level / Focus"
+type = "WindowLevel / WindowFocus"
+default = "LevelNormal / FocusDefault"
+lang = "go"
++++
+`Level` selects the window's stacking tier: `LevelNormal`, `LevelFloating`, `LevelStatus` (macOS status/menu-bar level 25 with automatic menu-bar frame unconstraining; Wayland `LayerOverlay` with `SetExclusiveZone(-1)`), or `LevelPopUp` (macOS level 101; Wayland `LayerOverlay`). `Panel: true` defaults to `LevelFloating` when `Level == LevelNormal`. `Focus` selects keyboard focus policy: `FocusDefault`, `FocusOnDemand` (clicks dispatch to controls without stealing keyboard focus from the active app while explicit `Focus()` or clicking a text input still promotes the window to key), or `FocusNever` (strictly non-focusable HUD/overlay).
 ::
 
 ::param-field
@@ -328,7 +338,7 @@ All 98 methods on `*Window` are :badge[Goroutine-safe]{variant="tip"}.
 | **Visibility & Focus** | `Show()`, `ShowInactive()`, `Hide()`, `IsVisible() bool`, `Focus()`, `Blur()`, `IsFocused() bool`, `FlashFrame(flash bool)` | Calling `Hide()` immediately after `NewWindow` prevents initial show. `IsVisible()` remains `true` when minimized or occluded (check `IsMinimized()`). |
 | **Window State** | `Minimize()`, `Restore()`, `IsMinimized() bool`, `Maximize()`, `Unmaximize()`, `ToggleMaximize()`, `IsMaximized() bool`, `SetFullScreen(bool)`, `ToggleFullScreen()`, `IsFullScreen() bool` | Triggers debounced `WindowState` capture while preserving last normal bounds. |
 | **Geometry** | `Bounds() Rectangle`, `SetBounds(Rectangle)`, `ContentBounds() Rectangle`, `SetContentBounds(Rectangle)`, `Position() (x, y int)`, `SetPosition(x, y int)`, `Size() (w, h int)`, `SetSize(w, h int)`, `ContentSize() (w, h int)`, `SetContentSize(w, h int)`, `Center()`, `SetMinimumSize(w, h int)`, `SetMaximumSize(w, h int)`, `CornerRadius() float64`, `SetAnchor(Rectangle)` | Screen DIPs for `Bounds`/`Position`, content DIPs for `ContentSize`/`SetAnchor`. `SetAnchor` is a no-op on non-flyout windows; on `FitContent` flyouts with a pending invalidation it flushes, re-measures, and repositions atomically. `CornerRadius()` returns `0` when square (fullscreen, Win maximized, Linux). |
-| **Capabilities** | `SetResizable(bool)` / `IsResizable() bool`, `SetMovable(bool)` / `IsMovable() bool`, `SetMinimizable(bool)` / `IsMinimizable() bool`, `SetMaximizable(bool)` / `IsMaximizable() bool`, `SetClosable(bool)` / `IsClosable() bool`, `SetAlwaysOnTop(bool)` / `IsAlwaysOnTop() bool`, `SetSkipTaskbar(bool)`, `SetVisibleOnAllWorkspaces(bool)`, `SetContentProtection(bool)`, `SetAutoHideMenuBar(bool)` | `SetContentProtection(true)` excludes window from screen capture/recording. On macOS, `SetVisibleOnAllWorkspaces(true)` shows over fullscreen apps only when accessory activation policy is set. |
+| **Capabilities** | `SetResizable(bool)` / `IsResizable() bool`, `SetMovable(bool)` / `IsMovable() bool`, `SetMinimizable(bool)` / `IsMinimizable() bool`, `SetMaximizable(bool)` / `IsMaximizable() bool`, `SetClosable(bool)` / `IsClosable() bool`, `SetLevel(WindowLevel)` / `Level() WindowLevel`, `SetSkipTaskbar(bool)`, `SetVisibleOnAllWorkspaces(bool)`, `SetContentProtection(bool)`, `SetAutoHideMenuBar(bool)` | `SetLevel(LevelStatus)` / `LevelPopUp` raises above the macOS menu bar (bypassing frame clamping) and maps to Wayland `LayerOverlay` with `SetExclusiveZone(-1)` (`HWND_TOPMOST` on Windows for `Level >= LevelFloating`). `SetContentProtection(true)` excludes window from screen capture/recording. On macOS, `SetVisibleOnAllWorkspaces(true)` shows over fullscreen apps only when accessory activation policy is set. |
 | **Title, Document & Icon** | `Title() string`, `SetTitle(string)`, `SetDocumentEdited(bool)` / `IsDocumentEdited() bool`, `SetRepresentedFile(string)` / `RepresentedFile() string`, `SetIcon(png []byte) error` | `SetDocumentEdited(true)` prepends `"*"` on Win/Linux while `Title()` still returns the clean string; macOS shows a close-button dot. `SetRepresentedFile` enables macOS titlebar proxy icon. `SetIcon` works on Windows (`nil` restores app icon), returns `ErrUnsupported` on Wayland, and is a `nil` no-op on macOS. |
 | **Appearance & Chrome** | `SetBackgroundColor(string) error`, `SetVibrancy(Vibrancy)`, `SetVibrancyTint(string) error`, `SetVibrancyInteractive(bool)`, `Opacity() float64`, `SetOpacity(float64)`, `HasShadow() bool`, `SetHasShadow(bool)`, `SetWindowButtonsTheme(WindowButtonsTheme)`, `SetProgressBar(ProgressBar)` | `SetVibrancy` on Windows only changes material on windows created with a vibrancy material. `SetHasShadow` is creation-time only on Linux. `SetProgressBar` is app-wide (last writer wins) on macOS/Linux. |
 | **Input Pass-Through & DnD** | `IgnoresMouseEvents() bool`, `SetIgnoreMouseEvents(bool)`, `SetInputRegion(rects []Rectangle)`, `StartDataDrag(transfer.Data, transfer.DragOptions) error`, `CancelDataDrag()` | `SetIgnoreMouseEvents(true)` wins over `SetInputRegion`. `SetInputRegion(nil)` restores full window; empty slice passes all mouse events through. `rects` are content-relative DIPs. On Windows, input-region switching polls every `15.6 ms` while visible. |
@@ -386,21 +396,24 @@ type WindowStateStore interface {
 type Display struct {
 	ID          int64
 	Label       string
-	Bounds      Rectangle // Full monitor bounds in screen DIPs
-	WorkArea    Rectangle // Excludes menu bar, Dock, and taskbars
-	ScaleFactor float64   // Physical pixels per DIP
-	Rotation    int       // 0, 90, 180, 270
+	Bounds      Rectangle   // Full monitor bounds in screen DIPs
+	WorkArea    Rectangle   // Excludes menu bar, Dock, and taskbars
+	SafeArea    geom.Insets // Unobstructed edge insets in float64 DIPs (zero when none)
+	Cutout      geom.RectF  // Hardware display cutout (e.g. MacBook notch) in global top-down DIPs (Empty when none)
+	ScaleFactor float64     // Physical pixels per DIP
+	Rotation    int         // 0, 90, 180, 270
 	Internal    bool
 	Primary     bool
 }
 
 // Methods on etch.Screen (*ScreenModule, lock-free cached snapshot):
-//   Displays() []Display                   // All monitors, primary first
-//   PrimaryDisplay() Display               // Monitor with menu bar/taskbar
-//   DisplayNearestPoint(p Point) Display   // Closest monitor to screen DIP point
-//   DisplayMatching(r Rectangle) Display   // Monitor overlapping r by largest area
-//   CursorScreenPoint() Point              // Current pointer in screen DIPs
-//   OnDisplaysChanged(fn func()) (off func())
+//   Displays() []Display                                     // All monitors, primary first
+//   PrimaryDisplay() Display                                 // Monitor with menu bar/taskbar
+//   DisplayNearestPoint(p Point) Display                     // Closest monitor to screen DIP point
+//   DisplayMatching(r Rectangle) Display                     // Monitor overlapping r by largest area
+//   CursorScreenPoint() Point                                // Current pointer in screen DIPs
+//   OnDisplaysChanged(fn func()) (off func())                // Monitor topology/resolution changes
+//   OnCursorMoved(fn func(Point)) (off func(), err error)    // Opt-in global pointer monitor (macOS, Windows; ErrUnsupported on Wayland)
 ```
 
 ### Active Window Appearance vs. Keyboard Focus
