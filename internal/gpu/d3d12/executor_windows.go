@@ -370,8 +370,8 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 		}
 	}
 	nItems, nSpans, dirtyCount := uint32(len(sc.Items)), uint32(len(sc.Spans)), uint32(len(activeDirty))
-	useCPU := plan.CullMode == scene.CullCPU || r.hasCustomItems || hasBackdropBlur || nItems == 0
-	if !r.prepareSpansAndCull(sc, activeDirty, dirtyEmpty, useCPU, slot, nItems, nSpans, vpW, vpH, &stats) {
+	useCPU := plan.CullMode == scene.CullCPU || hasBackdropBlur || nItems == 0
+	if !r.prepareSpansAndCull(sc, activeDirty, dirtyEmpty, useCPU, slot, nItems, nSpans, vpW, vpH, &stats, res.Materials) {
 		return stats, r.checkFrameAllocError("cull buffers")
 	}
 	r.flushBufferStaging(slot)
@@ -1610,8 +1610,8 @@ func (r *Renderer) encodeROIBlur(mainSRV *gpuTex, mainOffX, mainOffY int, sc *sc
 }
 
 func (r *Renderer) encodeComputeCull(slot *frameSlot, nItems, nSpans, dirtyCount uint32, vpW, vpH, scale float32, sceneFlags uint32) {
-	nChunks := uint32(len(r.chunksHost))
-	uni := frameUniformsGPU{ItemCount: nItems, SpanCount: nSpans, VPW: vpW, VPH: vpH, Scale: scale, DirtyRectCount: dirtyCount, ChunkCount: nChunks, SceneFlags: sceneFlags}
+	nChunks, gpuSpans := uint32(len(r.cullPlan.Chunks)), uint32(len(r.cullPlan.Spans))
+	uni := frameUniformsGPU{ItemCount: nItems, SpanCount: gpuSpans, VPW: vpW, VPH: vpH, Scale: scale, DirtyRectCount: dirtyCount, ChunkCount: nChunks, SceneFlags: sceneFlags}
 	va, ok := r.writeCBV(slot, unsafe.Pointer(&uni), unsafe.Sizeof(uni))
 	if !ok {
 		return
@@ -1690,11 +1690,18 @@ func (r *Renderer) encodeSpanRange(targetTex *gpuTex, targetScissor *d3d12Rect, 
 					}
 					com4(r.cl, slotCLSetGraphicsRoot32BitConst, 1, uintptr(r.drawList.Spans[s].OpaqueStart), 0)
 					com5(r.cl, slotCLDrawInstanced, 4, uintptr(r.drawList.Spans[s].OpaqueCount), 0, 0)
-				} else {
-					argOff := uintptr(uint64(s*2+1) * uint64(cmdStride))
-					com7(r.cl, slotCLExecuteIndirect, r.dev.cmdSig, 1, slot.indArgs.res, argOff, 0, 0)
+					stats.Draws++
+					continue
 				}
-				stats.Draws++
+				gsStart, gsEnd := r.cullPlan.SpanRange(s)
+				for gs := gsEnd - 1; gs >= gsStart; gs-- {
+					if r.cullPlan.Info[gs].Kind != gpu.CullSpanUnified {
+						continue
+					}
+					argOff := uintptr(uint64(gs*2+1) * uint64(cmdStride))
+					com7(r.cl, slotCLExecuteIndirect, r.dev.cmdSig, 1, slot.indArgs.res, argOff, 0, 0)
+					stats.Draws++
+				}
 			}
 		}
 
@@ -1702,25 +1709,39 @@ func (r *Renderer) encodeSpanRange(targetTex *gpuTex, targetScissor *d3d12Rect, 
 		idxVals := [8]uint32{0, r.lastSlotHeapBase, heapOffVisAllSRV}
 		com5(r.cl, slotCLSetGraphicsRoot32BitConsts, 1, 8, uintptr(unsafe.Pointer(&idxVals[0])), 0)
 		for s := startSpan; s < endSpan; s++ {
-			var cnt, base uint32
-			if useCPU {
-				if len(sc.Spans) == 0 {
-					cnt = uint32(len(r.drawList.DrawIndices))
-				} else if s < len(r.drawList.Spans) {
-					cnt, base = r.drawList.Spans[s].DrawCount, r.drawList.Spans[s].DrawStart
-				}
-				if cnt == 0 {
-					continue
-				}
-			}
-			if !useCPU || (!splitCustom && !splitBackdrop) {
-				if useCPU {
-					com4(r.cl, slotCLSetGraphicsRoot32BitConst, 1, uintptr(base), 0)
-					com5(r.cl, slotCLDrawInstanced, 4, uintptr(cnt), 0, 0)
-				} else {
-					argOff := uintptr(uint64(s*2) * uint64(cmdStride))
+			if !useCPU {
+				gsStart, gsEnd := r.cullPlan.SpanRange(s)
+				for gs := gsStart; gs < gsEnd; gs++ {
+					info := r.cullPlan.Info[gs]
+					if info.Kind == gpu.CullSpanCustom {
+						if !splitCustom {
+							continue
+						}
+						argOff := uint64(gs*2) * uint64(cmdStride)
+						r.drawCustomSpan(targetTex, mainTarget, activeScissor, sc, false, 0, 0, argOff, r.cullPlan.Spans[gs].FirstItem, info.MatID, info.BindID, info.Backdrop, slot, psos, ezPSO != 0, uni, va, seq, stats, res)
+						com2(r.cl, slotCLSetPipelineState, uniPSO)
+						com3(r.cl, slotCLSetGraphicsRootCBV, 0, uintptr(va))
+						com5(r.cl, slotCLSetGraphicsRoot32BitConsts, 1, 8, uintptr(unsafe.Pointer(&idxVals[0])), 0)
+						continue
+					}
+					argOff := uintptr(uint64(gs*2) * uint64(cmdStride))
 					com7(r.cl, slotCLExecuteIndirect, r.dev.cmdSig, 1, slot.indArgs.res, argOff, 0, 0)
+					stats.Draws++
 				}
+				continue
+			}
+			var cnt, base uint32
+			if len(sc.Spans) == 0 {
+				cnt = uint32(len(r.drawList.DrawIndices))
+			} else if s < len(r.drawList.Spans) {
+				cnt, base = r.drawList.Spans[s].DrawCount, r.drawList.Spans[s].DrawStart
+			}
+			if cnt == 0 {
+				continue
+			}
+			if !splitCustom && !splitBackdrop {
+				com4(r.cl, slotCLSetGraphicsRoot32BitConst, 1, uintptr(base), 0)
+				com5(r.cl, slotCLDrawInstanced, 4, uintptr(cnt), 0, 0)
 				stats.Draws++
 				continue
 			}
@@ -1740,11 +1761,15 @@ func (r *Renderer) encodeSpanRange(targetTex *gpuTex, targetScissor *d3d12Rect, 
 						com5(r.cl, slotCLDrawInstanced, 4, uintptr(idx-batchStart), 0, 0)
 						stats.Draws++
 					}
-					r.drawCustomItem(targetTex, mainTarget, activeScissor, sc, uint32(idx), itemIdx, slot, psos, ezPSO != 0, uni, va, seq, stats, res)
+					runEnd := gpu.CustomRunEnd(sc, res.Materials, r.drawList.DrawIndices, idx, end)
+					matID, bindID := scene.ResolveCustomItem(sc, itemIdx)
+					backdrop := gpu.CustomReadsBackdrop(sc, res.Materials, matID, bindID)
+					r.drawCustomSpan(targetTex, mainTarget, activeScissor, sc, true, uint32(idx), uint32(runEnd-idx), 0, itemIdx, matID, bindID, backdrop, slot, psos, ezPSO != 0, uni, va, seq, stats, res)
 					com2(r.cl, slotCLSetPipelineState, uniPSO)
 					com3(r.cl, slotCLSetGraphicsRootCBV, 0, uintptr(va))
 					com5(r.cl, slotCLSetGraphicsRoot32BitConsts, 1, 8, uintptr(unsafe.Pointer(&idxVals[0])), 0)
-					batchStart = idx + 1
+					idx = runEnd - 1
+					batchStart = runEnd
 				} else if kind == scene.KindBackdrop && splitBackdrop {
 					if idx > batchStart {
 						com4(r.cl, slotCLSetGraphicsRoot32BitConst, 1, uintptr(batchStart), 0)
@@ -2014,14 +2039,12 @@ func (r *Renderer) captureCustomBackdrop(targetTex, mainTarget *gpuTex, activeSc
 	return cbTex
 }
 
-func (r *Renderer) drawCustomItem(targetTex, mainTarget *gpuTex, activeScissor *d3d12Rect, sc *scene.GPUScene, drawListIdx, itemIdx uint32, slot *frameSlot, psos *corePSOSet, useDepth bool, uni frameUniformsGPU, cbVA uint64, seq uint64, stats *gpu.FrameStats, res gpu.Resources) {
-	if int(itemIdx) >= len(sc.Items) {
+func (r *Renderer) drawCustomSpan(targetTex, mainTarget *gpuTex, activeScissor *d3d12Rect, sc *scene.GPUScene, useCPU bool, drawListIdx, instanceCount uint32, indOff uint64, itemIdx uint32, matID, bindID uint16, readsBackdrop bool, slot *frameSlot, psos *corePSOSet, useDepth bool, uni frameUniformsGPU, cbVA uint64, seq uint64, stats *gpu.FrameStats, res gpu.Resources) {
+	if int(itemIdx) >= len(sc.Items) || matID == 0 {
 		return
 	}
-	it := sc.Items[itemIdx]
-	matID, bindID := scene.ResolveCustomItem(sc, itemIdx)
 	entry, ok := res.Materials.Get(matID)
-	if matID == 0 || !ok {
+	if !ok {
 		return
 	}
 	pso, err := r.dev.customPipeline(entry, targetTex.fmt, useDepth)
@@ -2032,10 +2055,10 @@ func (r *Renderer) drawCustomItem(targetTex, mainTarget *gpuTex, activeScissor *
 	if int(bindID) > 0 && int(bindID) < len(sc.CustomBindings) {
 		cb = sc.CustomBindings[bindID]
 	}
-	readsBackdrop := entry.Desc.ReadsBackdrop || cb.Flags&scene.CustomBindBackdrop != 0
+	readsBackdrop = readsBackdrop || entry.Desc.ReadsBackdrop || cb.Flags&scene.CustomBindBackdrop != 0
 	var backTex *gpuTex
 	if readsBackdrop {
-		backTex = r.captureCustomBackdrop(targetTex, mainTarget, activeScissor, sc, it, cb.BackdropBlur, slot, psos, useDepth, uni, cbVA, seq)
+		backTex = r.captureCustomBackdrop(targetTex, mainTarget, activeScissor, sc, sc.Items[itemIdx], cb.BackdropBlur, slot, psos, useDepth, uni, cbVA, seq)
 	}
 	zeroTex := r.store.zeroTex
 	com2(r.cl, slotCLSetPipelineState, pso)
@@ -2061,7 +2084,11 @@ func (r *Renderer) drawCustomItem(targetTex, mainTarget *gpuTex, activeScissor *
 	com3(r.cl, slotCLSetGraphicsRootDescTable, 4, uintptr(r.activeSRVPool.gpuAt(tblBase)))
 	idxVals := [8]uint32{drawListIdx, r.lastSlotHeapBase, heapOffVisAllSRV}
 	com5(r.cl, slotCLSetGraphicsRoot32BitConsts, 1, 8, uintptr(unsafe.Pointer(&idxVals[0])), 0)
-	com5(r.cl, slotCLDrawInstanced, 4, 1, 0, 0)
+	if useCPU {
+		com5(r.cl, slotCLDrawInstanced, 4, uintptr(instanceCount), 0, 0)
+	} else {
+		com7(r.cl, slotCLExecuteIndirect, r.dev.cmdSig, 1, slot.indArgs.res, uintptr(indOff), 0, 0)
+	}
 	stats.CustomDraws++
 }
 
@@ -2319,7 +2346,7 @@ func uploadPool[T any](r *Renderer, d uintptr, slot *frameSlot, b *gpuBuf, sc *s
 	return uploadSlice(d, slot, b, stride, s)
 }
 
-func (r *Renderer) prepareSpansAndCull(sc *scene.GPUScene, dirtyRects []geom.RectF, dirtyEmpty, useCPU bool, slot *frameSlot, nItems, nSpans uint32, vpW, vpH float32, stats *gpu.FrameStats) bool {
+func (r *Renderer) prepareSpansAndCull(sc *scene.GPUScene, dirtyRects []geom.RectF, dirtyEmpty, useCPU bool, slot *frameSlot, nItems, nSpans uint32, vpW, vpH float32, stats *gpu.FrameStats, mats *gpu.MaterialRegistry) bool {
 	d := r.dev.dev
 	if useCPU {
 		r.cpuCull.BuildWithDomains(sc, dirtyRects, dirtyEmpty, geom.RectF{W: float64(vpW), H: float64(vpH)}, r.spanCullSpecs, &r.drawList)
@@ -2332,40 +2359,19 @@ func (r *Renderer) prepareSpansAndCull(sc *scene.GPUScene, dirtyRects []geom.Rec
 		stats.Instances = uint32(len(r.drawList.DrawIndices))
 		return true
 	}
-	r.chunksHost, r.spansHost = r.chunksHost[:0], r.spansHost[:0]
-	if nSpans == 0 {
-		for f := uint32(0); f < nItems; f += 64 {
-			r.chunksHost = append(r.chunksHost, spanChunkGPU{FirstItem: f, ItemCount: min(64, nItems-f), CullDomain: uint32(scene.CullViewportDirty)})
-		}
-	} else {
-		for i, sp := range sc.Spans {
-			var spec scene.SpanCullSpec
-			if i < len(r.spanCullSpecs) {
-				spec = r.spanCullSpecs[i]
-			}
-			cullRect := [4]float32{float32(spec.Rect.X), float32(spec.Rect.Y), float32(spec.Rect.W), float32(spec.Rect.H)}
-			c0 := uint32(len(r.chunksHost))
-			for off := uint32(0); off < sp.ItemCount; off += 64 {
-				r.chunksHost = append(r.chunksHost, spanChunkGPU{FirstItem: sp.FirstItem + off, ItemCount: min(64, sp.ItemCount-off), SpanIdx: uint32(i), CullDomain: uint32(spec.Domain)})
-			}
-			r.spansHost = append(r.spansHost, spanDescGPU{FirstItem: sp.FirstItem, ItemCount: sp.ItemCount, ChunkStart: c0, Count: uint32(len(r.chunksHost)) - c0, CullRect: cullRect})
-		}
-	}
-	if _, ok := uploadSlice(d, slot, &slot.spans, uint32(unsafe.Sizeof(spanDescGPU{})), r.spansHost); !ok {
+	r.cullPlan.Build(sc, r.spanCullSpecs, mats)
+	if _, ok := uploadSlice(d, slot, &slot.spans, uint32(unsafe.Sizeof(spanDescGPU{})), r.cullPlan.Spans); !ok {
 		return false
 	}
-	if _, ok := uploadSlice(d, slot, &slot.chunks, 16, r.chunksHost); !ok {
+	if _, ok := uploadSlice(d, slot, &slot.chunks, 16, r.cullPlan.Chunks); !ok {
 		return false
 	}
-	nChunks := max(uint32(len(r.chunksHost)), 1)
-	var spanSum uint64
-	for i := range r.spansHost {
-		spanSum += uint64(r.spansHost[i].ItemCount)
-	}
-	visAllCap := max(uint64(len(sc.Items)+len(sc.Glyphs)), spanSum+uint64(len(sc.Glyphs)))
-	visOpqCap := max(uint64(nItems), spanSum)
+	nChunks := max(uint32(len(r.cullPlan.Chunks)), 1)
+	gpuSpans := max(uint32(len(r.cullPlan.Spans)), 1)
+	visAllCap := max(uint64(len(sc.Items)+len(sc.Glyphs)), r.cullPlan.ItemSum+uint64(len(sc.Glyphs)))
+	visOpqCap := max(uint64(nItems), r.cullPlan.ItemSum)
 	indStride := uint32(unsafe.Sizeof(indirectCmdArgsGPU{}))
-	indBytes := max(uint64(max(nSpans, 1))*2*uint64(indStride), 256)
+	indBytes := max(uint64(gpuSpans)*2*uint64(indStride), 256)
 	if _, ok := slot.cullCounts.ensure(d, uint64(nChunks)*8, 4); !ok {
 		return false
 	}
@@ -2385,7 +2391,7 @@ func (r *Renderer) prepareSpansAndCull(sc *scene.GPUScene, dirtyRects []geom.Rec
 	if _, ok := slot.indArgs.ensure(d, indBytes, indStride); !ok || slot.indArgs.res == 0 {
 		return false
 	}
-	slot.indArgs.elemCount = max(nSpans, 1) * 2
+	slot.indArgs.elemCount = gpuSpans * 2
 	stats.Instances = nItems
 	return true
 }

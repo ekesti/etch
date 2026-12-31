@@ -151,9 +151,8 @@ type Renderer struct {
 	dirtyPxRects                                                                   []image.Rectangle
 	presentDirtyRects                                                              []d3d12Rect
 	waitFences                                                                     []waitFenceRec
-	spansHost                                                                      []spanDescGPU
+	cullPlan                                                                       gpu.CullSpanPlan
 	spanCullSpecs                                                                  []scene.SpanCullSpec
-	chunksHost                                                                     []spanChunkGPU
 	dirtyHost                                                                      [][4]float32
 	lastCPUEncodeUS                                                                float64
 	lastGPUDurationUS                                                              float64

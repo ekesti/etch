@@ -31,11 +31,8 @@ type (
 		OriginX, OriginY, TargetW, TargetH, DstOffX, DstOffY float32
 		BackdropCount, SceneFlags                            uint32
 	}
-	spanDescGPU struct {
-		FirstItem, ItemCount, ChunkStart, ChunkCount uint32
-		CullRect                                     [4]float32
-	}
-	spanChunkGPU struct{ FirstItem, ItemCount, SpanIdx, CullDomain uint32 }
+	spanDescGPU  = gpu.CullSpanGPU
+	spanChunkGPU = gpu.CullChunkGPU
 	texMetaGPU   struct {
 		TexIdx, UVTexIdx, Flags, VTexIdx uint32
 		ROIRect                          [4]float32

@@ -370,8 +370,9 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	} else {
 		r.spanSpecial = r.spanSpecial[:0]
 	}
-	useCPU := plan.CullMode == scene.CullCPU || r.hasCustomItems || needCPUBackdropSplit
-	r.prepareSpansAndCull(sc, activeDirty, dirtyEmpty, useCPU, slot, nItems, nSpans, vpW, vpH, &stats)
+	useCPU := plan.CullMode == scene.CullCPU || needCPUBackdropSplit
+	r.lastUsedGPUCull = !useCPU && nItems > 0
+	r.prepareSpansAndCull(sc, activeDirty, dirtyEmpty, useCPU, slot, nItems, nSpans, vpW, vpH, &stats, res.Materials)
 	r.waitBlit = r.store.endBlitWithFence(r.blitFence)
 	r.resSet.commit()
 	for _, we := range r.waitEvents {
@@ -641,12 +642,12 @@ func (r *Renderer) clearDirtyRects(re, clearPSO id, sc *scene.GPUScene, dirtyRec
 }
 
 type activePassCtx struct {
-	targetTex          id
-	w, h               int
-	validW, validH     int
-	tbdrAtts           int
-	pixelFmt, dLoad    uint64
-	isMain             bool
+	targetTex       id
+	w, h            int
+	validW, validH  int
+	tbdrAtts        int
+	pixelFmt, dLoad uint64
+	isMain          bool
 }
 
 func (r *Renderer) waitFences(enc id, computeStages uint64) {
@@ -1306,7 +1307,7 @@ func (r *Renderer) uploadScenePools(sc *scene.GPUScene, dirtyRects []geom.RectF,
 	r.sceneUpload.Commit(&slot.upload, sc, seq, plan.Mode)
 	stats.UploadedBytes += uploaded
 }
-func (r *Renderer) prepareSpansAndCull(sc *scene.GPUScene, dirtyRects []geom.RectF, dirtyEmpty, useCPU bool, slot *frameSlot, nItems, nSpans uint32, vpW, vpH float32, stats *gpu.FrameStats) {
+func (r *Renderer) prepareSpansAndCull(sc *scene.GPUScene, dirtyRects []geom.RectF, dirtyEmpty, useCPU bool, slot *frameSlot, nItems, nSpans uint32, vpW, vpH float32, stats *gpu.FrameStats, mats *gpu.MaterialRegistry) {
 	d, rs := r.dev.mtlDev, r.resSet
 	if useCPU {
 		r.cpuCull.BuildWithDomains(sc, dirtyRects, dirtyEmpty, geom.RectF{W: float64(vpW), H: float64(vpH)}, r.spanCullSpecs, &r.drawList)
@@ -1315,35 +1316,15 @@ func (r *Renderer) prepareSpansAndCull(sc *scene.GPUScene, dirtyRects []geom.Rec
 		stats.Instances = uint32(len(r.drawList.DrawIndices))
 		return
 	}
-	r.chunksHost, r.spansHost = r.chunksHost[:0], r.spansHost[:0]
-	var spanItemSum uint64
-	if nSpans == 0 {
-		spanItemSum = uint64(nItems)
-		for f := uint32(0); f < nItems; f += 64 {
-			r.chunksHost = append(r.chunksHost, spanChunkGPU{f, min(64, nItems-f), 0, uint32(scene.CullViewportDirty)})
-		}
-	} else {
-		for i, sp := range sc.Spans {
-			var spec scene.SpanCullSpec
-			if i < len(r.spanCullSpecs) {
-				spec = r.spanCullSpecs[i]
-			}
-			cullRect := [4]float32{float32(spec.Rect.X), float32(spec.Rect.Y), float32(spec.Rect.W), float32(spec.Rect.H)}
-			spanItemSum += uint64(sp.ItemCount)
-			c0 := uint32(len(r.chunksHost))
-			for off := uint32(0); off < sp.ItemCount; off += 64 {
-				r.chunksHost = append(r.chunksHost, spanChunkGPU{sp.FirstItem + off, min(64, sp.ItemCount-off), uint32(i), uint32(spec.Domain)})
-			}
-			r.spansHost = append(r.spansHost, spanDescGPU{sp.FirstItem, sp.ItemCount, c0, uint32(len(r.chunksHost)) - c0, cullRect})
-		}
-	}
-	uploadSlice(d, rs, &slot.spans, r.spansHost)
-	uploadSlice(d, rs, &slot.chunks, r.chunksHost)
-	nChunks, indBytes := max(uint32(len(r.chunksHost)), 1), max(uint64(max(nSpans, 1))*2*16, 64)
+	r.cullPlan.Build(sc, r.spanCullSpecs, mats)
+	uploadSlice(d, rs, &slot.spans, r.cullPlan.Spans)
+	uploadSlice(d, rs, &slot.chunks, r.cullPlan.Chunks)
+	gpuSpans := max(uint32(len(r.cullPlan.Spans)), 1)
+	nChunks, indBytes := max(uint32(len(r.cullPlan.Chunks)), 1), max(uint64(gpuSpans)*2*16, 64)
 	slot.cullCounts.ensure(d, rs, uint64(nChunks)*8)
 	slot.cullOffsets.ensure(d, rs, uint64(nChunks)*8)
-	maxVisAll := max(uint64(len(sc.Items)), spanItemSum) + uint64(len(sc.Glyphs))
-	maxVisOpq := max(uint64(nItems), spanItemSum)
+	maxVisAll := max(uint64(len(sc.Items)), r.cullPlan.ItemSum) + uint64(len(sc.Glyphs))
+	maxVisOpq := max(uint64(nItems), r.cullPlan.ItemSum)
 	slot.visAllIds.ensure(d, rs, max(maxVisAll*4, 64))
 	slot.visOpqIds.ensure(d, rs, max(maxVisOpq*4, 64))
 	slot.indArgs.ensure(d, rs, indBytes)
@@ -1369,8 +1350,8 @@ func (r *Renderer) encodeComputeCull(cmd id, slot *frameSlot, nItems, nSpans, di
 		msg1(ce, selWaitForFence, uintptr(r.computeFence))
 	}
 	zb := r.zeroBuf.buf
-	nChunks := uint32(len(r.chunksHost))
-	r.binds.uni = frameUniformsGPU{ItemCount: nItems, SpanCount: nSpans, VPW: vpW, VPH: vpH, Scale: scale, DirtyRectCount: dirtyCount, ChunkCount: nChunks, SceneFlags: sceneFlags}
+	nChunks, gpuSpans := uint32(len(r.cullPlan.Chunks)), uint32(len(r.cullPlan.Spans))
+	r.binds.uni = frameUniformsGPU{ItemCount: nItems, SpanCount: gpuSpans, VPW: vpW, VPH: vpH, Scale: scale, DirtyRectCount: dirtyCount, ChunkCount: nChunks, SceneFlags: sceneFlags}
 	if !r.resSet.active() {
 		if zb != 0 {
 			msg2(ce, selUseResourceUsage, uintptr(zb), uintptr(mtlResourceUsageRead))
@@ -1802,34 +1783,54 @@ func (r *Renderer) encodeSpanRange(cmd id, passCtx activePassCtx, enc id, sc *sc
 			}
 			if (s < len(sc.Spans) && !sc.Spans[s].DepthBiasPassA) || (useCPU && (s >= len(r.drawList.Spans) || r.drawList.Spans[s].OpaqueCount == 0)) {
 				continue
-			} else if useCPU {
-				cnt, base = r.drawList.Spans[s].OpaqueCount, r.drawList.Spans[s].OpaqueStart
 			}
-			drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), useCPU, cnt, base, (s*2+1)*16, stats)
+			if useCPU {
+				cnt, base = r.drawList.Spans[s].OpaqueCount, r.drawList.Spans[s].OpaqueStart
+				drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), true, cnt, base, 0, stats)
+				continue
+			}
+			gsStart, gsEnd := r.cullPlan.SpanRange(s)
+			for gs := gsEnd - 1; gs >= gsStart; gs-- {
+				if r.cullPlan.Info[gs].Kind != gpu.CullSpanUnified {
+					continue
+				}
+				drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), false, 0, 0, (gs*2+1)*16, stats)
+			}
 		}
 		setSpanState(curEnc, liveBuf(&slot.visAllIds, r.zeroBuf.buf), dsPassB, uniPSO)
 		for s := startSpan; s < endSpan; s++ {
-			var cnt, base uint32
-			if useCPU {
-				if s >= len(r.drawList.Spans) || r.drawList.Spans[s].DrawCount == 0 {
-					continue
-				}
-				cnt, base = r.drawList.Spans[s].DrawCount, r.drawList.Spans[s].DrawStart
-			}
 			var spFl uint8
 			if s < len(r.spanSpecial) {
 				spFl = r.spanSpecial[s]
 			}
 			if !useCPU {
-				if splitBackdrop && spFl&spanFlagBackdrop != 0 {
-					msg1(curEnc, selSetRenderPipelineState, uintptr(backdropPSO))
-					drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), false, cnt, base, (s*2)*16, stats)
-					msg1(curEnc, selSetRenderPipelineState, uintptr(uniPSO))
-					continue
+				gsStart, gsEnd := r.cullPlan.SpanRange(s)
+				for gs := gsStart; gs < gsEnd; gs++ {
+					info := r.cullPlan.Info[gs]
+					if info.Kind == gpu.CullSpanCustom {
+						if !splitCustom {
+							continue
+						}
+						curEnc = r.drawCustomSpan(cmd, passCtx, curEnc, sc, false, 0, 0, (gs*2)*16, r.cullPlan.Spans[gs].FirstItem, info.MatID, info.BindID, info.Backdrop, slot, psos, numAtts, activeAtt, ezPSO != 0, activeRc, stats, res)
+						r.bindAllMainResources(curEnc, slot)
+						r.bindSpanUniforms(curEnc)
+						setSpanState(curEnc, liveBuf(&slot.visAllIds, r.zeroBuf.buf), dsPassB, uniPSO)
+						continue
+					}
+					if splitBackdrop && spFl&spanFlagBackdrop != 0 {
+						msg1(curEnc, selSetRenderPipelineState, uintptr(backdropPSO))
+						drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), false, 0, 0, (gs*2)*16, stats)
+						msg1(curEnc, selSetRenderPipelineState, uintptr(uniPSO))
+						continue
+					}
+					drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), false, 0, 0, (gs*2)*16, stats)
 				}
-				drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), false, cnt, base, (s*2)*16, stats)
 				continue
 			}
+			if s >= len(r.drawList.Spans) || r.drawList.Spans[s].DrawCount == 0 {
+				continue
+			}
+			cnt, base := r.drawList.Spans[s].DrawCount, r.drawList.Spans[s].DrawStart
 			needSplit := (splitCustom && (len(r.spanSpecial) == 0 || spFl&spanFlagCustom != 0)) ||
 				(splitBackdrop && (len(r.spanSpecial) == 0 || spFl&spanFlagBackdrop != 0))
 			if !needSplit {
@@ -1856,11 +1857,15 @@ func (r *Renderer) encodeSpanRange(cmd id, passCtx activePassCtx, enc id, sc *sc
 					if idx > batchStart {
 						drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), true, uint32(idx-batchStart), uint32(batchStart), 0, stats)
 					}
-					curEnc = r.drawCustomItem(cmd, passCtx, curEnc, sc, uint32(idx), itemIdx, slot, psos, numAtts, activeAtt, ezPSO != 0, activeRc, stats, res)
+					runEnd := gpu.CustomRunEnd(sc, res.Materials, r.drawList.DrawIndices, idx, end)
+					matID, bindID := scene.ResolveCustomItem(sc, itemIdx)
+					backdrop := gpu.CustomReadsBackdrop(sc, res.Materials, matID, bindID)
+					curEnc = r.drawCustomSpan(cmd, passCtx, curEnc, sc, true, uint32(idx), uint32(runEnd-idx), 0, itemIdx, matID, bindID, backdrop, slot, psos, numAtts, activeAtt, ezPSO != 0, activeRc, stats, res)
 					r.bindAllMainResources(curEnc, slot)
 					r.bindSpanUniforms(curEnc)
 					setSpanState(curEnc, liveBuf(&slot.visAllIds, r.zeroBuf.buf), dsPassB, uniPSO)
-					batchStart = idx + 1
+					idx = runEnd - 1
+					batchStart = runEnd
 				} else if kind == scene.KindBackdrop && splitBackdrop {
 					if idx > batchStart {
 						drawSpanPass(curEnc, liveBuf(&slot.indArgs, r.zeroBuf.buf), true, uint32(idx-batchStart), uint32(batchStart), 0, stats)
@@ -2092,14 +2097,12 @@ func (r *Renderer) captureCustomBackdrop(cmd id, passCtx activePassCtx, enc id, 
 	}
 	return r.reopenPassAfterCustomCapture(cmd, passCtx, sc, activeRc), backTex
 }
-func (r *Renderer) drawCustomItem(cmd id, passCtx activePassCtx, enc id, sc *scene.GPUScene, drawListIdx, itemIdx uint32, slot *frameSlot, psos *corePSOs, numAtts, activeAtt int, useDepth bool, activeRc *image.Rectangle, stats *gpu.FrameStats, res gpu.Resources) id {
-	if int(itemIdx) >= len(sc.Items) {
+func (r *Renderer) drawCustomSpan(cmd id, passCtx activePassCtx, enc id, sc *scene.GPUScene, useCPU bool, drawListIdx, instanceCount uint32, indOff int, itemIdx uint32, matID, bindID uint16, readsBackdrop bool, slot *frameSlot, psos *corePSOs, numAtts, activeAtt int, useDepth bool, activeRc *image.Rectangle, stats *gpu.FrameStats, res gpu.Resources) id {
+	if int(itemIdx) >= len(sc.Items) || matID == 0 {
 		return enc
 	}
-	it := sc.Items[itemIdx]
-	matID, bindID := scene.ResolveCustomItem(sc, itemIdx)
 	entry, ok := res.Materials.Get(matID)
-	if matID == 0 || !ok {
+	if !ok {
 		return enc
 	}
 	pso, err := r.dev.customPipeline(entry, passCtx.pixelFmt, numAtts, activeAtt, useDepth)
@@ -2110,10 +2113,10 @@ func (r *Renderer) drawCustomItem(cmd id, passCtx activePassCtx, enc id, sc *sce
 	if int(bindID) > 0 && int(bindID) < len(sc.CustomBindings) {
 		cb = sc.CustomBindings[bindID]
 	}
-	readsBackdrop := entry.Desc.ReadsBackdrop || cb.Flags&scene.CustomBindBackdrop != 0
+	readsBackdrop = readsBackdrop || entry.Desc.ReadsBackdrop || cb.Flags&scene.CustomBindBackdrop != 0
 	var backdropTex id
 	if readsBackdrop {
-		enc, backdropTex = r.captureCustomBackdrop(cmd, passCtx, enc, sc, it, cb.BackdropBlur, activeAtt, slot, psos, activeRc, stats)
+		enc, backdropTex = r.captureCustomBackdrop(cmd, passCtx, enc, sc, sc.Items[itemIdx], cb.BackdropBlur, activeAtt, slot, psos, activeRc, stats)
 	}
 	zeroTex := r.store.ensureZeroTex()
 	msg2(enc, selSetFragmentSamplerStateAtIndex, uintptr(r.dev.samplerLinear), 0)
@@ -2121,12 +2124,26 @@ func (r *Renderer) drawCustomItem(cmd id, passCtx activePassCtx, enc id, sc *sce
 	msg1(enc, selSetRenderPipelineState, uintptr(pso))
 	msg1(enc, selSetDepthStencilState, uintptr([2]id{r.dev.dssDisabled, r.dev.dssPassBTestLE}[bool2Int(useDepth)]))
 	zb := r.zeroBuf.buf
+	indBuf := liveBuf(&slot.indArgs, zb)
 	r.binds.vbufs = [8]uintptr{uintptr(liveBuf(&slot.items, zb)), uintptr(liveBuf(&slot.xforms, zb)), uintptr(liveBuf(&slot.params, zb)), uintptr(liveBuf(&slot.visAllIds, zb))}
 	r.binds.setVertexBuffers(enc, 0, 4)
 	msg3(enc, selSetVertexBytesLengthAtIndex, uintptr(unsafe.Pointer(&r.binds.uni)), unsafe.Sizeof(r.binds.uni), 4)
 	msg3(enc, selSetVertexBufferOffsetAtIndex, uintptr(liveBuf(&slot.clips, zb)), 0, 5)
 	msg3(enc, selSetFragmentBufferOffsetAtIndex, uintptr(liveBuf(&slot.xforms, zb)), 0, 1)
 	msg3(enc, selSetFragmentBufferOffsetAtIndex, uintptr(liveBuf(&slot.clips, zb)), 0, 2)
+	if !r.resSet.active() {
+		if readsBackdrop {
+			r.resSet.useRenderResource(enc, zb, mtlResourceUsageRead)
+			for _, b := range [5]*umaBuffer{&slot.items, &slot.xforms, &slot.params, &slot.visAllIds, &slot.clips} {
+				if b.buf != 0 && !b.volatile {
+					r.resSet.useRenderResource(enc, b.buf, mtlResourceUsageRead)
+				}
+			}
+		}
+		if !useCPU && indBuf != 0 {
+			r.resSet.useRenderResource(enc, indBuf, mtlResourceUsageRead)
+		}
+	}
 	for t := range 4 {
 		tex := zeroTex
 		if t == 0 && readsBackdrop && backdropTex != 0 {
@@ -2141,7 +2158,11 @@ func (r *Renderer) drawCustomItem(cmd id, passCtx activePassCtx, enc id, sc *sce
 		}
 		msg2(enc, selSetFragmentTextureAtIndex, uintptr(tex), uintptr(t))
 	}
-	msg5(enc, selDrawPrimitivesInstanced, uintptr(mtlPrimitiveTypeTriangleStrip), 0, 4, 1, uintptr(drawListIdx))
+	if useCPU {
+		msg5(enc, selDrawPrimitivesInstanced, uintptr(mtlPrimitiveTypeTriangleStrip), 0, 4, uintptr(instanceCount), uintptr(drawListIdx))
+	} else {
+		msg3(enc, selDrawPrimitivesIndirect, uintptr(mtlPrimitiveTypeTriangleStrip), uintptr(indBuf), uintptr(indOff))
+	}
 	stats.CustomDraws++
 	return enc
 }

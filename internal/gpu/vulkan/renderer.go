@@ -56,24 +56,24 @@ type (
 		cachedTexUsedThisFrame bool
 	}
 	vkScratch struct {
-		cbi            vkCommandBufferBeginInfo
-		cAtt           vkRenderingAttachmentInfo
-		cAtts          [5]vkRenderingAttachmentInfo
-		dAtt           vkRenderingAttachmentInfo
-		ri             vkRenderingInfo
-		vp             vkViewport
-		scRect         vkRect2D
-		clrAtt         vkClearAttachment
-		attLocs        [5]uint32
-		attLocInfo     vkRenderingAttachmentLocationInfo
-		ic             vkImageCopy
-		gop            groupOpUniformsGPU
-		bp             blurParamsGPU
-		uni            frameUniformsGPU
-		sets           [3]vkDescriptorSet
-		wSet           vkWriteDescriptorSet
-		cbInfo         vkCommandBufferSubmitInfo
-		sub            vkSubmitInfo2
+		cbi              vkCommandBufferBeginInfo
+		cAtt             vkRenderingAttachmentInfo
+		cAtts            [5]vkRenderingAttachmentInfo
+		dAtt             vkRenderingAttachmentInfo
+		ri               vkRenderingInfo
+		vp               vkViewport
+		scRect           vkRect2D
+		clrAtt           vkClearAttachment
+		attLocs          [5]uint32
+		attLocInfo       vkRenderingAttachmentLocationInfo
+		ic               vkImageCopy
+		gop              groupOpUniformsGPU
+		bp               blurParamsGPU
+		uni              frameUniformsGPU
+		sets             [3]vkDescriptorSet
+		wSet             vkWriteDescriptorSet
+		cbInfo           vkCommandBufferSubmitInfo
+		sub              vkSubmitInfo2
 		pi               vkPresentInfoKHR
 		presentRects     [16]vkRectLayerKHR
 		presentRegion    vkPresentRegionKHR
@@ -81,11 +81,11 @@ type (
 		presentFence     vkFence
 		presentFenceInfo vkSwapchainPresentFenceInfoEXT
 		wi               vkSemaphoreWaitInfo
-		wiSem          vkSemaphore
-		wiVal          uint64
-		imgBar         vkImageMemoryBarrier2
-		memBar         vkMemoryBarrier2
-		dep            vkDependencyInfo
+		wiSem            vkSemaphore
+		wiVal            uint64
+		imgBar           vkImageMemoryBarrier2
+		memBar           vkMemoryBarrier2
+		dep              vkDependencyInfo
 	}
 	Renderer struct {
 		dev                                                                                                                *Device
@@ -141,9 +141,8 @@ type (
 		activeDirtyBuf                                                                                                     []geom.RectF
 		dirtyPxRects                                                                                                       []image.Rectangle
 		waitSems                                                                                                           []waitSemRec
-		spansHost                                                                                                          []spanDescGPU
+		cullPlan                                                                                                           gpu.CullSpanPlan
 		spanCullSpecs                                                                                                      []scene.SpanCullSpec
-		chunksHost                                                                                                         []spanChunkGPU
 		clearRects                                                                                                         []vkClearRect
 		scImgInfos                                                                                                         [maxTexSlots]vkDescriptorImageInfo
 		scBufInfos                                                                                                         [24]vkDescriptorBufferInfo

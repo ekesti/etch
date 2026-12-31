@@ -8,8 +8,8 @@ import (
 	"testing"
 	"unsafe"
 
-	"ekesti.dev/etch/internal/gfx/atlas"
 	"ekesti.dev/etch/gfx/geom"
+	"ekesti.dev/etch/internal/gfx/atlas"
 	"ekesti.dev/etch/internal/gfx/gpu"
 	"ekesti.dev/etch/internal/gfx/scene"
 	"ekesti.dev/etch/internal/gpu/software"
@@ -274,10 +274,11 @@ fragment float4 _etch_custom_fs(_CustomIn in [[stage_in]]) { return float4(0.9, 
 		if pEmoji := pxAt(buf, W, 30, 74); pEmoji[0] < 220 || pEmoji[1] < 180 {
 			t.Fatalf("cull=%v emoji glyph pixel wrong: %v (stats=%+v)", cull, pEmoji, stats)
 		}
-		if cull == scene.CullCPU {
-			if pCust := pxAt(buf, W, 237, 82); pCust[0] < 200 || pCust[2] < 180 || stats.CustomDraws == 0 {
-				t.Fatalf("custom shader check failed px=%v stats=%+v", pCust, stats)
-			}
+		if pCust := pxAt(buf, W, 237, 82); pCust[0] < 200 || pCust[2] < 180 || stats.CustomDraws == 0 {
+			t.Fatalf("cull=%v custom shader check failed px=%v stats=%+v", cull, pCust, stats)
+		}
+		if cull == scene.CullGPU && !r.lastUsedGPUCull {
+			t.Fatalf("expected GPU compute culling to stay active with KindCustom items")
 		}
 	}
 }
@@ -1308,7 +1309,7 @@ func TestMetalIncrementalPoolUploadsAndNoFalseBrushReupload(t *testing.T) {
 	sc.Brushes[1].Color1 = [4]float32{0, 1, 1, 1}
 	sc.BeginPoolEpoch(scene.DirtyTrackAll)
 	stBrush, buf := stepSlot()
-	fullItemsAndBounds := uint64(len(sc.Items))*(uint64(unsafe.Sizeof(scene.Item{}))+uint64(unsafe.Sizeof(scene.CullBounds{})))
+	fullItemsAndBounds := uint64(len(sc.Items)) * (uint64(unsafe.Sizeof(scene.Item{})) + uint64(unsafe.Sizeof(scene.CullBounds{})))
 	brushesAndStops := uint64(len(sc.Brushes))*uint64(unsafe.Sizeof(scene.BrushGPU{})) + uint64(len(sc.GradStops))*uint64(unsafe.Sizeof(scene.GradientStopGPU{}))
 	if stBrush.UploadedBytes >= brushesAndStops+fullItemsAndBounds {
 		t.Fatalf("BrushVersion bump re-uploaded full Items/Bounds: got %d bytes", stBrush.UploadedBytes)

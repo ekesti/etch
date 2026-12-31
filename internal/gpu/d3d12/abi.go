@@ -1,6 +1,10 @@
 package d3d12
 
-import "structs"
+import (
+	"structs"
+
+	"ekesti.dev/etch/internal/gfx/gpu"
+)
 
 const (
 	maxInFlight          = 3
@@ -72,16 +76,9 @@ type frameUniformsGPU struct {
 	BackdropCount, SceneFlags                            uint32
 }
 
-type spanDescGPU struct {
-	_                                       structs.HostLayout
-	FirstItem, ItemCount, ChunkStart, Count uint32
-	CullRect                                [4]float32
-}
+type spanDescGPU = gpu.CullSpanGPU
 
-type spanChunkGPU struct {
-	_                                         structs.HostLayout
-	FirstItem, ItemCount, SpanIdx, CullDomain uint32
-}
+type spanChunkGPU = gpu.CullChunkGPU
 
 type texMetaGPU struct {
 	_                                structs.HostLayout
