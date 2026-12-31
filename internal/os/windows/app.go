@@ -24,9 +24,9 @@ type Backend struct {
 	// ShowInactive orders windows in behind another app's foreground
 	// window (behindForeground).
 	background bool
-	appHwnd  atomic.Uintptr // hidden window receiving app level messages
-	running  bool
-	quitting atomic.Bool
+	appHwnd    atomic.Uintptr // hidden window receiving app level messages
+	running    bool
+	quitting   atomic.Bool
 	// exiting is set by Exiting: the windows get only the default
 	// window procedure while they are destroyed.
 	exiting bool
@@ -38,7 +38,7 @@ type Backend struct {
 	signalRetryGen  uint64
 	signalRetrySeq  uint64
 	signalClosed    bool
-	signalRetryStep time.Duration                                    // test hook; 0 uses 5ms
+	signalRetryStep time.Duration                                   // test hook; 0 uses 5ms
 	postMsgFn       func(hwnd uintptr, m uint32, w, l uintptr) bool // test hook; nil uses postMessage
 
 	windows   map[uintptr]*window // by HWND
@@ -61,9 +61,9 @@ type Backend struct {
 	// keepRunning counts the KeepRunning holders, and throttlingBefore is
 	// the power throttling policy the process had before the first of
 	// them, if throttlingKnown, which the last release puts back (power.go).
-	keepRunning      int
-	throttlingBefore powerThrottlingState
-	throttlingKnown  bool
+	keepRunning       int
+	throttlingBefore  powerThrottlingState
+	throttlingKnown   bool
 	clipboardWatchers map[uint64]func()
 	notifications     map[string]*notification
 
@@ -102,9 +102,9 @@ type Backend struct {
 	menuHookDepth  int
 	menuDropShadow bool
 	menuGlass      bool
-	menuWindows map[uintptr]*menuWindow
-	popups      int
-	popupDPI    int
+	menuWindows    map[uintptr]*menuWindow
+	popups         int
+	popupDPI       int
 	// comp shows the controls of windows with a material behind them
 	// (compositor.go). compRetry is when to try making it again after
 	// compFails failures in a row, and composeAt when timerCompose draws
@@ -663,7 +663,7 @@ func (a appController) Activate() {
 		if w == nil || !w.IsVisible() {
 			continue
 		}
-		if f := w.opts.Flyout; f != nil && !f.Focusable {
+		if w.isNonFocusable() {
 			continue
 		}
 		w.focusForeground()

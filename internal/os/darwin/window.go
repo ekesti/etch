@@ -251,19 +251,17 @@ func (w *window) create() {
 			// while becomesKeyOnlyIfNeeded=0 ensures first click anywhere in the
 			// panel focuses and dispatches immediately instead of being swallowed.
 			behavior = collectionFullScreenAuxiliary | collectionTransient | collectionIgnoresCycle
-			send(w.win, "setHidesOnDeactivate:", 0)
-			send(w.win, "setBecomesKeyOnlyIfNeeded:", 0)
 		} else {
 			// On the Space the user is on, full-screen ones included, as they
 			// switch, and out of Mission Control and the window cycle.
 			behavior = collectionCanJoinAllSpaces | collectionFullScreenAuxiliary | collectionIgnoresCycle | collectionTransient
-			// A panel stays as the app is deactivated: the app hides it.
-			send(w.win, "setHidesOnDeactivate:", 0)
-			// NSPanel becomes key only when a view needs it (the default). A
-			// hidden page has no first responder yet: Show would order the
-			// panel front without the keyboard while another app is active.
-			send(w.win, "setBecomesKeyOnlyIfNeeded:", 0)
 		}
+		// A panel stays as the app is deactivated: the app hides it.
+		send(w.win, "setHidesOnDeactivate:", 0)
+		// NSPanel becomes key only when a view needs it by default. A hidden
+		// page has no first responder yet: Show would order the panel front
+		// without the keyboard while another app is active unless disabled.
+		send(w.win, "setBecomesKeyOnlyIfNeeded:", boolArg(w.panelBecomesKeyOnlyIfNeeded()))
 	} else if w.modalToFlyout() {
 		// Where its flyout is, over another app in full screen too.
 		behavior = collectionFullScreenAuxiliary | collectionTransient
@@ -1774,6 +1772,20 @@ func (b *Backend) windowFor(delegate id) *window {
 	return w
 }
 
+func (w *window) panelBecomesKeyOnlyIfNeeded() bool {
+	return false
+}
+
+func (w *window) canBecomeKey() bool {
+	if w == nil || w.opts == nil {
+		return false
+	}
+	if w.opts.Flyout != nil {
+		return w.flyout.Focusable
+	}
+	return true
+}
+
 func registerWindowClasses() {
 	registerClipViewClass()
 	if hasClass("EtchWindow") {
@@ -1809,7 +1821,10 @@ func registerWindowClasses() {
 	classDef("EtchWindow", "NSWindow", nil, []objc.MethodDef{
 		method("orderWindow:relativeTo:", orderWindowRelativeTo("EtchWindow")),
 		method("sendEvent:", sendWindowEvent("EtchWindow")),
-		method("canBecomeKeyWindow", func(self id, _ objc.SEL) bool { return true }),
+		method("canBecomeKeyWindow", func(self id, _ objc.SEL) bool {
+			w := theBackend.byNSWindow[self]
+			return w == nil || w.canBecomeKey()
+		}),
 		method("canBecomeMainWindow", func(self id, _ objc.SEL) bool { return true }),
 		method("selectKeyViewFollowingView:", selectKeyView("EtchWindow", false)),
 		method("selectKeyViewPrecedingView:", selectKeyView("EtchWindow", true)),
@@ -1826,7 +1841,10 @@ func registerWindowClasses() {
 	classDef("EtchPanel", "NSPanel", nil, []objc.MethodDef{
 		method("orderWindow:relativeTo:", orderWindowRelativeTo("EtchPanel")),
 		method("sendEvent:", sendWindowEvent("EtchPanel")),
-		method("canBecomeKeyWindow", func(self id, _ objc.SEL) bool { return true }),
+		method("canBecomeKeyWindow", func(self id, _ objc.SEL) bool {
+			w := theBackend.byNSWindow[self]
+			return w == nil || w.canBecomeKey()
+		}),
 		method("canBecomeMainWindow", func(self id, _ objc.SEL) bool { return false }),
 		// NSPanel closes on an Escape its content leaves (cancelOperation:),
 		// past windowShouldClose: Etch closes it then, as the user closing
@@ -1842,8 +1860,7 @@ func registerWindowClasses() {
 	classDef("EtchFlyout", "NSPanel", nil, []objc.MethodDef{
 		method("sendEvent:", sendWindowEvent("EtchFlyout")),
 		method("canBecomeKeyWindow", func(self id, _ objc.SEL) bool {
-			w := theBackend.byNSWindow[self]
-			return w != nil && w.flyout.Focusable
+			return theBackend.byNSWindow[self].canBecomeKey()
 		}),
 		method("canBecomeMainWindow", func(self id, _ objc.SEL) bool { return false }),
 		method("selectKeyViewFollowingView:", selectKeyView("EtchFlyout", false)),

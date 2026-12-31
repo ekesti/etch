@@ -44,3 +44,25 @@ func TestWindowLevelResolution(t *testing.T) {
 		t.Fatalf("modal-to-flyout resolvedLevel(popup) = %d, want %d", got, nsPopUpMenuWindowLevel)
 	}
 }
+
+func TestWindowCanBecomeKey(t *testing.T) {
+	if (*window)(nil).canBecomeKey() {
+		t.Fatal("nil window must not report canBecomeKey")
+	}
+	normal := &window{opts: &driver.WindowOptions{}}
+	if !normal.canBecomeKey() {
+		t.Fatal("normal window must report canBecomeKey")
+	}
+	panel := &window{opts: &driver.WindowOptions{Panel: true}}
+	if !panel.canBecomeKey() || panel.panelBecomesKeyOnlyIfNeeded() {
+		t.Fatal("default panel must take key immediately")
+	}
+	nonFocusableFlyout := &window{opts: &driver.WindowOptions{Flyout: &driver.Flyout{Focusable: false}}, flyout: driver.Flyout{Focusable: false}}
+	if nonFocusableFlyout.canBecomeKey() {
+		t.Fatal("non-focusable flyout must not report canBecomeKey")
+	}
+	focusableFlyout := &window{opts: &driver.WindowOptions{Flyout: &driver.Flyout{Focusable: true}}, flyout: driver.Flyout{Focusable: true}}
+	if !focusableFlyout.canBecomeKey() {
+		t.Fatal("focusable flyout must report canBecomeKey")
+	}
+}

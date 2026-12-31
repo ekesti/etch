@@ -1331,6 +1331,12 @@ func (w *window) SetAlwaysOnTop(v bool) {
 
 func (w *window) IsAlwaysOnTop() bool { return windowLong(w.hwnd, gwlExStyle)&wsExTopmost != 0 }
 
+// isNonFocusable reports whether w must never be activated or given keyboard
+// focus on show, click, or app activation.
+func (w *window) isNonFocusable() bool {
+	return w != nil && w.opts != nil && w.opts.Flyout != nil && !w.opts.Flyout.Focusable
+}
+
 func (w *window) suppressActivation() bool {
 	return theBackend != nil && theBackend.background && !(appController{theBackend}).IsActive()
 }
@@ -1349,7 +1355,7 @@ func (w *window) Show() {
 			w.surface.uncloak()
 		}
 	}
-	if f := w.opts.Flyout; f != nil && !f.Focusable {
+	if w.isNonFocusable() {
 		procShowWindow.Call(w.hwnd, swShowNoActivate)
 		return
 	}
@@ -1418,7 +1424,7 @@ func (w *window) IsVisible() bool {
 }
 
 func (w *window) Focus() {
-	if f := w.opts.Flyout; f != nil && !f.Focusable {
+	if w.isNonFocusable() {
 		w.Show() // never activated
 		return
 	}

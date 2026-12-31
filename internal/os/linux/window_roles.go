@@ -198,18 +198,22 @@ func (w *window) replayLayerState(takeKeyboard bool) {
 	w.applyLayerKeyboard(takeKeyboard)
 }
 
+func (w *window) layerKeyboardMode(take bool) uint32 {
+	switch {
+	case take && !w.isOverlay:
+		return wlr.LayerSurfaceV1KeyboardInteractivityExclusive
+	case w.layerSurface.Version() >= layerShellOnDemandMinVersion:
+		return wlr.LayerSurfaceV1KeyboardInteractivityOnDemand
+	default:
+		return wlr.LayerSurfaceV1KeyboardInteractivityNone
+	}
+}
+
 func (w *window) applyLayerKeyboard(take bool) {
 	if w.layerSurface.IsZero() || w.closed {
 		return
 	}
-	var kbd uint32
-	switch {
-	case take && !w.isOverlay:
-		kbd = wlr.LayerSurfaceV1KeyboardInteractivityExclusive
-	case w.layerSurface.Version() >= layerShellOnDemandMinVersion:
-		kbd = wlr.LayerSurfaceV1KeyboardInteractivityOnDemand
-	}
-	_ = w.layerSurface.SetKeyboardInteractivity(kbd)
+	_ = w.layerSurface.SetKeyboardInteractivity(w.layerKeyboardMode(take))
 }
 
 // --- xdg_popup & xdg_positioner ---

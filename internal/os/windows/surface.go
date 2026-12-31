@@ -1305,7 +1305,7 @@ func (s *surface) pointer(kind driver.SurfaceEventKind, lp uintptr, button int, 
 // activate the flyout, WS_EX_NOACTIVATE or not, and take the keyboard
 // from the parent, which keeps it while such a flyout shows (#2462).
 func (s *surface) takeKeyboard() {
-	if f := s.w.opts.Flyout; f != nil && !f.Focusable {
+	if s.w.isNonFocusable() {
 		return
 	}
 	procSetFocus.Call(s.hwnd)
