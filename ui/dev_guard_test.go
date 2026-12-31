@@ -158,9 +158,7 @@ func TestDevGuardHeavyChildScopeThreeConsecutiveFrames(t *testing.T) {
 	// Retarget spring on frame 1 (root rebuilds due to state change, spring arms at t=0).
 	active.Set(true)
 	tv.StepFrame(16 * time.Millisecond)
-	// First motion tick advances the newly-armed spring from t=0 so Observe sees a new value next frame.
-	tv.StepFrame(16 * time.Millisecond)
-	// Driven frame 1: streak = 1 (< 3), no warning yet.
+	// Driven frame 1: spring advances from t=0 and Observe rebuilds on the same frame (streak = 1 < 3).
 	tv.StepFrame(16 * time.Millisecond)
 	if _, ok := findWarning(tv.DevWarnings(), "l2_anim_heavy_scope"); ok {
 		t.Fatalf("unexpected l2_anim_heavy_scope after 1 driven frame: %+v", tv.DevWarnings())

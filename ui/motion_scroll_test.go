@@ -1,12 +1,15 @@
 package ui
 
 import (
+	"math"
 	"testing"
 	"time"
 
+	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/internal/gfx/scene"
-	"ekesti.dev/etch/internal/rt"
+	"ekesti.dev/etch/internal/gpu/software"
 	"ekesti.dev/etch/internal/os/input"
+	"ekesti.dev/etch/internal/rt"
 )
 
 func TestAnimateFloatBouncyDrivesScopeThroughTargetCrossing(t *testing.T) {
@@ -438,5 +441,96 @@ func TestScrollRebuildPreservesActivePreciseOverscrollHold(t *testing.T) {
 	finalX, _ := sc.Offset()
 	if finalX != 0 {
 		t.Fatalf("expected settled at 0 after ScrollPhaseEnded, got %v", finalX)
+	}
+}
+
+func TestBindWidthAndObserveCanvasStayInSameFrameSync(t *testing.T) {
+	for _, sameScope := range []bool{false, true} {
+		name := "sibling-scope"
+		if sameScope {
+			name = "same-scope"
+		}
+		t.Run(name, func(t *testing.T) {
+			const W, H = 200, 60
+			sr := software.NewRenderer(W, H, 1)
+			defer sr.Destroy()
+
+			target := NewState(float32(20))
+			var boundRef Ref
+			var lastObserved float32
+
+			v := newHeadlessView(sr, W, H, 1, func(c *Ctx) {
+				sp := Spring(c, target.Get(c), SpringSnappy().ForDIP())
+				Col(c).Size(Px(W), Px(H)).Bg(Hex(0x000000)).Body(func() {
+					Box(c).Ref(&boundRef).Size(Px(20), Px(20)).Bg(RGBA(1, 0, 0, 1)).Bind().Width(sp)
+					drawCanvas := func(c *Ctx) {
+						w := sp.Observe(c)
+						lastObserved = w
+						Box(c).Size(Px(W), Px(20)).Draw(func(cv *Canvas, rect geom.RectF) {
+							cv.FillRect(geom.RectF{X: 0, Y: 0, W: float64(w), H: rect.H}, RGBA(0, 0, 1, 1))
+						})
+					}
+					if sameScope {
+						drawCanvas(c)
+					} else {
+						Scope(c, drawCanvas)
+					}
+				})
+			}, RootOpts{DisableTasks: true})
+			defer v.Detach()
+
+			const dt = 16 * time.Millisecond
+			now := dt
+			if _, err := v.stepFrame(dt, now); err != nil {
+				t.Fatalf("init stepFrame: %v", err)
+			}
+
+			// Helper: count lit red pixels in row y=10 (Bind().Width box) and blue pixels in row y=30 (Canvas Observe).
+			measureBars := func() (redW, blueW int) {
+				rgba := sr.Pixels()
+				for x := range W {
+					oR := (10*W + x) * 4
+					if rgba[oR] > 200 && rgba[oR+2] < 50 {
+						redW = x + 1
+					}
+					oB := (30*W + x) * 4
+					if rgba[oB+2] > 200 && rgba[oB] < 50 {
+						blueW = x + 1
+					}
+				}
+				return redW, blueW
+			}
+
+			target.Set(140)
+			var sawMidAnimation bool
+			for frame := range 45 {
+				now += dt
+				if _, err := v.stepFrame(dt, now); err != nil {
+					t.Fatalf("frame %d stepFrame: %v", frame, err)
+				}
+				id := boundRef.nodeID()
+				boundRect, ok := v.surf.ResolveNodeBoundsSync(uint64(id), v.hdr(id).Gen)
+				if !ok {
+					t.Fatalf("frame %d: ResolveNodeBoundsSync unavailable", frame)
+				}
+				boundW := boundRect.W
+				if math.Abs(boundW-float64(lastObserved)) > 1e-3 {
+					t.Fatalf("frame %d: Bind().Width=%v != Observe=%v (1-frame phase skew)", frame, boundW, lastObserved)
+				}
+				redW, blueW := measureBars()
+				if redW != blueW {
+					t.Fatalf("frame %d: rendered pixel width mismatch Bind().Width=%dpx vs Canvas(Observe)=%dpx (val=%.2f)", frame, redW, blueW, lastObserved)
+				}
+				if lastObserved > 25 && lastObserved < 135 {
+					sawMidAnimation = true
+				}
+			}
+			if !sawMidAnimation {
+				t.Fatalf("test never observed mid-animation frames; lastObserved=%v", lastObserved)
+			}
+			if math.Abs(float64(lastObserved-140)) > 0.5 {
+				t.Fatalf("expected settled at 140, got %v", lastObserved)
+			}
+		})
 	}
 }

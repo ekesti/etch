@@ -516,67 +516,80 @@ func (v *Root) hasPendingDrivenUpdates() bool {
 	return false
 }
 
-func (v *Root) promoteVSyncScopes() bool {
-	if v == nil {
+func (v *Root) promoteNextFrameScopes() bool {
+	if v == nil || !v.hasNextFrame.Swap(false) {
 		return false
 	}
 	var promotedRoot bool
 	var promotedScopes [16]scopeID
 	pSlice := promotedScopes[:0]
 
-	if v.hasNextFrame.Swap(false) {
-		v.nextFrameMu.Lock()
-		if v.nextFrameRoot {
-			promotedRoot = true
-			v.nextFrameRoot = false
-		}
-		if len(v.nextFrameScopes) > 0 {
-			pSlice = append(pSlice, v.nextFrameScopes...)
-			v.nextFrameScopes = v.nextFrameScopes[:0]
-		}
-		v.nextFrameMu.Unlock()
+	v.nextFrameMu.Lock()
+	if v.nextFrameRoot {
+		promotedRoot = true
+		v.nextFrameRoot = false
 	}
-
-	if v.surf != nil && v.surf.ChannelBank() != nil {
-		bank := v.surf.ChannelBank()
-		v.drivenMu.Lock()
-		out := v.drivenChans[:0]
-		for _, e := range v.drivenChans {
-			if e.scope == 0 || int(e.scope) >= len(v.scopes) || !v.scopes[e.scope].alive {
-				continue
-			}
-			val, ok := bank.Value(e.ch)
-			if !ok {
-				continue
-			}
-			active := bank.IsActive(e.ch)
-			changed := val != e.lastVal && val == val
-			settledNow := e.wasActive && !active
-			if changed || settledNow {
-				e.lastVal = val
-				e.wasActive = active
-				if !slices.Contains(pSlice, e.scope) {
-					pSlice = append(pSlice, e.scope)
-				}
-				ss := &v.scopes[e.scope]
-				ss.drivenWake = true
-				if ss.drivenCallsite == "" && e.callsite != "" {
-					ss.drivenCallsite = e.callsite
-				}
-			} else if active && !e.wasActive {
-				e.wasActive = true
-			}
-			out = append(out, e)
-		}
-		v.drivenChans = out
-		v.drivenMu.Unlock()
+	if len(v.nextFrameScopes) > 0 {
+		pSlice = append(pSlice, v.nextFrameScopes...)
+		v.nextFrameScopes = v.nextFrameScopes[:0]
 	}
+	v.nextFrameMu.Unlock()
 
 	if !promotedRoot && len(pSlice) == 0 {
 		return false
 	}
 	if promotedRoot {
 		v.markScopeDirtyFlag(1)
+	}
+	for _, scID := range pSlice {
+		v.markScopeDirtyFlag(scID)
+	}
+	v.needsBuild.Store(true)
+	return true
+}
+
+func (v *Root) promoteDrivenScopes() bool {
+	if v == nil || v.surf == nil || v.surf.ChannelBank() == nil {
+		return false
+	}
+	var promotedScopes [16]scopeID
+	pSlice := promotedScopes[:0]
+
+	bank := v.surf.ChannelBank()
+	v.drivenMu.Lock()
+	out := v.drivenChans[:0]
+	for _, e := range v.drivenChans {
+		if e.scope == 0 || int(e.scope) >= len(v.scopes) || !v.scopes[e.scope].alive {
+			continue
+		}
+		val, ok := bank.Value(e.ch)
+		if !ok {
+			continue
+		}
+		active := bank.IsActive(e.ch)
+		changed := val != e.lastVal && val == val
+		settledNow := e.wasActive && !active
+		if changed || settledNow {
+			e.lastVal = val
+			e.wasActive = active
+			if !slices.Contains(pSlice, e.scope) {
+				pSlice = append(pSlice, e.scope)
+			}
+			ss := &v.scopes[e.scope]
+			ss.drivenWake = true
+			if ss.drivenCallsite == "" && e.callsite != "" {
+				ss.drivenCallsite = e.callsite
+			}
+		} else if active && !e.wasActive {
+			e.wasActive = true
+		}
+		out = append(out, e)
+	}
+	v.drivenChans = out
+	v.drivenMu.Unlock()
+
+	if len(pSlice) == 0 {
+		return false
 	}
 	for _, scID := range pSlice {
 		if v.dev != nil && int(scID) < len(v.scopes) && v.scopes[scID].drivenWake {
@@ -808,7 +821,7 @@ func (v *Root) stepFrame(dt, now time.Duration) (bool, error) {
 	} else {
 		v.advanceTimers(v.Now())
 	}
-	v.promoteVSyncScopes()
+	v.promoteNextFrameScopes()
 	v.notifyViewportAndScaleScopes()
 	v.drainPosts()
 	didRebuild := !v.builtOnce.Load() || v.needsBuild.Load() || v.needsLayout.Load() || v.needsEmit.Load() || len(v.dirtyScopes) > 0 || v.hasAsyncDirtyScopes()
@@ -821,6 +834,14 @@ func (v *Root) stepFrame(dt, now time.Duration) (bool, error) {
 	if v.surf != nil {
 		v.surf.SetNextFrameFollowUp(l2FollowUp)
 		adv = v.surf.AdvanceChannels(dt, now)
+	}
+	if v.promoteDrivenScopes() {
+		v.rebuildFrame()
+		didRebuild = true
+		if v.surf != nil && (v.hasPendingFrameWork() || autoScrolled) {
+			l2FollowUp = true
+			v.surf.SetNextFrameFollowUp(true)
+		}
 	}
 	if v.syncAnchoredPortals() {
 		v.emitSnapshot()
