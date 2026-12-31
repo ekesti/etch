@@ -1719,8 +1719,10 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			s.keyTaken = outcome.Consumed()
 			s.keyHandled = outcome == driver.OutcomeHandled
 		} else {
-			rawTaken = s.rawKey(driver.RawKeyPressed, vk, lp, physical, modifiers)
+			outcome := s.rawKey(driver.RawKeyPressed, vk, lp, physical, modifiers)
+			rawTaken = outcome.Consumed()
 			s.keyTaken = rawTaken
+			s.keyHandled = outcome == driver.OutcomeHandled
 		}
 		if !s.keyTaken && s.menuShortcut(vk, true) {
 			if s.deadKey {
@@ -1765,7 +1767,7 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			// key goes up all the same, by its position.
 			s.held.Lift(driver.KeyUnknown, driver.KeyForScancode(uint16(lp>>16&0xFF)), modifiers, s.send)
 		} else {
-			rawTaken = s.rawKey(driver.RawKeyReleased, wp, lp, physical, modifiers)
+			rawTaken = s.rawKey(driver.RawKeyReleased, wp, lp, physical, modifiers).Consumed()
 		}
 		return 0, m == wmKeyUp || rawTaken
 	case wmDeadChar, wmSysDeadChar:
@@ -2177,14 +2179,14 @@ func keyCode(vk, lp uintptr) driver.KeyCode {
 }
 
 // rawKey sends a key shortcuts have no name for, which keyAndPosition leaves
-// out, by its position, and reports whether the content took it. kind is
+// out, by its position, and returns the content's EventOutcome. kind is
 // RawKeyPressed or RawKeyReleased.
-func (s *surface) rawKey(kind driver.SurfaceEventKind, wp, lp uintptr, physical driver.Key, modifiers driver.Modifiers) bool {
+func (s *surface) rawKey(kind driver.SurfaceEventKind, wp, lp uintptr, physical driver.Key, modifiers driver.Modifiers) driver.EventOutcome {
 	code := keyCode(wp, lp)
 	if code == driver.CodeUnknown {
-		return false
+		return driver.OutcomeIgnored
 	}
-	return s.send(driver.SurfaceEvent{Kind: kind, PhysicalKey: physical, Code: code, Mods: modifiers, Repeat: kind == driver.RawKeyPressed && lp&(1<<30) != 0}).Consumed()
+	return s.send(driver.SurfaceEvent{Kind: kind, PhysicalKey: physical, Code: code, Mods: modifiers, Repeat: kind == driver.RawKeyPressed && lp&(1<<30) != 0})
 }
 
 // keyAndPosition returns the key of a WM_KEYDOWN or WM_KEYUP by virtual

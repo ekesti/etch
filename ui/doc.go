@@ -15,7 +15,7 @@
 //     Translate/Scale/Rotate, wide-color Color (RGBA, Hex, ParseHex, DisplayP3, Oklch, Transparent), Material (MaterialNativeGlass,
 //     MaterialFrosted, MaterialShader), Node.Apply for left-to-right reusable decorator composition, and GPU-animated Node.Interactive.
 //   - Composable input handlers & shortcuts: OnClick, OnHover, OnKeyDown, OnPointerDown, OnPan,
-//     and OnWindowShortcut (modal- and text-input-aware window shortcut).
+//     OnWindowShortcut (logical key), and OnWindowShortcutCode (physical KeyCode).
 //
 // Tier 2 — Scale & Zero-Rebuild Channels (Animation, Scroll, Environment, Subtrees):
 //   - Subtree boundaries: Scope(c, fn) isolates inner State updates while still accepting fresh parent props;

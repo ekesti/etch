@@ -273,7 +273,7 @@ func (h Node) OnOutsidePress(fn func(*InputEvent)) Node {
 	return h
 }
 
-// ShortcutOpts configures suppression rules for OnWindowShortcut.
+// ShortcutOpts configures suppression rules for OnWindowShortcut and OnWindowShortcutCode.
 type ShortcutOpts struct {
 	AllowInTextInput bool
 	ModalExempt      bool
@@ -282,6 +282,7 @@ type ShortcutOpts struct {
 type shortcutEntry struct {
 	v      *Root
 	key    input.Key
+	code   input.KeyCode
 	mods   input.Modifiers
 	fn     func()
 	node   liveNode
@@ -297,9 +298,10 @@ func (s *shortcutEntry) Dispose() {
 }
 
 // OnWindowShortcut registers a modal- and text-input-aware window-level keyboard
-// shortcut tied to the enclosing scope's lifetime. It is automatically suppressed
-// when a modal portal is active above the registering scope (unless opts.ModalExempt)
-// or when a text input is focused (unless opts.AllowInTextInput).
+// shortcut matching the layout-dependent logical key, tied to the enclosing scope's
+// lifetime. It is automatically suppressed when a modal portal is active above the
+// registering scope (unless opts.ModalExempt) or when a text input is focused
+// (unless opts.AllowInTextInput).
 func OnWindowShortcut(c *Ctx, key input.Key, mods input.Modifiers, fn func(), opts ...ShortcutOpts) {
 	if c == nil || c.v == nil || key == input.KeyUnknown {
 		return
@@ -313,7 +315,30 @@ func OnWindowShortcut(c *Ctx, key input.Key, mods input.Modifiers, fn func(), op
 		e.active = true
 		c.v.shortcuts = append(c.v.shortcuts, e)
 	})
-	ent.key, ent.mods, ent.fn, ent.node, ent.opts = key, mods, fn, c.v.liveHandle(c.curParent), o
+	ent.key, ent.code, ent.mods, ent.fn, ent.node, ent.opts = key, input.CodeUnknown, mods, fn, c.v.liveHandle(c.curParent), o
+}
+
+// OnWindowShortcutCode registers a modal- and text-input-aware window-level keyboard
+// shortcut matching the physical key position (sys/input.KeyCode) regardless of the
+// active keyboard layout, tied to the enclosing scope's lifetime. It works across
+// non-Latin and non-QWERTY layouts (including when InputEvent.Key is KeyUnknown) and
+// supports extended physical keys such as F13-F24, numpad operators, and CapsLock.
+// Suppression rules (modal portals, text inputs, FocusNode.CaptureShortcuts) match
+// OnWindowShortcut identically.
+func OnWindowShortcutCode(c *Ctx, code input.KeyCode, mods input.Modifiers, fn func(), opts ...ShortcutOpts) {
+	if c == nil || c.v == nil || code == input.CodeUnknown {
+		return
+	}
+	var o ShortcutOpts
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	ent := Use(c, func(e *shortcutEntry) {
+		e.v = c.v
+		e.active = true
+		c.v.shortcuts = append(c.v.shortcuts, e)
+	})
+	ent.key, ent.code, ent.mods, ent.fn, ent.node, ent.opts = input.KeyUnknown, code, mods, fn, c.v.liveHandle(c.curParent), o
 }
 func (h Node) HitSlop(e Edge) Node {
 	if h.ok() {

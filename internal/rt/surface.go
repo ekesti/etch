@@ -1022,7 +1022,7 @@ func (s *Surface) HandleEvent(ev input.SurfaceEvent, now time.Duration) input.Ev
 	case input.KeyPressed:
 		s.pushEvent(Event{Kind: EventKindInput, Input: ev})
 		out := input.OutcomeHandled
-		if s.textInput.Active && keyMayProduceTextInput(ev) {
+		if s.textInput.Active && input.KeyMayProduceTextInput(ev) {
 			out = input.OutcomeTextInput
 		}
 		if wantInput {
@@ -2319,19 +2319,4 @@ func (s *Surface) wakeWithUrgency(discrete bool) {
 		u = s.requestDiscreteUrgency()
 	}
 	conn.Surface.RequestFrame(u)
-}
-
-func keyMayProduceTextInput(ev input.SurfaceEvent) bool {
-	if ev.Text != "" {
-		return true
-	}
-	if ev.Mods&(input.ModCtrl|input.ModSuper) != 0 {
-		return false
-	}
-	switch ev.Key {
-	case input.KeyUnknown, input.KeySpace, input.KeyMinus, input.KeyEqual, input.KeyComma, input.KeyPeriod,
-		input.KeySlash, input.KeySemicolon, input.KeyQuote, input.KeyBracketLeft, input.KeyBracketRight, input.KeyBackslash, input.KeyBackquote:
-		return true
-	}
-	return (ev.Key >= input.Key0 && ev.Key <= input.Key9) || (ev.Key >= input.KeyA && ev.Key <= input.KeyZ)
 }

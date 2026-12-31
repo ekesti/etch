@@ -944,6 +944,7 @@ func (v *Root) dispatchEvent(ev input.SurfaceEvent) input.EventOutcome {
 	if hasL2 {
 		switch ev.Kind {
 		case input.KeyPressed, input.KeyReleased, input.ModifiersChanged,
+			input.RawKeyPressed, input.RawKeyReleased,
 			input.SurfaceCommand, input.SurfaceCommandEnabled,
 			input.PointerLookUp, input.PointerScroll, input.PointerZoom,
 			input.ViewPress, input.ViewKey, input.ViewTabOut,

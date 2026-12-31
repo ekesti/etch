@@ -108,7 +108,7 @@ func (v *Root) invokeBubbleHandler(nid NodeID, kind input.SurfaceEventKind, isCl
 		if in.hasInput {
 			f2 = in.input.OnPointerDown
 		}
-	case kind == input.KeyPressed:
+	case kind == input.KeyPressed, kind == input.RawKeyPressed:
 		f1 = in.onKeyDown
 		if in.hasInput {
 			f2 = in.input.OnKeyDown
@@ -127,7 +127,7 @@ func (v *Root) invokeBubbleHandler(nid NodeID, kind input.SurfaceEventKind, isCl
 		f1 = in.input.OnPointerZoom
 	case kind == input.PointerLookUp:
 		f1 = in.input.OnPointerLookUp
-	case kind == input.KeyReleased:
+	case kind == input.KeyReleased, kind == input.RawKeyReleased:
 		f1 = in.input.OnKeyUp
 	case kind == input.ModifiersChanged:
 		f1 = in.input.OnModifiersChanged
@@ -155,6 +155,7 @@ var surfaceEventKindMap = [...]EventKind{
 	input.PointerCancel: EventPointerCancel, input.PointerLeave: EventPointerLeave, input.PointerScroll: EventPointerScroll,
 	input.PointerZoom: EventPointerZoom,
 	input.KeyPressed:  EventKeyDown, input.KeyReleased: EventKeyUp, input.ModifiersChanged: EventModifiersChanged,
+	input.RawKeyPressed: EventKeyDown, input.RawKeyReleased: EventKeyUp,
 	input.TextInput:      EventTextInput,
 	input.SurfaceCommand: EventCommand, input.SurfaceCommandEnabled: EventCommandEnabled, input.PointerLookUp: EventPointerLookUp,
 }
@@ -384,7 +385,7 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 		v.syncTextInputIfFocused()
 		return input.OutcomeHandled
 	case input.ViewKey:
-		if ev.Key == input.KeyTab || (ev.Key == input.KeyUnknown && ev.PhysicalKey == input.KeyUnknown) {
+		if ev.Key == input.KeyTab || (ev.Key == input.KeyUnknown && ev.PhysicalKey == input.KeyUnknown && ev.Code == input.CodeUnknown) {
 			return input.OutcomeIgnored
 		}
 		target := v.findNativeViewNode(ev.View)
@@ -433,7 +434,10 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 		if handled, prevented := v.dispatchInputPath(v.resolveEventTarget(e.NodeID, e.NodeGen, lh), ev, false); handled || prevented {
 			return input.OutcomeHandled
 		}
-	case input.KeyPressed:
+	case input.KeyPressed, input.RawKeyPressed:
+		if ev.Kind == input.RawKeyPressed {
+			ev.Key = input.KeyUnknown
+		}
 		v.suppressNextTextInput = false
 		v.hasSuppressTextInputAt = false
 		target := v.defaultKeyTarget()
@@ -447,14 +451,14 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 			}
 		}
 		if handled, _ := v.dispatchInputPath(target, ev, false); handled {
-			v.suppressNextTextInput = keyMayProduceTextInput(ev)
+			v.suppressNextTextInput = input.KeyMayProduceTextInput(ev)
 			v.suppressNextTextInputAt = ev.Timestamp
 			v.hasSuppressTextInputAt = v.suppressNextTextInput && ev.Timestamp > 0
 			v.syncTextInputIfFocused()
 			return input.OutcomeHandled
 		}
 		if v.dispatchWindowShortcut(ev) {
-			v.suppressNextTextInput = keyMayProduceTextInput(ev)
+			v.suppressNextTextInput = input.KeyMayProduceTextInput(ev)
 			v.suppressNextTextInputAt = ev.Timestamp
 			v.hasSuppressTextInputAt = v.suppressNextTextInput && ev.Timestamp > 0
 			v.syncTextInputIfFocused()
@@ -469,7 +473,7 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 		if ev.Key == input.KeyEscape && v.surf != nil && v.surf.Escape() {
 			return input.OutcomeHandled
 		}
-		if v.imeActive && keyMayProduceTextInput(ev) {
+		if v.imeActive && input.KeyMayProduceTextInput(ev) {
 			return input.OutcomeTextInput
 		}
 		return input.OutcomeIgnored
@@ -478,7 +482,10 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 			return input.OutcomeHandled
 		}
 		return input.OutcomeIgnored
-	case input.KeyReleased:
+	case input.KeyReleased, input.RawKeyReleased:
+		if ev.Kind == input.RawKeyReleased {
+			ev.Key = input.KeyUnknown
+		}
 		if handled, _ := v.dispatchInputPath(v.defaultKeyTarget(), ev, false); handled {
 			return input.OutcomeHandled
 		}
@@ -683,14 +690,21 @@ func (v *Root) dispatchOutsidePress(target NodeID, ev input.SurfaceEvent) {
 }
 
 func (v *Root) dispatchWindowShortcut(ev input.SurfaceEvent) bool {
-	if len(v.shortcuts) == 0 || ev.Key == input.KeyUnknown || v.isShortcutCaptureActive() {
+	if len(v.shortcuts) == 0 || (ev.Key == input.KeyUnknown && ev.Code == input.CodeUnknown) || v.isShortcutCaptureActive() {
 		return false
 	}
 	takesText := v.FocusTakesText()
 	topModal := v.topModalPortal()
 	for i := len(v.shortcuts) - 1; i >= 0; i-- {
 		s := v.shortcuts[i]
-		if s == nil || !s.active || s.fn == nil || s.key != ev.Key || s.mods != ev.Mods {
+		if s == nil || !s.active || s.fn == nil || s.mods != ev.Mods {
+			continue
+		}
+		if s.code != input.CodeUnknown {
+			if ev.Code != s.code {
+				continue
+			}
+		} else if ev.Key == input.KeyUnknown || s.key != ev.Key {
 			continue
 		}
 		if takesText && !s.opts.AllowInTextInput {
@@ -813,19 +827,4 @@ func (v *Root) applyScrollFallback(start, stopAfter NodeID, ev input.SurfaceEven
 		}
 	}
 	return false
-}
-
-func keyMayProduceTextInput(ev input.SurfaceEvent) bool {
-	if ev.Text != "" {
-		return true
-	}
-	if ev.Mods&(input.ModCtrl|input.ModSuper) != 0 {
-		return false
-	}
-	switch ev.Key {
-	case input.KeyUnknown, input.KeySpace, input.KeyMinus, input.KeyEqual, input.KeyComma, input.KeyPeriod,
-		input.KeySlash, input.KeySemicolon, input.KeyQuote, input.KeyBracketLeft, input.KeyBracketRight, input.KeyBackslash, input.KeyBackquote:
-		return true
-	}
-	return (ev.Key >= input.Key0 && ev.Key <= input.Key9) || (ev.Key >= input.KeyA && ev.Key <= input.KeyZ)
 }

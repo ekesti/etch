@@ -192,3 +192,43 @@ func KeyForScancode(code uint16) Key { return ScancodeKeys[code] }
 func KeyByPosition(key, physical Key, mods Modifiers) bool {
 	return key == KeyUnknown && physical != KeyUnknown && mods&(ModCtrl|ModAlt|ModSuper) != 0
 }
+
+// KeyMayProduceTextInput reports whether a key-down SurfaceEvent can produce a
+// subsequent TextInput or IME event when not consumed by an action or shortcut.
+func KeyMayProduceTextInput(ev SurfaceEvent) bool {
+	if ev.Text != "" {
+		return true
+	}
+	if ev.Mods&(ModCtrl|ModSuper) != 0 {
+		return false
+	}
+	if ev.Key == KeyUnknown {
+		return keyCodeMayProduceTextInput(ev.Code)
+	}
+	switch ev.Key {
+	case KeySpace, KeyMinus, KeyEqual, KeyComma, KeyPeriod,
+		KeySlash, KeySemicolon, KeyQuote, KeyBracketLeft, KeyBracketRight, KeyBackslash, KeyBackquote:
+		return true
+	}
+	return (ev.Key >= Key0 && ev.Key <= Key9) || (ev.Key >= KeyA && ev.Key <= KeyZ)
+}
+
+func keyCodeMayProduceTextInput(code KeyCode) bool {
+	if code == CodeUnknown {
+		return true
+	}
+	if (code >= CodeKeyA && code <= CodeKeyZ) ||
+		(code >= CodeDigit1 && code <= CodeDigit0) ||
+		(code >= CodeNumpad1 && code <= CodeNumpad0) {
+		return true
+	}
+	switch code {
+	case CodeSpace, CodeMinus, CodeEqual, CodeBracketLeft, CodeBracketRight, CodeBackslash,
+		CodeSemicolon, CodeQuote, CodeBackquote, CodeComma, CodePeriod, CodeSlash,
+		CodeNumpadDivide, CodeNumpadMultiply, CodeNumpadSubtract, CodeNumpadAdd,
+		CodeNumpadDecimal, CodeNumpadEqual, CodeNumpadComma,
+		CodeIntlBackslash, CodeIntlRo, CodeIntlYen:
+		return true
+	}
+	return false
+}
