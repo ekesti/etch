@@ -681,3 +681,139 @@ func TestUpdateImageInPlaceLiveSurfaceRepaint(t *testing.T) {
 		t.Fatal("DeleteImage failed after live updates")
 	}
 }
+
+func TestCanvasKindBezierPrimitivesAndTransformFreeDiagonalLine(t *testing.T) {
+	sr := software.NewRenderer(128, 128, 1)
+	defer sr.Destroy()
+
+	var xformsBefore, xformsAfter int
+	v := newHeadlessView(sr, 128, 128, 1, func(c *Ctx) {
+		Box(c).Size(Px(128), Px(128)).Bg(RGBA(0, 0, 0, 1)).Draw(func(cv *Canvas, _ geom.RectF) {
+			xformsBefore = cv.enc.TransformCount()
+
+			// Diagonal Line must push ZERO transforms and draw via KindBezier.
+			cv.Line([2]float32{8, 8}, [2]float32{40, 40}, 4, RGBA(1, 0, 0, 1))
+			// Multiple diagonal lines to verify zero transform table growth.
+			for i := range 32 {
+				y := float32(6 + i)
+				cv.Line([2]float32{100, y}, [2]float32{120, y + 7}, 1, RGBA(0.2, 0.2, 0.2, 1))
+			}
+
+			// Horizontal Capsule with round caps extending width/2 past endpoints.
+			cv.Capsule([2]float32{16, 64}, [2]float32{48, 64}, 8, RGBA(0, 1, 0, 1))
+			// Degenerate Capsule (p0 == p1) renders a filled round dot of radius width/2.
+			cv.Capsule([2]float32{76, 64}, [2]float32{76, 64}, 10, RGBA(1, 1, 0, 1))
+
+			// Quadratic Bezier arching downward (peak at t=0.5 is (32, 108)).
+			cv.QuadBezier([2]float32{12, 92}, [2]float32{32, 124}, [2]float32{52, 92}, 4, RGBA(0, 0, 1, 1))
+
+			// Connected Polyline forming an L-bend with duplicate vertex skipped.
+			cv.Polyline([][2]float32{
+				{70, 92},
+				{70, 92},
+				{96, 92},
+				{112, 112},
+			}, 4, RGBA(0, 1, 1, 1))
+
+			xformsAfter = cv.enc.TransformCount()
+		})
+	}, RootOpts{DisableTasks: true})
+	defer v.Detach()
+
+	if _, err := v.stepFrame(16*time.Millisecond, 16*time.Millisecond); err != nil {
+		t.Fatalf("stepFrame: %v", err)
+	}
+	if xformsAfter != xformsBefore {
+		t.Fatalf("diagonal Line/Capsule/QuadBezier/Polyline pushed %d transforms, want 0", xformsAfter-xformsBefore)
+	}
+
+	ws := v.surf.WorkScene()
+	var bezierCount int
+	for _, it := range ws.Items {
+		if k, _, _ := scene.UnpackItemKind(it.Kind); k == scene.KindBezier {
+			bezierCount++
+		}
+	}
+	// 1 red diagonal + 32 gray diagonals + 2 capsules + 1 quad bezier + 2 polyline segments = 38
+	if bezierCount != 38 {
+		t.Fatalf("KindBezier item count = %d, want 38", bezierCount)
+	}
+
+	var pix []byte
+	w, h, rgba := gpu.ReadbackPixels(sr, 128, 128, &pix)
+	if w != 128 || h != 128 {
+		t.Fatalf("unexpected readback %dx%d", w, h)
+	}
+	pxAt := func(x, y int) [4]uint8 {
+		off := (y*128 + x) * 4
+		return [4]uint8{rgba[off], rgba[off+1], rgba[off+2], rgba[off+3]}
+	}
+
+	// Diagonal red line midpoint (24, 24) and outside (24, 12).
+	if p := pxAt(24, 24); p[0] < 240 || p[1] > 15 || p[2] > 15 {
+		t.Fatalf("diagonal Line midpoint (24,24) = %v, want red", p)
+	}
+	if p := pxAt(24, 12); p[0] > 10 || p[1] > 10 || p[2] > 10 {
+		t.Fatalf("off-line pixel (24,12) = %v, want black", p)
+	}
+
+	// Horizontal Capsule center (32, 64) and left round cap extension (13, 64) inside radius 4 of (16, 64).
+	if p := pxAt(32, 64); p[1] < 240 || p[0] > 15 {
+		t.Fatalf("Capsule center (32,64) = %v, want green", p)
+	}
+	if p := pxAt(13, 64); p[1] < 200 || p[0] > 15 {
+		t.Fatalf("Capsule left round cap (13,64) = %v, want green", p)
+	}
+	// Outside cap (10, 64) must remain black.
+	if p := pxAt(10, 64); p[1] > 10 {
+		t.Fatalf("outside Capsule cap (10,64) = %v, want black", p)
+	}
+
+	// Degenerate Capsule dot at (76, 64) radius 5.
+	if p := pxAt(76, 64); p[0] < 240 || p[1] < 240 || p[2] > 15 {
+		t.Fatalf("degenerate Capsule dot (76,64) = %v, want yellow", p)
+	}
+
+	// QuadBezier midpoint at t=0.5: 0.25*92 + 0.5*124 + 0.25*92 = 108 -> (32, 108) must be blue;
+	// chord midpoint (32, 92) is off the curve and must remain black.
+	if p := pxAt(32, 108); p[2] < 240 || p[0] > 15 || p[1] > 15 {
+		t.Fatalf("QuadBezier apex (32,108) = %v, want blue", p)
+	}
+	if p := pxAt(32, 92); p[2] > 10 {
+		t.Fatalf("QuadBezier chord midpoint (32,92) = %v, want black", p)
+	}
+
+	// Polyline: horizontal leg (84, 92), corner join (96, 92), diagonal leg midpoint (104, 102).
+	for _, pt := range [][2]int{{84, 92}, {96, 92}, {104, 102}} {
+		if p := pxAt(pt[0], pt[1]); p[1] < 240 || p[2] < 240 || p[0] > 15 {
+			t.Fatalf("Polyline pixel (%d,%d) = %v, want cyan", pt[0], pt[1], p)
+		}
+	}
+}
+
+func TestCanvasKindBezierInsideTransformedLayer(t *testing.T) {
+	sr := software.NewRenderer(64, 64, 1)
+	defer sr.Destroy()
+
+	v := newHeadlessView(sr, 64, 64, 1, func(c *Ctx) {
+		Box(c).Size(Px(64), Px(64)).Bg(RGBA(0, 0, 0, 1)).Draw(func(cv *Canvas, _ geom.RectF) {
+			cv.PushTranslate(10, 10)
+			cv.PushLayer(0.5, BlendNormal)
+			cv.Capsule([2]float32{4, 4}, [2]float32{36, 36}, 6, RGBA(1, 1, 1, 1))
+			cv.PopLayer()
+			cv.PopTransform()
+		})
+	}, RootOpts{DisableTasks: true})
+	defer v.Detach()
+
+	if _, err := v.stepFrame(16*time.Millisecond, 16*time.Millisecond); err != nil {
+		t.Fatalf("stepFrame: %v", err)
+	}
+	var pix []byte
+	_, _, rgba := gpu.ReadbackPixels(sr, 64, 64, &pix)
+	// Translated midpoint: (10+20, 10+20) = (30, 30) at 50% opacity white (~128).
+	off := (30*64 + 30) * 4
+	if rgba[off] < 100 || rgba[off] > 160 {
+		t.Fatalf("transformed layered Capsule pixel (30,30) = %v, want ~50%% white", rgba[off:off+4])
+	}
+}

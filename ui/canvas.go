@@ -190,6 +190,27 @@ func mapRectBetweenXFs(enc *rt.Encoder, srcXF, dstXF uint16, r geom.RectF) (geom
 	return geom.RectF{X: float64(minX), Y: float64(minY), W: float64(maxX - minX), H: float64(maxY - minY)}, true
 }
 
+func quadBezierAxisBounds(p0, p1, p2 float32) (lo, hi float32) {
+	lo, hi = min(p0, p2), max(p0, p2)
+	denom := p0 - 2*p1 + p2
+	if denom > 1e-6 || denom < -1e-6 {
+		if t := (p0 - p1) / denom; t > 0 && t < 1 {
+			u := 1 - t
+			v := u*u*p0 + 2*u*t*p1 + t*t*p2
+			lo = min(lo, v)
+			hi = max(hi, v)
+		}
+	}
+	return lo, hi
+}
+
+func quadBezierLocalBounds(p0, p1, p2 [2]float32, halfW float32) [4]float32 {
+	minX, maxX := quadBezierAxisBounds(p0[0], p1[0], p2[0])
+	minY, maxY := quadBezierAxisBounds(p0[1], p1[1], p2[1])
+	pad := max(halfW, 0) + 1.5
+	return [4]float32{minX - pad, minY - pad, maxX + pad, maxY + pad}
+}
+
 func itemLocalBoundsForLayer(it *scene.Item) geom.RectF {
 	if it == nil {
 		return geom.RectF{}
@@ -199,6 +220,15 @@ func itemLocalBoundsForLayer(it *scene.Item) geom.RectF {
 		// KindGlyphRun packs [ax, ay, float32(glyphStart), float32(chunkLen)] in Geom
 		// rather than a width/height rect; text bounds are recorded via recordLayerExtra.
 		return geom.RectF{}
+	}
+	if kind == scene.KindBezier {
+		b := quadBezierLocalBounds(
+			[2]float32{it.Geom[0], it.Geom[1]},
+			[2]float32{it.Geom[2], it.Geom[3]},
+			[2]float32{it.Param[0], it.Param[1]},
+			it.Param[2],
+		)
+		return geom.RectF{X: float64(b[0]), Y: float64(b[1]), W: float64(b[2] - b[0]), H: float64(b[3] - b[1])}
 	}
 	r := geom.RectF{X: float64(it.Geom[0]), Y: float64(it.Geom[1]), W: float64(it.Geom[2]), H: float64(it.Geom[3])}
 	if kind == scene.KindShadow {
@@ -375,6 +405,26 @@ func (c *Canvas) Shadow(r geom.RectF, radii [4]float32, sh Shadow) {
 		[4]float32{sx, sy, float32(r.W), float32(r.H)}, col, [4]float32{sh.Blur, sh.Spread, extra0, 0}, extra0,
 		[4]float32{sx - pad, sy - pad, sx + float32(r.W) + pad, sy + float32(r.H) + pad}, scene.BucketUnified)
 }
+func (c *Canvas) emitQuadBezierPremul(p0, p1, p2 [2]float32, width float32, premul [4]float32) {
+	halfW := width * 0.5
+	bounds := quadBezierLocalBounds(p0, p1, p2, halfW)
+	c.enc.EmitItem(
+		scene.KindBezier,
+		0,
+		0,
+		scene.PackXFFlags(c.enc.CurrentTransform(), 0),
+		[4]float32{p0[0], p0[1], p1[0], p1[1]},
+		premul,
+		[4]float32{p2[0], p2[1], halfW, 0},
+		0,
+		bounds,
+		scene.BucketUnified,
+	)
+}
+
+// Line draws a line segment from p0 to p1 with stroke width in DIPs.
+// Axis-aligned segments emit a crisp rectangle; diagonal segments emit an
+// analytic round-capped KindBezier item without pushing a transform.
 func (c *Canvas) Line(p0, p1 [2]float32, width float32, col Color) {
 	if c == nil || c.enc == nil || width <= 0 || c.curOp <= 0 {
 		return
@@ -395,14 +445,58 @@ func (c *Canvas) Line(p0, p1 [2]float32, width float32, col Color) {
 		c.enc.FillRect(geom.RectF{X: float64(p0[0]) - halfW, Y: y0, W: float64(width), H: y1 - y0}, [4]float32{}, p, 0, scene.KindRect, scene.BucketUnified)
 		return
 	}
-	dist := float32(math.Hypot(float64(dx), float64(dy)))
-	if dist <= 1e-5 {
+	mid := [2]float32{(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5}
+	c.emitQuadBezierPremul(p0, mid, p1, width, p)
+}
+
+// Capsule draws an analytic round-capped line segment from p0 to p1 with stroke
+// width in DIPs (cap radius width/2) using a single KindBezier GPU primitive and
+// zero transform pushes. When p0 == p1, Capsule renders a filled circle of diameter width.
+func (c *Canvas) Capsule(p0, p1 [2]float32, width float32, col Color) {
+	if c == nil || c.enc == nil || width <= 0 || c.curOp <= 0 {
 		return
 	}
-	ux, uy := dx/dist, dy/dist
-	c.PushTransform(scene.Transform2D{ux, uy, -uy, ux, p0[0], p0[1]})
-	c.enc.FillRect(geom.RectF{Y: -halfW, W: float64(dist), H: float64(width)}, [4]float32{}, p, 0, scene.KindRect, scene.BucketUnified)
-	c.PopTransform()
+	p := c.premulColor(col)
+	if p[3] <= 0 {
+		return
+	}
+	mid := [2]float32{(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5}
+	c.emitQuadBezierPremul(p0, mid, p1, width, p)
+}
+
+// QuadBezier draws an analytic round-capped quadratic Bezier stroke from p0 to p2
+// with control point p1 and stroke width in DIPs (cap radius width/2).
+func (c *Canvas) QuadBezier(p0, p1, p2 [2]float32, width float32, col Color) {
+	if c == nil || c.enc == nil || width <= 0 || c.curOp <= 0 {
+		return
+	}
+	p := c.premulColor(col)
+	if p[3] <= 0 {
+		return
+	}
+	c.emitQuadBezierPremul(p0, p1, p2, width, p)
+}
+
+// Polyline strokes a connected sequence of line segments using analytic round-capped
+// KindBezier capsules (one GPU item per non-degenerate segment, zero transform pushes).
+// For translucent polylines without alpha overlap at joints, wrap in PushLayer/PopLayer
+// or use StrokePath.
+func (c *Canvas) Polyline(pts [][2]float32, width float32, col Color) {
+	if c == nil || c.enc == nil || width <= 0 || c.curOp <= 0 || len(pts) < 2 {
+		return
+	}
+	p := c.premulColor(col)
+	if p[3] <= 0 {
+		return
+	}
+	for i := 0; i < len(pts)-1; i++ {
+		p0, p1 := pts[i], pts[i+1]
+		if p0 == p1 {
+			continue
+		}
+		mid := [2]float32{(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5}
+		c.emitQuadBezierPremul(p0, mid, p1, width, p)
+	}
 }
 func (c *Canvas) FillPath(p svg.Path, rule svg.FillRule, col Color) {
 	if c != nil && c.curOp > 0 {
