@@ -592,6 +592,9 @@ func registerAppDelegate() {
 			theBackend.Quit()
 		}),
 		method("applicationWillTerminate:", func(self id, _ objc.SEL, n id) {
+			if pointerMonitorStop != nil {
+				pointerMonitorStop()
+			}
 			theBackend.h.Terminating()
 		}),
 		method("applicationDockMenu:", func(self id, _ objc.SEL, app id) id {

@@ -38,13 +38,9 @@ import (
 // The monitors exist while a window has a region: a global monitor of
 // moves wakes the app at every move of the mouse over other apps.
 
+const inputRegionPointerMask = nsEventMaskMouseMoved | nsEventMaskLeftMouseUp | nsEventMaskRightMouseUp | nsEventMaskOtherMouseUp
+
 var (
-	// regionGlobal and regionLocal are the monitors of the pointer's
-	// moves and releases while windows have input regions, or 0;
-	// regionMovedGlobal and regionMovedLocal their handlers, made once.
-	regionGlobal, regionLocal           id
-	regionMovedGlobal, regionMovedLocal objc.Block
-	regionBlocksMade                    bool
 	// inputRegionMoved is (*window).followPointer and inputRegionClosed
 	// (*window).closeInputRegion once the app set an input region, for
 	// what every app has, the window's delegate, cleanup and
@@ -143,39 +139,17 @@ func (w *window) followPointer() {
 	}
 }
 
-// watchInputRegions has the monitors watch the pointer while a window has
-// an input region, and removes them once none has.
+// watchInputRegions has the shared pointer monitor watch the pointer while a
+// window has an input region, and removes it once none has.
 func (b *Backend) watchInputRegions() {
-	regions := false
+	var wantMask uint64
 	for _, w := range b.byNSWindow {
 		if w.inputRegion != nil && !w.closed {
-			regions = true
+			wantMask = inputRegionPointerMask
 			break
 		}
 	}
-	if regions == (regionGlobal != 0) {
-		return
-	}
-	if !regions {
-		send(class("NSEvent"), "removeMonitor:", uintptr(regionGlobal))
-		send(class("NSEvent"), "removeMonitor:", uintptr(regionLocal))
-		release(regionGlobal)
-		release(regionLocal)
-		regionGlobal, regionLocal = 0, 0
-		return
-	}
-	if !regionBlocksMade {
-		regionBlocksMade = true
-		regionMovedGlobal = newBlock(func(_ objc.Block, ev id) { b.pointerMoved() })
-		regionMovedLocal = newBlock(func(_ objc.Block, ev id) id {
-			b.pointerMoved()
-			return ev
-		})
-	}
-	// Moves, and left, right and other mouse up.
-	const mask = 1<<5 | 1<<2 | 1<<4 | 1<<26
-	regionGlobal = retain(send(class("NSEvent"), "addGlobalMonitorForEventsMatchingMask:handler:", mask, uintptr(regionMovedGlobal)))
-	regionLocal = retain(send(class("NSEvent"), "addLocalMonitorForEventsMatchingMask:handler:", mask, uintptr(regionMovedLocal)))
+	thePointerMonitor.sync(wantMask, b.pointerMoved)
 }
 
 // pointerMoved has each window with an input region follow the pointer.
