@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"slices"
 
+	"ekesti.dev/etch/gfx/gpu"
 	"ekesti.dev/etch/internal/os/content"
 	"ekesti.dev/etch/internal/os/driver"
 )
@@ -605,6 +606,20 @@ func (w *Window) SetAutoHideMenuBar(v bool) {
 // NativeHandle returns the native window handle: NSWindow* on macOS,
 // the Wayland wl_surface* / surface ID on Linux, and HWND on Windows.
 func (w *Window) NativeHandle() uintptr { return get(w, driver.Window.Handle) }
+
+// FrameStats returns a read-only snapshot of the most recently rendered
+// frame's GPU telemetry for the window's Content, or the zero value if the
+// window has no Content, has not rendered yet, or has been destroyed.
+// Safe to call from any goroutine with zero allocations.
+func (w *Window) FrameStats() gpu.FrameStats {
+	if w == nil || w.destroyed.Load() {
+		return gpu.FrameStats{}
+	}
+	if c := w.conn.Load(); c != nil && c.FrameStats != nil {
+		return c.FrameStats()
+	}
+	return gpu.FrameStats{}
+}
 
 // Capture returns a PNG screenshot of the window's rendered UI content.
 func (w *Window) Capture() ([]byte, error) {

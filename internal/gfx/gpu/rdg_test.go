@@ -1,12 +1,19 @@
 package gpu
 
 import (
+	"context"
+	"log/slog"
 	"math"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"ekesti.dev/etch/gfx/geom"
+	"ekesti.dev/etch/internal/capwarn"
 	"ekesti.dev/etch/internal/gfx/scene"
+	"ekesti.dev/etch/internal/logging"
 )
 
 func typeHasPointers(t reflect.Type) bool {
@@ -981,5 +988,131 @@ func TestRDGTBDRDisablesMemlessForCustomAndMaskPropagation(t *testing.T) {
 	})
 	if allocs != 0 {
 		t.Fatalf("warm TBDR custom RDGCompiler.Compile allocated %.1f times/run (want 0)", allocs)
+	}
+}
+
+type rdgLogCapture struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (h *rdgLogCapture) Enabled(context.Context, slog.Level) bool { return true }
+func (h *rdgLogCapture) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	h.records = append(h.records, r.Clone())
+	h.mu.Unlock()
+	return nil
+}
+func (h *rdgLogCapture) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *rdgLogCapture) WithGroup(string) slog.Handler      { return h }
+
+func (h *rdgLogCapture) warnCount(substr string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for _, r := range h.records {
+		if r.Level == slog.LevelWarn && strings.Contains(r.Message, substr) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestRDGCacheLayerMaxTextureSizeAndWarning(t *testing.T) {
+	capH := &rdgLogCapture{}
+	logging.SetLogger(slog.New(capH))
+	ResetCacheLayerWarnLimiter()
+	t.Cleanup(func() {
+		logging.SetLogger(nil)
+		ResetCacheLayerWarnLimiter()
+	})
+
+	mkScene := func(w, h float64) *scene.GPUScene {
+		return &scene.GPUScene{
+			Scale: 1, LayoutWidth: float32(w), LayoutHeight: float32(h),
+			Spans: []scene.SpanDesc{{FirstItem: 0, ItemCount: 1}},
+			LayerOps: []scene.LayerOp{
+				{Kind: scene.LayerOpPush, SpanIdx: 0, Opacity: 1, CacheKey: 77, CacheGen: 1, Bounds: geom.RectF{W: w, H: h}},
+				{Kind: scene.LayerOpPop, SpanIdx: 1},
+			},
+		}
+	}
+
+	var c RDGCompiler
+	var plan RDGPlan
+
+	// 1. Caps.MaxTextureSize == 0 falls back to DefaultMaxCacheLayerSize (4096).
+	if got := CacheLayerMaxDim(Caps{}); got != DefaultMaxCacheLayerSize {
+		t.Fatalf("CacheLayerMaxDim(0) = %d, want %d", got, DefaultMaxCacheLayerSize)
+	}
+	c.Compile(mkScene(4096, 128), Caps{}, scene.CullCPU, geom.RectF{W: 4096, H: 128}, &plan)
+	if len(plan.Targets) != 1 || plan.Targets[0].CacheKey != 77 || plan.CacheLayerRejects != 0 {
+		t.Fatalf("4096px cache layer with MaxTextureSize=0 should succeed: targets=%+v rejects=%d", plan.Targets, plan.CacheLayerRejects)
+	}
+
+	// 2. Caps.MaxTextureSize = 8192 permits 6000px cached layers (previously rejected by hardcoded 4096).
+	caps8k := Caps{Backend: BackendMetal, MaxTextureSize: 8192}
+	c.Compile(mkScene(6000, 128), caps8k, scene.CullCPU, geom.RectF{W: 6000, H: 128}, &plan)
+	if len(plan.Targets) != 1 || plan.Targets[0].CacheKey != 77 || plan.Targets[0].Width != 6000 || plan.CacheLayerRejects != 0 {
+		t.Fatalf("6000px cache layer with MaxTextureSize=8192 should succeed: targets=%+v rejects=%d", plan.Targets, plan.CacheLayerRejects)
+	}
+
+	// 3. Exceeding Caps.MaxTextureSize drops CacheKey, increments CacheLayerRejects, and emits a rate-limited warning.
+	baseCap := capwarn.Count(capwarn.GPUCacheLayerSize)
+	c.Compile(mkScene(8193, 128), caps8k, scene.CullCPU, geom.RectF{W: 8193, H: 128}, &plan)
+	if len(plan.Targets) != 1 || plan.Targets[0].CacheKey != 0 || plan.CacheLayerRejects != 1 {
+		t.Fatalf("8193px cache layer with MaxTextureSize=8192 must reject: targets=%+v rejects=%d", plan.Targets, plan.CacheLayerRejects)
+	}
+	if got := capH.warnCount("CacheLayer exceeds MaxTextureSize"); got != 1 {
+		t.Fatalf("expected 1 CacheLayer warning, got %d", got)
+	}
+	if got := capwarn.Count(capwarn.GPUCacheLayerSize) - baseCap; got != 1 {
+		t.Fatalf("capwarn GPUCacheLayerSize delta = %d, want 1", got)
+	}
+
+	// 4. Subsequent rejects within DefaultWarnInterval still count rejects without spamming logs.
+	for range 4 {
+		c.Compile(mkScene(8193, 128), caps8k, scene.CullCPU, geom.RectF{W: 8193, H: 128}, &plan)
+		if plan.CacheLayerRejects != 1 {
+			t.Fatalf("expected CacheLayerRejects=1 on repeated oversize compile, got %d", plan.CacheLayerRejects)
+		}
+	}
+	if got := capH.warnCount("CacheLayer exceeds MaxTextureSize"); got != 1 {
+		t.Fatalf("expected rate-limited warning count=1, got %d", got)
+	}
+	if got := capwarn.Count(capwarn.GPUCacheLayerSize) - baseCap; got != 5 {
+		t.Fatalf("capwarn GPUCacheLayerSize cumulative delta = %d, want 5", got)
+	}
+}
+
+func TestWarnLimiterAndBoundTextureWarning(t *testing.T) {
+	var lim WarnLimiter
+	emit, sup := lim.Allow(time.Hour)
+	if !emit || sup != 0 {
+		t.Fatalf("first Allow = (%v, %d), want (true, 0)", emit, sup)
+	}
+	for range 3 {
+		emit, sup = lim.Allow(time.Hour)
+		if emit || sup != 0 {
+			t.Fatalf("suppressed Allow = (%v, %d), want (false, 0)", emit, sup)
+		}
+	}
+	// With interval=0, next Allow emits and reports the 3 suppressed hits.
+	emit, sup = lim.Allow(0)
+	if !emit || sup != 3 {
+		t.Fatalf("post-window Allow = (%v, %d), want (true, 3)", emit, sup)
+	}
+
+	capH := &rdgLogCapture{}
+	logger := slog.New(capH)
+	lim.Reset()
+	baseTex := capwarn.Count(capwarn.GPUTextures)
+	WarnBoundTexturesDropped(logger, &lim, 5, 48)
+	WarnBoundTexturesDropped(logger, &lim, 2, 48)
+	if got := capH.warnCount("bound texture limit"); got != 1 {
+		t.Fatalf("WarnBoundTexturesDropped emitted %d warnings, want 1 (rate-limited)", got)
+	}
+	if got := capwarn.Count(capwarn.GPUTextures) - baseTex; got != 7 {
+		t.Fatalf("capwarn GPUTextures delta = %d, want 7", got)
 	}
 }

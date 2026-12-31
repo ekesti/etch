@@ -158,6 +158,7 @@ type Renderer struct {
 	lastGPUDurationUS                                                              float64
 	lastMatRegID                                                                   uint64
 	lastMatEvictEpoch                                                              uint64
+	boundTexWarn                                                                   gpu.WarnLimiter
 	residency                                                                      atomic.Int32
 }
 

@@ -141,11 +141,36 @@ type Surface struct {
 	lastBufferAge, bufferAgeHits                                         uint32
 	FramesRendered, IdleSkips, DeviceLostCount                           uint64
 	LastStats                                                            gpu.FrameStats
+	lastStatsMu                                                          sync.RWMutex
+	lastStatsSnap                                                        gpu.FrameStats
 	dev                                                                  *surfaceDevState
 	anchorIdx                                                            map[uint64]int
 	dropTargetByNode                                                     map[uint64]DropTargetDesc
 	dropTargetHitsBuf                                                    []hit.Region
 	pendingStep                                                          pendingFrameStep
+}
+
+// RecordFrameStats stores the latest frame's GPU telemetry for read-only snapshots.
+func (s *Surface) RecordFrameStats(stats gpu.FrameStats) {
+	if s == nil {
+		return
+	}
+	s.LastStats = stats
+	s.lastStatsMu.Lock()
+	s.lastStatsSnap = stats
+	s.lastStatsMu.Unlock()
+}
+
+// FrameStats returns a read-only snapshot of the most recently rendered frame's
+// GPU telemetry. Safe to call from any goroutine with zero allocations.
+func (s *Surface) FrameStats() gpu.FrameStats {
+	if s == nil {
+		return gpu.FrameStats{}
+	}
+	s.lastStatsMu.RLock()
+	st := s.lastStatsSnap
+	s.lastStatsMu.RUnlock()
+	return st
 }
 
 func physPixels(v, scale float32) int {
@@ -1840,7 +1865,7 @@ func (s *Surface) renderCurrentTimed(measure bool) (compileDur, renderDur, prese
 			s.dev.xray.MaybeCapture(s.FramesRendered+1, s.lastStepNow.Nanoseconds(), s.plan.CullMode, &s.workScene, s.workSceneDevNodes(), &s.plan, time.Now().UnixNano())
 		}
 	}
-	s.LastStats = stats
+	s.RecordFrameStats(stats)
 	if !s.firstPresented {
 		s.firstPresented = true
 		if c := s.connPtr.Load(); c != nil && c.Ready != nil {

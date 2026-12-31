@@ -203,12 +203,22 @@ type RDGPlan struct {
 	Targets                []RDGTargetDesc
 	Passes                 []RDGPass
 	ScratchBytesUsed       uint32
+	CacheLayerRejects      uint32
 }
 
 // Reset clears the plan while retaining slice capacities for 0-alloc reuse.
 func (p *RDGPlan) Reset() {
-	p.Mode, p.CullMode, p.MainNeedsDepthPreserve, p.ScratchBytesUsed = 0, 0, false, 0
+	p.Mode, p.CullMode, p.MainNeedsDepthPreserve, p.ScratchBytesUsed, p.CacheLayerRejects = 0, 0, false, 0, 0
 	p.Targets, p.Passes = p.Targets[:0], p.Passes[:0]
+}
+
+// CacheLayerMaxDim returns the maximum pixel dimension permitted for CacheLayer
+// targets under caps, falling back to DefaultMaxCacheLayerSize when Caps.MaxTextureSize == 0.
+func CacheLayerMaxDim(caps Caps) uint32 {
+	if caps.MaxTextureSize <= 0 {
+		return DefaultMaxCacheLayerSize
+	}
+	return uint32(caps.MaxTextureSize)
 }
 
 type rdgLayerFrame struct {
@@ -262,6 +272,7 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 	}
 	allowLocalRead := dst.Mode == RDGLowerTBDRMemoryless && caps.Backend == BackendVulkan && caps.HasLazilyAllocated
 	scratchBudget := max(caps.IMRScratchBudgetBytes, DefaultIMRScratchBudgetBytes)
+	maxCacheDim := CacheLayerMaxDim(caps)
 	vp, scale := viewport, sc.Scale
 	if vp.W <= 0 || vp.H <= 0 {
 		vp = geom.RectF{W: float64(sc.LayoutWidth), H: float64(sc.LayoutHeight)}
@@ -441,8 +452,10 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 					s := float64(scale)
 					cw := max(uint32(math.Ceil(padded.W*s-1e-5)), 1)
 					ch := max(uint32(math.Ceil(padded.H*s-1e-5)), 1)
-					if cw > 4096 || ch > 4096 {
+					if cw > maxCacheDim || ch > maxCacheDim {
 						cacheKey = 0
+						dst.CacheLayerRejects++
+						WarnCacheLayerOversize(cw, ch, maxCacheDim)
 					} else {
 						w, h = cw, ch
 						roi = geom.RectF{X: padded.X, Y: padded.Y, W: float64(w) / s, H: float64(h) / s}
@@ -560,7 +573,7 @@ func (c *RDGCompiler) Compile(sc *scene.GPUScene, caps Caps, cullMode scene.Cull
 				dst.Targets = append(dst.Targets, RDGTargetDesc{
 					ID: uint16(blurTgtIdx + 1), Width: srcDesc.Width, Height: srcDesc.Height,
 					Storage: RDGStorageBlurOutput, Format: RDGFormatRGBA8Unorm,
-					HasDraws: srcDesc.HasDraws || srcDesc.Storage == RDGStorageCache,
+					HasDraws:        srcDesc.HasDraws || srcDesc.Storage == RDGStorageCache,
 					ParentTargetIdx: parentTgt, TempSlotRect: f.roi, ROI: f.roi, ParentROI: parentROI,
 				})
 				dst.Passes = append(dst.Passes, RDGPass{

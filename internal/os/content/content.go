@@ -3,10 +3,12 @@
 package content
 
 import (
+	"sync/atomic"
+
+	"ekesti.dev/etch/gfx/gpu"
 	"ekesti.dev/etch/internal/os/driver"
 	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/sys/transfer"
-	"sync/atomic"
 )
 
 type (
@@ -148,6 +150,9 @@ type Conn struct {
 	EnvChanged func(Env, EnvMask)
 	// Capture renders the content as it is now into premultiplied RGBA.
 	Capture func() (width, height int, rgba []byte)
+	// FrameStats returns a read-only snapshot of the most recently rendered frame's GPU telemetry.
+	// Safe to call from any goroutine.
+	FrameStats func() gpu.FrameStats
 	// Detach is called once the window is closed.
 	Detach func()
 }

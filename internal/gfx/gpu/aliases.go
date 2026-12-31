@@ -8,6 +8,7 @@ const MaxCustomTextures = pubgpu.MaxCustomTextures
 // Zero-cost aliases to public gfx/gpu handle and descriptor types.
 type (
 	BackendKind         = pubgpu.BackendKind
+	FrameStats          = pubgpu.FrameStats
 	ImageHandle         = pubgpu.ImageHandle
 	TextureHandle       = pubgpu.TextureHandle
 	MaterialHandle      = pubgpu.MaterialHandle

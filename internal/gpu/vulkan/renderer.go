@@ -128,6 +128,7 @@ type (
 		exportRTs                                                                                                          map[uint16]*exportRT
 		cacheRTs                                                                                                           map[uint64]*cachedVkRT
 		cacheTargetHit                                                                                                     []bool
+		boundTexWarn                                                                                                       gpu.WarnLimiter
 		residency                                                                                                          atomic.Int32
 		slots                                                                                                              [maxInFlight]frameSlot
 		dsSlots                                                                                                            [maxInFlight]dsPoolSlot

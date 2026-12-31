@@ -106,6 +106,7 @@ type Renderer struct {
 	slots                                                                                                                                                          [maxInFlight]frameSlot
 	fetcher                                                                                                                                                        drawableFetcher
 	lastPresentNS                                                                                                                                                  int64
+	boundTexWarn                                                                                                                                                   gpu.WarnLimiter
 	residency                                                                                                                                                      atomic.Int32
 }
 

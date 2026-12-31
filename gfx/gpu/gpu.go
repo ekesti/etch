@@ -40,6 +40,29 @@ func init() {
 // MaxCustomTextures is the maximum number of external textures bound to a single custom shader draw.
 const MaxCustomTextures = 4
 
+// FrameStats records compact, read-only per-frame GPU rendering telemetry.
+type FrameStats struct {
+	Draws             uint32
+	Instances         uint32
+	UploadedBytes     uint64
+	DamageRects       uint32
+	BlurPasses        uint32
+	CustomDraws       uint32
+	StagedCopies      uint32
+	CachedLayerHits   uint32
+	CachedLayerMisses uint32
+	CacheLayerRejects uint32
+	DroppedTextures   uint32
+	PurgeableBytes    uint64
+	CompileNS         int64
+	EncodeNS          int64
+	PresentNS         int64
+	HostWaitNS        int64   // out-of-process display host IPC/ACK wait excluded from app frame budget
+	CPUEncodeUS       float64 // CPU command encoding duration in microseconds
+	GPUDurationUS     float64 // GPU execution duration in microseconds (0 when unavailable)
+	FullDamage        bool
+}
+
 // BackendKind identifies a rendering backend implementation.
 type BackendKind uint8
 

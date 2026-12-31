@@ -465,12 +465,14 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 		r.advanceResources(res)
 		stats.FullDamage, stats.DamageRects = true, 1
 		stats.EncodeNS = time.Since(t0).Nanoseconds()
+		stats.CPUEncodeUS = float64(stats.EncodeNS) / 1000.0
 		return stats, nil
 	}
 	if plan == nil {
 		r.compiler.Compile(sc, r.Caps(), scene.CullCPU, r.mainTarget.roi, &r.fallbackPlan)
 		plan = &r.fallbackPlan
 	}
+	stats.CacheLayerRejects = plan.CacheLayerRejects
 	r.executePlan(sc, plan, res, scale, &stats)
 	r.trimIdleScratch()
 	r.advanceResources(res)
@@ -485,6 +487,7 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	}
 	r.partialDirty, r.dirtyEmpty = false, false
 	stats.EncodeNS = time.Since(t0).Nanoseconds()
+	stats.CPUEncodeUS = float64(stats.EncodeNS) / 1000.0
 	return stats, nil
 }
 

@@ -225,7 +225,8 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	clear(r.boundTexs[:])
 	clear(r.texMetasHost[:])
 	clear(r.backdropTexs[:])
-	r.resolveSceneTextures(sc, res, seq, slot)
+	stats.CacheLayerRejects = plan.CacheLayerRejects
+	r.resolveSceneTextures(sc, res, seq, slot, &stats)
 	psos, err := r.dev.ensurePSOSet(r.colorFmt)
 	if err != nil {
 		return stats, err
@@ -468,7 +469,7 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 						}
 						continue
 					}
-					r.encodeROIBlur(mainTex, sc, plan, i, slot, plan.Targets[bp.TargetIdx], bp, scale, seq)
+					r.encodeROIBlur(mainTex, sc, plan, i, slot, plan.Targets[bp.TargetIdx], bp, scale, seq, &stats)
 					stats.BlurPasses++
 				}
 			}
@@ -552,6 +553,7 @@ func (r *Renderer) Render(sc *scene.GPUScene, plan *gpu.RDGPlan, res gpu.Resourc
 	r.offscreenRendered, r.needFullFrame = r.offscreenRendered || r.isOffscreen, false
 	stats.EncodeNS = time.Since(tStart).Nanoseconds()
 	r.lastCPUEncodeUS = float64(stats.EncodeNS) / 1000.0
+	stats.CPUEncodeUS = r.lastCPUEncodeUS
 	return stats, nil
 }
 
@@ -1690,7 +1692,7 @@ func (r *Renderer) dispatchBlurPass(srcTex, dstTex *vkTex, slot *frameSlot, ox, 
 	r.transitionTex(dstTex, vkImageLayoutShaderReadOnlyOptimal, vkPipelineStage2FragmentShaderBit|vkPipelineStage2ComputeShaderBit, vkAccess2ShaderSampledReadBit)
 }
 
-func (r *Renderer) encodeROIBlur(mainTex *vkTex, sc *scene.GPUScene, plan *gpu.RDGPlan, passIdx int, slot *frameSlot, td gpu.RDGTargetDesc, p *gpu.RDGPass, scale float32, seq uint64) {
+func (r *Renderer) encodeROIBlur(mainTex *vkTex, sc *scene.GPUScene, plan *gpu.RDGPlan, passIdx int, slot *frameSlot, td gpu.RDGTargetDesc, p *gpu.RDGPass, scale float32, seq uint64, stats *gpu.FrameStats) {
 	roi := p.CopyROI
 	if roi.W <= 0 || roi.H <= 0 {
 		roi = td.TempSlotRect
@@ -1783,20 +1785,25 @@ func (r *Renderer) encodeROIBlur(mainTex *vkTex, sc *scene.GPUScene, plan *gpu.R
 		r.dispatchBlurPass(bTex, pingTex, slot, 0, 0, dstW, dstH, dstW, dstH, radPx, sigmaScaleXY, roi, layerBounds, p.ProgDir, p.ProgStartFrac)
 		r.dispatchBlurPass(pingTex, bTex, slot, 0, 0, dstW, dstH, dstW, dstH, radPx, sigmaScaleXY, roi, layerBounds, p.ProgDir, p.ProgStartFrac)
 	}
-	if !isPopBlur && r.backdropCount < 7 && r.nextTexIdx < maxBoundTextures {
-		r.backdropCount++
-		idx := r.nextTexIdx
-		r.nextTexIdx++
-		r.boundTexs[idx] = bTex.view
-		r.backdropTexs[r.backdropCount] = bTex
-		r.texMetasHost[r.backdropCount] = texMetaGPU{
-			TexIdx:   uint32(idx),
-			UVTexIdx: uint32(dstW),
-			VTexIdx:  uint32(dstH),
-			ROIRect:  [4]float32{float32(roi.X), float32(roi.Y), float32(roi.W), float32(roi.H)},
-		}
-		if slot.texMetas.ptr != nil {
-			copy(unsafe.Slice((*texMetaGPU)(slot.texMetas.ptr), 64), r.texMetasHost[:])
+	if !isPopBlur && r.backdropCount < 7 {
+		if r.nextTexIdx < maxBoundTextures {
+			r.backdropCount++
+			idx := r.nextTexIdx
+			r.nextTexIdx++
+			r.boundTexs[idx] = bTex.view
+			r.backdropTexs[r.backdropCount] = bTex
+			r.texMetasHost[r.backdropCount] = texMetaGPU{
+				TexIdx:   uint32(idx),
+				UVTexIdx: uint32(dstW),
+				VTexIdx:  uint32(dstH),
+				ROIRect:  [4]float32{float32(roi.X), float32(roi.Y), float32(roi.W), float32(roi.H)},
+			}
+			if slot.texMetas.ptr != nil {
+				copy(unsafe.Slice((*texMetaGPU)(slot.texMetas.ptr), 64), r.texMetasHost[:])
+			}
+		} else {
+			stats.DroppedTextures++
+			gpu.WarnBoundTexturesDropped(log, &r.boundTexWarn, 1, maxBoundTextures)
 		}
 	}
 }
@@ -1923,7 +1930,7 @@ func (r *Renderer) encodeExportPass(mainTex *vkTex, p *gpu.RDGPass, td gpu.RDGTa
 	r.exportDirty = true
 }
 
-func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, seq uint64, slot *frameSlot) {
+func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, seq uint64, slot *frameSlot, stats *gpu.FrameStats) {
 	if sc.SnapGen != 0 && sc.SceneFlags&(scene.SceneFlagHasImages|scene.SceneFlagHasCustom) == 0 && len(sc.CustomBindings) == 0 {
 		return
 	}
@@ -1941,6 +1948,7 @@ func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, s
 		r.boundTexs[idx], r.nextTexIdx = v, r.nextTexIdx+1
 		return idx
 	}
+	var dropped uint32
 	for i := range sc.Items {
 		kind, pidRaw, _ := scene.UnpackItemKind(sc.Items[i].Kind)
 		if kind == scene.KindCustom {
@@ -1963,7 +1971,11 @@ func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, s
 		}
 		_, flags := scene.UnpackXFFlags(sc.Items[i].XFFlags)
 		pid, isExt := uint16(pidRaw), flags&scene.FlagExternalTex != 0
-		if kind != scene.KindImage || pid == 0 || r.nextMetaIdx >= 64 || r.nextTexIdx >= maxBoundTextures || (!isExt && slotMap[pid]&0xFF != 0) || (isExt && slotMap[pid]>>8 != 0) {
+		if kind != scene.KindImage || pid == 0 || (!isExt && slotMap[pid]&0xFF != 0) || (isExt && slotMap[pid]>>8 != 0) {
+			continue
+		}
+		if r.nextMetaIdx >= 64 || r.nextTexIdx >= maxBoundTextures {
+			dropped++
 			continue
 		}
 		var tex, texUV, texV vkTex
@@ -1982,8 +1994,12 @@ func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, s
 				tf = (1 << 2) | cs
 			}
 		}
+		if tex.view == 0 {
+			continue
+		}
 		needSlots := 1 + bool2Int(texUV.view != 0) + bool2Int(texV.view != 0)
-		if tex.view == 0 || r.nextTexIdx+needSlots > maxBoundTextures {
+		if r.nextTexIdx+needSlots > maxBoundTextures {
+			dropped++
 			continue
 		}
 		mIdx := r.nextMetaIdx
@@ -1993,6 +2009,10 @@ func (r *Renderer) resolveSceneTextures(sc *scene.GPUScene, res gpu.Resources, s
 			slot.texSlotClear = append(slot.texSlotClear, pid)
 		}
 		slotMap[pid] = [2]uint16{(slotMap[pid] & 0xFF00) | uint16(mIdx), (slotMap[pid] & 0x00FF) | (uint16(mIdx) << 8)}[bool2Int(isExt)]
+	}
+	if dropped > 0 {
+		stats.DroppedTextures += dropped
+		gpu.WarnBoundTexturesDropped(log, &r.boundTexWarn, dropped, maxBoundTextures)
 	}
 	if slot.texMetas.ptr != nil {
 		copy(unsafe.Slice((*texMetaGPU)(slot.texMetas.ptr), 64), r.texMetasHost[:])

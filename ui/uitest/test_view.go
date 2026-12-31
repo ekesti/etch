@@ -305,7 +305,7 @@ func (h *Harness) renderScene() {
 	if err != nil {
 		return
 	}
-	h.surface.LastStats = stats
+	h.surface.RecordFrameStats(stats)
 	_ = h.renderer.Present()
 	h.renderedAny = true
 }
@@ -523,12 +523,12 @@ func (tv *TestRoot) StepFrame(dt time.Duration) bool { return tv.harness.StepFra
 
 // IdleStatus summarizes active work preventing a view from settling idle.
 type IdleStatus struct {
-	Idle              bool
-	ActiveChannels    int
+	Idle                    bool
+	ActiveChannels          int
 	ActiveInteractiveLeases int
-	PendingScopes     int
-	ActiveTasks       int
-	ActiveTimers      int
+	PendingScopes           int
+	ActiveTasks             int
+	ActiveTimers            int
 }
 
 // IdleStatus returns the view's current idle/activity counters.
@@ -538,12 +538,12 @@ func (tv *TestRoot) IdleStatus() IdleStatus {
 	}
 	r := uibridge.AuditIdle(tv.view)
 	return IdleStatus{
-		Idle:              r.Idle,
-		ActiveChannels:    r.ActiveChannels,
+		Idle:                    r.Idle,
+		ActiveChannels:          r.ActiveChannels,
 		ActiveInteractiveLeases: r.ActiveInteractiveLeases,
-		PendingScopes:     r.PendingScopes,
-		ActiveTasks:       r.ActiveTasks,
-		ActiveTimers:      r.ActiveTimers,
+		PendingScopes:           r.PendingScopes,
+		ActiveTasks:             r.ActiveTasks,
+		ActiveTimers:            r.ActiveTimers,
 	}
 }
 
