@@ -18,15 +18,15 @@ Load these two files first (~7.1k tokens total) before reading any task-specific
 | Reactive state, scopes, `ui.Task`, `ui.UseAsync`, timers, `ui.Ref` | `docs/content/guides/core/roots-scopes-and-state.md`, `docs/content/guides/core/app-and-windows.md` |
 | Flex/Grid layout, `ui.For`, `ui.ForN`, sticky | `docs/content/guides/core/layout.md`, `docs/content/guides/motion/scroll-and-pan.md` |
 | Light/Dark theme switching, tokens, glass, chrome | `docs/content/guides/core/styling-and-chrome.md` |
-| Forms, buttons, sliders, text/number inputs | `docs/content/guides/kit/control.md`, `docs/content/guides/kit/edit.md`, `docs/content/reference/kit-api.md` |
-| Lists, tables, trees, tabs, multi-view routing | `docs/content/guides/kit/collection.md`, `docs/content/guides/kit/nav.md`, `docs/content/reference/kit-api.md` |
+| Forms, buttons, sliders, text/number inputs | `docs/content/guides/kit/control.md`, `docs/content/guides/kit/edit.md`, `docs/content/reference/kit/control.md`, `docs/content/reference/kit/edit.md` |
+| Lists, tables, trees, tabs, multi-view routing | `docs/content/guides/kit/collection.md`, `docs/content/guides/kit/nav.md`, `docs/content/reference/kit/collection.md`, `docs/content/reference/kit/nav.md` |
 | Dialogs, popovers, tooltips, menus, flyouts, toasts | `docs/content/guides/kit/overlays-and-focus.md`, `docs/content/guides/core/flyouts-and-portals.md` |
 | Scroll areas and split panes | `docs/content/guides/kit/pane.md`, `docs/content/guides/motion/scroll-and-pan.md` |
 | Springs, tweens, hover leases, enter/exit, FLIP | `docs/content/guides/motion/motion.md`, `docs/content/guides/motion/presence-and-flip.md` |
 | `//go:embed` images, SVG, 2D Canvas, or custom WGSL shader | `docs/content/guides/graphics-and-shaders/canvas-images-and-svg.md`, `docs/content/guides/graphics-and-shaders/shaders-wgsl-aot.md` |
 | Native menus, file dialogs, clipboard, tray, i18n, OS escape hatches | `docs/content/guides/platform-and-system/index.md` + specific `docs/content/guides/platform-and-system/*.md` |
-| Headless `ui/uitest`, live `go tool etch ctl` probing, or CI/CD packaging | `docs/content/guides/tooling-and-testing/testing-with-uitest.md`, `docs/content/guides/tooling-and-testing/ctl-automation-and-probing.md`, `docs/content/reference/cli.md` |
-| Exact exported Go signatures | `docs/content/reference/etch-and-ui-api.md`, `docs/content/reference/motion-and-testing-api.md`, `docs/content/reference/kit-api.md`, `docs/content/reference/gfx-api.md`, `docs/content/reference/sys-api.md`, `docs/content/reference/native-api.md` |
+| Headless `ui/uitest`, live `go tool etch ctl` probing, or CI/CD packaging | `docs/content/guides/tooling-and-testing/testing-with-uitest.md`, `docs/content/guides/tooling-and-testing/ctl-automation-and-probing.md`, `docs/content/reference/tooling/cli.md` |
+| Exact exported Go signatures | `docs/content/reference/core/index.md`, `docs/content/reference/motion/index.md`, `docs/content/reference/kit/index.md`, `docs/content/reference/graphics/index.md`, `docs/content/reference/platform/index.md`, `docs/content/reference/tooling/index.md` |
 
 ## Documentation Hub
 
@@ -95,10 +95,11 @@ Load these two files first (~7.1k tokens total) before reading any task-specific
 
 - [API Reference Hub and Conventions](docs/content/reference/index.md): Read when verifying ownership/lifetimes, threading contracts, panic/teardown guarantees, zero-value defaults, and 1.0 API stability.
 - [Architecture Overview](docs/content/02-architecture.md): Read when you need the L3→L2→L1→L0→OS frame pipeline, arena layout, `ChannelBank`, RDG compiler, or zero-CGO `c0` bindings.
-- [CLI Reference (`etch`)](docs/content/reference/cli.md): Read when looking up any of the `etch` commands, `etch.json`, `ETCH_*` env vars, the shipping checklist, or the CI/CD runner matrix.
-- [Core and UI API Reference (`etch`, `ui`)](docs/content/reference/etch-and-ui-api.md): Read when looking up exact Go signatures for `etch` and `ui`.
-- [Motion and UITest API Reference (`motion`, `ui/uitest`)](docs/content/reference/motion-and-testing-api.md): Read when looking up exact Go signatures for `motion` specs/steppers and `uitest` `TestRoot`/`Node`/`AccessNode`/`Event`/`Harness`.
-- [L3 Kit API Reference (`kit/*`)](docs/content/reference/kit-api.md): Read when looking up exact Go signatures across all 7 `kit/*` packages.
-- [Graphics API Reference (`gfx/*`)](docs/content/reference/gfx-api.md): Read when looking up exact Go signatures for `gfx/geom`, `gfx/gpu`, `gfx/svg`, and `gfx/text`.
-- [System Services and i18n API Reference (`sys/*`, `i18n`)](docs/content/reference/sys-api.md): Read when looking up exact Go signatures for all 11 `sys/*` packages and `i18n`.
-- [Native Platform API Reference (`native/*`)](docs/content/reference/native-api.md): Read when looking up exact Go signatures for `native/macos`, `native/windows`, and `native/linux`.
+- [CLI Reference (`etch`)](docs/content/reference/tooling/cli.md): Read when looking up any of the `etch` commands, `etch.json`, `ETCH_*` env vars, the shipping checklist, or the CI/CD runner matrix.
+- [Core and UI API Reference (`etch`, `ui`)](docs/content/reference/core/index.md): Read when looking up exact Go signatures for `etch` and `ui`.
+- [Motion API Reference (`motion`)](docs/content/reference/motion/index.md): Read when looking up exact Go signatures for `motion` specs, channels, presence/FLIP, and scroll/pan.
+- [Tooling and Testing API Reference (`ctl`, `ui/uitest`, diagnostics)](docs/content/reference/tooling/index.md): Read when looking up `etch ctl`, `uitest` `TestRoot`/`Node`/`AccessNode`/`Event`/`Harness`, or `DevWarning` diagnostics.
+- [L3 Kit API Reference (`kit/*`)](docs/content/reference/kit/index.md): Read when looking up exact Go signatures across all 7 `kit/*` packages.
+- [Graphics API Reference (`gfx/*`)](docs/content/reference/graphics/index.md): Read when looking up exact Go signatures for `gfx/geom`, `gfx/gpu`, `gfx/svg`, and `gfx/text`.
+- [Platform, System Services & i18n API Reference (`sys/*`, `i18n`)](docs/content/reference/platform/index.md): Read when looking up exact Go signatures for all 11 `sys/*` packages and `i18n`.
+- [Native Platform API Reference (`native/*`)](docs/content/reference/platform/native.md): Read when looking up exact Go signatures for `native/macos`, `native/windows`, and `native/linux`.

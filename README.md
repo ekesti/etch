@@ -4,7 +4,7 @@
 
 Native cross-platform desktop UI framework for pure Go (`CGO_ENABLED=0`) on macOS, Windows, and Linux Wayland. Etch renders directly via **Metal**, **Direct3D 12**, **Vulkan 1.3**, and a deterministic **Software** backend — with native OS windows, text shaping, 120+ Hz GPU animations, AOT WGSL shaders, and headless `go test` support. No Electron, webviews, or C compiler.
 
-[Docs](docs/content/en/index.md) · [Examples](examples/README.md) · [llms.txt](llms.txt) · [AGENTS.md](AGENTS.md) · [License](LICENSE)
+[Docs](docs/content/index.md) · [Examples](examples/README.md) · [llms.txt](llms.txt) · [AGENTS.md](AGENTS.md) · [License](LICENSE)
 
 ### Quick Start
 
@@ -16,7 +16,7 @@ go get -tool ekesti.dev/etch/cmd/etch
 go tool etch dev --live
 ```
 
-See the [Quickstart guide](docs/content/en/guides/getting-started/quickstart.md) and [examples/](examples/README.md) for runnable apps.
+See the [Quickstart guide](docs/content/guides/getting-started/quickstart.md) and [examples/](examples/README.md) for runnable apps.
 
 ### Tooling
 
