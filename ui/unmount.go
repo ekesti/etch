@@ -2,16 +2,17 @@ package ui
 
 import "ekesti.dev/etch/internal/rt"
 
-func (v *Root) clearAuxNodeState(id NodeID) {
-	delSparse(v.outsidePress, id)
-	delSparse(v.lastInteractive, id)
-	delSparse(v.onLayoutMemos, id)
-	delSparse(v.extAttaches, id)
-	delSparse(v.presenceBases, id)
-	delSparse(v.floatParents, id)
-	delSparse(v.accessEmittedGen, id)
-	v.deleteNodeOverride(id)
+func (v *Root) clearAuxNodeState(id NodeID, hasAux bool) {
+	if hasAux {
+		delSparse(v.outsidePress, id)
+		delSparse(v.onLayoutMemos, id)
+		delSparse(v.extAttaches, id)
+		delSparse(v.presenceBases, id)
+		delSparse(v.floatParents, id)
+		delSparse(v.accessEmittedGen, id)
+	}
 	if v.dev != nil {
+		v.deleteNodeOverride(id)
 		v.deleteNodeCallsite(id)
 	}
 }
@@ -81,6 +82,7 @@ func (v *Root) freeSubtreeRec(id NodeID) {
 		v.clearSparseNodeState(id, mask)
 	}
 
+	hasAux := h.Flags&nodeFlagHasAux != 0
 	gen := h.Gen + 1
 	if gen == 0 {
 		gen = 1
@@ -90,7 +92,9 @@ func (v *Root) freeSubtreeRec(id NodeID) {
 	*v.box(id) = layoutBox{}
 	*v.vis(id) = visualFacet{}
 	*v.cache(id) = measureCacheSlot{}
-	v.clearAuxNodeState(id)
+	if hasAux || v.dev != nil {
+		v.clearAuxNodeState(id, hasAux)
+	}
 	v.freeNodes = append(v.freeNodes, id)
 	v.liveNodes--
 	v.hoverChainDirty = true
@@ -117,7 +121,7 @@ func (v *Root) clearSparseBits(id NodeID, mask uint32) {
 		return
 	}
 	if mask&sparseBorder != 0 {
-		delSparse(v.borders, id)
+		v.freeNodeBorder(id)
 	}
 	if mask&sparseShadow != 0 {
 		delSparse(v.shadows, id)
@@ -209,6 +213,9 @@ func (v *Root) clearSparseBits(id NodeID, mask uint32) {
 func (v *Root) resetSparseForReuse(id NodeID, prevSparse uint32) {
 	if prevSparse == 0 {
 		return
+	}
+	if prevSparse&sparseBorder != 0 && len(v.outsetBorders) > 0 {
+		delete(v.outsetBorders, id)
 	}
 	if prevSparse&sparseTransform != 0 {
 		if tr := v.transforms[id]; tr != nil {
@@ -304,11 +311,35 @@ func (v *Root) freeScope(scID scopeID) {
 	if nextGen == 0 {
 		nextGen = 1
 	}
-	*ss = scopeSlot{gen: nextGen}
+	localCtx := clearScopeReuseSlice(ss.localCtxDelta, 16)
+	ctxReads := clearScopeReuseSlice(ss.ctxReads, 16)
+	ctxSub := clearScopeReuseSlice(ss.ctxSubtreeReads, 16)
+	unsubs := clearScopeReuseSlice(ss.unsubs, 16)
+	focusSubs := clearScopeReuseSlice(ss.focusSubs, 16)
+	uses := clearScopeReuseSlice(ss.uses, 16)
+	motions := clearScopeReuseSlice(ss.motions, 16)
+	*ss = scopeSlot{
+		gen:             nextGen,
+		localCtxDelta:   localCtx,
+		ctxReads:        ctxReads,
+		ctxSubtreeReads: ctxSub,
+		unsubs:          unsubs,
+		focusSubs:       focusSubs,
+		uses:            uses,
+		motions:         motions,
+	}
 	if scID != 1 {
 		v.freeScopes = append(v.freeScopes, scID)
 	}
 	v.liveScopes--
+}
+
+func clearScopeReuseSlice[T any](s []T, maxCap int) []T {
+	if cap(s) == 0 || cap(s) > maxCap {
+		return nil
+	}
+	clear(s)
+	return s[:0]
 }
 
 func removeScopeFromList(scopes []scopeSlot, list *[]scopeID, idxOf func(*scopeSlot) *int32, scID scopeID) {

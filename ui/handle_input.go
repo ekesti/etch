@@ -266,6 +266,7 @@ func (h Node) OnOutsidePress(fn func(*InputEvent)) Node {
 			fn = chainInputEvent(v.outsidePress[h.id], fn)
 		}
 		setSparse(&v.outsidePress, h.id, fn)
+		v.hdr(h.id).Flags |= nodeFlagHasAux
 		v.hdr(h.id).HitFlags |= hitFlagOutsidePress
 		v.markSemanticEmitDirty(h.id)
 	}

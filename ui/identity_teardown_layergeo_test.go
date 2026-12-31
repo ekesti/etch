@@ -25,7 +25,7 @@ type testRecycledIMEClient struct {
 	hasM bool
 }
 
-func (c *testRecycledIMEClient) Selection() input.TextSelection     { return c.sel }
+func (c *testRecycledIMEClient) Selection() input.TextSelection       { return c.sel }
 func (c *testRecycledIMEClient) MarkedRange() (input.TextRange, bool) { return c.mark, c.hasM }
 func (c *testRecycledIMEClient) TextForRange(r input.TextRange) (string, input.TextRange) {
 	return c.text, input.TextRange{Start: 0, End: len(c.text)}
@@ -588,9 +588,9 @@ func TestCentralizedTeardownDevScopePresenceMotionAndNodeOK(t *testing.T) {
 		v.Dev().SetDiagnostics(true)
 		v.rebuildFrame()
 
-		if len(v.outsidePress) == 0 || len(v.lastInteractive) == 0 || len(v.onLayoutMemos) == 0 {
-			t.Fatalf("expected aux maps populated before unmount: outside=%d inter=%d layout=%d",
-				len(v.outsidePress), len(v.lastInteractive), len(v.onLayoutMemos))
+		if len(v.outsidePress) == 0 || v.hdr(childNode).InteractIdx == 0 || len(v.onLayoutMemos) == 0 {
+			t.Fatalf("expected aux maps populated before unmount: outside=%d interIdx=%d layout=%d",
+				len(v.outsidePress), v.hdr(childNode).InteractIdx, len(v.onLayoutMemos))
 		}
 		if _, ok := v.dev.scopeRebuildsMap[childSc]; !ok {
 			t.Fatalf("expected childSc=%d in scopeRebuildsMap", childSc)
@@ -607,8 +607,8 @@ func TestCentralizedTeardownDevScopePresenceMotionAndNodeOK(t *testing.T) {
 		if _, ok := v.outsidePress[childNode]; ok {
 			t.Fatalf("outsidePress leaked node %d on unmount", childNode)
 		}
-		if _, ok := v.lastInteractive[childNode]; ok {
-			t.Fatalf("lastInteractive leaked node %d on unmount", childNode)
+		if v.hdr(childNode).InteractIdx != 0 {
+			t.Fatalf("interact slot leaked on node %d after unmount", childNode)
 		}
 		if _, ok := v.onLayoutMemos[childNode]; ok {
 			t.Fatalf("onLayoutMemos leaked node %d on unmount", childNode)

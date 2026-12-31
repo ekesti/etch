@@ -62,11 +62,13 @@ const (
 	nodeFlagDirtySeg
 	nodeFlagExiting
 	nodeFlagPassThroughSubtree
+	nodeFlagHasAux
 
 	// nodeFlagsPersistent lists node header flags owned by node lifetime, layout deferral,
 	// or emit scheduling rather than declarative builder calls. Every other flag resets on reuse.
 	nodeFlagsPersistent = nodeFlagAlive | nodeFlagExplicitKey | nodeFlagReusedBuild |
-		nodeFlagEmitted | nodeFlagDeferredLayout | nodeFlagSubtreeDeferred | nodeFlagDirtySeg
+		nodeFlagEmitted | nodeFlagDeferredLayout | nodeFlagSubtreeDeferred | nodeFlagDirtySeg |
+		nodeFlagHasAux
 )
 
 const (
@@ -289,20 +291,21 @@ type animNodeSpec struct {
 }
 
 type interactNodeState struct {
-	input          Input
-	hasInput       bool
-	focusNode      FocusNode
-	hasFocusNode   bool
-	tabIndex       int
-	hasTabIndex    bool
-	hasInteractive bool
-	interactive    Interactive
-	onClick        func(*InputEvent)
-	onPointerDown  func(*InputEvent)
-	onHover        func(bool)
-	onKeyDown      func(*InputEvent)
-	onFocus        func(bool)
-	onBlur         func()
+	input              Input
+	hasInput           bool
+	focusNode          FocusNode
+	hasFocusNode       bool
+	tabIndex           int
+	hasTabIndex        bool
+	hasInteractive     bool
+	interactive        Interactive
+	lastInteractiveGen uint32
+	onClick            func(*InputEvent)
+	onPointerDown      func(*InputEvent)
+	onHover            func(bool)
+	onKeyDown          func(*InputEvent)
+	onFocus            func(bool)
+	onBlur             func()
 }
 
 func (in *interactNodeState) isEmpty() bool {

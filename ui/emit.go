@@ -280,7 +280,7 @@ func (v *Root) refreshCullExemptAncestors() {
 	if len(v.cullExemptAncestors) > 0 {
 		clear(v.cullExemptAncestors)
 	}
-	if len(v.transforms) == 0 && len(v.shadows) == 0 && len(v.anims) == 0 && len(v.floatParents) == 0 && len(v.borders) == 0 {
+	if len(v.transforms) == 0 && len(v.shadows) == 0 && len(v.anims) == 0 && len(v.floatParents) == 0 && len(v.outsetBorders) == 0 {
 		return
 	}
 	for id := range v.floatParents {
@@ -309,11 +309,13 @@ func (v *Root) refreshCullExemptAncestors() {
 		}
 		v.markCullExemptAncestors(v.hdr(id).Parent)
 	}
-	for id, b := range v.borders {
-		if !b.active() || b.Position == BorderInside || b.Position == BorderOverlay || id == 0 || int(id) >= v.nodeLen() || !v.hdr(id).isAlive() {
+	for id := range v.outsetBorders {
+		if id == 0 || int(id) >= v.nodeLen() || !v.hdr(id).isAlive() {
 			continue
 		}
-		v.markCullExemptAncestors(v.hdr(id).Parent)
+		if b := v.borders[id]; b != nil && b.active() && b.Position != BorderInside && b.Position != BorderOverlay {
+			v.markCullExemptAncestors(v.hdr(id).Parent)
+		}
 	}
 }
 

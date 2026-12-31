@@ -108,7 +108,7 @@ func (h Node) setColorFacet(col Color, isBg bool) Node {
 		} else {
 			cb.fg = Color{}
 		}
-		hasBorderBind := v.hdr(h.id).SparseMask&sparseBorder != 0 && v.borders[h.id].Color.exprHandle() != 0
+		hasBorderBind := v.hdr(h.id).SparseMask&sparseBorder != 0 && v.borderOf(h.id).Color.exprHandle() != 0
 		if cb.bg.exprHandle() == 0 && cb.fg.exprHandle() == 0 && !hasBorderBind {
 			delSparse(v.colorBinds, h.id)
 			v.hdr(h.id).SparseMask &^= sparseColorBind
@@ -190,11 +190,11 @@ func (h Node) Border(b Border) Node {
 		if v.isExtTarget(h.id) {
 			v.recordExtOp(h.id, extOp{kind: extOpBorder, fn: b})
 		}
-		prev := v.borders[h.id]
+		prev := v.borderOf(h.id)
 		if v.hdr(h.id).SparseMask&sparseTransform != 0 {
 			applyBoundBorderWidth(&b, v.transforms[h.id])
 		}
-		setNodeSparse(v, h.id, sparseBorder, &v.borders, b)
+		v.setNodeBorder(h.id, b)
 		if b.Color.exprHandle() != 0 {
 			setNodeSparse(v, h.id, sparseColorBind, &v.colorBinds, v.colorBinds[h.id])
 		} else if v.hdr(h.id).SparseMask&sparseColorBind != 0 {
@@ -448,10 +448,10 @@ func (b NodeBindings) BorderWidth(w Channel) NodeBindings {
 		tr.chBorderW, tr.hasBorderW = w, true
 		dirty := nodeDirtySubtreeEmit
 		if v.hdr(b.h.id).SparseMask&sparseBorder != 0 {
-			brd := v.borders[b.h.id]
+			brd := v.borderOf(b.h.id)
 			prevLayout := borderAffectsLayout(brd)
 			applyBoundBorderWidth(&brd, tr)
-			v.borders[b.h.id] = brd
+			v.setNodeBorder(b.h.id, brd)
 			v.vis(b.h.id).HasBorder = brd.active()
 			if prevLayout || borderAffectsLayout(brd) {
 				dirty |= nodeDirtyLayout

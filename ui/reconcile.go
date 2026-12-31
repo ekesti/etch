@@ -546,8 +546,10 @@ func (v *Root) popParentMode(c *Ctx, stashInOuter bool) {
 		if rc.hitFlags&hitFlagOutsidePress != 0 && rn.HitFlags&hitFlagOutsidePress == 0 {
 			delSparse(v.outsidePress, rc.id)
 		}
-		if rc.hadInteract && (rn.InteractIdx == 0 || !v.interactSlot(rn.InteractIdx).hasInteractive) {
-			delSparse(v.lastInteractive, rc.id)
+		if rc.hadInteract && rn.InteractIdx != 0 && !v.interactSlot(rn.InteractIdx).hasInteractive {
+			slot := v.interactSlot(rn.InteractIdx)
+			slot.lastInteractiveGen = 0
+			slot.interactive = Interactive{}
 		}
 		if rn.SparseMask&sparseDraw != 0 {
 			if ds := v.draws[rc.id]; ds != nil && ds.fn == nil && ds.overFn == nil {
@@ -596,7 +598,7 @@ func (v *Root) popParentMode(c *Ctx, stashInOuter bool) {
 		curLayoutFlags := rn.Flags & (nodeFlagCollapsed | nodeFlagFloat | nodeFlagExplicitPos | nodeFlagPortal | nodeFlagAnchor)
 		curInteract := rn.InteractIdx != 0
 		borderChanged := curVis.HasBorder != rc.vis.HasBorder ||
-			(curSparse&sparseBorder != 0 && rc.prevSparse&sparseBorder != 0 && hashBorder(v.borders[rc.id]) != rc.sparseBorderHash)
+			(curSparse&sparseBorder != 0 && rc.prevSparse&sparseBorder != 0 && hashBorder(v.borderOf(rc.id)) != rc.sparseBorderHash)
 		gridChanged := (curSparse&sparseGrid != 0) != (rc.prevSparse&sparseGrid != 0) ||
 			(curSparse&sparseGrid != 0 && hashGrid(v.grids[rc.id]) != rc.sparseGridHash)
 		if *curSty != rc.sty || rn.Dir != rc.dir || curLayoutFlags != rc.layoutFlags || borderChanged || gridChanged {
@@ -734,7 +736,7 @@ func (v *Root) reconcileChild(parent NodeID, key NodeKey, kind nodeKind) (NodeID
 						visHash = v.hashSparseVisuals(id, prevSparse)
 					}
 					if prevSparse&sparseBorder != 0 {
-						brdHash = hashBorder(v.borders[id])
+						brdHash = hashBorder(v.borderOf(id))
 					}
 					if prevSparse&sparseGrid != 0 {
 						gridHash = hashGrid(v.grids[id])

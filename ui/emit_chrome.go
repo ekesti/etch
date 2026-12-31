@@ -245,8 +245,8 @@ func (v *Root) emitBoxSurface(id NodeID, hdr *nodeHeader, vis *visualFacet, rect
 	var border Border
 	hasBaseBorder := false
 	if vis.HasBorder {
-		if b, ok := v.borders[id]; ok && b.active() {
-			border = b
+		if b, ok := v.borders[id]; ok && b != nil && b.active() {
+			border = *b
 			hasBaseBorder = true
 		}
 	}
@@ -524,8 +524,8 @@ func (v *Root) emitBoxOverlayBorder(id NodeID, hdr *nodeHeader, vis *visualFacet
 	var border Border
 	hasBaseBorder := false
 	if vis.HasBorder {
-		if b, ok := v.borders[id]; ok && b.active() {
-			border = b
+		if b, ok := v.borders[id]; ok && b != nil && b.active() {
+			border = *b
 			hasBaseBorder = true
 		}
 	}

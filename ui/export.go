@@ -142,19 +142,12 @@ func (h Node) Interactive(spec Interactive) Node {
 		v.recordExtOp(h.id, extOp{kind: extOpInteractive, fn: spec})
 	}
 	in := v.ensureInteract(h.id)
-	in.interactive, in.hasInteractive = spec, true
 	hdr := v.hdr(h.id)
+	changed := in.lastInteractiveGen != hdr.Gen || !interactiveEqual(in.interactive, spec)
+	in.interactive, in.hasInteractive, in.lastInteractiveGen = spec, true, hdr.Gen
 	hdr.HitFlags |= uint16(hit.FlagHoverable)
 	if spec.Press.mask != 0 {
 		hdr.HitFlags |= uint16(hit.FlagPressable)
-	}
-	prev, had := v.lastInteractive[h.id]
-	changed := !had || prev.gen != hdr.Gen || !interactiveEqual(prev.spec, spec)
-	if changed {
-		if v.lastInteractive == nil {
-			v.lastInteractive = make(map[NodeID]lastInteractiveEntry, 8)
-		}
-		v.lastInteractive[h.id] = lastInteractiveEntry{gen: hdr.Gen, spec: spec}
 	}
 	if !v.isExtDirtyDeferred(h.id) && (!v.inScopeBuild || hdr.Flags&nodeFlagReusedBuild == 0 || changed) {
 		v.markNodeDirty(h.id, nodeDirtySubtreeEmit)

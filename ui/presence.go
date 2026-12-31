@@ -497,6 +497,7 @@ func applyPresenceFrom(c *Ctx, parentID NodeID, from PresenceVisual, prog Channe
 				v.presenceBases = make(map[NodeID]presenceBaseState, 4)
 			}
 			v.presenceBases[ch] = base
+			hdr.Flags |= nodeFlagHasAux
 		}
 		h := Node{c: c, id: ch, gen: hdr.Gen}
 		vis := v.vis(ch)

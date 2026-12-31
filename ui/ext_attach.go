@@ -368,7 +368,7 @@ func (v *Root) snapExtTarget(id NodeID) extTargetSnap {
 		snap.sparseVisHash = v.hashSparseVisuals(id, mask)
 	}
 	if mask&sparseBorder != 0 {
-		snap.sparseBorderHash = hashBorder(v.borders[id])
+		snap.sparseBorderHash = hashBorder(v.borderOf(id))
 	}
 	if mask&(sparseAccess|sparseAccessRel|sparseAccessProvider) != 0 {
 		snap.accessHash = v.hashExtAccessState(id, mask)
@@ -467,9 +467,9 @@ func (v *Root) captureExtOwnerBase(id NodeID) extOwnerBase {
 		}
 	}
 	if mask&sparseBorder != 0 {
-		if b, ok := v.borders[id]; ok {
+		if b, ok := v.borders[id]; ok && b != nil {
 			base.hasBorder = true
-			base.border = b
+			base.border = *b
 		}
 	}
 	if mask&sparseBrush != 0 {
@@ -535,9 +535,11 @@ func (v *Root) captureExtOwnerBase(id NodeID) extOwnerBase {
 			base.transform = *tr
 		}
 	}
-	if li, ok := v.lastInteractive[id]; ok {
-		base.hasLastInter = true
-		base.lastInter = li
+	if idx := hdr.InteractIdx; idx != 0 {
+		if in := v.interactSlot(idx); in.lastInteractiveGen != 0 {
+			base.hasLastInter = true
+			base.lastInter = lastInteractiveEntry{gen: in.lastInteractiveGen, spec: in.interactive}
+		}
 	}
 	return base
 }
@@ -587,6 +589,7 @@ func (v *Root) restoreExtOwnerBase(id NodeID, base *extOwnerBase) {
 
 	if base.hasOutsidePress {
 		setSparse(&v.outsidePress, id, base.outsidePress)
+		hdr.Flags |= nodeFlagHasAux
 	} else {
 		delSparse(v.outsidePress, id)
 	}
@@ -611,7 +614,7 @@ func (v *Root) restoreExtOwnerBase(id NodeID, base *extOwnerBase) {
 		})
 	}
 	if base.hasBorder {
-		setSparse(&v.borders, id, base.border)
+		v.setNodeBorder(id, base.border)
 	}
 	if base.hasBrush {
 		setSparse(&v.brushes, id, base.brush)
@@ -648,12 +651,13 @@ func (v *Root) restoreExtOwnerBase(id NodeID, base *extOwnerBase) {
 		*tr = base.transform
 	}
 	if base.hasLastInter {
-		if v.lastInteractive == nil {
-			v.lastInteractive = make(map[NodeID]lastInteractiveEntry, 8)
+		in := v.ensureInteract(id)
+		in.lastInteractiveGen = base.lastInter.gen
+		if !in.hasInteractive {
+			in.interactive = base.lastInter.spec
 		}
-		v.lastInteractive[id] = base.lastInter
-	} else {
-		delSparse(v.lastInteractive, id)
+	} else if idx := hdr.InteractIdx; idx != 0 {
+		v.interactSlot(idx).lastInteractiveGen = 0
 	}
 }
 
@@ -676,6 +680,7 @@ func (v *Root) recordExtOp(id NodeID, op extOp) {
 			hasBase:   true,
 		}
 		v.extAttaches[id] = ea
+		v.hdr(id).Flags |= nodeFlagHasAux
 	} else if !ea.hasBase {
 		ea.ownerBase = v.captureExtOwnerBase(id)
 		ea.hasBase = true

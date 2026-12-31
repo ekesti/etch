@@ -59,14 +59,28 @@ func (p *pagedTable[T]) capBytes() int {
 	return len(p.pages) * int(unsafe.Sizeof(page))
 }
 
-func (v *Root) nodeLen() int                  { return v.headers.n }
-func (v *Root) hdr(id NodeID) *nodeHeader     { return &v.headers.pages[uint32(id)>>arenaPageShift][uint32(id)&arenaPageMask] }
-func (v *Root) sty(id NodeID) *layoutStyle    { return &v.styles.pages[uint32(id)>>arenaPageShift][uint32(id)&arenaPageMask] }
-func (v *Root) box(id NodeID) *layoutBox      { return &v.boxes.pages[uint32(id)>>arenaPageShift][uint32(id)&arenaPageMask] }
-func (v *Root) vis(id NodeID) *visualFacet    { return &v.visuals.pages[uint32(id)>>arenaPageShift][uint32(id)&arenaPageMask] }
-func (v *Root) cache(id NodeID) *measureCacheSlot { return &v.caches.pages[uint32(id)>>arenaPageShift][uint32(id)&arenaPageMask] }
-func (v *Root) textSlot(idx uint32) *textNodeState { return &v.textPool.pages[idx>>arenaPageShift][idx&arenaPageMask] }
-func (v *Root) interactSlot(idx uint32) *interactNodeState { return &v.interactPool.pages[idx>>arenaPageShift][idx&arenaPageMask] }
+func (v *Root) nodeLen() int { return v.headers.n }
+func (v *Root) hdr(id NodeID) *nodeHeader {
+	return &v.headers.pages[uint32(id)>>arenaPageShift][uint32(id)&arenaPageMask]
+}
+func (v *Root) sty(id NodeID) *layoutStyle {
+	return &v.styles.pages[uint32(id)>>arenaPageShift][uint32(id)&arenaPageMask]
+}
+func (v *Root) box(id NodeID) *layoutBox {
+	return &v.boxes.pages[uint32(id)>>arenaPageShift][uint32(id)&arenaPageMask]
+}
+func (v *Root) vis(id NodeID) *visualFacet {
+	return &v.visuals.pages[uint32(id)>>arenaPageShift][uint32(id)&arenaPageMask]
+}
+func (v *Root) cache(id NodeID) *measureCacheSlot {
+	return &v.caches.pages[uint32(id)>>arenaPageShift][uint32(id)&arenaPageMask]
+}
+func (v *Root) textSlot(idx uint32) *textNodeState {
+	return &v.textPool.pages[idx>>arenaPageShift][idx&arenaPageMask]
+}
+func (v *Root) interactSlot(idx uint32) *interactNodeState {
+	return &v.interactPool.pages[idx>>arenaPageShift][idx&arenaPageMask]
+}
 
 func (v *Root) nodeAlive(id NodeID) bool {
 	return v != nil && id != 0 && int(id) < v.headers.n && v.hdr(id).isAlive()
@@ -270,7 +284,26 @@ func (v *Root) allocScope() scopeID {
 	if gen == 0 {
 		gen = 1
 	}
-	v.scopes[id] = scopeSlot{alive: true, dirty: true, gen: gen}
+	prev := &v.scopes[id]
+	localCtx := prev.localCtxDelta[:0]
+	ctxReads := prev.ctxReads[:0]
+	ctxSub := prev.ctxSubtreeReads[:0]
+	unsubs := prev.unsubs[:0]
+	focusSubs := prev.focusSubs[:0]
+	uses := prev.uses[:0]
+	motions := prev.motions[:0]
+	*prev = scopeSlot{
+		alive:           true,
+		dirty:           true,
+		gen:             gen,
+		localCtxDelta:   localCtx,
+		ctxReads:        ctxReads,
+		ctxSubtreeReads: ctxSub,
+		unsubs:          unsubs,
+		focusSubs:       focusSubs,
+		uses:            uses,
+		motions:         motions,
+	}
 	if v.focus.initialized && int(id) < len(v.focus.scopes) {
 		v.focus.clearScopeSlot(id)
 	}
@@ -407,6 +440,56 @@ func (v *Root) freeText(id NodeID) {
 	v.textFree = append(v.textFree, idx)
 }
 
+func (v *Root) borderOf(id NodeID) Border {
+	if b := v.borders[id]; b != nil {
+		return *b
+	}
+	return Border{}
+}
+
+func (v *Root) setNodeBorder(id NodeID, b Border) {
+	v.hdr(id).SparseMask |= sparseBorder
+	if v.borders == nil {
+		v.borders = make(map[NodeID]*Border, 8)
+	}
+	p := v.borders[id]
+	if p == nil {
+		if n := len(v.borderFree); n > 0 {
+			p = v.borderFree[n-1]
+			v.borderFree = v.borderFree[:n-1]
+		} else {
+			idx := v.borderPool.appendZeroed()
+			p = v.borderPool.at(idx)
+		}
+		v.borders[id] = p
+	}
+	*p = b
+	if b.active() && b.Position != BorderInside && b.Position != BorderOverlay {
+		if v.outsetBorders == nil {
+			v.outsetBorders = make(map[NodeID]struct{}, 4)
+		}
+		v.outsetBorders[id] = struct{}{}
+	} else if len(v.outsetBorders) > 0 {
+		delete(v.outsetBorders, id)
+	}
+}
+
+func (v *Root) freeNodeBorder(id NodeID) {
+	if len(v.outsetBorders) > 0 {
+		delete(v.outsetBorders, id)
+	}
+	if len(v.borders) == 0 {
+		return
+	}
+	if p, ok := v.borders[id]; ok {
+		delete(v.borders, id)
+		if p != nil {
+			*p = Border{}
+			v.borderFree = append(v.borderFree, p)
+		}
+	}
+}
+
 func (v *Root) resetInteractForReuse(id NodeID) {
 	idx := v.hdr(id).InteractIdx
 	if idx == 0 || int(idx) >= v.interactPool.n {
@@ -422,7 +505,14 @@ func (v *Root) resetInteractForReuse(id NodeID) {
 	if slot.hasInput && (slot.input.OnPointerZoom != nil || slot.input.OnCapture != nil) {
 		v.pointerZoomCount = max(v.pointerZoomCount-1, 0)
 	}
-	*slot = interactNodeState{}
+	lastSpec, lastGen := slot.interactive, slot.lastInteractiveGen
+	if slot.hasInteractive {
+		lastGen = v.hdr(id).Gen
+	}
+	*slot = interactNodeState{
+		interactive:        lastSpec,
+		lastInteractiveGen: lastGen,
+	}
 }
 
 func (v *Root) freeInteract(id NodeID) {

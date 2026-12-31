@@ -307,12 +307,12 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 	hasBorderColorMix := false
 	borderIsBrush := false
 	if vis.HasBorder {
-		if b, ok := v.borders[id]; ok && b.active() {
+		if b, ok := v.borders[id]; ok && b != nil && b.active() {
 			borderIsBrush = b.Brush.Active()
 			if !borderIsBrush {
 				hasBorderColorMix = b.Color.exprHandle() != 0
 				if hasOpCh && !hasBorderColorMix && (b.Position == BorderInside || b.Position == BorderOverlay) {
-					sides := borderSidesOrUniform(b)
+					sides := borderSidesOrUniform(*b)
 					leafSolidBorder = sides[0] == sides[1] && sides[1] == sides[2] && sides[2] == sides[3]
 				}
 			}
@@ -555,8 +555,8 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 		}
 	}
 
-	if in == nil || !in.hasInteractive {
-		delete(v.lastInteractive, id)
+	if in != nil && !in.hasInteractive {
+		in.lastInteractiveGen = 0
 	}
 	if !noHit && in != nil && in.hasInteractive {
 		if hasInterBg && !vis.HasBrush && rect.W > 0 && rect.H > 0 {
@@ -1034,6 +1034,7 @@ func (v *Root) emitSubtreeZ(id NodeID, ws *emitWalkState, minZ int32, hasClip bo
 				v.accessEmittedGen = make(map[NodeID]uint32, 32)
 			}
 			v.accessEmittedGen[id] = hdr.Gen
+			hdr.Flags |= nodeFlagHasAux
 			v.enc.AddAccessNodeAt(an, rect)
 			v.emitVirtualAccessChildren(id, rect, bounds, curXFMat, hasXFMat)
 		}

@@ -85,36 +85,44 @@ func (v *Root) dispatchRichTextSpanClick(id NodeID, ie *InputEvent) {
 	}
 }
 
-func (h Node) TextStyle(s TextStyle) Node {
-	return h.updateTextStyle(func(dst *TextStyle) {
-		if envStyle := h.c.effectiveEnvTextStyle(true); envStyle != (TextStyle{}) {
-			*dst = mergeTextStyleOver(envStyle, s)
-		} else {
-			*dst = s
-		}
-	})
+func (h Node) textNode() *textNodeState {
+	if h.ok() && h.c.v.hdr(h.id).Kind == nodeText {
+		return h.c.v.nodeText(h.id)
+	}
+	return nil
 }
 
-func (h Node) updateTextStyle(fn func(*TextStyle)) Node {
-	if h.ok() && fn != nil && h.c.v.hdr(h.id).Kind == nodeText {
-		if tx := h.c.v.nodeText(h.id); tx != nil {
-			s := tx.style
-			fn(&s)
-			if tx.style != s {
-				tx.style = s
-				if !tx.reusedPending {
-					tx.layout, tx.dirty = nil, true
-					h.c.v.markNodeDirty(h.id, nodeDirtyLayout)
-				}
-			}
+func (h Node) commitTextStyleChange(tx *textNodeState) {
+	if !tx.reusedPending {
+		tx.layout, tx.dirty = nil, true
+		h.c.v.markNodeDirty(h.id, nodeDirtyLayout)
+	}
+}
+
+func (h Node) TextStyle(s TextStyle) Node {
+	if tx := h.textNode(); tx != nil {
+		if envStyle := h.c.effectiveEnvTextStyle(true); envStyle != (TextStyle{}) {
+			s = mergeTextStyleOver(envStyle, s)
+		}
+		if tx.style != s {
+			tx.style = s
+			h.commitTextStyleChange(tx)
 		}
 	}
 	return h
 }
 
 func (h Node) FontSize(dp float32) Node {
-	return h.updateTextStyle(func(s *TextStyle) { s.Size = dp })
+	if tx := h.textNode(); tx != nil && tx.style.Size != dp {
+		tx.style.Size = dp
+		h.commitTextStyleChange(tx)
+	}
+	return h
 }
 func (h Node) Weight(weight int) Node {
-	return h.updateTextStyle(func(s *TextStyle) { s.Weight = weight })
+	if tx := h.textNode(); tx != nil && tx.style.Weight != weight {
+		tx.style.Weight = weight
+		h.commitTextStyleChange(tx)
+	}
+	return h
 }

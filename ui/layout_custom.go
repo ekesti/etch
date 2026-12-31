@@ -249,6 +249,7 @@ func (v *Root) dispatchOnLayoutHooks() bool {
 		if shouldFire {
 			m = onLayoutMemo{lastGen: v.onLayoutGen, nodeGen: ng, lastBounds: bounds, lastVisible: vis, firedOnce: true}
 			v.onLayoutMemos[id] = m
+			v.hdr(id).Flags |= nodeFlagHasAux
 		}
 		if shouldFire {
 			fn(bounds, vis)

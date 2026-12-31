@@ -501,6 +501,7 @@ func (v *Root) layoutNodeAt(id NodeID, x, y, availW, availH float32, forceW, for
 			v.floatParents = make(map[NodeID]struct{}, 8)
 		}
 		v.floatParents[id] = struct{}{}
+		hdr.Flags |= nodeFlagHasAux
 		v.layoutFloats(id, v.box(id).Rect[2], v.box(id).Rect[3], rtl)
 	} else if len(v.floatParents) > 0 {
 		delete(v.floatParents, id)

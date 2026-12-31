@@ -53,7 +53,10 @@ type Root struct {
 	textFree                                                                                                                           []uint32
 	interactPool                                                                                                                       pagedTable[interactNodeState]
 	interactFree                                                                                                                       []uint32
-	borders                                                                                                                            map[NodeID]Border
+	borderPool                                                                                                                         pagedTable[Border]
+	borderFree                                                                                                                         []*Border
+	borders                                                                                                                            map[NodeID]*Border
+	outsetBorders                                                                                                                      map[NodeID]struct{}
 	shadows                                                                                                                            map[NodeID][]Shadow
 	brushes                                                                                                                            map[NodeID]Brush
 	transforms                                                                                                                         map[NodeID]*transformNodeState
@@ -161,7 +164,6 @@ type Root struct {
 	colorExprMap                                                                                                                       map[colorExprKey]uint32
 	colorExprFree                                                                                                                      []uint32
 	colorExprNextSweep                                                                                                                 int
-	lastInteractive                                                                                                                    map[NodeID]lastInteractiveEntry
 	timerHeap                                                                                                                          []*scheduledTimerSlot
 	osTimer                                                                                                                            *time.Timer
 	drivenChans                                                                                                                        []drivenChanEntry
@@ -1037,7 +1039,7 @@ func (v *Root) Detach() {
 	clear(v.colorExprMap)
 	v.colorExprFree = nil
 	v.colorExprNextSweep = 0
-	clear(v.lastInteractive)
+	clear(v.outsetBorders)
 	clear(v.nativeViews)
 }
 
