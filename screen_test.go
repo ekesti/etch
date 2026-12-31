@@ -1,6 +1,7 @@
 package etch
 
 import (
+	"errors"
 	"testing"
 
 	"ekesti.dev/etch/gfx/geom"
@@ -148,5 +149,62 @@ func TestScreenDisplaysChanged(t *testing.T) {
 	onMain(func() { fb.DisplaysChanged() })
 	if changed != 1 {
 		t.Fatalf("told of a change after off: %d times", changed)
+	}
+}
+
+func TestScreenOnCursorMoved(t *testing.T) {
+	onMain(func() {
+		fb.CursorMonitorUnsupported = false
+		fb.CursorMonitorStartCalls = 0
+		fb.CursorMonitorStopCalls = 0
+	})
+
+	var got1, got2 []Point
+	off1, err := Screen.OnCursorMoved(func(p Point) { got1 = append(got1, p) })
+	if err != nil {
+		t.Fatalf("OnCursorMoved #1: %v", err)
+	}
+	off2, err := Screen.OnCursorMoved(func(p Point) { got2 = append(got2, p) })
+	if err != nil {
+		t.Fatalf("OnCursorMoved #2: %v", err)
+	}
+	onMain(func() {
+		if !fb.CursorMonitorActive || fb.CursorMonitorStartCalls != 1 || fb.CursorMonitorStopCalls != 0 {
+			t.Fatalf("monitor state after 2 listeners: active=%v starts=%d stops=%d",
+				fb.CursorMonitorActive, fb.CursorMonitorStartCalls, fb.CursorMonitorStopCalls)
+		}
+		fb.MoveCursor(driver.Point{X: 670, Y: 12})
+	})
+	if len(got1) != 1 || got1[0] != (Point{X: 670, Y: 12}) || len(got2) != 1 || got2[0] != (Point{X: 670, Y: 12}) {
+		t.Fatalf("cursor callbacks = %v / %v, want [{670 12}]", got1, got2)
+	}
+
+	// Removing one listener keeps the OS monitor running; removing the last stops it.
+	off1()
+	off1() // idempotent
+	onMain(func() {
+		if !fb.CursorMonitorActive || fb.CursorMonitorStopCalls != 0 {
+			t.Fatalf("monitor stopped early: active=%v stops=%d", fb.CursorMonitorActive, fb.CursorMonitorStopCalls)
+		}
+		fb.MoveCursor(driver.Point{X: 680, Y: 14})
+	})
+	if len(got1) != 1 || len(got2) != 2 || got2[1] != (Point{X: 680, Y: 14}) {
+		t.Fatalf("after off1: got1=%v got2=%v", got1, got2)
+	}
+
+	off2()
+	off2() // idempotent
+	onMain(func() {
+		if fb.CursorMonitorActive || fb.CursorMonitorStopCalls != 1 {
+			t.Fatalf("monitor did not stop cleanly: active=%v stops=%d", fb.CursorMonitorActive, fb.CursorMonitorStopCalls)
+		}
+		fb.CursorMonitorUnsupported = true
+	})
+	t.Cleanup(func() {
+		onMain(func() { fb.CursorMonitorUnsupported = false })
+	})
+
+	if _, err := Screen.OnCursorMoved(func(Point) {}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("unsupported OnCursorMoved err = %v, want ErrUnsupported", err)
 	}
 }

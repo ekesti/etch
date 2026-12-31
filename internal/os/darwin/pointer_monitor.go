@@ -5,10 +5,18 @@ package darwin
 import "github.com/ebitengine/purego/objc"
 
 const (
-	nsEventMaskLeftMouseUp  uint64 = 1 << 2
-	nsEventMaskRightMouseUp uint64 = 1 << 4
-	nsEventMaskMouseMoved   uint64 = 1 << 5
-	nsEventMaskOtherMouseUp uint64 = 1 << 26
+	nsEventMaskLeftMouseUp       uint64 = 1 << 2
+	nsEventMaskRightMouseUp      uint64 = 1 << 4
+	nsEventMaskMouseMoved        uint64 = 1 << 5
+	nsEventMaskLeftMouseDragged  uint64 = 1 << 6
+	nsEventMaskRightMouseDragged uint64 = 1 << 7
+	nsEventMaskOtherMouseUp      uint64 = 1 << 26
+	nsEventMaskOtherMouseDragged uint64 = 1 << 27
+
+	cursorPointerMask uint64 = nsEventMaskMouseMoved |
+		nsEventMaskLeftMouseDragged |
+		nsEventMaskRightMouseDragged |
+		nsEventMaskOtherMouseDragged
 )
 
 // pointerMonitor manages the shared global + local NSEvent monitor pair used
@@ -84,4 +92,45 @@ func (m *pointerMonitor) remove() {
 	}
 	m.mask = 0
 	m.onEvent = nil
+}
+
+func combinedPointerMask(hasRegions, hasCursor bool) uint64 {
+	var mask uint64
+	if hasRegions {
+		mask |= inputRegionPointerMask
+	}
+	if hasCursor {
+		mask |= cursorPointerMask
+	}
+	return mask
+}
+
+// syncPointerMonitor updates the shared NSEvent monitor mask for active input
+// regions and/or Screen.OnCursorMoved listeners.
+func (b *Backend) syncPointerMonitor() {
+	hasRegions := false
+	for _, w := range b.byNSWindow {
+		if w.inputRegion != nil && !w.closed {
+			hasRegions = true
+			break
+		}
+	}
+	wantMask := combinedPointerMask(hasRegions, b.cursorMoveFn != nil)
+	thePointerMonitor.sync(wantMask, b.handlePointerEvent)
+}
+
+func (b *Backend) handlePointerEvent() {
+	for _, w := range b.byNSWindow {
+		if w.inputRegion != nil {
+			w.followPointer()
+		}
+	}
+	if b.cursorMoveFn != nil {
+		pt := (screen{b}).CursorPoint()
+		if !b.hasLastCursor || pt != b.lastCursor {
+			b.lastCursor = pt
+			b.hasLastCursor = true
+			b.cursorMoveFn(pt)
+		}
+	}
 }

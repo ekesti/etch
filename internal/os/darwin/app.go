@@ -80,6 +80,10 @@ type Backend struct {
 	memPressureMu    sync.Mutex
 	memPressureSrc   uintptr
 	memPressureQueue uintptr
+
+	cursorMoveFn  func(driver.Point)
+	lastCursor    driver.Point
+	hasLastCursor bool
 }
 
 // New creates the macOS backend.
@@ -448,7 +452,7 @@ func (b *Backend) App() driver.AppController   { return appController{b} }
 func (b *Backend) Dialogs() driver.Dialogs     { return dialogs{b} }
 func (b *Backend) Clipboard() driver.Clipboard { return clipboard{} }
 func (b *Backend) Shell() driver.Shell         { return shell{} }
-func (b *Backend) Screen() driver.Screen       { return screen{} }
+func (b *Backend) Screen() driver.Screen       { return screen{b} }
 func (b *Backend) Theme() driver.Theme         { return theme{b} }
 func (b *Backend) Power() driver.Power         { return power{b} }
 func (b *Backend) Secrets() driver.Secrets     { return secrets{} }

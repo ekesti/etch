@@ -3,6 +3,7 @@ package etch
 import (
 	"math"
 	"slices"
+	"sync"
 	"sync/atomic"
 
 	"ekesti.dev/etch/gfx/geom"
@@ -37,8 +38,11 @@ type screenSnapshot struct {
 
 // ScreenModule queries displays.
 type ScreenModule struct {
-	displays  atomic.Pointer[screenSnapshot]
-	onChanged listeners[func()]
+	displays       atomic.Pointer[screenSnapshot]
+	onChanged      listeners[func()]
+	cursorMu       sync.Mutex
+	cursorWatchers int
+	onCursorMoved  listeners[func(Point)]
 }
 
 // Screen describes the connected displays.
@@ -153,6 +157,62 @@ func (s *ScreenModule) DisplayMatching(r Rectangle) Display {
 // OnDisplaysChanged is called when displays are added, removed or change
 // resolution.
 func (s *ScreenModule) OnDisplaysChanged(fn func()) (off func()) { return s.onChanged.add(fn, false) }
+
+// OnCursorMoved calls fn on the main thread whenever the pointer moves
+// anywhere on screen, including over other applications and during drags.
+// Because global pointer observation wakes the application on every pointer
+// movement across the desktop, the OS monitor is installed only while at least
+// one listener is active and removed once the last off is called.
+//
+// Returns ErrUnsupported where the platform forbids global pointer observation
+// (Wayland).
+func (s *ScreenModule) OnCursorMoved(fn func(Point)) (off func(), err error) {
+	needsApp("Screen.OnCursorMoved")
+	if fn == nil {
+		return func() {}, nil
+	}
+	s.cursorMu.Lock()
+	if s.cursorWatchers == 0 {
+		var startErr error
+		onMain(func() {
+			cm, ok := backend().Screen().(driver.CursorMonitorScreen)
+			if !ok {
+				startErr = ErrUnsupported
+				return
+			}
+			startErr = cm.StartCursorMonitor(s.cursorMoved)
+		})
+		if startErr != nil {
+			s.cursorMu.Unlock()
+			return nil, startErr
+		}
+	}
+	remove := s.onCursorMoved.add(fn, false)
+	s.cursorWatchers++
+	s.cursorMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			remove()
+			s.cursorMu.Lock()
+			s.cursorWatchers--
+			stop := s.cursorWatchers == 0
+			s.cursorMu.Unlock()
+			if stop {
+				onMain(func() {
+					if cm, ok := backend().Screen().(driver.CursorMonitorScreen); ok {
+						cm.StopCursorMonitor()
+					}
+				})
+			}
+		})
+	}, nil
+}
+
+func (s *ScreenModule) cursorMoved(p driver.Point) {
+	fire1(&s.onCursorMoved, Point(p))
+}
 
 func (s *ScreenModule) changed() {
 	s.displays.Store(nil)

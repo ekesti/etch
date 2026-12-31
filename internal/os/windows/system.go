@@ -556,7 +556,7 @@ func assocQueryString(str uint32, assoc string) (string, error) {
 
 // Screen.
 
-type screen struct{}
+type screen struct{ b *Backend }
 
 var monitorEnumCallback uintptr
 

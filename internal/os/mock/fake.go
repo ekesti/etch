@@ -103,6 +103,14 @@ type Backend struct {
 	// ActivateCalls counts App.Activate calls.
 	ActivateCalls int
 	badge         string
+	// Global cursor monitor mock state.
+	CursorMonitorUnsupported bool
+	CursorMonitorActive      bool
+	CursorMonitorStartCalls  int
+	CursorMonitorStopCalls   int
+	cursorMoveFn             func(driver.Point)
+	cursorPos                driver.Point
+	hasCursorPos             bool
 	// UnsupportedCaps selectively masks driver.Capability flags reported by
 	// Capabilities() so callers and tests can simulate restricted platforms.
 	UnsupportedCaps driver.Capability
@@ -397,7 +405,7 @@ func (b *Backend) Clipboard() driver.Clipboard {
 	return clipboard{b}
 }
 func (b *Backend) Shell() driver.Shell     { return shell{} }
-func (b *Backend) Screen() driver.Screen   { return screen{} }
+func (b *Backend) Screen() driver.Screen   { return screen{b} }
 func (b *Backend) Theme() driver.Theme     { return theme{b} }
 func (b *Backend) Power() driver.Power     { return power{b} }
 func (b *Backend) Network() driver.Network { return network{b} }
@@ -1225,7 +1233,7 @@ var Displays []driver.Display
 // backend does.
 func (b *Backend) DisplaysChanged() { b.h.DisplaysChanged() }
 
-type screen struct{}
+type screen struct{ b *Backend }
 
 func (screen) Displays() []driver.Display {
 	if len(Displays) > 0 {
@@ -1237,7 +1245,51 @@ func (screen) Displays() []driver.Display {
 		WorkArea: driver.Rect{Y: 25, Width: 1440, Height: 875},
 	}}
 }
-func (screen) CursorPoint() driver.Point { return driver.Point{X: 10, Y: 20} }
+func (s screen) CursorPoint() driver.Point {
+	if s.b != nil {
+		s.b.mu.Lock()
+		has := s.b.hasCursorPos
+		pt := s.b.cursorPos
+		s.b.mu.Unlock()
+		if has {
+			return pt
+		}
+	}
+	return driver.Point{X: 10, Y: 20}
+}
+
+func (s screen) StartCursorMonitor(onMove func(driver.Point)) error {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	if s.b.CursorMonitorUnsupported {
+		return driver.ErrUnsupported
+	}
+	s.b.CursorMonitorStartCalls++
+	s.b.CursorMonitorActive = true
+	s.b.cursorMoveFn = onMove
+	return nil
+}
+
+func (s screen) StopCursorMonitor() {
+	s.b.mu.Lock()
+	s.b.CursorMonitorStopCalls++
+	s.b.CursorMonitorActive = false
+	s.b.cursorMoveFn = nil
+	s.b.mu.Unlock()
+}
+
+// MoveCursor updates the mock cursor position and notifies any active
+// CursorMonitorScreen listener.
+func (b *Backend) MoveCursor(p driver.Point) {
+	b.mu.Lock()
+	b.cursorPos = p
+	b.hasCursorPos = true
+	fn := b.cursorMoveFn
+	b.mu.Unlock()
+	if fn != nil {
+		fn(p)
+	}
+}
 
 // WindowButtons returns StartButtons and EndButtons, as Linux's desktop
 // layout gives them (platform.WindowButtonsBackend).

@@ -308,6 +308,8 @@ const (
 	wmAppCookieView = wmApp + 8
 	// wmAppTrayAdd adds the tray icons made since (tray.go).
 	wmAppTrayAdd = wmApp + 9
+	// wmAppCursorMoved delivers a coalesced global pointer move (cursor_monitor.go).
+	wmAppCursorMoved = wmApp + 10
 
 	wsOverlapped       = 0x00000000
 	wsPopup            = 0x80000000

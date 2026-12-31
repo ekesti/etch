@@ -317,7 +317,7 @@ func (shell) DefaultApp(url string) (driver.Application, error) {
 
 // Screen (NSScreen).
 
-type screen struct{}
+type screen struct{ b *Backend }
 
 // macSafeAreaInsets converts AppKit's NSEdgeInsets ({Top, Left, Bottom, Right}
 // float64, read via msgRect's identical 4-float64 ABI) into geom.Insets.
@@ -389,6 +389,19 @@ func (screen) Displays() []driver.Display {
 func (screen) CursorPoint() driver.Point {
 	p := msgPoint(class("NSEvent"), sel("mouseLocation"))
 	return driver.Point{X: int(math.Round(p.X)), Y: int(math.Round(primaryScreenHeight() - p.Y))}
+}
+
+func (s screen) StartCursorMonitor(onMove func(driver.Point)) error {
+	s.b.cursorMoveFn = onMove
+	s.b.hasLastCursor = false
+	s.b.syncPointerMonitor()
+	return nil
+}
+
+func (s screen) StopCursorMonitor() {
+	s.b.cursorMoveFn = nil
+	s.b.hasLastCursor = false
+	s.b.syncPointerMonitor()
 }
 
 // Theme (NSAppearance).

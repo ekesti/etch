@@ -139,24 +139,9 @@ func (w *window) followPointer() {
 	}
 }
 
-// watchInputRegions has the shared pointer monitor watch the pointer while a
-// window has an input region, and removes it once none has.
+// watchInputRegions updates the shared pointer monitor while any window has an
+// input region, and removes it once neither input regions nor cursor listeners
+// need it.
 func (b *Backend) watchInputRegions() {
-	var wantMask uint64
-	for _, w := range b.byNSWindow {
-		if w.inputRegion != nil && !w.closed {
-			wantMask = inputRegionPointerMask
-			break
-		}
-	}
-	thePointerMonitor.sync(wantMask, b.pointerMoved)
-}
-
-// pointerMoved has each window with an input region follow the pointer.
-func (b *Backend) pointerMoved() {
-	for _, w := range b.byNSWindow {
-		if w.inputRegion != nil {
-			w.followPointer()
-		}
-	}
+	b.syncPointerMonitor()
 }

@@ -25,3 +25,18 @@ func TestPointerMonitorTransition(t *testing.T) {
 		}
 	}
 }
+
+func TestCombinedPointerMask(t *testing.T) {
+	if got := combinedPointerMask(false, false); got != 0 {
+		t.Fatalf("combinedPointerMask(false, false) = %#x, want 0", got)
+	}
+	if got := combinedPointerMask(true, false); got != inputRegionPointerMask {
+		t.Fatalf("combinedPointerMask(true, false) = %#x, want %#x", got, inputRegionPointerMask)
+	}
+	if got := combinedPointerMask(false, true); got != cursorPointerMask {
+		t.Fatalf("combinedPointerMask(false, true) = %#x, want %#x", got, cursorPointerMask)
+	}
+	if got := combinedPointerMask(true, true); got != inputRegionPointerMask|cursorPointerMask {
+		t.Fatalf("combinedPointerMask(true, true) = %#x, want %#x", got, inputRegionPointerMask|cursorPointerMask)
+	}
+}

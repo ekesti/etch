@@ -999,6 +999,16 @@ type Screen interface {
 	CursorPoint() Point
 }
 
+// CursorMonitorScreen is optionally implemented by Screen backends that can
+// observe global pointer movement across the desktop (macOS, Windows). Kept
+// separate from Screen so apps that do not watch global pointer motion do not
+// link OS hook code and so platforms where global observation is forbidden
+// (Wayland) naturally return ErrUnsupported.
+type CursorMonitorScreen interface {
+	StartCursorMonitor(onMove func(Point)) error
+	StopCursorMonitor()
+}
+
 // Theme reads and overrides the system appearance.
 type Theme interface {
 	IsDark() bool

@@ -113,6 +113,12 @@ type Backend struct {
 	compRetry, composeAt time.Time
 	compFails            int
 
+	// Global pointer monitor state (cursor_monitor.go).
+	cursorHook    uintptr
+	cursorMoveFn  func(driver.Point)
+	lastCursor    driver.Point
+	hasLastCursor bool
+
 	// surfaces are the windows of the content Etch draws (surface.go).
 	surfaces map[uintptr]*surface
 }
@@ -340,7 +346,7 @@ func (b *Backend) App() driver.AppController   { return appController{b} }
 func (b *Backend) Dialogs() driver.Dialogs     { return dialogs{b} }
 func (b *Backend) Clipboard() driver.Clipboard { return clipboard{b} }
 func (b *Backend) Shell() driver.Shell         { return shell{} }
-func (b *Backend) Screen() driver.Screen       { return screen{} }
+func (b *Backend) Screen() driver.Screen       { return screen{b} }
 func (b *Backend) Theme() driver.Theme         { return theme{b} }
 
 // Window classes and the window procedure, created once.
@@ -461,6 +467,9 @@ func (b *Backend) Exiting() {
 	// Clear appHwnd and cancel NCSI threadpool callbacks before destroying
 	// windows so background threads stop posting to a dying HWND and no OS
 	// callback enters Go during ExitProcess (#1896).
+	if cursorMonitorStop != nil {
+		cursorMonitorStop(b)
+	}
 	b.appHwnd.Store(0)
 	cancelNetworkWatch()
 	var hwnds []uintptr
@@ -568,6 +577,9 @@ func (b *Backend) appMessage(m uint32, wp, lp uintptr) (uintptr, bool) {
 		return 0, true
 	case wmAppNetwork:
 		b.h.NetworkChanged(b.Network().Status())
+		return 0, true
+	case wmAppCursorMoved:
+		b.dispatchCursorMoved()
 		return 0, true
 	case wmQueryEndSession:
 		return 1, true
