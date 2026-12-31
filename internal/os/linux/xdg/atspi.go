@@ -82,9 +82,20 @@ func (w *atspiWindow) focusedText() (val string, selStart, selEnd int, ok bool) 
 }
 
 func (w *atspiWindow) rebuildIndex() {
-	w.byID = map[uint64]int{}
-	w.childrenOf = map[uint64][]uint64{}
+	if w.byID == nil {
+		w.byID = make(map[uint64]int)
+	} else {
+		clear(w.byID)
+	}
+	if w.childrenOf == nil {
+		w.childrenOf = make(map[uint64][]uint64)
+	} else {
+		for k, s := range w.childrenOf {
+			w.childrenOf[k] = s[:0]
+		}
+	}
 	if w.tree == nil {
+		clear(w.childrenOf)
 		return
 	}
 	for i := range w.tree.Nodes {
@@ -99,6 +110,11 @@ func (w *atspiWindow) rebuildIndex() {
 			}
 		}
 		w.childrenOf[pid] = append(w.childrenOf[pid], n.ID)
+	}
+	for k, s := range w.childrenOf {
+		if len(s) == 0 {
+			delete(w.childrenOf, k)
+		}
 	}
 }
 
@@ -523,7 +539,7 @@ func (a *ATSPI) SetWindowState(winID uint64, focused, visible, minimized bool) {
 // UpdateTree replaces a window's full accessibility tree and emits focus /
 // announcement events.
 func (a *ATSPI) UpdateTree(winID uint64, title string, tree *driver.AccessTree) {
-	a.replaceTree(winID, title, func(*driver.AccessTree) *driver.AccessTree { return tree })
+	a.replaceTree(winID, title, nil, func(*driver.AccessTree) (*driver.AccessTree, bool) { return tree, true })
 }
 
 // ApplyDelta applies an incremental AccessDelta to a window's tree.
@@ -531,10 +547,10 @@ func (a *ATSPI) ApplyDelta(winID uint64, title string, delta *driver.AccessDelta
 	if delta == nil {
 		return
 	}
-	a.replaceTree(winID, title, delta.Apply)
+	a.replaceTree(winID, title, delta, nil)
 }
 
-func (a *ATSPI) replaceTree(winID uint64, title string, nextFn func(prev *driver.AccessTree) *driver.AccessTree) {
+func (a *ATSPI) replaceTree(winID uint64, title string, delta *driver.AccessDelta, nextFn func(prev *driver.AccessTree) (*driver.AccessTree, bool)) {
 	a.mu.Lock()
 	w := a.windows[winID]
 	if w == nil {
@@ -547,75 +563,116 @@ func (a *ATSPI) replaceTree(winID uint64, title string, nextFn func(prev *driver
 		prevFocus = w.tree.Focus
 	}
 	prevText, prevSelStart, prevSelEnd, hadPrevText := w.focusedText()
-	var prevStates map[uint64]driver.AccessStates
-	if a.conn != nil && w.tree != nil {
-		prevStates = make(map[uint64]driver.AccessStates, len(w.tree.Nodes))
-		for i := range w.tree.Nodes {
-			pn := &w.tree.Nodes[i]
-			prevStates[pn.ID] = pn.States
-		}
-	}
-
-	tree := nextFn(w.tree)
-	w.title = title
-	w.tree = tree
-	w.rebuildIndex()
-
-	var (
-		newText     string
-		newSelStart int
-		newSelEnd   int
-		hasNewText  bool
-	)
-	if tree != nil && tree.Focus != 0 && tree.Focus == prevFocus && hadPrevText {
-		newText, newSelStart, newSelEnd, hasNewText = w.focusedText()
-	}
 	type stateChangeEv struct {
 		id    uint64
 		name  string
 		value int32
 	}
 	var stateEvents []stateChangeEv
-	if a.conn != nil && len(prevStates) > 0 && tree != nil {
-		for i := range tree.Nodes {
-			nn := &tree.Nodes[i]
-			ps, had := prevStates[nn.ID]
-			if !had || ps == nn.States {
-				continue
-			}
-			for _, sc := range []struct {
-				flag driver.AccessStates
-				name string
-			}{
-				{driver.AccessChecked, "checked"},
-				{driver.AccessExpanded, "expanded"},
-				{driver.AccessSelected, "selected"},
-			} {
-				if (ps & sc.flag) != (nn.States & sc.flag) {
-					v := int32(0)
-					if nn.States&sc.flag != 0 {
-						v = 1
-					}
-					stateEvents = append(stateEvents, stateChangeEv{id: nn.ID, name: sc.name, value: v})
+	appendStateDiff := func(id uint64, ps, ns driver.AccessStates) {
+		if ps == ns {
+			return
+		}
+		for _, sc := range [...]struct {
+			flag driver.AccessStates
+			name string
+		}{
+			{driver.AccessChecked, "checked"},
+			{driver.AccessExpanded, "expanded"},
+			{driver.AccessSelected, "selected"},
+		} {
+			if (ps & sc.flag) != (ns & sc.flag) {
+				v := int32(0)
+				if ns&sc.flag != 0 {
+					v = 1
 				}
+				stateEvents = append(stateEvents, stateChangeEv{id: id, name: sc.name, value: v})
+			}
+		}
+	}
+
+	var prevStates map[uint64]driver.AccessStates
+	if a.conn != nil && w.tree != nil {
+		if delta != nil && !delta.Reset {
+			// Only nodes touched by delta.Upserts can change states; diff directly
+			// against w.byID without allocating a full-tree prevStates map.
+			for i := range delta.Upserts {
+				u := &delta.Upserts[i]
+				if pn := w.node(u.ID); pn != nil {
+					appendStateDiff(u.ID, pn.States, u.States)
+				}
+			}
+		} else if len(w.tree.Nodes) > 0 {
+			prevStates = make(map[uint64]driver.AccessStates, len(w.tree.Nodes))
+			for i := range w.tree.Nodes {
+				pn := &w.tree.Nodes[i]
+				prevStates[pn.ID] = pn.States
+			}
+		}
+	}
+
+	var (
+		tree             *driver.AccessTree
+		structureChanged bool
+	)
+	if delta != nil {
+		tree, structureChanged = delta.ApplyInPlaceIndexed(w.tree, w.byID)
+	} else {
+		tree, structureChanged = nextFn(w.tree)
+	}
+	w.title = title
+	w.tree = tree
+	if structureChanged {
+		w.rebuildIndex()
+	}
+
+	var (
+		newFocus      uint64
+		newText       string
+		newSelStart   int
+		newSelEnd     int
+		hasNewText    bool
+		announcements []string
+		alerts        []string
+	)
+	if tree != nil {
+		newFocus = tree.Focus
+		if newFocus != 0 && newFocus == prevFocus && hadPrevText {
+			newText, newSelStart, newSelEnd, hasNewText = w.focusedText()
+		}
+		if a.conn != nil {
+			if len(prevStates) > 0 {
+				for i := range tree.Nodes {
+					nn := &tree.Nodes[i]
+					if ps, had := prevStates[nn.ID]; had {
+						appendStateDiff(nn.ID, ps, nn.States)
+					}
+				}
+			}
+			if len(tree.Announcements) > 0 {
+				announcements = append([]string(nil), tree.Announcements...)
+			}
+			if len(tree.Alerts) > 0 {
+				alerts = append([]string(nil), tree.Alerts...)
 			}
 		}
 	}
 	conn := a.conn
+	hasTree := tree != nil
 	a.mu.Unlock()
 
-	if conn == nil || tree == nil {
+	if conn == nil || !hasTree {
 		return
 	}
-	if tree.Focus != prevFocus {
+	if newFocus != prevFocus {
 		if prevFocus != 0 {
 			a.emitObjectEvent(conn, a.nodePath(winID, prevFocus), "StateChanged", "focused", 0, 0, dbus.MakeVariant(int32(0)))
 		}
-		if tree.Focus != 0 {
-			a.emitObjectEvent(conn, a.nodePath(winID, tree.Focus), "StateChanged", "focused", 1, 0, dbus.MakeVariant(int32(0)))
+		if newFocus != 0 {
+			a.emitObjectEvent(conn, a.nodePath(winID, newFocus), "StateChanged", "focused", 1, 0, dbus.MakeVariant(int32(0)))
 		}
 	} else if hasNewText {
-		p := a.nodePath(winID, tree.Focus)
+		p := a.nodePath(winID, newFocus)
 		if prevText != newText {
 			start, delText, delLen, insText, insLen := diffTextRunes(prevText, newText)
 			if delLen > 0 {
@@ -636,10 +693,10 @@ func (a *ATSPI) replaceTree(winID uint64, title string, nextFn func(prev *driver
 		a.emitObjectEvent(conn, a.nodePath(winID, se.id), "StateChanged", se.name, se.value, 0, dbus.MakeVariant(int32(0)))
 	}
 	// ATSPI_LIVE_POLITE = 1, ATSPI_LIVE_ASSERTIVE = 2; message goes in any_data.
-	for _, msg := range tree.Announcements {
+	for _, msg := range announcements {
 		a.emitObjectEvent(conn, a.windowPath(winID), "Announcement", "", 1, 0, dbus.MakeVariant(msg))
 	}
-	for _, msg := range tree.Alerts {
+	for _, msg := range alerts {
 		a.emitObjectEvent(conn, a.windowPath(winID), "Announcement", "", 2, 0, dbus.MakeVariant(msg))
 	}
 }

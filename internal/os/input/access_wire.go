@@ -105,6 +105,125 @@ func (d *AccessDelta) Apply(prev *AccessTree) *AccessTree {
 	return &out
 }
 
+// ApplyInPlaceIndexed mutates prev in place when non-nil, reusing its node
+// slice and the caller-owned indexByID map to avoid full-tree copies on every
+// accessibility update. It returns the updated tree and whether node IDs,
+// parent links, or ordering changed (requiring callers to rebuild child indices).
+// Callers must own prev exclusively while calling ApplyInPlaceIndexed.
+func (d *AccessDelta) ApplyInPlaceIndexed(prev *AccessTree, indexByID map[uint64]int) (*AccessTree, bool) {
+	if d == nil {
+		return prev, false
+	}
+	if !d.Reset && prev != nil && len(d.Removes) == 0 && len(d.Orders) == 0 && len(indexByID) == len(prev.Nodes) {
+		sameStruct := true
+		for i := range d.Upserts {
+			u := &d.Upserts[i]
+			idx, ok := indexByID[u.ID]
+			if !ok || idx < 0 || idx >= len(prev.Nodes) {
+				sameStruct = false
+				break
+			}
+			old := &prev.Nodes[idx]
+			oldPID := old.ParentID
+			if oldPID == 0 && old.Parent >= 0 && old.Parent < len(prev.Nodes) {
+				oldPID = prev.Nodes[old.Parent].ID
+			}
+			if oldPID != u.ParentID {
+				sameStruct = false
+				break
+			}
+		}
+		if sameStruct {
+			for i := range d.Upserts {
+				u := d.Upserts[i]
+				idx := indexByID[u.ID]
+				u.Parent = prev.Nodes[idx].Parent
+				prev.Nodes[idx] = u
+			}
+			if d.SetFocus {
+				prev.Focus = d.Focus
+			} else if prev.Focus != 0 {
+				if _, ok := indexByID[prev.Focus]; !ok {
+					prev.Focus = 0
+				}
+			}
+			prev.Announcements = prev.Announcements[:0]
+			prev.Alerts = prev.Alerts[:0]
+			if len(d.Announcements) > 0 {
+				prev.Announcements = append(prev.Announcements, d.Announcements...)
+			}
+			if len(d.Alerts) > 0 {
+				prev.Alerts = append(prev.Alerts, d.Alerts...)
+			}
+			return prev, false
+		}
+	}
+
+	out := prev
+	if out == nil {
+		out = &AccessTree{}
+	}
+	if d.Reset {
+		clear(out.Nodes)
+		out.Nodes = out.Nodes[:0]
+		out.Focus = 0
+	} else {
+		for i := range out.Nodes {
+			if out.Nodes[i].ParentID == 0 && out.Nodes[i].Parent >= 0 && out.Nodes[i].Parent < len(out.Nodes) {
+				out.Nodes[i].ParentID = out.Nodes[out.Nodes[i].Parent].ID
+			}
+		}
+	}
+	out.Announcements = out.Announcements[:0]
+	out.Alerts = out.Alerts[:0]
+
+	if len(d.Removes) > 0 && len(out.Nodes) > 0 {
+		removed := make(map[uint64]bool, len(d.Removes))
+		for _, id := range d.Removes {
+			removed[id] = true
+		}
+		changed := true
+		for changed {
+			changed = false
+			for i := range out.Nodes {
+				n := &out.Nodes[i]
+				if !removed[n.ID] && n.ParentID != 0 && removed[n.ParentID] {
+					removed[n.ID] = true
+					changed = true
+				}
+			}
+		}
+		prevLen := len(out.Nodes)
+		kept := out.Nodes[:0]
+		for i := range out.Nodes {
+			if !removed[out.Nodes[i].ID] {
+				kept = append(kept, out.Nodes[i])
+			}
+		}
+		clear(out.Nodes[len(kept):prevLen])
+		out.Nodes = kept
+	}
+	if indexByID == nil {
+		indexByID = make(map[uint64]int, len(out.Nodes)+len(d.Upserts))
+	} else {
+		clear(indexByID)
+	}
+	for i := range out.Nodes {
+		indexByID[out.Nodes[i].ID] = i
+	}
+	for i := range d.Upserts {
+		u := d.Upserts[i]
+		if idx, ok := indexByID[u.ID]; ok {
+			out.Nodes[idx] = u
+		} else {
+			indexByID[u.ID] = len(out.Nodes)
+			out.Nodes = append(out.Nodes, u)
+		}
+	}
+	d.finishApply(out, indexByID)
+	return out, true
+}
+
 func (d *AccessDelta) applySmall(prev *AccessTree) (*AccessTree, bool) {
 	out := AccessTree{
 		Nodes: make([]AccessNode, len(prev.Nodes), len(prev.Nodes)+len(d.Upserts)),
@@ -421,4 +540,3 @@ func (a AccessNode) Equal(b AccessNode) bool {
 		slices.Equal(a.TextRuns, b.TextRuns) &&
 		slices.Equal(a.LineBoxes, b.LineBoxes)
 }
-
