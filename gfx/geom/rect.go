@@ -8,7 +8,12 @@ type Point struct{ X, Y float64 }
 type Size struct{ W, H float64 }
 
 // Insets represents edge padding or margins in DIPs.
-type Insets struct{ Top, Right, Bottom, Left float64 }
+type Insets struct {
+	Top    float64 `json:"top"`
+	Right  float64 `json:"right"`
+	Bottom float64 `json:"bottom"`
+	Left   float64 `json:"left"`
+}
 
 // RectF is a rectangle in DIPs with fractional coordinates.
 type RectF struct {

@@ -3,6 +3,7 @@ package etch
 import (
 	"testing"
 
+	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/internal/os/driver"
 	"ekesti.dev/etch/internal/os/mock"
 )
@@ -55,6 +56,20 @@ func TestScreenDisplays(t *testing.T) {
 	setDisplays(t, testDisplay(7, "Solo", 0, 0, 800, 600, false))
 	if got := Screen.PrimaryDisplay(); got.ID != 7 {
 		t.Fatalf("primary without one marked = %+v", got)
+	}
+
+	// SafeArea and Cutout preserve sub-point float64 geometry and Display comparability.
+	notched := testDisplay(9, "Built-in", 0, 0, 1512, 982, true)
+	notched.SafeArea = geom.Insets{Top: 32}
+	notched.Cutout = geom.RectF{X: 663.5, Y: 0, W: 185, H: 32}
+	setDisplays(t, notched)
+	d1 := Screen.PrimaryDisplay()
+	d2 := Screen.PrimaryDisplay()
+	if d1 != d2 {
+		t.Fatalf("Display snapshots not equal: %+v vs %+v", d1, d2)
+	}
+	if d1.SafeArea != (geom.Insets{Top: 32}) || d1.Cutout != (geom.RectF{X: 663.5, Y: 0, W: 185, H: 32}) {
+		t.Fatalf("SafeArea/Cutout mismatch: safe=%+v cutout=%+v", d1.SafeArea, d1.Cutout)
 	}
 
 	if got := Screen.CursorScreenPoint(); got != (Point{X: 10, Y: 20}) {

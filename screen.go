@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync/atomic"
 
+	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/internal/os/driver"
 )
 
@@ -15,7 +16,14 @@ type Display struct {
 	// Bounds is the area of the display in screen coordinates.
 	Bounds Rectangle
 	// WorkArea excludes the menu bar, Dock and taskbars.
-	WorkArea    Rectangle
+	WorkArea Rectangle
+	// SafeArea is the unobstructed inset from each edge of the display in DIPs
+	// (e.g. top inset for a hardware camera housing / notch). Zero when none.
+	SafeArea geom.Insets
+	// Cutout is the hardware display cutout (e.g. MacBook notch) in global
+	// top-down screen DIP coordinates, matching Bounds and WorkArea. Empty
+	// when the display has no cutout.
+	Cutout      geom.RectF
 	ScaleFactor float64
 	Rotation    int
 	Internal    bool
@@ -71,6 +79,8 @@ func (s *ScreenModule) readDisplays() *screenSnapshot {
 			Label:       d.Label,
 			Bounds:      Rectangle(d.Bounds),
 			WorkArea:    Rectangle(d.WorkArea),
+			SafeArea:    d.SafeArea,
+			Cutout:      d.Cutout,
 			ScaleFactor: d.ScaleFactor,
 			Rotation:    d.Rotation,
 			Internal:    d.Internal,

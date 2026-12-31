@@ -14,6 +14,7 @@ import (
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 
+	"ekesti.dev/etch/gfx/geom"
 	"ekesti.dev/etch/internal/os/driver"
 	"ekesti.dev/etch/sys/transfer"
 )
@@ -318,6 +319,34 @@ func (shell) DefaultApp(url string) (driver.Application, error) {
 
 type screen struct{}
 
+// macSafeAreaInsets converts AppKit's NSEdgeInsets ({Top, Left, Bottom, Right}
+// float64, read via msgRect's identical 4-float64 ABI) into geom.Insets.
+func macSafeAreaInsets(raw NSRect) geom.Insets {
+	return geom.Insets{
+		Top:    raw.Origin.X,
+		Left:   raw.Origin.Y,
+		Bottom: raw.Size.Width,
+		Right:  raw.Size.Height,
+	}
+}
+
+// macDisplayCutout derives the top-edge hardware cutout (MacBook notch) in
+// Etch's global top-down screen DIP coordinates from NSScreen.frame and
+// auxiliaryTopLeftArea / auxiliaryTopRightArea.
+func macDisplayCutout(frame, auxLeft, auxRight NSRect, primaryH float64) geom.RectF {
+	if auxLeft.Size.Width <= 0 || auxRight.Size.Width <= 0 {
+		return geom.RectF{}
+	}
+	x := auxLeft.Origin.X + auxLeft.Size.Width
+	w := auxRight.Origin.X - x
+	h := max(auxLeft.Size.Height, auxRight.Size.Height)
+	if w <= 0 || h <= 0 {
+		return geom.RectF{}
+	}
+	y := primaryH - (frame.Origin.Y + frame.Size.Height)
+	return geom.RectF{X: x, Y: y, W: w, H: h}
+}
+
 func (screen) Displays() []driver.Display {
 	var out []driver.Display
 	withPool(func() {
@@ -325,18 +354,28 @@ func (screen) Displays() []driver.Display {
 		if len(screens) == 0 {
 			return
 		}
+		primaryH := msgRect(screens[0], sel("frame")).Size.Height
 		key := nsString("NSScreenNumber")
 		for i, s := range screens {
 			num := send(send(s, "deviceDescription"), "objectForKey:", uintptr(key))
 			displayID := uint32(send(num, "unsignedIntValue"))
+			frame := msgRect(s, sel("frame"))
 			d := driver.Display{
 				ID:          int64(displayID),
-				Bounds:      rectFromMac(msgRect(s, sel("frame"))),
+				Bounds:      rectFromMac(frame),
 				WorkArea:    rectFromMac(msgRect(s, sel("visibleFrame"))),
 				ScaleFactor: msgFloat(s, sel("backingScaleFactor")),
 				Rotation:    int(math.Round(cgDisplayRotation(displayID))),
 				Internal:    cgDisplayIsBuiltin(displayID),
 				Primary:     i == 0,
+			}
+			if respondsTo(s, "safeAreaInsets") {
+				d.SafeArea = macSafeAreaInsets(msgRect(s, sel("safeAreaInsets")))
+			}
+			if respondsTo(s, "auxiliaryTopLeftArea") && respondsTo(s, "auxiliaryTopRightArea") {
+				auxL := msgRect(s, sel("auxiliaryTopLeftArea"))
+				auxR := msgRect(s, sel("auxiliaryTopRightArea"))
+				d.Cutout = macDisplayCutout(frame, auxL, auxR, primaryH)
 			}
 			if respondsTo(s, "localizedName") {
 				d.Label = goString(send(s, "localizedName"))

@@ -7,10 +7,12 @@
 package driver
 
 import (
-	"ekesti.dev/etch/internal/os/input"
-	"ekesti.dev/etch/sys/transfer"
 	"errors"
 	"time"
+
+	"ekesti.dev/etch/gfx/geom"
+	"ekesti.dev/etch/internal/os/input"
+	"ekesti.dev/etch/sys/transfer"
 )
 
 // ErrUnsupported is returned by features the current backend cannot provide.
@@ -983,6 +985,8 @@ type Display struct {
 	Label       string
 	Bounds      Rect
 	WorkArea    Rect
+	SafeArea    geom.Insets
+	Cutout      geom.RectF
 	ScaleFactor float64
 	Rotation    int
 	Internal    bool
