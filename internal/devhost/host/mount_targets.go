@@ -137,7 +137,6 @@ func (m *mountManager) openExternalWindowOnMain(eff ctl.MountConfig, attached bo
 		Resizable:     true,
 		Movable:       true,
 		Closable:      true,
-		Focusable:     true,
 		HasShadow:     true,
 		Opacity:       1,
 		Surface:       true,

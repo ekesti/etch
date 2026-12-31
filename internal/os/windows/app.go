@@ -663,7 +663,7 @@ func (a appController) Activate() {
 		if w == nil || !w.IsVisible() {
 			continue
 		}
-		if w.isNonFocusable() {
+		if w.skipsActivationOnClick() {
 			continue
 		}
 		w.focusForeground()

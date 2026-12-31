@@ -298,7 +298,7 @@ func (w *window) styles() (style, ex uint32) {
 	if !o.Maximizable {
 		style &^= wsMaximizeBox
 	}
-	if !o.Focusable {
+	if o.Focus != driver.FocusDefault {
 		ex |= wsExNoActivate
 	}
 	if o.Panel {
@@ -472,6 +472,9 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
 		if r, ok := w.flyoutMessage(m, wp, lp); ok {
 			return r, true
 		}
+	}
+	if m == wmMouseActivate && w.skipsActivationOnClick() {
+		return maNoActivate, true
 	}
 	if m == wmMouseActivate && (w.ownsFocusableFlyout() || !w.active && w.opts.ConsumeActivationClick && loword(lp) == htClient) {
 		if w.surface != nil {
@@ -1335,10 +1338,28 @@ func (w *window) SetLevel(level driver.WindowLevel) {
 
 func (w *window) Level() driver.WindowLevel { return w.level }
 
-// isNonFocusable reports whether w must never be activated or given keyboard
-// focus on show, click, or app activation.
-func (w *window) isNonFocusable() bool {
-	return w != nil && w.opts != nil && w.opts.Flyout != nil && !w.opts.Flyout.Focusable
+// skipsActivationOnClick reports whether w must not steal activation or
+// keyboard focus on show, pointer click, or app activation.
+func (w *window) skipsActivationOnClick() bool {
+	if w == nil || w.opts == nil {
+		return false
+	}
+	if w.opts.Flyout != nil {
+		return !w.opts.Flyout.Focusable
+	}
+	return w.opts.Focus != driver.FocusDefault
+}
+
+// neverTakesFocus reports whether w must never take keyboard focus, even on an
+// explicit Focus() call.
+func (w *window) neverTakesFocus() bool {
+	if w == nil || w.opts == nil {
+		return false
+	}
+	if w.opts.Flyout != nil {
+		return !w.opts.Flyout.Focusable
+	}
+	return w.opts.Focus == driver.FocusNever
 }
 
 func (w *window) suppressActivation() bool {
@@ -1359,7 +1380,7 @@ func (w *window) Show() {
 			w.surface.uncloak()
 		}
 	}
-	if w.isNonFocusable() {
+	if w.skipsActivationOnClick() {
 		procShowWindow.Call(w.hwnd, swShowNoActivate)
 		return
 	}
@@ -1428,7 +1449,7 @@ func (w *window) IsVisible() bool {
 }
 
 func (w *window) Focus() {
-	if w.isNonFocusable() {
+	if w.neverTakesFocus() {
 		w.Show() // never activated
 		return
 	}

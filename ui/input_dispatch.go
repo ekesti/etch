@@ -301,6 +301,9 @@ func (v *Root) handleL1Event(e rt.Event) input.EventOutcome {
 				v.surf.SetFocusState(uint64(fid), fgen, fvis)
 			}
 		}
+		if ev.Button == 0 && !v.windowFocused && v.FocusTakesText() && v.isDescendantOrEqual(target, v.focusedID()) && v.surf != nil {
+			v.surf.FocusWindowOnDemand()
+		}
 		v.syncTextInputIfFocused()
 		if handled || prevented {
 			return input.OutcomeHandled

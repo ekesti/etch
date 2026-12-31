@@ -727,7 +727,11 @@ func (w *Window) Show() {
 	w.mu.Lock()
 	w.ShowCalls++
 	w.visible = true
-	w.focused = w.focused || w.Opts.Flyout == nil || w.Opts.Flyout.Focusable
+	if w.Opts.Flyout != nil {
+		w.focused = w.focused || w.Opts.Flyout.Focusable
+	} else if w.Opts.Focus == driver.FocusDefault {
+		w.focused = true
+	}
 	w.mu.Unlock()
 	w.framesOnShow()
 }
@@ -749,12 +753,21 @@ func (w *Window) framesOnShow() {
 func (w *Window) Hide()           { w.mu.Lock(); w.visible = false; w.mu.Unlock() }
 func (w *Window) IsVisible() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.visible }
 func (w *Window) Focus() {
+	if w.Opts.Focus == driver.FocusNever || (w.Opts.Flyout != nil && !w.Opts.Flyout.Focusable) {
+		return
+	}
 	w.mu.Lock()
 	w.FocusCalls++
+	w.focused = true
 	w.mu.Unlock()
 	w.H.Focused()
 }
-func (w *Window) Blur()           { w.H.Blurred() }
+func (w *Window) Blur() {
+	w.mu.Lock()
+	w.focused = false
+	w.mu.Unlock()
+	w.H.Blurred()
+}
 func (w *Window) IsFocused() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.focused }
 
 // CornerRadius is the frameless window's WindowOptions.CornerRadius, as

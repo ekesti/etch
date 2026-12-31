@@ -543,7 +543,6 @@ func (d *StandaloneDevTools) openWindowOnMain() error {
 		Closable:    true,
 		Minimizable: true,
 		Maximizable: true,
-		Focusable:   true,
 		HasShadow:   true,
 		Center:      true,
 		Opacity:     1,

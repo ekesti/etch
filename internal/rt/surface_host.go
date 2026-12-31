@@ -39,6 +39,19 @@ func (s *Surface) TitleBarDoubleClick() bool {
 	}
 	return false
 }
+
+// FocusWindowOnDemand asks the host window to take keyboard focus when it was
+// created with FocusOnDemand (e.g., when a click lands on a text input).
+func (s *Surface) FocusWindowOnDemand() bool {
+	if s == nil {
+		return false
+	}
+	if c := s.connPtr.Load(); c != nil && c.FocusOnDemand && c.Window != nil {
+		c.Window.Focus()
+		return true
+	}
+	return false
+}
 func keepNonNil[T comparable](dst *T, v T) {
 	var zero T
 	if v != zero {

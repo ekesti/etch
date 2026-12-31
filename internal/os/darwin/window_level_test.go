@@ -79,6 +79,14 @@ func TestWindowCanBecomeKey(t *testing.T) {
 	if !panel.canBecomeKey() || panel.panelBecomesKeyOnlyIfNeeded() {
 		t.Fatal("default panel must take key immediately")
 	}
+	onDemandPanel := &window{opts: &driver.WindowOptions{Panel: true, Focus: driver.FocusOnDemand}}
+	if !onDemandPanel.canBecomeKey() || !onDemandPanel.panelBecomesKeyOnlyIfNeeded() {
+		t.Fatal("FocusOnDemand panel must allow key on demand and set becomesKeyOnlyIfNeeded")
+	}
+	neverPanel := &window{opts: &driver.WindowOptions{Panel: true, Focus: driver.FocusNever}}
+	if neverPanel.canBecomeKey() || neverPanel.panelBecomesKeyOnlyIfNeeded() {
+		t.Fatal("FocusNever panel must never become key")
+	}
 	nonFocusableFlyout := &window{opts: &driver.WindowOptions{Flyout: &driver.Flyout{Focusable: false}}, flyout: driver.Flyout{Focusable: false}}
 	if nonFocusableFlyout.canBecomeKey() {
 		t.Fatal("non-focusable flyout must not report canBecomeKey")
@@ -99,8 +107,15 @@ func TestLiveWindowLevelAndMenuBarConstraint(t *testing.T) {
 		Frameless: true,
 		Panel:     true,
 		Level:     driver.LevelStatus,
+		Focus:     driver.FocusOnDemand,
 	})
 	runOnMain(t, func(t mainT) {
+		if !sendBool(panel.win, "becomesKeyOnlyIfNeeded") {
+			t.Fatal("FocusOnDemand panel must have becomesKeyOnlyIfNeeded=YES")
+		}
+		if !sendBool(panel.win, "canBecomeKeyWindow") {
+			t.Fatal("FocusOnDemand panel must still allow canBecomeKeyWindow=YES")
+		}
 		if got := sendInt(panel.win, "level"); got != nsStatusWindowLevel {
 			t.Fatalf("status panel NSWindow.level = %d, want %d", got, nsStatusWindowLevel)
 		}

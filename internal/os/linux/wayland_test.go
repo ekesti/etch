@@ -164,11 +164,10 @@ func TestLiveWaylandInitAndWindow(t *testing.T) {
 	if !b.wl.LayerShell.IsZero() {
 		pwh := &testWindowHandler{}
 		pw, err := b.NewWindow(&driver.WindowOptions{
-			Width:     240,
-			Height:    120,
-			Panel:     true,
-			Focusable: true,
-			Surface:   true,
+			Width:   240,
+			Height:  120,
+			Panel:   true,
+			Surface: true,
 		}, pwh)
 		if err != nil {
 			t.Fatalf("NewWindow(Panel): %v", err)

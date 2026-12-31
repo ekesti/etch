@@ -702,7 +702,6 @@ func (h *Host) ensureStandbyErrorWindowOnMain() {
 		Resizable:   true,
 		Movable:     true,
 		Closable:    true,
-		Focusable:   true,
 		Minimizable: true,
 		Maximizable: true,
 		HasShadow:   true,

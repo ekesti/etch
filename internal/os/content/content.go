@@ -79,6 +79,9 @@ type Conn struct {
 	Surface driver.Surface
 	Host    driver.RenderHost
 	Window  WindowHost
+	// FocusOnDemand reports that the window was created with FocusOnDemand so
+	// pointer clicks on text inputs promote it to key on demand.
+	FocusOnDemand bool
 	// Env holds the latest pushed desktop/window state; EnvChanged runs when
 	// any field updates.
 	Env   Env

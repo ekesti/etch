@@ -780,7 +780,7 @@ func (w *window) Show() {
 		send(w.parent.win, "beginSheet:completionHandler:", uintptr(w.win), 0)
 		return
 	}
-	if w.b.suppressActivation() {
+	if w.b.suppressActivation() || w.opts.Focus != driver.FocusDefault {
 		w.showAboveParent(false)
 		return
 	}
@@ -1176,7 +1176,7 @@ func (w *window) Focus() {
 		w.Show() // the key window only when it takes the keyboard
 		return
 	}
-	if w.win == 0 {
+	if w.win == 0 || !w.canBecomeKey() {
 		return
 	}
 	if w.isAttachedPanel() {
@@ -1771,7 +1771,7 @@ func (b *Backend) windowFor(delegate id) *window {
 }
 
 func (w *window) panelBecomesKeyOnlyIfNeeded() bool {
-	return false
+	return w != nil && w.opts != nil && w.opts.Focus == driver.FocusOnDemand
 }
 
 func (w *window) canBecomeKey() bool {
@@ -1781,7 +1781,7 @@ func (w *window) canBecomeKey() bool {
 	if w.opts.Flyout != nil {
 		return w.flyout.Focusable
 	}
-	return true
+	return w.opts.Focus != driver.FocusNever
 }
 
 func registerWindowClasses() {

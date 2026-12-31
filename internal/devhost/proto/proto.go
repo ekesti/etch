@@ -447,7 +447,7 @@ type CreateWindow struct {
 	Minimizable            bool               `json:"minimizable"`
 	Maximizable            bool               `json:"maximizable"`
 	Closable               bool               `json:"closable"`
-	Focusable              bool               `json:"focusable"`
+	Focus                  driver.WindowFocus `json:"focus"`
 	Fullscreenable         bool               `json:"fullscreenable"`
 	Level                  driver.WindowLevel `json:"level"`
 	FullScreen             bool               `json:"fullscreen"`
@@ -482,7 +482,7 @@ func CreateWindowFromOptions(opts *driver.WindowOptions) CreateWindow {
 		Title: opts.Title, X: opts.X, Y: opts.Y, Width: opts.Width, Height: opts.Height,
 		Center: opts.Center, UseContentSize: opts.UseContentSize, MinSize: opts.MinSize, MaxSize: opts.MaxSize,
 		StateBounds: opts.StateBounds, Resizable: opts.Resizable, Movable: opts.Movable, Minimizable: opts.Minimizable,
-		Maximizable: opts.Maximizable, Closable: opts.Closable, Focusable: opts.Focusable, Fullscreenable: opts.Fullscreenable,
+		Maximizable: opts.Maximizable, Closable: opts.Closable, Focus: opts.Focus, Fullscreenable: opts.Fullscreenable,
 		Level: opts.Level, FullScreen: opts.FullScreen, Maximized: opts.Maximized, SkipTaskbar: opts.SkipTaskbar,
 		AutoHideMenu: opts.AutoHideMenu, HasShadow: opts.HasShadow, Frameless: opts.Frameless, Transparent: opts.Transparent,
 		ConsumeActivationClick: opts.ConsumeActivationClick, BackgroundColor: opts.BackgroundColor,
@@ -498,7 +498,7 @@ func (c CreateWindow) ToDriverOptions() *driver.WindowOptions {
 		Title: c.Title, X: c.X, Y: c.Y, Width: c.Width, Height: c.Height,
 		Center: c.Center, UseContentSize: c.UseContentSize, MinSize: c.MinSize, MaxSize: c.MaxSize,
 		StateBounds: c.StateBounds, Resizable: c.Resizable, Movable: c.Movable, Minimizable: c.Minimizable,
-		Maximizable: c.Maximizable, Closable: c.Closable, Focusable: c.Focusable, Fullscreenable: c.Fullscreenable,
+		Maximizable: c.Maximizable, Closable: c.Closable, Focus: c.Focus, Fullscreenable: c.Fullscreenable,
 		Level: c.Level, FullScreen: c.FullScreen, Maximized: c.Maximized, SkipTaskbar: c.SkipTaskbar,
 		AutoHideMenu: c.AutoHideMenu, HasShadow: c.HasShadow, Frameless: c.Frameless, Transparent: c.Transparent,
 		ConsumeActivationClick: c.ConsumeActivationClick, BackgroundColor: c.BackgroundColor,

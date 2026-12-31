@@ -66,6 +66,23 @@ const (
 	LevelPopUp
 )
 
+// WindowFocus selects when a window takes keyboard focus.
+type WindowFocus uint8
+
+// Window keyboard focus policies.
+const (
+	// FocusDefault is normal focus behavior (for Panel: takes keyboard on
+	// show and click without activating the application).
+	FocusDefault WindowFocus = iota
+	// FocusOnDemand lets clicks dispatch to controls without stealing keyboard
+	// focus from the active application; explicit Window.Focus() or clicking a
+	// text input still promotes the window to take keyboard focus.
+	FocusOnDemand
+	// FocusNever prevents the window from ever taking keyboard focus (pure HUD
+	// or non-focusable overlay).
+	FocusNever
+)
+
 // Point is a position in screen coordinates.
 type Point struct{ X, Y int }
 
@@ -140,7 +157,12 @@ type WindowOptions struct {
 	// window; LevelFloating floats above normal windows; LevelStatus and
 	// LevelPopUp float at or above the system menu bar / panel exclusive zone.
 	// Panel defaults to LevelFloating when Level is LevelNormal.
-	Level      WindowLevel
+	Level WindowLevel
+	// Focus selects when the window takes keyboard focus. FocusDefault is
+	// standard focus; FocusOnDemand lets button clicks run without stealing
+	// focus while still allowing Focus() and text inputs to take the keyboard;
+	// FocusNever keeps the window strictly non-focusable.
+	Focus      WindowFocus
 	FullScreen bool
 	// Maximized creates the window maximized.
 	Maximized bool
@@ -318,8 +340,9 @@ type Window struct {
 	// it asked for. Main thread only.
 	flyout     *driver.Flyout
 	flyoutSize driver.Size
-	// panel is WindowOptions.Panel.
+	// panel is WindowOptions.Panel, focus is WindowOptions.Focus.
 	panel bool
+	focus WindowFocus
 	// cornerRadius is WindowOptions.CornerRadius: the content rounds its
 	// own corners to it where the system does not (Windows 10).
 	cornerRadius int
@@ -550,7 +573,7 @@ func newWindow(opts WindowOptions, bg, tint *driver.Background, flyout *flyoutOp
 	id := windows.nextID
 	windows.Unlock()
 
-	w := &Window{id: id, parent: opts.Parent, stateKey: opts.StateKey, background: bg, vibrancyTint: tint, content: opts.Content.Valid(), panel: opts.Panel && flyout == nil, active: true, cornerRadius: opts.CornerRadius, transparent: opts.Transparent, frameless: opts.Frameless}
+	w := &Window{id: id, parent: opts.Parent, stateKey: opts.StateKey, background: bg, vibrancyTint: tint, content: opts.Content.Valid(), panel: opts.Panel && flyout == nil, focus: opts.Focus, active: true, cornerRadius: opts.CornerRadius, transparent: opts.Transparent, frameless: opts.Frameless}
 	if flyout != nil {
 		w.fit = flyout.fit
 		if flyout.onBeforeClose != nil {
@@ -585,7 +608,9 @@ func newWindow(opts WindowOptions, bg, tint *driver.Background, flyout *flyoutOp
 		}
 		w.flyoutSize = driver.Size{Width: popts.Width, Height: popts.Height}
 		popts.Flyout = w.flyout
-		popts.Focusable = w.flyout.Focusable
+		if !w.flyout.Focusable {
+			popts.Focus = driver.FocusNever
+		}
 		popts.Center = false
 	}
 	if w.stateKey != "" {
@@ -679,7 +704,7 @@ func (w *Window) platformOptions(o *WindowOptions) *driver.WindowOptions {
 		Minimizable:            !o.DisableMinimize,
 		Maximizable:            !o.DisableMaximize,
 		Closable:               !o.DisableClose,
-		Focusable:              true,
+		Focus:                  driver.WindowFocus(o.Focus),
 		Fullscreenable:         !o.DisableFullScreen,
 		Level:                  driver.WindowLevel(o.Level),
 		FullScreen:             o.FullScreen,

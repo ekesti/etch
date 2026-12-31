@@ -91,9 +91,10 @@ func (w *Window) attachContent(ct Content) {
 	refreshPeriod := surfaceRefreshPeriod(s)
 	focused := w.isFocusedEffective()
 	conn := &content.Conn{
-		Surface: s,
-		Host:    s,
-		Window:  contentWindow{w},
+		Surface:       s,
+		Host:          s,
+		Window:        contentWindow{w},
+		FocusOnDemand: w.focus == FocusOnDemand,
 		Env: content.Env{
 			Dark:              themeIsDark(),
 			Preferences:       prefs,

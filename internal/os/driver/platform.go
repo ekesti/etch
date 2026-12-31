@@ -415,6 +415,15 @@ const (
 	LevelPopUp
 )
 
+// WindowFocus selects when a window takes keyboard focus.
+type WindowFocus uint8
+
+const (
+	FocusDefault WindowFocus = iota
+	FocusOnDemand
+	FocusNever
+)
+
 // WindowOptions configures a native window and its webview. The public
 // package fills in all defaults before calling NewWindow.
 type WindowOptions struct {
@@ -435,7 +444,7 @@ type WindowOptions struct {
 	Minimizable    bool
 	Maximizable    bool
 	Closable       bool
-	Focusable      bool
+	Focus          WindowFocus
 	Fullscreenable bool
 	Level          WindowLevel
 	FullScreen     bool

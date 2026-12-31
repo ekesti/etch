@@ -126,12 +126,30 @@ func TestPanelOptions(t *testing.T) {
 	if !w.IsPanel() || !o.Panel || o.Level != driver.LevelFloating || !o.SkipTaskbar || o.Minimizable || o.Maximizable || o.Fullscreenable {
 		t.Errorf("panel: IsPanel %v, options %+v", w.IsPanel(), o)
 	}
-	if !o.Focusable || !o.Resizable || !o.Closable {
+	if o.Focus != driver.FocusDefault || !o.Resizable || !o.Closable {
 		t.Errorf("a panel lost abilities it keeps: %+v", o)
 	}
-	wStatus, fwStatus := testWindow(t, WindowOptions{Panel: true, Level: LevelStatus})
+	wStatus, fwStatus := testWindow(t, WindowOptions{Panel: true, Level: LevelStatus, Focus: FocusOnDemand})
 	if fwStatus.Opts.Level != driver.LevelStatus || wStatus.Level() != LevelStatus {
 		t.Errorf("status panel level = %v / %v, want LevelStatus", fwStatus.Opts.Level, wStatus.Level())
+	}
+	if fwStatus.Opts.Focus != driver.FocusOnDemand {
+		t.Errorf("status panel focus = %v, want FocusOnDemand", fwStatus.Opts.Focus)
+	}
+	if wStatus.IsFocused() {
+		t.Error("FocusOnDemand window must not be focused on initial Show")
+	}
+	wStatus.Focus()
+	if !wStatus.IsFocused() {
+		t.Error("FocusOnDemand window must take focus on explicit Focus()")
+	}
+	wNever, fwNever := testWindow(t, WindowOptions{Panel: true, Focus: FocusNever})
+	if fwNever.Opts.Focus != driver.FocusNever || wNever.IsFocused() {
+		t.Errorf("FocusNever window: opt=%v focused=%v", fwNever.Opts.Focus, wNever.IsFocused())
+	}
+	wNever.Focus()
+	if wNever.IsFocused() {
+		t.Error("FocusNever window must never take focus")
 	}
 	w, fw = testWindow(t, WindowOptions{})
 	if w.IsPanel() || fw.Opts.Panel {

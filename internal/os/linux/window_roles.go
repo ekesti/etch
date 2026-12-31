@@ -183,7 +183,7 @@ func (w *window) createLayerSurface() error {
 }
 
 func (w *window) wantsLayerKeyboard(activate bool) bool {
-	return activate && !w.isOverlay && w.opts != nil && w.opts.Focusable
+	return activate && !w.isOverlay && w.opts != nil && w.opts.Focus == driver.FocusDefault
 }
 
 func (w *window) replayLayerState(takeKeyboard bool) {
@@ -202,6 +202,18 @@ func (w *window) replayLayerState(takeKeyboard bool) {
 }
 
 func (w *window) layerKeyboardMode(take bool) uint32 {
+	if w.opts != nil && w.opts.Focus == driver.FocusNever {
+		return wlr.LayerSurfaceV1KeyboardInteractivityNone
+	}
+	if w.opts != nil && w.opts.Focus == driver.FocusOnDemand {
+		if !take {
+			return wlr.LayerSurfaceV1KeyboardInteractivityNone
+		}
+		if w.layerSurface.Version() >= layerShellOnDemandMinVersion {
+			return wlr.LayerSurfaceV1KeyboardInteractivityOnDemand
+		}
+		return wlr.LayerSurfaceV1KeyboardInteractivityExclusive
+	}
 	switch {
 	case take && !w.isOverlay:
 		return wlr.LayerSurfaceV1KeyboardInteractivityExclusive
@@ -732,6 +744,15 @@ func (w *window) armUnmapSync() {
 
 func (w *window) Focus() {
 	if w.closed || w.surface.IsZero() || w.b.suppressActivation() {
+		return
+	}
+	if w.opts != nil && w.opts.Focus == driver.FocusNever {
+		return
+	}
+	if w.role == roleLayer && !w.layerSurface.IsZero() && w.opts != nil && w.opts.Focus == driver.FocusOnDemand {
+		w.applyLayerKeyboard(true)
+		_ = w.surface.Commit()
+		w.b.flush()
 		return
 	}
 	w.b.activateWithPendingToken(w)
