@@ -422,6 +422,27 @@ func (h *Flyout) CanSetAnchor() bool {
 	}
 	return true
 }
+
+// RelativeBounds returns the flyout's actual content rectangle in its parent
+// window's content-DIP coordinates when supported by the active backend.
+func (h *Flyout) RelativeBounds() (geom.RectF, bool) {
+	if h == nil {
+		return geom.RectF{}, false
+	}
+	h.mu.Lock()
+	closed := h.closed
+	f := h.f
+	h.mu.Unlock()
+	if closed || f == nil {
+		return geom.RectF{}, false
+	}
+	if cap, ok := f.(interface{ RelativeBounds() ([4]float64, bool) }); ok {
+		if r, ok := cap.RelativeBounds(); ok {
+			return geom.RectF{X: r[0], Y: r[1], W: r[2], H: r[3]}, true
+		}
+	}
+	return geom.RectF{}, false
+}
 func (h *Flyout) SetAnchor(a geom.RectF) {
 	h.with(func(f rt.Flyout) { f.SetAnchor([4]float64{a.X, a.Y, a.W, a.H}) })
 }

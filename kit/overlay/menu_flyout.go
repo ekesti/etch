@@ -386,6 +386,20 @@ func (s *menuFlyoutSession) buildLevel(fc *ui.Ctx, lv *menuFlyoutLevel) {
 						lv.handle.Invalidate()
 					}
 				},
+				subRectFunc: func() (geom.RectF, bool) {
+					idx := slices.Index(s.levels, lv)
+					if idx >= 0 && idx+1 < len(s.levels) {
+						if sub := s.levels[idx+1]; sub.handle != nil {
+							if r, ok := sub.handle.RelativeBounds(); ok {
+								return r, true
+							}
+						}
+					}
+					if lv.state.hasSubRect {
+						return lv.state.subRect, true
+					}
+					return geom.RectF{}, false
+				},
 				onPanelHover: func(entered bool) {
 					if idx := slices.Index(s.levels, lv); idx > 0 {
 						parent := s.levels[idx-1]

@@ -446,6 +446,126 @@ func TestMenuSafeTriangleHonored(t *testing.T) {
 	}
 }
 
+func TestMenuVerticalMoveFromSubmenuClosesAndTransfersHoverImmediately(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		dx   float64
+	}{
+		{"straight_down", 0},
+		{"minor_right_wobble", 2},
+		{"slight_left", -3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			open := ui.NewState(true)
+			items := []overlay.MenuItem{
+				{ID: "move", Kind: overlay.MenuSubmenu, Label: "Move To", Children: []overlay.MenuItem{
+					{ID: "a", Label: "Eng"}, {ID: "b", Label: "Jou"}, {ID: "c", Label: "Rec"},
+					{ID: "d", Label: "Trav"}, {ID: "e", Label: "Mus"}, {ID: "f", Label: "Evil"},
+				}},
+				{ID: "export", Label: "Export"},
+			}
+			var moveSt, exportSt overlay.MenuRenderItemState
+			tv := newOverlayTV(t, 480, 360, func(c *ui.Ctx) {
+				ui.Box(c).Fill().Body(func() {
+					overlay.Menu(c, open, items, func(c *ui.Ctx, h ui.Node, _ bool) {
+						h.Pos(20, 10).Size(ui.Px(140), ui.Px(28))
+					}, func(c *ui.Ctx, h ui.Node, item overlay.MenuItem, st overlay.MenuRenderItemState) {
+						switch item.ID {
+						case "move":
+							moveSt = st
+						case "export":
+							exportSt = st
+						}
+						menuItemRender(c, h, item, st)
+					})
+				})
+			})
+			mv, ok := tv.FindByRole(input.RoleMenuItem, "Move To")
+			if !ok {
+				t.Fatal("no Move To item")
+			}
+			tv.Hover(mv)
+			tv.StepFrame(16 * time.Millisecond)
+			if _, ok := tv.FindByRole(input.RoleMenuItem, "Eng"); !ok {
+				t.Fatal("hover did not open submenu")
+			}
+			exp, ok := tv.FindByRole(input.RoleMenuItem, "Export")
+			if !ok {
+				t.Fatal("no Export item")
+			}
+			// Move downward from Move To onto Export: submenu must close and hover must transfer on the very next frame (no 220ms/600ms lag).
+			startX := mv.Bounds.X + mv.Bounds.W*0.5
+			tv.MoveTo(startX, mv.Bounds.Y+mv.Bounds.H*0.5)
+			tv.MoveTo(startX+tc.dx, exp.Bounds.Y+exp.Bounds.H*0.5)
+			tv.StepFrame(16 * time.Millisecond)
+			if _, stillOpen := tv.FindByRole(input.RoleMenuItem, "Eng"); stillOpen {
+				t.Fatalf("%s: submenu stayed open after moving vertically onto Export", tc.name)
+			}
+			if moveSt.Highlighted || moveSt.SubmenuOpen {
+				t.Fatalf("%s: Move To kept highlight/SubmenuOpen=%+v after moving onto Export", tc.name, moveSt)
+			}
+			if !exportSt.Highlighted {
+				t.Fatalf("%s: Export was not highlighted immediately after moving onto it: %+v", tc.name, exportSt)
+			}
+		})
+	}
+}
+
+func TestMenuSafeTriangleCancelsImmediatelyWhenPointerReverses(t *testing.T) {
+	t.Parallel()
+	open := ui.NewState(true)
+	items := []overlay.MenuItem{
+		{ID: "move", Kind: overlay.MenuSubmenu, Label: "Move To", Children: []overlay.MenuItem{
+			{ID: "a", Label: "Eng"}, {ID: "b", Label: "Jou"}, {ID: "c", Label: "Evil"},
+		}},
+		{ID: "export", Label: "Export"},
+	}
+	var moveSt, exportSt overlay.MenuRenderItemState
+	tv := newOverlayTV(t, 480, 360, func(c *ui.Ctx) {
+		ui.Box(c).Fill().Body(func() {
+			overlay.Menu(c, open, items, func(c *ui.Ctx, h ui.Node, _ bool) {
+				h.Pos(20, 10).Size(ui.Px(140), ui.Px(28))
+			}, func(c *ui.Ctx, h ui.Node, item overlay.MenuItem, st overlay.MenuRenderItemState) {
+				switch item.ID {
+				case "move":
+					moveSt = st
+				case "export":
+					exportSt = st
+				}
+				menuItemRender(c, h, item, st)
+			})
+		})
+	})
+	mv, _ := tv.FindByRole(input.RoleMenuItem, "Move To")
+	tv.Hover(mv)
+	tv.StepFrame(16 * time.Millisecond)
+	exp, _ := tv.FindByRole(input.RoleMenuItem, "Export")
+
+	// Enter Export diagonally toward submenu: grace keeps submenu open and highlight on Move To.
+	ax, ay := mv.Bounds.X+50, mv.Bounds.Y+mv.Bounds.H-4
+	tv.MoveTo(ax, ay)
+	tv.MoveTo(ax+30, exp.Bounds.Y+4)
+	tv.StepFrame(16 * time.Millisecond)
+	if _, ok := tv.FindByRole(input.RoleMenuItem, "Eng"); !ok {
+		t.Fatal("submenu closed during diagonal safe-triangle travel")
+	}
+	if !moveSt.Highlighted || exportSt.Highlighted {
+		t.Fatalf("expected highlight held on Move To during safe-triangle travel: move=%+v export=%+v", moveSt, exportSt)
+	}
+
+	// Now move downward/left inside Export -> must cancel grace immediately without waiting for timeout.
+	tv.MoveTo(ax+28, exp.Bounds.Y+14)
+	tv.StepFrame(16 * time.Millisecond)
+	if _, stillOpen := tv.FindByRole(input.RoleMenuItem, "Eng"); stillOpen {
+		t.Fatal("submenu stayed open after pointer reversed out of safe triangle inside Export")
+	}
+	if moveSt.Highlighted || moveSt.SubmenuOpen || !exportSt.Highlighted {
+		t.Fatalf("expected hover transferred to Export immediately on reversal: move=%+v export=%+v", moveSt, exportSt)
+	}
+}
+
 func TestToastStoreUpdateAndToasterTestID(t *testing.T) {
 	t.Parallel()
 	store := overlay.NewToastStore()

@@ -26,6 +26,8 @@ type mockFlyout struct {
 	focused        int
 	setAnchorCalls int
 	closed         bool
+	hasRelBounds   bool
+	relBounds      [4]float64
 	onBeforeClose  []func() bool
 	onClosed       []func()
 }
@@ -45,6 +47,9 @@ func (f *mockFlyout) Focus() {
 }
 func (f *mockFlyout) CanSetAnchor() bool {
 	return f.host == nil || !f.host.disableSetAnchor
+}
+func (f *mockFlyout) RelativeBounds() ([4]float64, bool) {
+	return f.relBounds, f.hasRelBounds
 }
 func (f *mockFlyout) SetAnchor(a [4]float64) {
 	f.setAnchorCalls++
@@ -655,5 +660,94 @@ func TestMenuOSFlyoutFallsBackToRemountWhenCannotSetAnchor(t *testing.T) {
 	}
 	if host.active()[1] == firstSub {
 		t.Fatal("expected new submenu flyout instance on non-repositionable backend")
+	}
+}
+
+func TestMenuOSFlyoutSubmenuCloseAndUpwardClampedRelativeBounds(t *testing.T) {
+	t.Parallel()
+	open := ui.NewState(false)
+	host := &mockFlyoutHost{}
+	var moveSt, exportSt overlay.MenuRenderItemState
+
+	tv, err := uitest.NewTestRoot(func(c *ui.Ctx) {
+		items := []overlay.MenuItem{
+			{
+				ID:    "move",
+				Kind:  overlay.MenuSubmenu,
+				Label: "Move To",
+				Children: []overlay.MenuItem{
+					{ID: "g1", Label: "Eng"},
+					{ID: "g2", Label: "Jou"},
+					{ID: "g3", Label: "Rec"},
+					{ID: "g4", Label: "Trav"},
+					{ID: "g5", Label: "Mus"},
+					{ID: "g6", Label: "Idea"},
+					{ID: "g7", Label: "Wor"},
+					{ID: "g8", Label: "Evil"},
+				},
+			},
+			{ID: "export", Kind: overlay.MenuAction, Label: "Export"},
+		}
+		ui.Box(c).Size(ui.Fill, ui.Fill).Body(func() {
+			overlay.Menu(c, open, items,
+				func(c *ui.Ctx, h ui.Node, _ bool) {
+					h.Pos(20, 10).Size(ui.Px(90), ui.Px(28))
+				},
+				func(c *ui.Ctx, h ui.Node, item overlay.MenuItem, st overlay.MenuRenderItemState) {
+					switch item.ID {
+					case "move":
+						moveSt = st
+					case "export":
+						exportSt = st
+					}
+					h.Size(ui.Px(180), ui.Px(24)).Body(func() {
+						ui.Text(c, item.Label, text.Style{Size: 13})
+					})
+				},
+				overlay.MenuOpts{
+					Label:  "SheetMenu",
+					Flyout: true,
+					RenderContainer: func(_ *ui.Ctx, h ui.Node, _ overlay.OverlayState) {
+						h.PadAll(4)
+					},
+				},
+			)
+		})
+	}, uitest.TestRootOpts{Width: 420, Height: 320, Scale: 1, Backend: "software"})
+	if err != nil {
+		t.Fatalf("NewTestRoot: %v", err)
+	}
+	defer tv.Close()
+	uibridge.Surface(tv.Root()).AttachContent(&content.Conn{Env: uibridge.Surface(tv.Root()).Env(), Flyout: host.open})
+	tv.StepFrame(0)
+
+	tv.SendEvent(uitest.Event{Kind: uitest.PointerDown, Button: input.ButtonPrimary, X: 40, Y: 24})
+	tv.SendEvent(uitest.Event{Kind: uitest.PointerUp, Button: input.ButtonPrimary, X: 40, Y: 24})
+	tv.StepFrame(0)
+	rootFl := host.active()[0]
+
+	// Hover "Move To" (Y=4..28) -> opens tall submenu flyout.
+	rootFl.sendHover(90, 16)
+	if len(host.active()) != 2 {
+		t.Fatalf("expected 2 active flyouts, got %d", len(host.active()))
+	}
+	subFl := host.active()[1]
+	// Simulate OS clamping the tall submenu upward so its bottom sits at Y=28
+	// (right at the bottom of "Move To", NOT extending 200px downward past "Export").
+	subFl.hasRelBounds = true
+	subFl.relBounds = [4]float64{184, -172, 180, 200}
+
+	// Move downward onto "Export" (Y=28..52) with slight rightward drift (+10, +24):
+	// With the real upward-clamped RelativeBounds, (100, 40) is BELOW the submenu's
+	// bottom edge (Y=28), so the submenu closes and hover transfers immediately!
+	rootFl.sendHover(100, 40)
+	if !subFl.closed || len(host.active()) != 1 {
+		t.Fatalf("expected upward-clamped submenu flyout closed immediately, closed=%v active=%d", subFl.closed, len(host.active()))
+	}
+	if moveSt.Highlighted || moveSt.SubmenuOpen {
+		t.Fatalf("Move To should not remain highlighted/open: %+v", moveSt)
+	}
+	if !exportSt.Highlighted {
+		t.Fatalf("Export should be highlighted immediately: %+v", exportSt)
 	}
 }

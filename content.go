@@ -242,6 +242,22 @@ func (f *flyoutOfContent) Show(focus bool) {
 }
 func (f *flyoutOfContent) Focus()             { f.w.Focus() }
 func (f *flyoutOfContent) CanSetAnchor() bool { return f.w.canRepositionFlyout() }
+func (f *flyoutOfContent) RelativeBounds() ([4]float64, bool) {
+	if f.w == nil || f.w.parent == nil {
+		return [4]float64{}, false
+	}
+	cb := f.w.ContentBounds()
+	pb := f.w.parent.ContentBounds()
+	if cb.Width <= 0 || cb.Height <= 0 || (cb.X == pb.X && cb.Y == pb.Y) {
+		return [4]float64{}, false
+	}
+	return [4]float64{
+		float64(cb.X - pb.X),
+		float64(cb.Y - pb.Y),
+		float64(cb.Width),
+		float64(cb.Height),
+	}, true
+}
 func (f *flyoutOfContent) SetAnchor(a [4]float64) {
 	f.w.SetAnchor(Rectangle{
 		X: int(math.Round(a[0])), Y: int(math.Round(a[1])),

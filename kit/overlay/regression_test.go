@@ -276,23 +276,20 @@ func TestSubmenuHoverIntentAndContextMenuFlipControlled(t *testing.T) {
 	tv.Settle(20)
 	emailItem := tv.MustFindByTestID(t, "item-email")
 
-	// Move diagonally/briefly across Delete sibling (<220ms) then into submenu item -> submenu MUST stay open.
+	// Move diagonally across Delete sibling toward the submenu then into submenu item -> submenu MUST stay open.
 	delItem := tv.MustFindByTestID(t, "item-delete")
-	tv.Hover(delItem)
+	tv.MoveTo(delItem.Bounds.X+delItem.Bounds.W-6, delItem.Bounds.Y+4)
 	tv.StepFrame(50 * time.Millisecond)
 	tv.MustFindByTestID(t, "item-email")
 	tv.Hover(emailItem)
 	tv.StepFrame(300 * time.Millisecond)
 	tv.MustFindByTestID(t, "item-email")
 
-	// Move back onto sibling Delete and rest >220ms -> submenu closes after grace period.
+	// Move back onto sibling Delete (from submenu -> left/away) -> submenu closes immediately.
 	tv.Hover(delItem)
-	for range 8 {
-		tv.StepFrame(40 * time.Millisecond)
-	}
 	tv.Settle(20)
 	if _, ok := tv.FindByTestID("item-email"); ok {
-		t.Fatal("expected submenu closed after resting on sibling past grace delay")
+		t.Fatal("expected submenu closed immediately when returning to sibling from submenu")
 	}
 
 	// Dismiss top menu, then right-click near bottom-right corner of ContextMenu -> NoFlip=false keeps menu inside viewport.
