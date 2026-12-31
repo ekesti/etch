@@ -296,7 +296,7 @@ func (b *Backend) Windows() []*Window {
 }
 
 func (b *Backend) NewWindow(o *driver.WindowOptions, h driver.WindowHandler) (driver.Window, error) {
-	w := &Window{b: b, H: h, Opts: o, title: o.Title, bounds: driver.Rect{X: o.X, Y: o.Y, Width: o.Width, Height: o.Height}, maximized: o.Maximized, full: o.FullScreen, opacity: o.Opacity}
+	w := &Window{b: b, H: h, Opts: o, title: o.Title, bounds: driver.Rect{X: o.X, Y: o.Y, Width: o.Width, Height: o.Height}, maximized: o.Maximized, full: o.FullScreen, alwaysOnTop: o.AlwaysOnTop, opacity: o.Opacity}
 	if o.Surface {
 		w.surface = &Surface{w: w, Scale: 1}
 	}
@@ -575,19 +575,20 @@ type Window struct {
 	// Flyout is how a flyout was placed last.
 	Flyout driver.Flyout
 
-	mu        sync.Mutex
-	active    bool // SetActiveAppearance
-	menu      *driver.Menu
-	title     string
-	bounds    driver.Rect
-	visible   bool
-	focused   bool
-	radius    float64 // SetCornerRadius
-	opacity   float64 // WindowOptions.Opacity, then SetOpacity
-	minimized bool
-	maximized bool
-	full      bool
-	closed    bool
+	mu          sync.Mutex
+	active      bool // SetActiveAppearance
+	menu        *driver.Menu
+	title       string
+	bounds      driver.Rect
+	visible     bool
+	focused     bool
+	radius      float64 // SetCornerRadius
+	opacity     float64 // WindowOptions.Opacity, then SetOpacity
+	minimized   bool
+	maximized   bool
+	full        bool
+	alwaysOnTop bool
+	closed      bool
 	// ignoreMouse is what SetIgnoreMouseEvents was given last.
 	ignoreMouse bool
 	// Call counters for test assertions on native window show/focus behavior.
@@ -712,8 +713,16 @@ func (w *Window) SetMaximizable(bool)            {}
 func (w *Window) IsMaximizable() bool            { return w.Opts.Maximizable }
 func (w *Window) SetClosable(bool)               {}
 func (w *Window) IsClosable() bool               { return w.Opts.Closable }
-func (w *Window) SetAlwaysOnTop(bool)            {}
-func (w *Window) IsAlwaysOnTop() bool            { return w.Opts.AlwaysOnTop }
+func (w *Window) SetAlwaysOnTop(v bool) {
+	w.mu.Lock()
+	w.alwaysOnTop = v
+	w.mu.Unlock()
+}
+func (w *Window) IsAlwaysOnTop() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.alwaysOnTop
+}
 func (w *Window) Show() {
 	w.mu.Lock()
 	w.ShowCalls++

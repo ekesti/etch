@@ -336,9 +336,9 @@ func (w *window) createFlyout() {
 	// AppKit grows a panel in as it orders it in, as an alert, its content
 	// oversized for a moment: a flyout shows at once, as a menu does.
 	send(w.win, "setAnimationBehavior:", nsWindowAnimationBehaviorNone)
-	if w.flyout.Tray != nil {
+	if level := w.baseLevel(); level != nsNormalWindowLevel {
 		// Over the windows of other apps, as the menus of the menu bar.
-		send(w.win, "setLevel:", nsPopUpMenuWindowLevel)
+		send(w.win, "setLevel:", uintptr(level))
 	}
 	w.fillWindow(content, w.flyout.Radius)
 	w.register()
@@ -737,11 +737,7 @@ func (w *window) IsMaximizable() bool {
 func (w *window) SetAlwaysOnTop(v bool) {
 	w.onTop = v
 	if w.host != nil || w.opts.Flyout != nil {
-		level := uintptr(nsNormalWindowLevel)
-		if v {
-			level = nsFloatingWindowLevel
-		}
-		send(w.win, "setLevel:", level)
+		send(w.win, "setLevel:", uintptr(w.baseLevel()))
 		return
 	}
 	// Its child windows follow it to its level (applyLevel).

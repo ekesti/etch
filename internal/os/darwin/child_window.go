@@ -255,6 +255,27 @@ func childOrder[W comparable](front []W, shows func(W) bool, hidden []W, rank fu
 	return kids
 }
 
+// baseLevel returns w's own NSWindowLevel before parent inheritance.
+func (w *window) baseLevel() int {
+	if w.opts != nil && w.opts.Flyout != nil && w.flyout.Tray != nil {
+		return nsPopUpMenuWindowLevel
+	}
+	if w.onTop {
+		return nsFloatingWindowLevel
+	}
+	return nsNormalWindowLevel
+}
+
+// resolvedLevel returns the effective NSWindowLevel for w, inheriting
+// parentLevel when w is a child or modal to a flyout whose level is higher.
+func (w *window) resolvedLevel(parentLevel int) int {
+	level := w.baseLevel()
+	if w.isChild() || w.modalToFlyout() {
+		level = max(level, parentLevel)
+	}
+	return level
+}
+
 // applyLevel gives w the level AlwaysOnTop asked for, or its parent's
 // when that is higher, as a child window ordered above its parent across
 // levels would go behind it; then its child windows theirs.
@@ -262,13 +283,11 @@ func (w *window) applyLevel() {
 	if w.closed || w.host != nil || w.opts.Flyout != nil {
 		return
 	}
-	level := nsNormalWindowLevel
-	if w.onTop {
-		level = nsFloatingWindowLevel
+	parentLevel := nsNormalWindowLevel
+	if w.parent != nil && !w.parent.closed && w.parent.win != 0 {
+		parentLevel = sendInt(w.parent.win, "level")
 	}
-	if w.isChild() || w.modalToFlyout() && !w.parent.closed && w.parent.win != 0 {
-		level = max(level, sendInt(w.parent.win, "level"))
-	}
+	level := w.resolvedLevel(parentLevel)
 	if sendInt(w.win, "level") != level {
 		send(w.win, "setLevel:", uintptr(level))
 	}

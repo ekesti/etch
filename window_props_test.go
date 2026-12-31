@@ -63,6 +63,13 @@ func TestWindowBooleans(t *testing.T) {
 	on.SetMaximizable(false)
 	on.SetClosable(false)
 	on.SetAlwaysOnTop(true)
+	if !on.IsAlwaysOnTop() {
+		t.Error("SetAlwaysOnTop(true) did not stick")
+	}
+	on.SetAlwaysOnTop(false)
+	if on.IsAlwaysOnTop() {
+		t.Error("SetAlwaysOnTop(false) did not clear")
+	}
 	on.SetMinimumSize(200, 120)
 	on.SetMaximumSize(800, 600)
 	on.SetHasShadow(false)

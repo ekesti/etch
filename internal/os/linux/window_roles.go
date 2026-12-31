@@ -55,8 +55,25 @@ func (w *window) initXdgSurface() error {
 	return nil
 }
 
+func (w *window) usesLayerShell() bool {
+	return w.opts != nil && (w.opts.Panel || overlayWindow(w.opts)) && !w.b.wl.LayerShell.IsZero()
+}
+
+func (w *window) layerShellLayer() uint32 {
+	// Layer overlay: above fullscreen windows, out of taskbar.
+	return wlr.LayerShellV1LayerOverlay
+}
+
+func (w *window) layerExclusiveZone() int32 {
+	if w.isOverlay {
+		// Overlays ignore panel exclusive zones so they can sit anywhere on the output.
+		return -1
+	}
+	return 0
+}
+
 func (w *window) initRole() error {
-	if (w.opts.Panel || overlayWindow(w.opts)) && !w.b.wl.LayerShell.IsZero() {
+	if w.usesLayerShell() {
 		return w.createLayerSurface()
 	}
 	if err := w.initXdgSurface(); err != nil {
@@ -144,8 +161,7 @@ func (w *window) replayToplevelState(maximized, fullscreen bool) {
 
 func (w *window) createLayerSurface() error {
 	w.isOverlay = overlayWindow(w.opts)
-	// Layer overlay: above fullscreen windows, out of taskbar.
-	ls, err := w.b.wl.LayerShell.GetLayerSurface(w.surface, core.Output{}, wlr.LayerShellV1LayerOverlay, "etch-panel")
+	ls, err := w.b.wl.LayerShell.GetLayerSurface(w.surface, core.Output{}, w.layerShellLayer(), "etch-panel")
 	if err != nil {
 		return fmt.Errorf("wayland: zwlr_layer_shell_v1.get_layer_surface: %w", err)
 	}
@@ -172,9 +188,8 @@ func (w *window) replayLayerState(takeKeyboard bool) {
 		return
 	}
 	_ = w.layerSurface.SetSize(uint32(max(w.width, 1)), uint32(max(w.height, 1)))
-	if w.isOverlay {
-		// Overlays ignore panel exclusive zones so they can sit anywhere on the output.
-		_ = w.layerSurface.SetExclusiveZone(-1)
+	if zone := w.layerExclusiveZone(); zone != 0 {
+		_ = w.layerSurface.SetExclusiveZone(zone)
 	}
 	if w.hasLayerPos {
 		_ = w.layerSurface.SetAnchor(layerAnchorTopLeft)
