@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"ekesti.dev/etch/gfx/geom"
+	"ekesti.dev/etch/internal/capwarn"
 	"ekesti.dev/etch/internal/gfx/scene"
 	"ekesti.dev/etch/internal/os/input"
 	"ekesti.dev/etch/internal/rt/hit"
@@ -255,6 +256,7 @@ func (e *Encoder) AppendBrush(b scene.BrushGPU) scene.ParamID {
 	}
 	raw := uint64(e.seg.BrushStart) + uint64(len(e.seg.Brushes))
 	if raw > math.MaxUint16 {
+		capwarn.Hit(capwarn.Brushes)
 		return 0
 	}
 	e.seg.Brushes = append(e.seg.Brushes, b)
@@ -309,6 +311,7 @@ func (e *Encoder) ResolveGlyphMetric(m scene.GlyphMetric) uint16 {
 		return idx
 	}
 	if len(e.seg.GlyphMetrics) >= math.MaxUint16 {
+		capwarn.Hit(capwarn.GlyphMetrics)
 		return math.MaxUint16
 	}
 	idx := uint16(len(e.seg.GlyphMetrics))
@@ -327,6 +330,7 @@ func (e *Encoder) AllocParam(entry scene.ParamEntry) scene.ParamID {
 	}
 	raw := uint64(e.seg.ParamStart) + uint64(len(e.seg.Params))
 	if raw > math.MaxUint16 {
+		capwarn.Hit(capwarn.Params)
 		return 0
 	}
 	e.seg.Params = append(e.seg.Params, entry)
@@ -368,6 +372,7 @@ func (e *Encoder) AllocCustomBinding(bind scene.CustomTexBinding) uint16 {
 	}
 	raw := uint64(e.seg.CustomBindStart) + uint64(len(e.seg.CustomBindings))
 	if raw > math.MaxUint16 {
+		capwarn.Hit(capwarn.CustomBindings)
 		return 0
 	}
 	e.seg.CustomBindings = append(e.seg.CustomBindings, bind)
@@ -417,6 +422,7 @@ func (e *Encoder) pushTransformWithNode(xf scene.TransformGPU, node TransformNod
 	e.xfStack = append(e.xfStack, e.curTransform)
 	total := len(e.readXFs) + len(e.txn.Transforms)
 	if total > math.MaxUint16 {
+		capwarn.Hit(capwarn.Transforms)
 		return e.curTransform
 	}
 	idx := uint16(total)

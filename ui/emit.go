@@ -566,6 +566,7 @@ func (v *Root) emitSnapshot() {
 		v.resetDirtyTrackingLists()
 		v.surf.CommitScene(txn)
 		v.compactCurveTableAfterCommit()
+		v.syncCapWarnings()
 		if v.textSys != nil {
 			textbridge.EndFrame(v.textSys)
 			v.lastAtlasRepackEpoch = textbridge.RepackEpoch(v.textSys)

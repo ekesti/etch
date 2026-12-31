@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"ekesti.dev/etch/gfx/geom"
+	"ekesti.dev/etch/internal/capwarn"
 	"ekesti.dev/etch/internal/gfx/scene"
 	"ekesti.dev/etch/internal/rt/hit"
 )
@@ -33,7 +34,14 @@ func remapSegClip(clip int32, seg *storeSeg, globalBaseClip int32) int32 {
 
 func applySegTransforms(seg *storeSeg, work *scene.GPUScene, meta *SceneMeta, effBaseXF uint16, appendNew, keepNodes bool) {
 	n := len(seg.Transforms)
-	if n == 0 || (appendNew && len(work.Transforms)+n > math.MaxUint16+1) || (!appendNew && (int(seg.xfOff)+n > len(work.Transforms) || int(seg.xfOff)+n > len(meta.TransformNodes))) {
+	if n == 0 {
+		return
+	}
+	if appendNew && len(work.Transforms)+n > math.MaxUint16+1 {
+		capwarn.Add(capwarn.Transforms, uint64(len(work.Transforms)+n-(math.MaxUint16+1)))
+		return
+	}
+	if !appendNew && (int(seg.xfOff)+n > len(work.Transforms) || int(seg.xfOff)+n > len(meta.TransformNodes)) {
 		return
 	}
 	for k := range n {
@@ -434,7 +442,12 @@ func (st *SceneStore) materializeFrom(prefixLen int, gen uint64, work *scene.GPU
 				seg.customBindOff = uint16(len(work.CustomBindings))
 				avail := math.MaxUint16 - len(work.CustomBindings) + 1
 				n := min(len(seg.CustomBindings), avail)
+				if n < len(seg.CustomBindings) {
+					capwarn.Add(capwarn.CustomBindings, uint64(len(seg.CustomBindings)-n))
+				}
 				work.CustomBindings = append(work.CustomBindings, seg.CustomBindings[:n]...)
+			} else {
+				capwarn.Add(capwarn.CustomBindings, uint64(len(seg.CustomBindings)))
 			}
 		}
 

@@ -16,6 +16,7 @@ import (
 	"math"
 	"slices"
 
+	"ekesti.dev/etch/internal/capwarn"
 	"ekesti.dev/etch/internal/gfx/scene"
 	"ekesti.dev/etch/internal/rt/hit"
 )
@@ -78,6 +79,7 @@ func rebaseSegBrushes(dst []scene.BrushGPU, seg *storeSeg) {
 			oldStop := uint32((dst[i].Flags >> 8) & 0xFFFF)
 			raw := uint64(seg.stopStartPool) + uint64(oldStop-seg.StopStart)
 			if raw > math.MaxUint16 {
+				capwarn.Hit(capwarn.GradStops)
 				raw = math.MaxUint16
 			}
 			dst[i].Flags = scene.PackMultiStopBrushFlags(dst[i].Flags, uint16(raw), uint8(dst[i].Flags>>24))

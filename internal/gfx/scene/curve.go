@@ -5,6 +5,8 @@ import (
 	"math"
 	"slices"
 	"structs"
+
+	"ekesti.dev/etch/internal/capwarn"
 )
 
 // Curve mode constants packed into Primitive.AtlasKind when Primitive.Kind == PrimCurve.
@@ -489,7 +491,12 @@ func (t *CurveTable) Intern(callerKey uint64, autoClose bool, build func(*CurveB
 		return id, t.shapes[id].BBox, true
 	}
 
-	if len(t.shapes) >= math.MaxUint16 || len(segs) > math.MaxUint16 {
+	if len(t.shapes) >= math.MaxUint16 {
+		capwarn.Hit(capwarn.CurveShapes)
+		return 0, [4]float32{}, false
+	}
+	if len(segs) > math.MaxUint16 {
+		capwarn.Hit(capwarn.CurveSegs)
 		return 0, [4]float32{}, false
 	}
 

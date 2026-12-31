@@ -1,6 +1,13 @@
 package scene
 
-import "ekesti.dev/etch/gfx/geom"
+import (
+	"ekesti.dev/etch/gfx/geom"
+	"ekesti.dev/etch/internal/capwarn"
+)
+
+// MaxDrawItemIndex is the maximum item slot representable in the 20-bit draw index
+// (DrawIndices packs item index in bits 0..19 and glyph/instance index in bits 20..31).
+const MaxDrawItemIndex uint32 = (1 << 20) - 1
 
 // CullMode selects whether per-frame visibility culling runs on CPU or GPU compute.
 type CullMode uint8
@@ -130,6 +137,17 @@ func (b *CPUDrawListBuilder) cullSpan(sc *GPUScene, start, end uint32, dirtyRect
 			OpaqueStart: opqStart, DrawStart: drawStart, BucketStart: bucketStart,
 		})
 		return
+	}
+	if end > MaxDrawItemIndex+1 {
+		if start > MaxDrawItemIndex {
+			capwarn.Add(capwarn.DrawItems, uint64(end-start))
+			dst.Spans = append(dst.Spans, SpanDrawRange{
+				OpaqueStart: opqStart, DrawStart: drawStart, BucketStart: bucketStart,
+			})
+			return
+		}
+		capwarn.Add(capwarn.DrawItems, uint64(end-(MaxDrawItemIndex+1)))
+		end = MaxDrawItemIndex + 1
 	}
 	for i := start; i < end; i++ {
 		cb := sc.Bounds[i]

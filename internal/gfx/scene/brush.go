@@ -5,6 +5,8 @@ import (
 	"math"
 	"slices"
 	"structs"
+
+	"ekesti.dev/etch/internal/capwarn"
 )
 
 // BrushKind selects the fill evaluation mode in BrushGPU.
@@ -110,6 +112,7 @@ func (t *BrushTable) Alloc(b BrushGPU) (BrushID, bool) {
 		t.free = t.free[:n-1]
 	} else {
 		if len(t.entries) >= int(^BrushID(0)) {
+			capwarn.Hit(capwarn.Brushes)
 			return 0, false
 		}
 		id = BrushID(len(t.entries))
@@ -197,6 +200,7 @@ func (t *BrushTable) SetMultiStop(id BrushID, b BrushGPU, stops []GradientStopGP
 				}
 			}
 			if liveOther+n > 65535 {
+				capwarn.Hit(capwarn.GradStops)
 				return false
 			}
 		}
@@ -206,6 +210,7 @@ func (t *BrushTable) SetMultiStop(id BrushID, b BrushGPU, stops []GradientStopGP
 			t.compactStops()
 		}
 		if len(t.stops)+n > 65535 {
+			capwarn.Hit(capwarn.GradStops)
 			return false
 		}
 		off = uint32(len(t.stops))

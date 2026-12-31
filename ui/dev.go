@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"ekesti.dev/etch/gfx/geom"
+	"ekesti.dev/etch/internal/capwarn"
 	"ekesti.dev/etch/internal/gfx/scene"
 	"ekesti.dev/etch/internal/rt/hit"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
@@ -97,6 +98,7 @@ type viewDevState struct {
 	scopeMeta        map[scopeID]ctl.ScopeMeta
 	warnings         []DevWarning
 	warnSeen         map[string]struct{}
+	capWarnBaseline  [capwarn.CodeCount]uint64
 	drivenStreaks    map[scopeID]devDrivenStreak
 	rootRebuildTimes [frequentRootRebuildThreshold]time.Duration
 	rootRebuildHead  int
@@ -119,6 +121,9 @@ func (v *Root) attachDev() {
 		return
 	}
 	v.dev = &viewDevState{}
+	for c := range capwarn.CodeCount {
+		v.dev.capWarnBaseline[c] = capwarn.Count(c)
+	}
 	if !v.opts.DisableDevControl {
 		unsub := ctl.RegisterWarningsLookup(func() (ctl.DevWarningsResult, bool) {
 			if v.detached.Load() || v.dev == nil {

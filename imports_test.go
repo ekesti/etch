@@ -338,6 +338,7 @@ func isAllowedUIInternalImport(relImp string) bool {
 		hasPkgPrefix(relImp, "internal/probe") ||
 		hasPkgPrefix(relImp, "internal/os/input") ||
 		relImp == "internal/os/host" ||
+		relImp == "internal/capwarn" ||
 		hasPkgPrefix(relImp, "internal/uibridge")
 }
 

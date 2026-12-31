@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"ekesti.dev/etch/internal/capwarn"
 	"ekesti.dev/etch/internal/rt/probe"
 	"ekesti.dev/etch/internal/rt/probe/ctl"
 )
@@ -42,6 +43,7 @@ type DevWarning struct {
 	NodeID     NodeID `json:"node_id,omitzero"`
 	ScopeID    uint32 `json:"scope_id,omitzero"`
 	Callsite   string `json:"callsite,omitempty"`
+	Count      uint64 `json:"count,omitzero"`
 }
 
 // DevDiagnostics holds captured runtime warnings and build metrics.
@@ -100,6 +102,9 @@ func (dv DevRoot) ClearDiagnostics() {
 	dv.v.dev.mu.Lock()
 	dv.v.dev.warnings = dv.v.dev.warnings[:0]
 	clear(dv.v.dev.warnSeen)
+	for c := range capwarn.CodeCount {
+		dv.v.dev.capWarnBaseline[c] = capwarn.Count(c)
+	}
 	clear(dv.v.dev.drivenStreaks)
 	dv.v.dev.rootRebuildHead = 0
 	dv.v.dev.rootRebuildCount = 0
@@ -111,6 +116,7 @@ func (dv DevRoot) Diagnostics() DevDiagnostics {
 	if dv.v == nil || dv.v.dev == nil {
 		return DevDiagnostics{}
 	}
+	dv.v.syncCapWarnings()
 	dv.v.dev.mu.Lock()
 	warnings := append([]DevWarning(nil), dv.v.dev.warnings...)
 	dv.v.dev.mu.Unlock()
@@ -125,6 +131,10 @@ func (dv DevRoot) warningsSnapshot() ctl.DevWarningsResult {
 	diag := dv.Diagnostics()
 	out := ctl.DevWarningsResult{Total: uint64(len(diag.Warnings))}
 	for _, w := range diag.Warnings {
+		cnt := w.Count
+		if cnt == 0 {
+			cnt = 1
+		}
 		out.Warnings = append(out.Warnings, ctl.DevDiagnostic{
 			Code:     w.Kind,
 			Severity: w.Severity,
@@ -133,10 +143,51 @@ func (dv DevRoot) warningsSnapshot() ctl.DevWarningsResult {
 			NodeID:   uint64(w.NodeID),
 			ScopeID:  uint32(w.ScopeID),
 			Callsite: w.Callsite,
-			Count:    1,
+			Count:    cnt,
 		})
 	}
 	return out
+}
+
+func (v *Root) syncCapWarnings() {
+	if v == nil || v.dev == nil || !capwarn.HasAny() {
+		return
+	}
+	v.dev.mu.Lock()
+	defer v.dev.mu.Unlock()
+	for c := range capwarn.CodeCount {
+		cur := capwarn.Count(c)
+		base := v.dev.capWarnBaseline[c]
+		if cur <= base {
+			continue
+		}
+		delta := cur - base
+		m := capwarn.MetaOf(c)
+		key := "capwarn:" + m.Name
+		msg := fmt.Sprintf("%s (%d overflow event(s))", m.Summary, delta)
+		if v.dev.warnSeen == nil {
+			v.dev.warnSeen = make(map[string]struct{}, 16)
+		}
+		if _, seen := v.dev.warnSeen[key]; seen {
+			for i := range v.dev.warnings {
+				if v.dev.warnings[i].Key == key {
+					v.dev.warnings[i].Message = msg
+					v.dev.warnings[i].Count = delta
+					break
+				}
+			}
+		} else {
+			v.dev.warnSeen[key] = struct{}{}
+			v.dev.warnings = append(v.dev.warnings, DevWarning{
+				Kind:       m.Name,
+				Severity:   "warning",
+				Key:        key,
+				Message:    msg,
+				Suggestion: m.Hint,
+				Count:      delta,
+			})
+		}
+	}
 }
 
 func (v *Root) devCallsiteSafe(id NodeID) string {
