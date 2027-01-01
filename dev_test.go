@@ -645,3 +645,34 @@ func TestDevVirtualFocusLifecycleAndBackgroundMode(t *testing.T) {
 			w4.IsFocused(), w3.IsFocused(), c4.lastFocused)
 	}
 }
+
+func TestStartDevControlRegistersCommandsBeforeAccepting(t *testing.T) {
+	t.Setenv("ETCH_DEV_CTL", "127.0.0.1:0")
+	t.Setenv("ETCH_PROBE_ADDR", "")
+	t.Setenv("ETCH_DEV_SUPERVISED", "1")
+	t.Cleanup(stopDevControl)
+
+	startDevControl()
+	srv := ctl.Active()
+	if srv == nil {
+		t.Fatal("expected active ctl server after startDevControl")
+	}
+
+	cl, err := ctl.Dial(srv.Addr())
+	if err != nil {
+		t.Fatalf("ctl.Dial(%s): %v", srv.Addr(), err)
+	}
+	defer cl.Close()
+
+	for _, cmd := range []string{"ping", "windows", "i18n"} {
+		resp, err := cl.Command(cmd)
+		if err != nil || !resp.OK {
+			t.Fatalf("ctl %q immediately after startDevControl failed: err=%v resp=%+v", cmd, err, resp)
+		}
+	}
+
+	stopDevControl()
+	if ctl.Active() != nil {
+		t.Fatal("expected ctl.Active() == nil after stopDevControl")
+	}
+}

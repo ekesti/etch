@@ -194,13 +194,6 @@ func main() {
 		}
 	}
 
-	srv, err := ctl.StartEnv(probe.Default())
-	if err != nil {
-		os.Exit(3)
-	}
-	defer func() { _ = ctl.CloseActive() }()
-	_ = srv
-
 	done := make(chan struct{})
 	var once sync.Once
 	quit := func() { once.Do(func() { close(done) }) }
@@ -233,6 +226,13 @@ func main() {
 		time.AfterFunc(10*time.Millisecond, quit)
 		return snap, nil
 	})
+
+	srv, err := ctl.StartEnv(probe.Default())
+	if err != nil {
+		os.Exit(3)
+	}
+	defer func() { _ = ctl.CloseActive() }()
+	_ = srv
 
 	sig := make(chan os.Signal, 2)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
@@ -587,13 +587,6 @@ import (
 )
 
 func main() {
-	srv, err := ctl.StartEnv(probe.Default())
-	if err != nil {
-		os.Exit(2)
-	}
-	defer func() { _ = ctl.CloseActive() }()
-	_ = srv
-
 	done := make(chan struct{})
 	var once sync.Once
 	quit := func() { once.Do(func() { close(done) }) }
@@ -606,6 +599,13 @@ func main() {
 		}
 		return map[string]bool{"ok": true}, nil
 	})
+
+	srv, err := ctl.StartEnv(probe.Default())
+	if err != nil {
+		os.Exit(2)
+	}
+	defer func() { _ = ctl.CloseActive() }()
+	_ = srv
 
 	sig := make(chan os.Signal, 2)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)

@@ -95,11 +95,6 @@ type shaderStatus struct {
 }
 
 func main() {
-	if _, err := ctl.StartEnv(probe.Default()); err != nil {
-		os.Exit(3)
-	}
-	defer func() { _ = ctl.CloseActive() }()
-
 	done := make(chan struct{})
 	var once sync.Once
 	quit := func() { once.Do(func() { close(done) }) }
@@ -120,6 +115,11 @@ func main() {
 		}
 		return map[string]bool{"ok": true}, nil
 	})
+
+	if _, err := ctl.StartEnv(probe.Default()); err != nil {
+		os.Exit(3)
+	}
+	defer func() { _ = ctl.CloseActive() }()
 
 	sig := make(chan os.Signal, 2)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)

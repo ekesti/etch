@@ -745,94 +745,104 @@ func startDevControl() {
 	if ctl.EnvAddr() == "" {
 		return
 	}
+
+	// Register all dev control commands and hooks before opening the control
+	// socket so clients connecting as soon as `ping` responds immediately see
+	// `windows`, `i18n`, `session`, `devparam`, and input/menu hooks.
+	devCtlMu.Lock()
+	needRegister := len(devCtlUnsubs) == 0
+	if needRegister {
+		devCtlUnsubs = append(devCtlUnsubs,
+			ctl.RegisterTargetResolver(resolveDevWindowTarget),
+			ctl.RegisterInputFocusHook(ensureCtlInputFocus),
+			ctl.RegisterCommand("windows", handleDevWindowsCommand),
+			ctl.RegisterCommand("i18n", handleDevI18nCommand),
+			ctl.RegisterCommand(ctl.CmdSession, func(args []string) (any, error) {
+				if len(args) == 0 {
+					return nil, errors.New("usage: session <reload-prepare [noquit]|reload-clear|quit [reloading]>")
+				}
+				sub := strings.ToLower(args[0])
+				switch sub {
+				case "reload-prepare":
+					var snap devReloadSnapshot
+					onMain(func() {
+						snap = captureDevReloadSnapshot()
+					})
+					noQuit := len(args) > 1 && strings.EqualFold(args[1], "noquit")
+					if !noQuit {
+						// Let the control server encode and flush the response line before quitting.
+						time.AfterFunc(15*time.Millisecond, func() {
+							App.quitForReload()
+						})
+					}
+					return snap, nil
+				case "reload-clear":
+					hostdevparam.ClearReloadState()
+					return map[string]bool{"cleared": true}, nil
+				case "quit":
+					reloading := len(args) > 1 && strings.EqualFold(args[1], "reloading")
+					time.AfterFunc(10*time.Millisecond, func() {
+						App.quitWith(reloading)
+					})
+					return map[string]bool{"quitting": true}, nil
+				default:
+					return nil, fmt.Errorf("unknown session subcommand %q (expected reload-prepare|reload-clear|quit)", sub)
+				}
+			}),
+			ctl.RegisterRawCommand("devparam", devparam.HandleCtlCommand),
+			ctl.RegisterMenuShortcutHook(func(k input.Key, mods input.Modifiers, roles bool) bool {
+				if host.AppMenuSnapshot == nil || host.MenuItemClicked == nil {
+					return false
+				}
+				matched := false
+				onMain(func() {
+					m := host.AppMenuSnapshot()
+					if m == nil {
+						return
+					}
+					id, ok := ctl.MatchMenuShortcut([]*driver.Menu{m}, k, mods, roles)
+					if !ok {
+						return
+					}
+					target := FocusedWindow()
+					if target == nil {
+						withWindowsSnapshot(func(list []*Window) {
+							for _, w := range list {
+								if w != nil && w.native != nil && w.flyout == nil {
+									target = w
+									break
+								}
+							}
+						})
+					}
+					host.MenuItemClicked(id, target)
+					matched = true
+				})
+				return matched
+			}),
+		)
+	}
+	devCtlMu.Unlock()
+
 	srv, err := ctl.StartEnv(probe.Default())
 	if err != nil || srv == nil {
+		if needRegister {
+			devCtlMu.Lock()
+			unsubs := append([]func(){}, devCtlUnsubs...)
+			devCtlUnsubs = nil
+			devCtlMu.Unlock()
+			for _, fn := range unsubs {
+				if fn != nil {
+					fn()
+				}
+			}
+		}
 		return
 	}
-
-	devCtlMu.Lock()
-	already := len(devCtlUnsubs) > 0
-	devCtlMu.Unlock()
-	if already {
-		return
-	}
-
-	unsubs := []func(){
-		ctl.RegisterTargetResolver(resolveDevWindowTarget),
-		ctl.RegisterInputFocusHook(ensureCtlInputFocus),
-		ctl.RegisterCommand("windows", handleDevWindowsCommand),
-		ctl.RegisterCommand("i18n", handleDevI18nCommand),
-		ctl.RegisterCommand(ctl.CmdSession, func(args []string) (any, error) {
-			if len(args) == 0 {
-				return nil, errors.New("usage: session <reload-prepare [noquit]|reload-clear|quit [reloading]>")
-			}
-			sub := strings.ToLower(args[0])
-			switch sub {
-			case "reload-prepare":
-				var snap devReloadSnapshot
-				onMain(func() {
-					snap = captureDevReloadSnapshot()
-				})
-				noQuit := len(args) > 1 && strings.EqualFold(args[1], "noquit")
-				if !noQuit {
-					// Let the control server encode and flush the response line before quitting.
-					time.AfterFunc(15*time.Millisecond, func() {
-						App.quitForReload()
-					})
-				}
-				return snap, nil
-			case "reload-clear":
-				hostdevparam.ClearReloadState()
-				return map[string]bool{"cleared": true}, nil
-			case "quit":
-				reloading := len(args) > 1 && strings.EqualFold(args[1], "reloading")
-				time.AfterFunc(10*time.Millisecond, func() {
-					App.quitWith(reloading)
-				})
-				return map[string]bool{"quitting": true}, nil
-			default:
-				return nil, fmt.Errorf("unknown session subcommand %q (expected reload-prepare|reload-clear|quit)", sub)
-			}
-		}),
-		ctl.RegisterRawCommand("devparam", devparam.HandleCtlCommand),
-		ctl.RegisterMenuShortcutHook(func(k input.Key, mods input.Modifiers, roles bool) bool {
-			if host.AppMenuSnapshot == nil || host.MenuItemClicked == nil {
-				return false
-			}
-			matched := false
-			onMain(func() {
-				m := host.AppMenuSnapshot()
-				if m == nil {
-					return
-				}
-				id, ok := ctl.MatchMenuShortcut([]*driver.Menu{m}, k, mods, roles)
-				if !ok {
-					return
-				}
-				target := FocusedWindow()
-				if target == nil {
-					withWindowsSnapshot(func(list []*Window) {
-						for _, w := range list {
-							if w != nil && w.native != nil && w.flyout == nil {
-								target = w
-								break
-							}
-						}
-					})
-				}
-				host.MenuItemClicked(id, target)
-				matched = true
-			})
-			return matched
-		}),
-	}
-
-	devCtlMu.Lock()
-	devCtlUnsubs = append(devCtlUnsubs, unsubs...)
-	devCtlMu.Unlock()
 }
 
 func stopDevControl() {
+	_ = ctl.CloseActive()
 	ctl.SelectTarget(0)
 	ctlVirtualFocus.Store(nil)
 	devCtlMu.Lock()
@@ -844,5 +854,4 @@ func stopDevControl() {
 			fn()
 		}
 	}
-	_ = ctl.CloseActive()
 }
